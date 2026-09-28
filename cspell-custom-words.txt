@@ -1,5 +1,6 @@
 acala
 Acala
+ACCDGST
 Acks
 Alertmanager
 algod
@@ -28,6 +29,7 @@ borsh
 bscscan
 BUILDKIT
 bytecodes
+bytemuck
 callstack
 ccqlistener
 CCTP
@@ -54,6 +56,7 @@ Cosmwasm
 counterparty
 cpus
 crosschain
+cutover
 Cyfrin
 datagram
 denoms
@@ -114,6 +117,7 @@ Ints
 IPFS
 itob
 journalctl
+justfile
 karura
 Karura
 Keccak
@@ -153,9 +157,11 @@ moonscan
 moretags
 multichecker
 Neodyme
+newtype
 nhooyr
 nolint
 nonblocking
+noreplay
 obsv
 Obsv
 OP_CHECKMULTISIG
@@ -176,6 +182,7 @@ Polkadot
 Positionals
 postcondition
 postconditions
+prefund
 prefunded
 promauto
 proto
@@ -205,6 +212,7 @@ Reobservations
 reobserve
 reobserved
 reobserver
+replayable
 repoint
 reposted
 RLUSD
@@ -240,6 +248,8 @@ Subdenoms
 suitypes
 supermajority
 superminority
+surfpool
+sysvar
 tendermint
 Tendermint
 terrad
@@ -274,6 +284,7 @@ unpausable
 unpauser
 unrepresentable
 Unrepresentable
+unroutable
 untampered
 unvalidated
 upserted
@@ -283,6 +294,7 @@ UTXO
 uusd
 uvarint
 vaaid
+vaas
 varint
 varints
 vimdiff
