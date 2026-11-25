@@ -17,10 +17,10 @@ var (
 )
 
 const (
-	nttRecipientAddressTag = "wormhole:ntt-recipient:v1"
-	nttInstrumentIDTag     = "wormhole:ntt-instrument:v1"
-	nttInstrumentIDPrefix  = "wormhole-ntt:"
-	maxTrimmedDecimals     = 8
+	nttPartyAddressTag    = "wormhole:v1"
+	nttInstrumentIDTag    = "wormhole:ntt-instrument:v1"
+	nttInstrumentIDPrefix = "wormhole-ntt:"
+	maxTrimmedDecimals    = 8
 )
 
 var lowercaseBytes32Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -94,9 +94,9 @@ func encodeWormholeTransceiverMessage(transfer nttTransfer) []byte {
 	return appendUint16LengthPrefixed(encoded, nil)
 }
 
-// nttRecipientAddressForPartyText is Wormhole.Ntt.Manager.recipientAddressFromText.
-func nttRecipientAddressForPartyText(partyText string) []byte {
-	preimage := appendUint32LengthPrefixed([]byte(nttRecipientAddressTag), []byte(partyText))
+// nttPartyAddressForPartyText is Wormhole.Ntt.Manager.partyAddressFromText.
+func nttPartyAddressForPartyText(partyText string) []byte {
+	preimage := appendUint32LengthPrefixed([]byte(nttPartyAddressTag), []byte(partyText))
 	return ethcrypto.Keccak256(preimage)
 }
 

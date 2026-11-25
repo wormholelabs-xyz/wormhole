@@ -96,11 +96,12 @@ check_target_is_localnet() {
 
 attack_with_coin() {
   local coin_cid="$1" attack_label="$2" expected_outcome="$3" attacker_party="${4:-}" submitting_participant="${5:-app-provider}"
-  local raw_amount="${6:-$FORGED_RAW_AMOUNT}" manager_cid emitter_cid
+  local raw_amount="${6:-$FORGED_RAW_AMOUNT}" manager_cid expected_manager_address emitter_cid
   local core_state_cid coin_factory_cid started_at response http_status participant_name scan_output manager_disclosure forged_update_id
   local -A begin_offsets
   [[ -n "$attacker_party" ]] || attacker_party="$(jq -er .attackerParty "$FORGERY_STATE")"
   manager_cid="$(jq -er .burnMint.managerCid "$NTT_CONTRACTS")"
+  expected_manager_address="$(byte_variant_json NttManagerAddress "$(jq -er .burnMint.managerAddress "$NTT_CONTRACTS")")"
   emitter_cid="$(gg_contract_with_blob :Wormhole.Core.State:Emitter \
     ".createArgument.emitterId == \"$(jq -er .burnMint.emitterId "$NTT_CONTRACTS")\"" | jq -er .contractId)"
   core_state_cid="$(gg_contract_with_blob :Wormhole.Core.State:CoreState true | jq -er .contractId)"
@@ -115,10 +116,10 @@ attack_with_coin() {
     "$(exercise_command "$(jq -er .templateId <<<"$manager_disclosure")" "$manager_cid" Transfer "$(jq -n --arg user "$attacker_party" \
       --arg emitter "$emitter_cid" --arg coreState "$core_state_cid" --arg chain "$PEER_CHAIN_ID" \
       --arg recipient "$ATTACKER_RECIPIENT_ADDRESS" --arg rawAmount "$raw_amount" --arg coin "$coin_cid" \
-      --argjson extraArgs "$EMPTY_EXTRA_ARGS" '{
+      --argjson extraArgs "$EMPTY_EXTRA_ARGS" --argjson expectedManager "$expected_manager_address" '{
         user: $user, transceiverEmitterCid: $emitter, coreStateCid: $coreState, ledgerCid: null,
         recipientChain: $chain, recipientAddress: $recipient, rawAmount: $rawAmount, nonce: "4242", consistencyLevel: "0",
-        inputHoldingCids: [$coin], feeAllocation: null, extraArgs: $extraArgs}')")" \
+        inputHoldingCids: [$coin], feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager}')")" \
     "$(json_array \
       "$manager_disclosure" \
       "$(gg_contract_with_blob :Wormhole.Core.State:Emitter ".contractId == \"$emitter_cid\"")" \

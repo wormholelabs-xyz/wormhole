@@ -274,12 +274,12 @@ classify_submit_response() {
 }
 
 # ntt_pinned_package_id <ntt-version>: the package id that ntt_upload_dars.sh requires for that version.
-# 0.6.2 on wormhole-core 0.12.3: NTT branch canton/migrate-ntt-layer, commit b4d944e.
+# 0.7.0 on wormhole-core 0.12.3: NTT branch canton/sdk, commit a259deb.
 ntt_pinned_package_id() {
   case "$1" in
-    0.6.2) echo "3aa43a1c498bd8c13467a8d9438d568c1a325bc948119395195bc2fbcb427093" ;;
+    0.7.0) echo "43e1b2060c420d9bbd78ebeaeca1c30b58ee967fd40b5aacd58088d6f239a63d" ;;
     *)
-      echo "no ntt package pin for version '$1'; pinned versions: 0.6.2" >&2
+      echo "no ntt package pin for version '$1'; pinned versions: 0.7.0" >&2
       return 1
       ;;
   esac
@@ -287,5 +287,5 @@ ntt_pinned_package_id() {
 
 # ntt_requires_custody_party <ntt-version>: NttGovernance and NttManager have the signatory nttCustody.
 ntt_requires_custody_party() {
-  [[ "$1" == "0.6.2" ]]
+  [[ "$1" == "0.7.0" ]]
 }

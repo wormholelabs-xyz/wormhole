@@ -51,7 +51,7 @@ func TestParseVAARequestClaimedRootDigest(t *testing.T) {
 	require.Len(t, request.claimedRootNamespace, 128)
 }
 
-// Vector of Test.TestNtt.testNamespaceVector (ntt 0.6.2).
+// Vector of Test.TestNtt.testNamespaceVector (ntt 0.7.0).
 func TestNttNamespaceMatchesNttVector(t *testing.T) {
 	require.Equal(t, "ntt:ab792801446bfcbef62e6559bd83cae570df69488931273fd99820325a7b8af0",
 		nttNamespaceForTexts("vector-instrument-admin::1220deadbeef", "VECTOR", "vector-admin::1220cafebabe", 0))

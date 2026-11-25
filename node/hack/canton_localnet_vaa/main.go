@@ -212,7 +212,7 @@ func nttTransferFromFlags(flags nttTransferFlags) (vaa.ChainID, vaa.Address, ntt
 	binary.BigEndian.PutUint64(transfer.MessageID[24:], *flags.messageID)
 	transfer.TrimmedDecimals = uint8(*flags.trimmedDecimals) // #nosec G115 -- checked above
 	transfer.TrimmedAmount = *flags.trimmedAmount
-	copy(transfer.RecipientAddress[:], nttRecipientAddressForPartyText(*flags.recipientParty))
+	copy(transfer.RecipientAddress[:], nttPartyAddressForPartyText(*flags.recipientParty))
 	transfer.RecipientChain = uint16(*flags.recipientChain)                             // #nosec G115 -- checked above
 	return vaa.ChainID(*flags.emitterChain), vaa.Address(emitterAddress), transfer, nil // #nosec G115 -- checked above
 }

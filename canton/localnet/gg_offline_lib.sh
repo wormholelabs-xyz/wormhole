@@ -49,7 +49,7 @@ exercise_command() {
 # first_genesis_parameters <guardian-governance> <fee-custody> <ntt-custody> <onboarding-fee-admin>
 # <fee-instrument-admin> <fee-instrument-id> <guardian-set-index> <guardians: address:public-key, comma-separated>
 # Genesis requires each guardian public key. The core checks that each key derives its address.
-# The GenesisParameters JSON (wormhole-genesis 0.2.x) of a first genesis: zero fees, id floors 0, empty governance
+# The GenesisParameters JSON (wormhole-genesis 0.2.x and 0.3.0) of a first genesis: zero fees, id floors 0, empty governance
 # replay records. No evictedGovernanceMaxTimestampSeconds (None): the JSON API omits None fields in the offer it returns.
 first_genesis_parameters() {
   if [[ $# -ne 8 ]]; then

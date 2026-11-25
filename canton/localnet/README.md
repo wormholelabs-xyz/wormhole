@@ -733,10 +733,10 @@ after the `nttCustody` change.
 ## NTT end-to-end run
 
 These scripts run the Wormhole NTT layer on LocalNet.
-The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `b4d944e`.
+The NTT packages come from the NTT repository, branch `canton/sdk`, commit `a259deb`.
 Set `NTT_REPO_DIR` to the root of that checkout.
 The default is `../ntt`, next to this repository.
-`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.12.3, `ntt` 0.6.2, `wormhole-genesis` 0.2.2 and `token-cip0056` 0.2.0.
+`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.12.3, `ntt` 0.7.0, `wormhole-genesis` 0.3.0 and `token-cip0056` 0.2.0.
 The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.12.3.
 `ntt_upload_dars.sh` stops if a DAR has a different package ID.
 `ntt_pinned_package_id` in `ntt_offline_lib.sh` holds the package ID of each `ntt` version.
@@ -744,6 +744,9 @@ The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.12.3.
 `ntt_lib.sh` reads the `nttCustody` party from `custody-artifacts.json`.
 The `guardianGovernance` owner keys of `NTT_GG_SIGNING_OWNERS` also sign for `nttCustody`.
 `AcceptGenesis` creates the `NttGovernance` root and the `CoinFactory` (`gg_genesis.sh`). `ntt_governance.sh` records them.
+Each `Transfer` command gives the manager address of the deployment as `expectedManagerAddress`.
+`Transfer` fails if this value is not the `managerAddress` of the `NttManager`.
+The scripts read the address from the `NttManager` that `RegisterManager` creates, or from `ntt-contracts.json`.
 
 ### Prerequisites
 
