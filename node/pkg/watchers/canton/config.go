@@ -22,7 +22,7 @@ type WatcherConfig struct {
 	// It pins observations to the canonical core bridge; an empty PackageID
 	// matches any package declaring Wormhole.Core.State.Emitter and is a
 	// spoofing risk, so Create REQUIRES it outside unsafe dev mode.
-	// A package upgrade changes the package id.
+	// Update it on each package upgrade.
 	PackageID string
 	// RetiringPackageID is the previous wormhole-core package id during an
 	// upgrade window (canton/README.md section 7.5). Empty outside the window.

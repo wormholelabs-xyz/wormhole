@@ -389,10 +389,10 @@ func (e *Watcher) templateID() cantonclient.TemplateID {
 // processMessage turns a decoded Canton message event into a
 // common.MessagePublication and publishes it to the message channel.
 //
-// The emitter address is derived by DeriveEmitterAddress from the contract-key
-// components; it is not stored on-ledger (canton/README.md §4.2). The timestamp
-// is the transaction's ledger effective time. The TxID is the hex-decoded update
-// id, identical on every participant, so reobservation can query any participant.
+// The emitter address is derived by DeriveEmitterAddress (canton/README.md §4.2).
+// Timestamp is the ledger effective time (block-derived, so identical across
+// guardians). TxID is the update id, identical on every participant, so guardians
+// agree on it and reobservation can query any participant.
 func (e *Watcher) processMessage(logger *zap.Logger, ev cantonclient.CantonMessageEvent, isReobservation bool) {
 	if !ev.Message.AcceptedPackageRole.IsKnown() {
 		logger.Error("dropping Canton message with an unknown accepted package role",
@@ -426,7 +426,7 @@ func (e *Watcher) processMessage(logger *zap.Logger, ev cantonclient.CantonMessa
 
 	timestamp := ev.EffectiveAt
 	if timestamp.IsZero() {
-		// A committed transaction has an effective time; a zero timestamp is never published.
+		// Defensive: a committed transaction always has an effective time.
 		logger.Error("dropping Canton message with zero effective time",
 			zap.Stringer("updateId", ev.UpdateID))
 		p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
@@ -457,8 +457,9 @@ func (e *Watcher) processMessage(logger *zap.Logger, ev cantonclient.CantonMessa
 		Unreliable:       false,
 	}
 
-	// Record the resume point before publishing so a restart cannot skip a published
-	// offset. Reobservations replay old offsets and must not move it backward.
+	// Record the resume point before publishing so a restart can never skip an
+	// offset the processor already saw. Reobservations replay old offsets and
+	// must not move it backward.
 	if !isReobservation && (!e.hasResumeOffset.Load() || ev.ParticipantOffset > e.lastOffset.Load()) {
 		e.lastOffset.Store(ev.ParticipantOffset)
 		e.hasResumeOffset.Store(true)

@@ -30,10 +30,10 @@ import (
 // node/pkg/cantonclient/vectorgen_test.go and Test.TestCore:testAddressVector.
 // Regenerate and update both sides together.
 const (
-	sampleRegistrar   = "vector-registrar::1220deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
-	sampleOwner       = "vector-owner::1220cafebabe"
-	sampleEmitterID   = uint64(7)
-	sampleWantAddrHex = "37311031ac421fbccc74c1df19ad5635cbefd1a82db60d613eb62a158f504d35"
+	sampleRegistrar             = "vector-registrar::1220deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	sampleOwner                 = "vector-owner::1220cafebabe"
+	sampleEmitterID             = uint64(7)
+	sampleWantEmitterAddressHex = "37311031ac421fbccc74c1df19ad5635cbefd1a82db60d613eb62a158f504d35"
 )
 
 // Update ids reported by LocalNet participants.
@@ -53,11 +53,11 @@ func mustParseUpdateID(updateIDHex string) cantonclient.UpdateID {
 // wantEmitterAddress is the emitter address the watcher must derive from the sample key.
 func wantEmitterAddress(t *testing.T) vaa.Address {
 	t.Helper()
-	b, err := hex.DecodeString(sampleWantAddrHex)
+	addressBytes, err := hex.DecodeString(sampleWantEmitterAddressHex)
 	require.NoError(t, err)
-	var a vaa.Address
-	copy(a[:], b)
-	return a
+	var emitterAddress vaa.Address
+	copy(emitterAddress[:], addressBytes)
+	return emitterAddress
 }
 
 // fakeClient is a programmable CantonClient: a test pushes events or fails the subscription.
