@@ -16,8 +16,8 @@ import (
 	"go.uber.org/zap"
 )
 
-// startWatcher runs the real Run loop under a supervisor with an injected fake
-// client, so the supervisor restarts Run on error just as guardiand does.
+// startWatcher runs Run under a supervisor with an injected fake client; the
+// supervisor restarts Run on error as in guardiand.
 func startWatcher(t *testing.T, fake *fakeClient) (<-chan *common.MessagePublication, chan<- *gossipv1.ObservationRequest) {
 	t.Helper()
 	return startWatcherWith(t, fake, testUpgradeWindowPackageIDs(t))
@@ -28,8 +28,7 @@ func startWatcherWith(t *testing.T, fake *fakeClient, acceptedPackageIDs cantonc
 	return startWatcherWithMode(t, fake, acceptedPackageIDs, true, defaultPackageMetadataRecheckInterval)
 }
 
-// startWatcherWithMode builds the watcher with the test approved list, so the
-// test package ids are allowed outside unsafe dev mode.
+// startWatcherWithMode uses the test approved list, so test package ids pass outside unsafe dev mode.
 func startWatcherWithMode(t *testing.T, fake *fakeClient, acceptedPackageIDs cantonclient.AcceptedPackageIDs, unsafeDevMode bool, packageMetadataRecheckInterval time.Duration) (<-chan *common.MessagePublication, chan<- *gossipv1.ObservationRequest) {
 	t.Helper()
 	msgC := make(chan *common.MessagePublication, 16)
@@ -167,8 +166,7 @@ func TestRunResubscribesOnStreamError(t *testing.T) {
 	}, 15*time.Second, 100*time.Millisecond, "watcher did not re-subscribe after a stream error")
 }
 
-// TestRunReobservationErrorDoesNotEmit proves a GetTransactionByUpdateID failure is
-// handled gracefully — no publication, no crash.
+// TestRunReobservationErrorDoesNotEmit proves a GetTransactionByUpdateID failure emits nothing.
 func TestRunReobservationErrorDoesNotEmit(t *testing.T) {
 	fake := newFakeClient()
 	fake.getTransactionErr = errors.New("not found")
@@ -184,7 +182,6 @@ func TestRunReobservationErrorDoesNotEmit(t *testing.T) {
 	case mp := <-msgC:
 		t.Fatalf("expected no publication on reobservation error, got %+v", mp)
 	case <-time.After(750 * time.Millisecond):
-		// no publication — correct
 	}
 }
 
@@ -222,11 +219,8 @@ func TestProcessMessageDropsZeroTimestamp(t *testing.T) {
 	}
 }
 
-// TestRunResumesFromLastOffset proves a supervisor-restarted Run resubscribes
-// from the last processed stream offset rather than the current ledger end.
-// Canton terminates long-lived streams when their access token expires, so
-// stream death and restart is routine; resuming from ledger end would silently
-// drop anything published during the reconnect window.
+// TestRunResumesFromLastOffset proves a restarted Run resubscribes from the last
+// processed offset, not the ledger end, which would drop messages published during the reconnect.
 func TestRunResumesFromLastOffset(t *testing.T) {
 	fake := newFakeClient()
 	fake.ledgerEnd = 77

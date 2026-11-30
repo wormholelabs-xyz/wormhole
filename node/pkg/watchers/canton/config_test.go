@@ -28,15 +28,15 @@ const (
 	testRetiringPackageVersion = "0.8.0"
 )
 
-func createWith(t *testing.T, pkgID string, env common.Environment) error {
+func createWith(t *testing.T, packageIDHex string, env common.Environment) error {
 	t.Helper()
-	return createWithReadAs(t, pkgID, testGovernanceParty, env)
+	return createWithReadAs(t, packageIDHex, testGovernanceParty, env)
 }
 
-func createWithReadAs(t *testing.T, pkgID string, readAsParty string, env common.Environment) error {
+func createWithReadAs(t *testing.T, packageIDHex string, readAsParty string, env common.Environment) error {
 	t.Helper()
-	flags := corePackageFlags{currentPackageID: pkgID}
-	if pkgID != "" {
+	flags := corePackageFlags{currentPackageID: packageIDHex}
+	if packageIDHex != "" {
 		flags.currentPackageVersion = testCurrentPackageVersion
 	}
 	return createWithPackageFlags(t, flags, readAsParty, env)
