@@ -1,6 +1,6 @@
 {-# OPTIONS_GHC -Wno-deprecated-exceptions #-}
--- | Red-team tests (findings in canton/REDTEAM.md). Each test asserts that its attack FAILS.
--- Signed VAA literals come from node/pkg/cantonclient/redteam_vectorgen_test.go. Set 0 is devnet key 0;
+-- | Red-team tests (findings in canton/REDTEAM.md). Each test asserts that its attack FAILS; a failing test is an open finding.
+-- Signed VAA literals are drift-guarded by node/pkg/cantonclient/redteam_vectorgen_test.go. Set 0 is devnet key 0;
 -- 'rtGuardianSetUpgradeToSet1' installs set 1 = devnet keys 0..3.
 module Test.TestRedTeamCore where
 
@@ -326,8 +326,8 @@ testRedTeamA9MalformedEncodings = do
   (guardianGovernance, coreStateCid) <- setup
   _ <- verifyVAA guardianGovernance coreStateCid govSetFeeVAA
   let malformedCases =
--- Unrepresentable in 'EncodedVaa' (odd length, 0x prefix, non-hex, under 57 bytes): Test.TestByteTypes,
--- canton/test/forged_byte_values_test.sh.
+        -- Unrepresentable in 'EncodedVaa' (odd length, 0x prefix, non-hex, under 57 bytes): Test.TestByteTypes,
+        -- canton/test/forged_byte_values_test.sh.
         [ ("A9 truncated signature", "sliceBytes: out of range", takeVaaBytes 60 govSetFeeVAA)
         , ("A9 body missing its last byte", "invalid signature", takeVaaBytes (encodedVaaByteLength govSetFeeVAA - 1) govSetFeeVAA)
         , ("A9 extra trailing byte", "invalid signature", appendVaaBytes govSetFeeVAA (intToHexByte 0))
@@ -571,7 +571,7 @@ testRedTeamA14PartyWithNoRoleCannotForgeThirdPartyEmitter = do
       forgeResult <- trySubmit forgerAuthority do createCmd forgedVictimEmitter
       checkAttackFailedWith ("A14 " <> forgers <> " creates the victim's emitter") "Authorization failure" forgeResult
 
--- | guardianGovernance co-signs every 'Emitter', so an owner alone cannot create one outside
+-- | guardianGovernance co-signs every 'Emitter' (A14-2), so an owner alone cannot create one outside
 -- 'RegisterEmitter' (no rewound duplicate of an issued identity).
 testRedTeamA14ColludingOwnerCannotDuplicateEmitter : Script ()
 testRedTeamA14ColludingOwnerCannotDuplicateEmitter = do
@@ -1018,7 +1018,7 @@ testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter = do
       abort "B1: genesis accepted guardianGovernance as the fee instrument admin"
 
 -- | 'chargeFee' rejects each privileged party before fetching the allocation, independent of the
--- 'CoreState' ensure.
+-- 'CoreState' ensure. Each rejected row breaks exactly one rule.
 testChargeFeeRejectsEachPrivilegedParty : Script ()
 testChargeFeeRejectsEachPrivilegedParty = do
   harnessOwner <- allocateParty "DirectChargeHarnessOwner"

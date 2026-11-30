@@ -1,4 +1,4 @@
--- | Integration entrypoint for the watcher test: a forged PublishMessage
+-- | Integration entrypoint for the A2 watcher test: a forged PublishMessage
 -- that names a real emitter's identity, observed by guardianGovernance.
 module Lookalike.Publish where
 
