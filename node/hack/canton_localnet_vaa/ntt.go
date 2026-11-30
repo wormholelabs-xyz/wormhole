@@ -17,7 +17,7 @@ var (
 )
 
 const (
-	nttRecipientAddressTag = "wormhole:ntt-recipient:v1"
+	nttRecipientAddressTag = "wormhole:v1"
 	nttInstrumentIDTag     = "wormhole:ntt-instrument:v1"
 	nttInstrumentIDPrefix  = "wormhole-ntt:"
 	maxTrimmedDecimals     = 8

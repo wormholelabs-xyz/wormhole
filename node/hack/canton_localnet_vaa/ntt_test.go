@@ -37,7 +37,7 @@ func TestNttVectors(t *testing.T) {
 		expected string
 	}{
 		{"transceiver message 1", hex.EncodeToString(encodeWormholeTransceiverMessage(transfer)), transceiverMessage1},
-		{"recipient address", hex.EncodeToString(nttRecipientAddressForPartyText("vector-recipient::1220deadbeef")), "dbd2d1b09ea5715be3e45d0e38e5c5c0f6fcd0f181d45a9620dfb20f8ae3a4d9"},
+		{"recipient address", hex.EncodeToString(nttRecipientAddressForPartyText("vector-recipient::1220deadbeef")), "4c3feac3d35c3b4bcd02a9b3faa309c8ed0b33163e2161908f691980319f7947"},
 		{"instrument id", nttInstrumentIDForAdminText("vector-admin::1220deadbeef", 0), "wormhole-ntt:a18ac0519eb929c6247f1924492c28a752101aa9c542eda3bd8fee8a296f7133"},
 	}
 	for _, testCase := range tests {

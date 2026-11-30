@@ -178,10 +178,11 @@ burn_transaction="$(submit_local app-user "ntt-burn-$run_label" "$user_only" \
   "$(exercise_command "$NTT_MANAGER_TEMPLATE" "$manager_cid" Transfer "$(jq -n --arg user "$user_party" \
     --arg emitter "$emitter_cid" --arg coreState "$core_state_cid" --arg chain "$PEER_CHAIN_ID" \
     --argjson recipient "$(byte_variant_json UniversalAddress "$PEER_RECIPIENT_ADDRESS")" --arg rawAmount "$BURN_RAW_AMOUNT" --arg nonce "$OUTBOUND_NONCE" \
-    --argjson inputs "$(jq -c '[.[].contractId]' <<<"$user_coins")" --argjson extraArgs "$EMPTY_EXTRA_ARGS" '{
+    --argjson inputs "$(jq -c '[.[].contractId]' <<<"$user_coins")" --argjson extraArgs "$EMPTY_EXTRA_ARGS" \
+    --argjson expectedManager "$(byte_variant_json NttManagerAddress "$manager_address")" '{
       user: $user, transceiverEmitterCid: $emitter, coreStateCid: $coreState, ledgerCid: null,
       recipientChain: $chain, recipientAddress: $recipient, rawAmount: $rawAmount, nonce: $nonce, consistencyLevel: "0",
-      inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs}')")" \
+      inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager}')")" \
   "$(json_array \
     "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$manager_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:Emitter "$emitter_cid")" \

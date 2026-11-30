@@ -137,10 +137,11 @@ lock_transaction="$(submit_local app-user "ntt-lock-$run_label" "$(jq -n --arg p
   "$(exercise_command "$NTT_MANAGER_TEMPLATE" "$manager_cid" Transfer "$(jq -n --arg user "$locker_party" \
     --arg emitter "$emitter_cid" --arg coreState "$core_state_cid" --arg ledger "$ledger_cid" --arg chain "$PEER_CHAIN_ID" \
     --argjson recipient "$(byte_variant_json UniversalAddress "$PEER_RECIPIENT_ADDRESS")" --arg rawAmount "$LOCK_RAW_AMOUNT" --arg nonce "$OUTBOUND_NONCE" \
-    --argjson inputs "$locker_inputs" --argjson extraArgs "$(registry_extra_args "$lock_registry")" '{
+    --argjson inputs "$locker_inputs" --argjson extraArgs "$(registry_extra_args "$lock_registry")" \
+    --argjson expectedManager "$(byte_variant_json NttManagerAddress "$manager_address")" '{
       user: $user, transceiverEmitterCid: $emitter, coreStateCid: $coreState, ledgerCid: $ledger,
       recipientChain: $chain, recipientAddress: $recipient, rawAmount: $rawAmount, nonce: $nonce, consistencyLevel: "0",
-      inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs}')")" \
+      inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager}')")" \
   "$(jq -c '. + $registry' --argjson registry "$(registry_disclosures "$lock_registry")" <<<"$(json_array \
     "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$manager_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:Emitter "$emitter_cid")" \
