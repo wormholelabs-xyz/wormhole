@@ -1,16 +1,15 @@
--- | Constrained byte-string and nibble-string types for the Wormhole core bridge.
+-- | Constrained byte-string and nibble-string types for the core bridge.
 --
--- The @DA.Crypto.Text@ builtins operate on lowercase hex 'Text', so each type
--- below wraps unprefixed lowercase hex and accepts exactly one valid form per
--- value. Widths follow @sdk/vaa/structs.go@ and @sdk/vaa/payloads.go@.
+-- Each type wraps unprefixed lowercase hex with exactly one valid form per
+-- value (the @DA.Crypto.Text@ builtins take lowercase hex). Widths follow
+-- @sdk/vaa/structs.go@ and @sdk/vaa/payloads.go@.
 --
--- SECURITY: each type is a positional single-constructor @data@, and the export
--- list keeps the constructor private. Record-update syntax needs a named field,
--- so it fails to compile on these types in another package. The
--- Ledger API sends arbitrary values: every template @ensure@ and every choice
--- re-checks its byte-typed fields with 'checkHexValueIsWellFormed'.
+-- SECURITY: the export list keeps each constructor private, and the types are
+-- positional, so record update does not compile in another package. The Ledger
+-- API sends arbitrary values: every template @ensure@ and choice re-checks its
+-- byte-typed fields with 'checkHexValueIsWellFormed'.
 --
--- Offsets and lengths in the 'HexBytes' helpers are in BYTES.
+-- Offsets and lengths in the 'HexBytes' helpers are in bytes.
 module Wormhole.Core.Bytes
   ( HexEncodedValue (..)
   , HexEncodedBytes
@@ -59,20 +58,18 @@ module Wormhole.Core.Bytes
 import DA.Crypto.Text (keccak256, toHex)
 import DA.Text qualified as T
 
--- | A type whose value is lowercase hex text with one exact valid form.
--- 'parseHexText' is the only way to build a value.
+-- | Lowercase hex text with one exact valid form; 'parseHexText' builds a value.
 class HexEncodedValue a where
   hexTextOf : a -> Text
   parseHexText : Text -> Either Text a
 
--- | A 'HexEncodedValue' that holds whole bytes (even hex length), so it converts to 'HexBytes'.
+-- | A 'HexEncodedValue' of whole bytes (even hex length), convertible to 'HexBytes'.
 class HexEncodedValue a => HexEncodedBytes a
 
 parseHexTextOrAbort : HexEncodedValue a => Text -> a
 parseHexTextOrAbort hexText = either error identity (parseHexText hexText)
 
--- | The boundary re-check for a value that arrived through the Ledger API:
--- the value passes the constructor rule of its type.
+-- | Re-check of a value from the Ledger API against its constructor rule.
 checkHexValueIsWellFormed : (HexEncodedValue a, Eq a) => a -> Bool
 checkHexValueIsWellFormed hexValue = parseHexText (hexTextOf hexValue) == Right hexValue
 
@@ -141,8 +138,7 @@ instance Semigroup HexBytes where
 instance Monoid HexBytes where
   mempty = HexBytes ""
 
--- | Header with zero signatures (version 1, index 4, count 1) plus the fixed body
--- (timestamp 4, nonce 4, chain 2, emitter 32, sequence 8, consistency 1).
+-- | Header with zero signatures (1 + 4 + 1) plus the fixed body (4 + 4 + 2 + 32 + 8 + 1).
 minimumEncodedVaaBytes : Int
 minimumEncodedVaaBytes = 57
 
@@ -243,21 +239,21 @@ nibbleCountOfSuffix (DigestNibbleSuffix hexText) = T.length hexText
 byteLength : HexBytes -> Int
 byteLength (HexBytes hexText) = T.length hexText / 2
 
--- | @sliceBytes start len bytes@ returns @len@ bytes of @bytes@ from byte
--- offset @start@. Fails if the slice runs past the end.
+-- | @sliceBytes startByte lengthBytes bytes@; fails if the slice runs past the end.
 sliceBytes : Int -> Int -> HexBytes -> HexBytes
-sliceBytes start len (HexBytes hexText)
-  | start < 0 || len < 0 = error ("sliceBytes: negative offset or length (" <> show start <> ", " <> show len <> ")")
-  | T.length hexText < (start + len) * 2 =
-      error ("sliceBytes: out of range (need " <> show ((start + len) * 2) <> " hex chars, have "
+sliceBytes startByte lengthBytes (HexBytes hexText)
+  | startByte < 0 || lengthBytes < 0 =
+      error ("sliceBytes: negative offset or length (" <> show startByte <> ", " <> show lengthBytes <> ")")
+  | T.length hexText < (startByte + lengthBytes) * 2 =
+      error ("sliceBytes: out of range (need " <> show ((startByte + lengthBytes) * 2) <> " hex chars, have "
         <> show (T.length hexText) <> ")")
-  | otherwise = HexBytes (T.substring (start * 2) (len * 2) hexText)
+  | otherwise = HexBytes (T.substring (startByte * 2) (lengthBytes * 2) hexText)
 
--- | Bytes from @start@ (inclusive) to the end.
+-- | Bytes from @startByte@ (inclusive) to the end.
 sliceFrom : Int -> HexBytes -> HexBytes
-sliceFrom start hexBytes = sliceBytes start (byteLength hexBytes - start) hexBytes
+sliceFrom startByte hexBytes = sliceBytes startByte (byteLength hexBytes - startByte) hexBytes
 
--- | Code-point arithmetic: a @where@-bound lookup table would be rebuilt per nibble under strict evaluation.
+-- | Code-point arithmetic: a @where@-bound lookup table is rebuilt per nibble under strict evaluation.
 hexDigitValue : Int -> Int
 hexDigitValue codePoint
   | codePoint >= codePoint0 && codePoint <= codePoint9 = codePoint - codePoint0
@@ -266,13 +262,12 @@ hexDigitValue codePoint
   where
     [codePoint0, codePoint9, codePointA, codePointF] = T.toCodePoints "09af"
 
--- | Big-endian bytes as an 'Int'. Values must fit in 63 bits (chain ids,
--- sequences, nonces, fees); callers that need uint256 bound-check upstream.
+-- | Big-endian bytes as an 'Int'; the value must fit in 63 bits (callers bound-check uint256).
 bytesToInt : HexBytes -> Int
 bytesToInt (HexBytes hexText) = foldl (\accumulated codePoint -> accumulated * 16 + hexDigitValue codePoint) 0 (T.toCodePoints hexText)
 
-hexChar : Int -> Text
-hexChar nibble
+hexDigitCharOf : Int -> Text
+hexDigitCharOf nibble
   | 0 <= nibble && nibble <= 15 = T.substring nibble 1 "0123456789abcdef"
   | otherwise = error ("hexChar: out of range: " <> show nibble)
 
@@ -281,27 +276,26 @@ intToHexByte : Int -> HexBytes
 intToHexByte byteValue =
   if byteValue < 0 || byteValue > 255
     then error ("intToHexByte: out of range: " <> show byteValue)
-    else HexBytes (hexChar (byteValue / 16) <> hexChar (byteValue % 16))
+    else HexBytes (hexDigitCharOf (byteValue / 16) <> hexDigitCharOf (byteValue % 16))
 
--- | A non-negative 'Int' as exactly @numBytes@ big-endian bytes. Fails if the
--- width or value is negative, or the value does not fit.
+-- | A non-negative 'Int' as exactly @widthBytes@ big-endian bytes; fails on a negative argument or overflow.
 intToBytesN : Int -> Int -> HexBytes
-intToBytesN value numBytes
-  | numBytes < 0 = error ("intToBytesN: negative width: " <> show numBytes)
-  | value < 0 = error ("intToBytesN: negative value: " <> show value)
-  | numBytes == 0 =
-      if value == 0 then HexBytes "" else error ("intToBytesN: value does not fit in the requested width")
-  | otherwise = intToBytesN (value / 256) (numBytes - 1) <> intToHexByte (value % 256)
+intToBytesN nonNegativeValue widthBytes
+  | widthBytes < 0 = error ("intToBytesN: negative width: " <> show widthBytes)
+  | nonNegativeValue < 0 = error ("intToBytesN: negative value: " <> show nonNegativeValue)
+  | widthBytes == 0 =
+      if nonNegativeValue == 0 then HexBytes "" else error ("intToBytesN: value does not fit in the requested width")
+  | otherwise = intToBytesN (nonNegativeValue / 256) (widthBytes - 1) <> intToHexByte (nonNegativeValue % 256)
 
--- | Left-pads with zero bytes to @numBytes@; a value at least that wide is returned unchanged.
+-- | Left-pads with zero bytes to @widthBytes@; a wider value is unchanged.
 leftPadTo : Int -> HexBytes -> HexBytes
-leftPadTo numBytes hexBytes =
+leftPadTo widthBytes hexBytes =
   let currentBytes = byteLength hexBytes
-  in if currentBytes >= numBytes
+  in if currentBytes >= widthBytes
        then hexBytes
-       else HexBytes (mconcat (replicate (numBytes - currentBytes) "00")) <> hexBytes
+       else HexBytes (mconcat (replicate (widthBytes - currentBytes) "00")) <> hexBytes
 
--- | Drops leading zero bytes and keeps at least one byte (minimal DER integer).
+-- | Drops leading zero bytes, keeping at least one.
 stripLeadingZeroBytes : HexBytes -> HexBytes
 stripLeadingZeroBytes hexBytes@(HexBytes hexText)
   | byteLength hexBytes <= 1 = hexBytes
@@ -309,14 +303,13 @@ stripLeadingZeroBytes hexBytes@(HexBytes hexText)
       let zeroBytes = T.length (T.takeWhile (== "0") hexText) / 2
       in sliceFrom (min zeroBytes (byteLength hexBytes - 1)) hexBytes
 
--- | True if the most-significant bit of the first byte is set (DER sign pad).
+-- | True if the top bit of the first byte is set.
 highBitSet : HexBytes -> Bool
 highBitSet (HexBytes hexText) = case T.toCodePoints (T.take 1 hexText) of
   codePoint :: _ -> hexDigitValue codePoint >= 8
   [] -> False
 
--- | Wraps the @keccak256@ builtin and asserts its 32-byte lowercase result.
--- The builtin rejects empty input, so this asserts at least one byte.
+-- | Wraps the @keccak256@ builtin; asserts a non-empty input and a 32-byte result.
 keccak256Bytes : HexBytes -> HexBytes
 keccak256Bytes (HexBytes hexText)
   | T.length hexText == 0 = error "keccak256Bytes: empty input"
@@ -324,7 +317,6 @@ keccak256Bytes (HexBytes hexText)
       Right digestHex -> HexBytes digestHex
       Left parseError -> error parseError
 
--- | The UTF-8 encoding of @text@ (@toHex@ builtin).
 utf8Bytes : Text -> HexBytes
 utf8Bytes text = parseHexTextOrAbort (toHex text)
 
@@ -332,9 +324,8 @@ utf8Bytes text = parseHexTextOrAbort (toHex text)
 -- Registry identity addresses
 ----------------------------------------------------------------------
 
--- | A 4-byte big-endian length followed by the bytes. A distinct type so it
--- cannot be concatenated as unprefixed bytes: the prefix makes the address
--- preimage injective ("ab"‖"c" vs "a"‖"bc").
+-- | A 4-byte big-endian length followed by the bytes; a distinct type keeps the
+-- address preimage injective ("ab"‖"c" vs "a"‖"bc").
 data LenPrefixed = LenPrefixed HexBytes
   deriving (Eq, Show)
 
@@ -344,18 +335,14 @@ unLenPrefixed (LenPrefixed prefixedBytes) = prefixedBytes
 lenPrefixed : HexBytes -> LenPrefixed
 lenPrefixed hexBytes = LenPrefixed (intToBytesN (byteLength hexBytes) 4 <> hexBytes)
 
--- | Typed address-preimage inputs, so 'derivedAddressFromText' arguments cannot be transposed.
+-- | Typed preimage inputs so 'derivedAddressFromText' arguments cannot be transposed.
 data DomainTag     = DomainTag     Text deriving (Eq, Show)
 data RegistrarText = RegistrarText Text deriving (Eq, Show)
 data OwnerText     = OwnerText     Text deriving (Eq, Show)
 data RegistryId    = RegistryId    Int  deriving (Eq, Show)
 
--- | Canonical 32-byte registry address of a registry-allocated identity:
---
--- > keccak256( utf8(tag) ‖ lp(utf8(registrar)) ‖ lp(utf8(owner)) ‖ uint64be(id) )
---
--- where @lp@ is the 4-byte big-endian length prefix ('lenPrefixed'). The Go
--- watcher recomputes the same value; a shared test vector pins the encoding.
+-- | Registry address: @keccak256( utf8(tag) ‖ lp(utf8(registrar)) ‖ lp(utf8(owner)) ‖ uint64be(id) )@,
+-- @lp@ = 'lenPrefixed'. The Go watcher recomputes it; a shared test vector pins the encoding.
 derivedAddressFromText : DomainTag -> RegistrarText -> OwnerText -> RegistryId -> HexBytes
 derivedAddressFromText (DomainTag domainTag) (RegistrarText registrarText) (OwnerText ownerText) (RegistryId registryId) =
   keccak256Bytes (utf8Bytes domainTag
@@ -363,10 +350,8 @@ derivedAddressFromText (DomainTag domainTag) (RegistrarText registrarText) (Owne
     <> unLenPrefixed (lenPrefixed (utf8Bytes ownerText))
     <> intToBytesN registryId 8)
 
--- | Address of the registry-allocated identity @(registrar, owner, id)@ under
--- @domainTag@. The @owner@ is in the preimage and co-signs the identity
--- contract, so a compromised registrar mints only a duplicate under a different
--- owner, with a different address.
+-- | Address of identity @(registrar, owner, id)@ under @domainTag@. The @owner@ is
+-- in the preimage, so a compromised registrar yields only a different address.
 derivedAddress : DomainTag -> Party -> Party -> RegistryId -> HexBytes
 derivedAddress domainTag registrar owner registryId =
   derivedAddressFromText domainTag (RegistrarText (partyToText registrar)) (OwnerText (partyToText owner)) registryId

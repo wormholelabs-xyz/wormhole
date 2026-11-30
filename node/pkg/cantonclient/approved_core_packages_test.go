@@ -7,8 +7,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// deployedCorePackageIDHex is wormhole-core 0.12.3 built with Daml SDK 3.7.3 (one replay root per consumer and namespace).
-const deployedCorePackageIDHex = "32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371"
+// deployedCorePackageIDHex is wormhole-core 0.12.4 built with Daml SDK 3.7.3.
+const deployedCorePackageIDHex = "faeee8ba35e09ef11300cfb26683b1296caf3dc0a707b8c69ba0e68a0ed9c612"
+
+// replacedCore0123PackageIDHex is wormhole-core 0.12.3 built with Daml SDK 3.7.3: same behavior as 0.12.4, different source locations.
+const replacedCore0123PackageIDHex = "32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371"
 
 // replacedCore0122PackageIDHex is wormhole-core 0.12.2 built with Daml SDK 3.7.3: ClaimReplayRoot accepts a second root for a pair.
 const replacedCore0122PackageIDHex = "e162e0c0d15b9e884378ee346a2d57f07e0680ac58f9c2c4bf82a86a25fb5ccd"
@@ -59,8 +62,10 @@ func TestDefaultApprovedCorePackagesFile(t *testing.T) {
 		version      string
 		wantErr      string
 	}{
-		{name: "deployed 0.12.3", packageIDHex: deployedCorePackageIDHex, version: "0.12.3"},
-		{name: "deployed 0.12.3 id as 0.12.2", packageIDHex: deployedCorePackageIDHex, version: "0.12.2", wantErr: "is approved as 0.12.3, not 0.12.2"},
+		{name: "deployed 0.12.4", packageIDHex: deployedCorePackageIDHex, version: "0.12.4"},
+		{name: "deployed 0.12.4 id as 0.12.3", packageIDHex: deployedCorePackageIDHex, version: "0.12.3", wantErr: "is approved as 0.12.4, not 0.12.3"},
+		{name: "replaced 0.12.3", packageIDHex: replacedCore0123PackageIDHex, version: "0.12.3", wantErr: "not in the approved"},
+		{name: "replaced 0.12.3 id as 0.12.4", packageIDHex: replacedCore0123PackageIDHex, version: "0.12.4", wantErr: "not in the approved"},
 		{name: "replaced 0.12.2", packageIDHex: replacedCore0122PackageIDHex, version: "0.12.2", wantErr: "not in the approved"},
 		{name: "replaced 0.12.2 id as 0.12.3", packageIDHex: replacedCore0122PackageIDHex, version: "0.12.3", wantErr: "not in the approved"},
 		{name: "replaced 0.12.1", packageIDHex: replacedCore0121PackageIDHex, version: "0.12.1", wantErr: "not in the approved"},
