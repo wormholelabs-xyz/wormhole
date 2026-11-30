@@ -87,6 +87,7 @@ func (client *grpcClient) GetLedgerEnd(ctx context.Context) (int64, error) {
 
 // maxScannedVettedPackagesEntries bounds the (participant, synchronizer) entries of one ListVettedPackageMetadata call.
 // The server filters after it selects a page, so a page can be empty and still carry a next-page token.
+// No participant filter: it needs GetParticipantId, which requires ParticipantAdmin.
 const maxScannedVettedPackagesEntries = 1 << 16
 
 // maxVettedPackagesPageSizeUpperBound caps the accepted server page size.
@@ -352,7 +353,7 @@ func (client *grpcClient) GetTransactionByUpdateID(ctx context.Context, updateID
 // record time, that readPartySignsExercisedEmitter accepts, and whose exercise_result decodes to a WormholeMessage.
 func messagesFromTx(transaction *apiv2.Transaction, template TemplateID, choiceName string, readScope ReadScope, logger *zap.Logger) []CantonMessage {
 	createdEvents := createdEventsByContractID(transaction)
-	var eventSink []CantonMessage
+	var messages []CantonMessage
 	for _, event := range transaction.GetEvents() {
 		exercisedEvent := event.GetExercised()
 		if exercisedEvent == nil {
@@ -396,9 +397,9 @@ func messagesFromTx(transaction *apiv2.Transaction, template TemplateID, choiceN
 			panic("canton: rejected publish verdict reached decoding")
 		}
 		message.AcceptedPackageRole = acceptedPackageRole
-		eventSink = append(eventSink, message)
+		messages = append(messages, message)
 	}
-	return eventSink
+	return messages
 }
 
 // templateNameMatches compares module and entity, not the package id.
@@ -461,7 +462,7 @@ func decodeWormholeMessage(exerciseResult *apiv2.Value, executingPackageID strin
 		return CantonMessage{}, err
 	}
 	if emitterID < 0 || sequence < 0 || nonce < 0 || nonce > math.MaxUint32 || consistencyLevel < 0 || consistencyLevel > math.MaxUint8 {
-		return CantonMessage{}, fmt.Errorf("field eventSink of range (emitterId=%d sequence=%d nonce=%d consistencyLevel=%d)", emitterID, sequence, nonce, consistencyLevel)
+		return CantonMessage{}, fmt.Errorf("field out of range (emitterId=%d seq=%d nonce=%d cl=%d)", emitterID, sequence, nonce, consistencyLevel)
 	}
 	if emitterID > MaxEmitterID {
 		return CantonMessage{}, fmt.Errorf("emitterId exceeds MaxEmitterID (emitterId=%d)", emitterID)
@@ -584,7 +585,8 @@ func intField(fields map[string]*apiv2.Value, label string) (int64, error) {
 	return fieldValue.GetInt64(), nil
 }
 
-// protoTime returns the zero time for a missing, epoch-zero or out-of-range timestamp.
+// protoTime returns the zero time for a missing, epoch-zero or out-of-range timestamp,
+// so the callers' missing-time checks reject it.
 func protoTime(timestamp *timestamppb.Timestamp) time.Time {
 	if timestamp == nil || !timestamp.IsValid() {
 		return time.Time{}

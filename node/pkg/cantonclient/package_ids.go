@@ -85,6 +85,7 @@ type PinnedCorePackage struct {
 // AcceptedPackageIDs is the set of wormhole-core package ids whose PublishMessage exercises the watcher emits.
 // The zero value accepts nothing.
 // SECURITY: every accepted id must be a guardian-approved, vetted core version.
+// Messages executed by any accepted id are signed under that version's checks.
 type AcceptedPackageIDs struct {
 	set acceptedPackageSet
 }
@@ -176,7 +177,9 @@ func (verdict PublishPackageVerdict) AcceptedRole() (AcceptedPackageRole, bool) 
 }
 
 // ParseAcceptedPackageIDs requires a current id. retiring is empty outside an upgrade window; otherwise it needs a
-// deadline at most MaxRetiringPackageWindow after startupWallClock. A past deadline is valid.
+// deadline at most MaxRetiringPackageWindow after startupWallClock.
+// The bound applies at each startup, so a later startup can set a later deadline.
+// A past deadline is valid: it keeps pre-deadline messages recoverable.
 func ParseAcceptedPackageIDs(currentConfig CurrentPackageConfig, retiring RetiringPackageConfig, startupWallClock time.Time) (AcceptedPackageIDs, error) {
 	current, err := ParsePackageID(currentConfig.PackageIDHex)
 	if err != nil {

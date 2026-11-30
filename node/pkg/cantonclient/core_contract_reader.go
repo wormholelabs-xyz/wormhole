@@ -21,7 +21,7 @@ type CoreContractReader interface {
 	// GetLedgerEnd maps to StateService.GetLedgerEnd.
 	GetLedgerEnd(ctx context.Context) (int64, error)
 
-	// ReadPartyIsHosted is true when a connected synchronizer hosts the guardianGovernance party at any permission.
+	// ReadPartyIsHosted is true when a connected synchronizer hosts the guardianGovernance party on this participant, at any permission.
 	ReadPartyIsHosted(ctx context.Context) (bool, error)
 
 	// ReadActiveCoreContracts returns the active disclosed core contracts at activeAtOffset with their created event blobs.
@@ -399,7 +399,8 @@ func (reader *grpcCoreContractReader) receiveActiveCoreContracts(ctx context.Con
 	if err != nil {
 		return false, fmt.Errorf("GetActiveContracts(%d): %w", activeAtOffset, err)
 	}
-	// One entry per synchronizer a contract is active on. collector.maxReceivedEntryCount bounds the loop.
+	// One entry per synchronizer a contract is active on; the collector refuses a repeated kept contract id.
+	// collector.maxReceivedEntryCount bounds the loop.
 	for entryIndex := 0; ; entryIndex++ {
 		response, err := stream.Recv()
 		if errors.Is(err, io.EOF) {

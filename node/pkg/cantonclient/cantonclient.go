@@ -112,15 +112,15 @@ type CantonClient interface {
 
 	// SubscribeUpdates streams events of the named choice with offset greater than beginExclusive
 	// (UpdateService.GetUpdates).
-	SubscribeUpdates(ctx context.Context, beginExclusive int64, tmpl TemplateID, choiceName string, eventSink chan<- CantonMessageEvent) (*Subscription, error)
+	SubscribeUpdates(ctx context.Context, beginExclusive int64, template TemplateID, choiceName string, eventSink chan<- CantonMessageEvent) (*Subscription, error)
 
 	// GetTransactionByUpdateID returns every message of one transaction, filtered like
 	// SubscribeUpdates (UpdateService.GetUpdateById).
-	GetTransactionByUpdateID(ctx context.Context, updateID UpdateID, tmpl TemplateID, choiceName string) (CantonTransaction, error)
+	GetTransactionByUpdateID(ctx context.Context, updateID UpdateID, template TemplateID, choiceName string) (CantonTransaction, error)
 
 	// ReadPublishesInRange returns every message event in (beginExclusive, endInclusive], filtered
 	// like SubscribeUpdates; bounded by maxPublishesPerRange.
-	ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, tmpl TemplateID, choiceName string) ([]CantonMessageEvent, error)
+	ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string) ([]CantonMessageEvent, error)
 
 	// ListVettedPackageMetadata returns the vetting entries of packageIDs on every synchronizer
 	// of the participant (PackageService.ListVettedPackages).
