@@ -95,8 +95,8 @@ namespace_party_signer_count() {
 }
 namespace_party_signer_count guardianGovernance >/dev/null || exit 2
 
-# api <GET|POST> <path> [json-body]: one bounded JSON Ledger API call; fails on an HTTP error.
-api() {
+# call_json_ledger_api <GET|POST> <path> [json-body]: one bounded JSON Ledger API call; fails on an HTTP error.
+call_json_ledger_api() {
   local method="$1" path="$2"
   if [ "${method}" = GET ]; then
     curl -sS --fail-with-body --max-time "${CURL_MAX_TIME_SECONDS}" --connect-timeout "${CURL_CONNECT_TIMEOUT_SECONDS}" \
@@ -110,11 +110,11 @@ api() {
 # labs_operator_party: the local party LabsOperator of this participant; allocated on the first run.
 labs_operator_party() {
   local party_id
-  party_id="$(api GET "/v2/parties?pageSize=1000" | jq -r '[.partyDetails[] | select(.isLocal) | .party | select(startswith("LabsOperator::"))] | first // empty')"
+  party_id="$(call_json_ledger_api GET "/v2/parties?pageSize=1000" | jq -r '[.partyDetails[] | select(.isLocal) | .party | select(startswith("LabsOperator::"))] | first // empty')"
   if [ -z "${party_id}" ]; then
-    party_id="$(api POST /v2/parties '{"partyIdHint": "LabsOperator", "identityProviderId": ""}' | jq -er .partyDetails.party)"
+    party_id="$(call_json_ledger_api POST /v2/parties '{"partyIdHint": "LabsOperator", "identityProviderId": ""}' | jq -er .partyDetails.party)"
   fi
-  api POST "/v2/users/${USER_ID}/rights" "$(jq -n --arg user "${USER_ID}" --arg party "${party_id}" \
+  call_json_ledger_api POST "/v2/users/${USER_ID}/rights" "$(jq -n --arg user "${USER_ID}" --arg party "${party_id}" \
     '{userId: $user, rights: [{kind: {CanActAs: {value: {party: $party}}}}], identityProviderId: ""}')" > /dev/null
   echo "${party_id}"
 }
@@ -122,8 +122,8 @@ labs_operator_party() {
 # active_created_events <party> <template-id>: active contracts of that template that the party sees.
 active_created_events() {
   local ledger_end
-  ledger_end="$(api GET /v2/state/ledger-end | jq -er .offset)"
-  api POST /v2/state/active-contracts "$(jq -n --argjson end "${ledger_end}" --arg party "$1" --arg templateId "$2" '{
+  ledger_end="$(call_json_ledger_api GET /v2/state/ledger-end | jq -er .offset)"
+  call_json_ledger_api POST /v2/state/active-contracts "$(jq -n --argjson end "${ledger_end}" --arg party "$1" --arg templateId "$2" '{
     activeAtOffset: $end,
     eventFormat: {filtersByParty: {($party): {cumulative: [
       {identifierFilter: {TemplateFilter: {value: {templateId: $templateId, includeCreatedEventBlob: false}}}}]}}, verbose: false}}')" \
@@ -147,7 +147,7 @@ offers="$(active_created_events "${OPERATOR_PARTY}" "${GENESIS_OFFER_TEMPLATE}" 
   | jq -c --arg operator "${OPERATOR_PARTY}" '[.[] | select(.createArgument.operator == $operator)]')"
 case "$(jq length <<<"${offers}")" in
   0)
-    api POST /v2/commands/submit-and-wait "$(jq -n --arg commandId "genesis-offer-${MODE}-$$" --arg operator "${OPERATOR_PARTY}" \
+    call_json_ledger_api POST /v2/commands/submit-and-wait "$(jq -n --arg commandId "genesis-offer-${MODE}-$$" --arg operator "${OPERATOR_PARTY}" \
       --arg user "${USER_ID}" --arg synchronizerId "${LOGICAL_SYNCHRONIZER_ID}" \
       --argjson command "$(create_command "${GENESIS_OFFER_TEMPLATE}" "$(genesis_offer_arguments "${OPERATOR_PARTY}" "${AGREED_PARAMETERS}")")" \
       '{commands: [$command], commandId: $commandId, actAs: [$operator], readAs: [], userId: $user, synchronizerId: $synchronizerId}')" > /dev/null
@@ -188,7 +188,7 @@ namespace_party_signatures_json() {
 
 command_id="guardian-governance-genesis-accept-${MODE}-$$"
 echo "[genesis:${MODE}] preparing AcceptGenesis on offer $(jq -r .contractId <<<"${OFFER_EVENT}" | cut -c1-16)..." >&2
-if ! prepare_response="$(api POST /v2/interactive-submission/prepare "$(jq -n --arg commandId "${command_id}" \
+if ! prepare_response="$(call_json_ledger_api POST /v2/interactive-submission/prepare "$(jq -n --arg commandId "${command_id}" \
     --arg gg "${GG_PARTY}" --arg fee "${FEE_CUSTODY_PARTY}" --arg ntt "${NTT_CUSTODY_PARTY}" --arg user "${USER_ID}" \
     --arg synchronizerId "${LOGICAL_SYNCHRONIZER_ID}" \
     --argjson command "$(exercise_command "${GENESIS_OFFER_TEMPLATE}" "$(jq -r .contractId <<<"${OFFER_EVENT}")" AcceptGenesis "${ACCEPT_ARGUMENTS}")" \

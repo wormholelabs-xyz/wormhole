@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the end state of the guardian replacement rehearsal (L1): guardianGovernance, feeCustody and nttCustody are
+# Check the end state of the guardian replacement rehearsal: guardianGovernance, feeCustody and nttCustody are
 # hosted on sv, app-provider and guardian4 at Confirmation with threshold 2, as each participant sees it. The ACS of
 # each party on guardian4 equals the ACS on its replication source (REPLICATION_SOURCE_OF_PARTY).
 # Usage: gg_hosting_change_check.sh

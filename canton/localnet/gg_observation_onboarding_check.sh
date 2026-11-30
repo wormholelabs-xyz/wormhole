@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Observation-first onboarding check (L1 runbook rule 3): a guardianGovernance host at Observation stays below the
+# Observation-first onboarding check (runbook rule 3): a guardianGovernance host at Observation stays below the
 # confirmation threshold; after promotion to Confirmation it counts.
 #   1. Set guardian4 to Observation. Disconnect app-provider. guardian4 must be connected. A gg PublishMessage with only
 #      sv confirming must time out, with guardianGovernance and feeCustody as the unresponsive parties, and the

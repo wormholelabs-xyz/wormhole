@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Negative checks of the guardian replacement rehearsal (L1): a PartyToParticipant change that only one owner key signs,
+# Negative checks of the guardian replacement rehearsal: a PartyToParticipant change that only one owner key signs,
 # a change that adds a host without the consent of that host, and an Observation to Confirmation promotion of guardian4
 # without the consent of guardian4 do not take effect.
 # Precondition: guardian4 hosts both parties at Confirmation. The promotion case sets guardian4 to Observation first;

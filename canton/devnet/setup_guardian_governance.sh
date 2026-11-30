@@ -1,23 +1,12 @@
 #!/usr/bin/env bash
+# Bootstrap `guardianGovernance` as an external party of a decentralized namespace (default 2-of-3 guardian keys)
+# with the guardian_governance.canton console script against a running participant.
 #
-# Bootstrap `guardianGovernance` as an external, decentralized-namespace party
-# (default 2-of-3 guardian keys) by running the guardian_governance.canton
-# console script against a running participant. Mirrors bootstrap.sh's shape:
-# wait for the Ledger API, then run the scripted step.
-#
-# Two modes, selected by GG_GENERATE_TEST_KEYS:
-#   1 (default)  Local/test: generate three Ed25519 keypairs on this host with
-#                guardian_key_tool.js and use them as the three owners. This
-#                is what test_guardian_governance.sh uses; it is NOT a
-#                production key-custody model (see below).
-#   0            Production-shaped: the caller supplies GG_OWNER_PUBKEY_1/2/3
-#                (DER-encoded Ed25519 public keys already exported from
-#                guardian custody -- HSM/KMS/offline signer) and
-#                GG_OWNER_SIGN_ARGV_1/2/3 (a signer command per owner as a
-#                JSON array of strings; it gets the hex hash as its last
-#                argument and prints a hex signature, backed by that same
-#                custody system). No private key material is generated or
-#                touched by this script in this mode.
+# GG_GENERATE_TEST_KEYS:
+#   1 (default)  Local test: generate three Ed25519 keypairs with guardian_key_tool.js as the owners. Not a custody model.
+#   0            Caller supplies GG_OWNER_PUBKEY_1/2/3 (DER Ed25519 public keys from guardian custody) and
+#                GG_OWNER_SIGN_ARGV_1/2/3 (signer command per owner, JSON array; hex hash as last argument,
+#                hex signature on stdout).
 set -euo pipefail
 
 HOST="${CANTON_HOST:-localhost}"
@@ -66,9 +55,7 @@ fi
 
 CONSOLE_CONFIG_ARGS=()
 if [ -n "${GG_CANTON_CONSOLE_CONFIG:-}" ]; then
-  # Production: point the console at a real participant/synchronizer config
-  # instead of the sandbox default (`dpm canton-console` connects to sandbox
-  # on localhost unless given an explicit config).
+  # Overrides the console config of the localhost sandbox.
   CONSOLE_CONFIG_ARGS=(-c "${GG_CANTON_CONSOLE_CONFIG}")
 fi
 

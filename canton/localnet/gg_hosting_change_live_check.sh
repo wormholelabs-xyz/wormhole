@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live checks of the guardian replacement rehearsal (L1): a PublishMessage commits with guardian4 as a confirmer,
+# Live checks of the guardian replacement rehearsal: a PublishMessage commits with guardian4 as a confirmer,
 # including with app-provider disconnected. CorePublisher submits on sv, so sv stays connected. Each current host shows the message; the rehearsal removed app-user as a host, so the
 # check requires that app-user shows no Emitter event of it.
 # Usage: gg_hosting_change_live_check.sh

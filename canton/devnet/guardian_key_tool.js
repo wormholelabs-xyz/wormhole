@@ -1,19 +1,9 @@
 #!/usr/bin/env node
 //
-// Minimal Ed25519 keypair / signing helper for guardianGovernance owner keys.
-//
-// This stands in for real guardian custody (HSM/KMS/offline signer) in local
-// testing: `generate` produces a keypair the way a guardian's custody system
-// would (an Ed25519 SubjectPublicKeyInfo DER public key, importable into
-// Canton via `keys.public.upload`, and a PKCS8 DER private key that never
-// leaves this host); `sign` produces a raw 64-byte Ed25519 signature over a
-// given hash the way a guardian's signer would when asked to co-sign a
-// prepared topology transaction or Ledger API interactive submission.
-//
-// Production usage: replace the `sign` subcommand with a call into the real
-// custody system (HSM CLI, KMS API, offline signing ceremony) that accepts
-// the same "hex hash in, hex signature out" contract -- guardian_governance.
-// canton and genesis_guardian_governance.sh only depend on that CLI contract.
+// Ed25519 keypair and signing helper for guardianGovernance owner keys. Local stand-in for guardian custody.
+// generate: SubjectPublicKeyInfo DER public key and PKCS8 DER private key.
+// sign: raw 64-byte Ed25519 signature over a hash.
+// Production: replace `sign` with the custody system (hex hash in, hex signature out); callers depend on that contract only.
 'use strict';
 const crypto = require('crypto');
 const fs = require('fs');

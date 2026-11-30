@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A8 rehearsal: guardianGovernance is hosted on 3 participants with confirmation threshold 2.
+# Rehearsal: guardianGovernance is hosted on 3 participants with confirmation threshold 2.
 # The local submitters (GovernanceRelayer, CoreVerifier, CorePublisher) and the guardian ceremonies use sv, so sv stays
 # connected.
 #   1. Disconnect app-provider and app-user, so only sv can confirm for guardianGovernance.
