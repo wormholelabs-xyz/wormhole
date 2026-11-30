@@ -1,9 +1,7 @@
 {-# OPTIONS_GHC -Wno-deprecated-exceptions #-}
--- | Red-team tests for the core bridge (findings in canton/REDTEAM.md). Each
--- test asserts that its attack FAILS; a failing test is an open finding.
--- Signed VAA literals are generated and drift-guarded by
--- node/pkg/cantonclient/redteam_vectorgen_test.go. Guardian set 0 is devnet
--- key 0; 'rtGuardianSetUpgradeToSet1' installs set 1 = devnet keys 0..3.
+-- | Red-team tests (findings in canton/REDTEAM.md). Each test asserts that its attack FAILS.
+-- Signed VAA literals come from node/pkg/cantonclient/redteam_vectorgen_test.go. Set 0 is devnet key 0;
+-- 'rtGuardianSetUpgradeToSet1' installs set 1 = devnet keys 0..3.
 module Test.TestRedTeamCore where
 
 import Daml.Script
@@ -29,9 +27,7 @@ import Wormhole.Core.VAA (VAA)
 import Test.MockToken
 import Test.TestCore (claimedRootsNodeCovering, setup, setupWithInstrument, registerEmitter, publishVia, govSetFeeVAA, devnetGenesisGuardian)
 
-----------------------------------------------------------------------
 -- Generated fixtures (CANTON_VECTORGEN=write rewrites these)
-----------------------------------------------------------------------
 
 redTeamGuardianPubKey1 : GuardianPublicKey
 redTeamGuardianPubKey1 = parseHexTextOrAbort "04de9544a079988df10b0c847a401862b62d8074b02b994ed5a4f96e6078ee048bd5fd0b55e75345d60511e8d822f8b618c5e8e1fa7a9db841014a8a091f7c4119"
@@ -126,9 +122,7 @@ rtAppMessageBySet1AllSigners = parseHexTextOrAbort "01000000010400a0d18db2827151
 rtAppMessageEmptyPayloadBySet0 : EncodedVaa
 rtAppMessageEmptyPayloadBySet0 = parseHexTextOrAbort "01000000000100f1c92fe71d26b52b6d00ac8f41125d78fc241a10ec98adb5d09033d96601728f3acd881088e4bf15766be28b6a29e241790da92583cbe347301a9733e319cde6016553f10000000000000200000000000000000000000000000000000000000000000000000000000000aa000000000000000200"
 
-----------------------------------------------------------------------
 -- Helpers
-----------------------------------------------------------------------
 
 -- | Keys of set 1 that the upgrade does not carry over: devnet key 0 is a set 0 member.
 set1NewGuardianPublicKeys : [GuardianPublicKey]
@@ -211,13 +205,10 @@ takeVaaBytes byteCount encodedVaa = parseHexBytesAsOrAbort (sliceBytes 0 byteCou
 appendVaaBytes : EncodedVaa -> HexBytes -> EncodedVaa
 appendVaaBytes encodedVaa suffixBytes = parseHexBytesAsOrAbort (hexBytesOf encodedVaa <> suffixBytes)
 
-----------------------------------------------------------------------
 -- A1: fee bypass
-----------------------------------------------------------------------
 
--- | A fee-charging registry or a raised message fee cannot be skipped by
--- omitting the CoreState or the allocation. Shadow-CoreState redirection on all
--- three paths: Test.TestFees.test*PinsGuardianGovernance.
+-- | A fee-charging registry or raised message fee cannot be skipped by omitting the CoreState or
+-- allocation. Shadow-CoreState redirection: Test.TestFees.test*PinsGuardianGovernance.
 testRedTeamA1FeeCannotBeSkipped : Script ()
 testRedTeamA1FeeCannotBeSkipped = do
   (guardianGovernance, coreStateCid) <- setup
@@ -252,9 +243,7 @@ testRedTeamA1FeeCannotBeSkipped = do
       coreStateCid = feeCoreStateCid, payer = registrant, feeAllocation = None
   checkAttackFailedWith "A1 PublishMessage without allocation" "fee required" publishResult
 
-----------------------------------------------------------------------
 -- A6: guardian set
-----------------------------------------------------------------------
 
 testRedTeamA6GuardianSetUpgradeRules : Script ()
 testRedTeamA6GuardianSetUpgradeRules = do
@@ -312,9 +301,8 @@ testRedTeamA6QuorumAndSignerOrder = do
   Some feeCoreState <- queryContractId guardianGovernance feeCoreStateCid
   feeCoreState.messageFee === 7
 
--- | The superseded set verifies application VAAs through the whole expiry second
--- (EVM @Messages.sol@: rejects only when @expirationTime < block.timestamp@,
--- with @block.timestamp@ in whole seconds).
+-- | The superseded set verifies application VAAs through the whole expiry second (EVM
+-- @Messages.sol@ rejects only when @expirationTime < block.timestamp@, in whole seconds).
 testRedTeamA6ExpiredGuardianSet : Script ()
 testRedTeamA6ExpiredGuardianSet = do
   (guardianGovernance, coreStateCid) <- setup
@@ -331,18 +319,15 @@ testRedTeamA6ExpiredGuardianSet = do
   checkVerifyRejectedWith "A6 VAA signed by an expired set" "guardian set has expired"
     guardianGovernance set1CoreStateCid rtAppMessageBySet0
 
-----------------------------------------------------------------------
 -- A9: malformed VAAs
-----------------------------------------------------------------------
 
 testRedTeamA9MalformedEncodings : Script ()
 testRedTeamA9MalformedEncodings = do
   (guardianGovernance, coreStateCid) <- setup
   _ <- verifyVAA guardianGovernance coreStateCid govSetFeeVAA
   let malformedCases =
-        -- Odd length, 0x prefix, non-hex and inputs under 57 bytes are
-        -- unrepresentable in 'EncodedVaa': Test.TestByteTypes and
-        -- canton/test/forged_byte_values_test.sh cover them.
+-- Unrepresentable in 'EncodedVaa' (odd length, 0x prefix, non-hex, under 57 bytes): Test.TestByteTypes,
+-- canton/test/forged_byte_values_test.sh.
         [ ("A9 truncated signature", "sliceBytes: out of range", takeVaaBytes 60 govSetFeeVAA)
         , ("A9 body missing its last byte", "invalid signature", takeVaaBytes (encodedVaaByteLength govSetFeeVAA - 1) govSetFeeVAA)
         , ("A9 extra trailing byte", "invalid signature", appendVaaBytes govSetFeeVAA (intToHexByte 0))
@@ -370,8 +355,7 @@ testRedTeamA9MalformedGovernancePayloads = do
   checkGovernanceRejectedWith "A9 SetMessageFee of 2^64" "governance: SetMessageFee fee exceeds the Int range"
     guardianGovernance coreStateCid rtSetMessageFeeOverflowsInt64
 
--- | EVM GovernanceStructs.sol requires @encoded.length == index@ for every
--- action; a guardian-signed packet with trailing bytes must not apply.
+-- | EVM GovernanceStructs.sol requires @encoded.length == index@; trailing bytes must not apply.
 testRedTeamA9GovernancePayloadExactLength : Script ()
 testRedTeamA9GovernancePayloadExactLength = do
   (setFeeGovernance, setFeeCoreStateCid) <- setup
@@ -505,8 +489,7 @@ testRedTeamA9EmptyApplicationPayloadVerifies = do
   verified.payload === parseHexTextOrAbort ""
   verified.sequence === 2
 
--- | No core bridge caps the payload size. Each size publishes and takes the
--- next sequence.
+-- | No core bridge caps the payload size; each size publishes and takes the next sequence.
 testRedTeamA9PublishAcceptsAnyPayloadSize : Script ()
 testRedTeamA9PublishAcceptsAnyPayloadSize = do
   (guardianGovernance, coreStateCid) <- setup
@@ -521,10 +504,8 @@ testRedTeamA9PublishAcceptsAnyPayloadSize = do
   (_, nextSequence) <- foldlA publishPayloadOfBytes (emitterCid, 0) payloadByteCounts
   nextSequence === length payloadByteCounts
 
--- | The watcher drops a message whose nonce / consistency level is outside
--- uint32 / uint8 (cantongrpc.go decodeWormholeMessage). PublishMessage must
--- reject them: an accepted one consumes a sequence number the guardians never
--- sign. Malformed payloads: canton/test/forged_byte_values_test.sh.
+-- | The watcher drops a nonce / consistency level outside uint32 / uint8 (cantongrpc.go
+-- decodeWormholeMessage); an accepted one would consume a sequence the guardians never sign.
 testRedTeamA9PublishRejectsFieldsTheWatcherDrops : Script ()
 testRedTeamA9PublishRejectsFieldsTheWatcherDrops = do
   (guardianGovernance, coreStateCid) <- setup
@@ -548,8 +529,7 @@ testRedTeamA9PublishRejectsFieldsTheWatcherDrops = do
   (_, acceptedAttacks) <- foldlA tryPublish (emitterCid, []) undecodableCases
   checkNoAttackAccepted "A9 PublishMessage fields the watcher drops" acceptedAttacks
 
--- | Each field at its wire boundary publishes; one step past it aborts with a
--- named reason, and a rejected publish does not advance the sequence.
+-- | Each field at its wire boundary publishes; one step past aborts, and a rejected publish keeps the sequence.
 testRedTeamA9PublishFieldBoundaries : Script ()
 testRedTeamA9PublishFieldBoundaries = do
   (guardianGovernance, coreStateCid) <- setup
@@ -573,9 +553,7 @@ testRedTeamA9PublishFieldBoundaries = do
   (_, minimaMessage) <- publishVia guardianGovernance coreStateCid owner emitterAfterMaxima 0 (parseHexTextOrAbort "") 0
   (minimaMessage.sequence, minimaMessage.nonce, minimaMessage.consistencyLevel) === (1, 0, 0)
 
-----------------------------------------------------------------------
 -- A14: Emitter created outside RegisterEmitter
-----------------------------------------------------------------------
 
 testRedTeamA14PartyWithNoRoleCannotForgeThirdPartyEmitter : Script ()
 testRedTeamA14PartyWithNoRoleCannotForgeThirdPartyEmitter = do
@@ -593,9 +571,8 @@ testRedTeamA14PartyWithNoRoleCannotForgeThirdPartyEmitter = do
       forgeResult <- trySubmit forgerAuthority do createCmd forgedVictimEmitter
       checkAttackFailedWith ("A14 " <> forgers <> " creates the victim's emitter") "Authorization failure" forgeResult
 
--- | guardianGovernance co-signs every 'Emitter' (A14-2), so an owner without
--- guardianGovernance cannot create one outside 'RegisterEmitter': a rewound
--- duplicate of an issued identity is refused.
+-- | guardianGovernance co-signs every 'Emitter', so an owner alone cannot create one outside
+-- 'RegisterEmitter' (no rewound duplicate of an issued identity).
 testRedTeamA14ColludingOwnerCannotDuplicateEmitter : Script ()
 testRedTeamA14ColludingOwnerCannotDuplicateEmitter = do
   (guardianGovernance, coreStateCid) <- setup
@@ -624,8 +601,7 @@ testRedTeamA14ColludingOwnerCannotDuplicateEmitter = do
   length (filter (\(_, emitter) -> emitter.owner == colludingOwner) guardianVisibleEmitters) === 1
   length (filter (\(_, emitter) -> emitter.owner == partyWithNoRole) guardianVisibleEmitters) === 1
 
--- | Exactly the owner and guardianGovernance sign an 'Emitter': both together
--- can create one directly.
+-- | Owner and guardianGovernance together can create an 'Emitter' directly.
 testRedTeamA14EmitterSignatoriesAreOwnerAndGovernance : Script ()
 testRedTeamA14EmitterSignatoriesAreOwnerAndGovernance = do
   (guardianGovernance, _) <- setup
@@ -639,13 +615,9 @@ testRedTeamA14EmitterSignatoriesAreOwnerAndGovernance = do
   Some emitter <- queryContractId guardianGovernance emitterCid
   sort (signatory emitter) === sort [owner, guardianGovernance]
 
--- | A registry reset with a reused id would give an honest owner's second
--- emitter the address and sequence 0 of its first. guardianGovernance is the
--- only signatory of 'EmitterRegistry', so a party with no role cannot create one
--- that names the real guardianGovernance. A registry under a rogue
--- guardianGovernance needs the rogue party's signature, and its emitters abort
--- on the real 'CoreState' pin:
--- Test.TestGuardianVisibility.testRogueGovernanceEmitterCannotPublishOnRealCoreState.
+-- | A registry reset with a reused id would give an owner's second emitter the first one's address
+-- and sequence 0. guardianGovernance alone signs 'EmitterRegistry'; a rogue-governance registry aborts
+-- on the real 'CoreState' pin (Test.TestGuardianVisibility.testRogueGovernanceEmitterCannotPublishOnRealCoreState).
 testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry : Script ()
 testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry = do
   (guardianGovernance, coreStateCid) <- setup
@@ -681,8 +653,7 @@ testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry = do
   assert (emitterAddressFor guardianGovernance honestOwner secondMessage.emitterId
             /= emitterAddressFor guardianGovernance honestOwner firstMessage.emitterId)
 
--- | A registry create or archive needs guardianGovernance: guardianGovernance
--- alone succeeds, a stranger fails.
+-- | A registry create or archive needs guardianGovernance; a stranger fails.
 testRedTeamA14RegistryNeedsGuardianGovernance : Script ()
 testRedTeamA14RegistryNeedsGuardianGovernance = do
   (guardianGovernance, _) <- setup
@@ -707,9 +678,7 @@ testRedTeamA14RegistryNeedsGuardianGovernance = do
   remainingRegistries <- query @EmitterRegistry guardianGovernance
   remainingRegistries === []
 
-----------------------------------------------------------------------
 -- R1: rolled-back publish
-----------------------------------------------------------------------
 
 -- | Publishes inside @try@, then throws, to make the publish a rollback node.
 template RollbackPublisher
@@ -732,9 +701,8 @@ template RollbackPublisher
         catch
           GeneralError _ -> pure ()
 
--- | A stream that surfaced rolled-back publishes would yield two VAAs for one
--- (emitter, sequence). The engine rejects the rollback of the consuming
--- PublishMessage, and the emitter keeps sequence 0.
+-- | A stream surfacing rolled-back publishes would yield two VAAs for one (emitter, sequence).
+-- The engine rejects the rollback and the emitter keeps sequence 0.
 testRedTeamR1RollbackOfPublishRejected : Script ()
 testRedTeamR1RollbackOfPublishRejected = do
   (guardianGovernance, coreStateCid) <- setup
@@ -748,9 +716,7 @@ testRedTeamR1RollbackOfPublishRejected = do
   (_, committedMessage) <- publishVia guardianGovernance coreStateCid owner emitterCid 92 (parseHexTextOrAbort "600d") 0
   committedMessage.sequence === 0
 
-----------------------------------------------------------------------
--- F1-core: fee registry code runs with the authority of the allocation controllers
-----------------------------------------------------------------------
+-- F1: fee registry code runs with the authority of the allocation controllers
 
 data FeeChargePoint = ChargeOnPublish | ChargeOnRegisterEmitter | ChargeOnClaimReplayRoot
   deriving (Eq, Show, Enum, Bounded)
@@ -849,8 +815,7 @@ checkFeeRecipientIsADistinctCustodyParty : PaidChargeBridge -> Script ()
 checkFeeRecipientIsADistinctCustodyParty bridge = do
   assertMsg "feeRecipient is guardianGovernance" (bridge.feeRecipient /= bridge.guardianGovernance)
 
--- | Fee registry code runs with the authority of the allocation controllers. It
--- must not get guardianGovernance authority on any paid charge.
+-- | Fee registry code must not get guardianGovernance authority on any paid charge.
 testRedTeamF1FeeRegistryCannotActAsGuardianGovernance : Script ()
 testRedTeamF1FeeRegistryCannotActAsGuardianGovernance = do
   bridge <- setupPaidChargeBridge MessageFeeRaised
@@ -872,8 +837,7 @@ testRedTeamF1FeeRegistryCannotActAsGuardianGovernance = do
   collectedFees <- mockBalance bridge.feeRegistryAdmin bridge.feeRecipient bridge.feeInstrument
   collectedFees === 0.0
 
--- | With guardianGovernance authority, fee registry code could publish on any
--- emitter that guardianGovernance owns, and the guardians would sign it.
+-- | With guardianGovernance authority, fee registry code could publish on a guardianGovernance emitter.
 testRedTeamF1FeeRegistryCannotPublishOnGuardianGovernanceEmitter : Script ()
 testRedTeamF1FeeRegistryCannotPublishOnGuardianGovernanceEmitter = do
   bridge <- setupPaidChargeBridge MessageFeeZero
@@ -942,9 +906,8 @@ data ExpectedCoreStateCreate
   | CoreStateCreateRejectedForMissingAuthority
   deriving (Eq, Show)
 
--- | The fee recipient co-signs 'CoreState'. The fee recipient is not
--- guardianGovernance. The fee instrument admin is neither guardianGovernance
--- nor the fee recipient.
+-- | The fee recipient co-signs 'CoreState'; it is not guardianGovernance, and neither is the fee
+-- instrument admin.
 testCoreStateFeeRecipientIsADistinctCustodyParty : Script ()
 testCoreStateFeeRecipientIsADistinctCustodyParty = do
   guardianGovernance <- allocateParty "F1GenesisGovernance"
@@ -1009,11 +972,8 @@ testCoreStateEnsureRejectsInconsistentGenesis = do
     pure (describeUnexpectedCoreStateCreate caseName expectedOutcome createResult)
   checkNoAttackAccepted "CoreState ensure" (catOptionals unexpectedOutcomes)
 
--- | B1: the fee instrument admin signs every fee allocation, so the fee
--- registry body runs with its authority. With guardianGovernance as the admin,
--- an unrelated payer's paid claim publishes on a guardianGovernance emitter.
--- Genesis must reject that admin. If genesis commits, the forged publish must
--- still fail.
+-- | The fee instrument admin signs every fee allocation, so the fee registry body runs with its
+-- authority. Genesis must reject guardianGovernance as admin; if it commits, the forged publish must fail.
 testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter : Script ()
 testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter = do
   guardianGovernance <- allocateParty "B1Governance"
@@ -1057,9 +1017,8 @@ testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter = do
       guardianGovernanceEmitter.sequence === 0
       abort "B1: genesis accepted guardianGovernance as the fee instrument admin"
 
--- | 'chargeFee' rejects each privileged party before it fetches the
--- allocation, independent of the 'CoreState' ensure. Each rejected row breaks
--- exactly one rule.
+-- | 'chargeFee' rejects each privileged party before fetching the allocation, independent of the
+-- 'CoreState' ensure.
 testChargeFeeRejectsEachPrivilegedParty : Script ()
 testChargeFeeRejectsEachPrivilegedParty = do
   harnessOwner <- allocateParty "DirectChargeHarnessOwner"

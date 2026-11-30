@@ -266,9 +266,8 @@ data GenesisKeyCase = GenesisKeyCase with
     hasGovernanceHistory    : Bool
     expectedErrorFragment   : Optional Text
 
--- | A 'CoreState' without governance history is a genesis state (attach only
--- adds keys), so each of its guardians must hold a public key. After a
--- governance VAA, a new guardian may lack its key until attached.
+-- | A 'CoreState' without governance history is genesis, so each guardian must hold a public key; after
+-- a governance VAA a new guardian may lack its key until attached.
 testGenesisRequiresEveryGuardianKey : Script ()
 testGenesisRequiresEveryGuardianKey = do
   let unkeyedSet1Member = devnetGuardianSet1Member with publicKey = None
@@ -305,10 +304,9 @@ dropLastSignature encodedVaa =
        (sliceBytes 0 5 encoded <> intToHexByte (signatureCount - 1)
          <> sliceBytes 6 (keptSignaturesEnd - 6) encoded <> sliceFrom (keptSignaturesEnd + 66) encoded)
 
--- | Set 1 has four guardians (quorum 3); the upgrade carries the key of guardian 0.
--- A partial attach keys guardians 1 and 2. A VAA with a keyed quorum and one
--- unkeyed signer fails; without that signature it verifies; after the last
--- attach, the full VAA verifies.
+-- | Set 1 has four guardians (quorum 3); the upgrade carries guardian 0's key; a partial attach keys 1 and 2.
+-- A VAA with a keyed quorum plus one unkeyed signer fails; without that signature it verifies; after the
+-- last attach the full VAA verifies.
 testUnkeyedSignerFailsKeyedQuorum : Script ()
 testUnkeyedSignerFailsKeyedQuorum = do
   (guardianGovernance, genesisCid) <- setup

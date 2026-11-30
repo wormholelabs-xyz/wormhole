@@ -1,6 +1,5 @@
--- | TransferFees governance: each accepted VAA creates exactly one
--- 'FeeWithdrawalAuthorization'. Signed VAA literals are generated and
--- drift-guarded by node/pkg/cantonclient/transfer_fees_vectorgen_test.go.
+-- | TransferFees governance: each accepted VAA creates exactly one 'FeeWithdrawalAuthorization'.
+-- Signed VAA literals come from node/pkg/cantonclient/transfer_fees_vectorgen_test.go.
 module Test.TestTransferFees where
 
 import Daml.Script
@@ -13,9 +12,7 @@ import Test.TestCore (govTransferFeesVAA, numberCases, setupWithPartyLabel)
 import Test.TestGovernanceBounds (digestOfVAA, readCoreState, timestampOf)
 import Test.TestRedTeamCore (checkAttackFailedWith, submitGovernance, upgradeToSet1)
 
-----------------------------------------------------------------------
 -- Generated fixtures (CANTON_VECTORGEN=write rewrites these)
-----------------------------------------------------------------------
 
 -- | TransferFees(chain 0, amount 11, recipient d5 x 32), set 0, sequence 201.
 tfTransferFeesToAllChains : EncodedVaa
@@ -49,9 +46,7 @@ tfTransferFeesToZeroRecipient = parseHexTextOrAbort "010000000001001da96cea0975e
 tfTransferFeesResignedBySet1 : EncodedVaa
 tfTransferFeesResignedBySet1 = parseHexTextOrAbort "010000000103008ca16eeb9aded0174237096e3af6ddff01a6713ab459457c7e697478b8b8187a676c88afb69951e6fb4c7781792dfcf53e457dfe77dc11fdd4917a65249f892400019f710851857c18d6b578e13d92d60f62623d979fb24e73c0f8e6a191d6ad0d8254680c867aeeaacb769afa48e82716839eb7670b0b8524f4051d970800ac03c901025a5b1202aea12c161c4b22217336d669174236fb1f42290343f8dd0535d9d434631c79202fa1183354ca5ee6d8f9f39ec8f93e4e07f71cdf9afe9d85a931b87b016afef873000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000040000000000000000000000000000000000000000000000000000000000436f726504004b0000000000000000000000000000000000000000000000000000000000000009d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
 
-----------------------------------------------------------------------
 -- Helpers
-----------------------------------------------------------------------
 
 govTransferFeesRecipient : UniversalAddress
 govTransferFeesRecipient = parseHexTextOrAbort (mconcat (replicate 32 "d4"))
@@ -98,9 +93,7 @@ expectedAuthorizationFor guardianGovernance amount recipient encodedVAA =
     recipient
     vaaHash = digestOfVAA encodedVAA
 
-----------------------------------------------------------------------
 -- 1. Accepted actions
-----------------------------------------------------------------------
 
 data AcceptedTransferFeesCase = AcceptedTransferFeesCase with
     caseName          : Text
@@ -129,12 +122,9 @@ testTransferFeesCreatesOneWithdrawalAuthorization = do
     checkHasExactlyOneWithdrawalAuthorization acceptedCase.caseName guardianGovernance
       (expectedAuthorizationFor guardianGovernance acceptedCase.expectedAmount acceptedCase.expectedRecipient acceptedCase.encodedVAA)
 
-----------------------------------------------------------------------
 -- 2. Rejected actions
-----------------------------------------------------------------------
 
--- | A foreign chain or an amount above Int max aborts; 'CoreState' stays
--- active and unchanged, and the authorization list stays empty.
+-- | A foreign chain or an amount above Int max aborts; 'CoreState' and the authorization list are unchanged.
 testTransferFeesRejectedLeavesNoWithdrawalAuthorization : Script ()
 testTransferFeesRejectedLeavesNoWithdrawalAuthorization = do
   let cases =
@@ -153,9 +143,7 @@ testTransferFeesRejectedLeavesNoWithdrawalAuthorization = do
     after === before
     readWithdrawalAuthorizations guardianGovernance >>= (=== [])
 
-----------------------------------------------------------------------
 -- 3. Replay
-----------------------------------------------------------------------
 
 -- | After 'govTransferFeesVAA' applies, each copy with its digest fails and
 -- the single authorization stays.

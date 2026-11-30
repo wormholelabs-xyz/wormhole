@@ -1,20 +1,11 @@
--- | A reference integrator (a mock NTT-manager shape) showing how an app
--- consumes a VAA atomically via 'VerifyAndConsumeVAA' (README §4.6).
+-- | Reference integrator (mock NTT-manager shape): atomic VAA consumption via 'VerifyAndConsumeVAA'
+-- (README §4.6). Test package only; a template for integrator packages.
 --
--- The flow is DIRECT AND USER-SUBMITTED: the end user exercises 'Redeem' herself
--- with two explicit disclosures — the 'CoreState' and the covering 'ReplayNode'
--- of the manager's trie. Sound for ANY submitter: the replay check is a positive
--- fetch-and-consume of the named node, so a wrong or stale node only fails the
--- transaction, never replays. No read grants, no @readAs@; the manager's
--- authority for the consume is inherited from this contract's signatory, and its
--- visibility is not needed.
---
--- Guardian signatures prove the VAA is real, NOT that it is addressed to this
--- app: 'Redeem' checks the emitter against the registered peer before acting.
--- 'Redeem' pins the CoreState by @guardianGovernance@; copy that pin.
---
--- Test package only; a template for integrator packages, not part of the core
--- DAR.
+-- The flow is direct and user-submitted: the user exercises 'Redeem' with two disclosures, the
+-- 'CoreState' and the covering 'ReplayNode'. Sound for any submitter: a wrong or stale node fails the
+-- transaction and never replays. The manager's consume authority is inherited from this contract's
+-- signatory. Guardian signatures prove the VAA is real, not that it is addressed to this app, so
+-- 'Redeem' checks the emitter against the registered peer and pins the CoreState by @guardianGovernance@.
 module Test.ExampleIntegrator where
 
 import Daml.Script
@@ -35,9 +26,7 @@ import Test.TestCore
   , set1MessageVAA, devnetGuardianSet1Key, devnetGuardianSet1PubKey )
 import Test.TestReplay (registerReplayRoot, coveringDisclosure)
 
--- | Stand-in for the integrator's real effect (a mint / unlock). Co-signed:
--- the manager's authority is inherited from the app contract, the redeemer's
--- from being the choice controller.
+-- | Stand-in for the integrator's effect (mint / unlock); co-signed by manager and redeemer.
 template RedeemReceipt
   with
     manager  : Party
@@ -59,12 +48,8 @@ template ExampleIntegrator
     signatory manager
     observer users
 
-    -- | Redeem a VAA: verify + consume + peer-check + mint in one atomic
-    -- transaction, submitted by the redeemer. @consumer = manager@ is authorized
-    -- by inheritance from this contract's signatory; the submitter brings the
-    -- 'CoreState' and covering 'ReplayNode' disclosures. All-or-nothing: an
-    -- already-consumed digest, stale node, bad signature, or wrong peer aborts
-    -- everything.
+    -- | Verify, consume, peer-check and mint atomically, submitted by the redeemer. @consumer = manager@
+    -- is authorized by inheritance; the submitter brings both disclosures. Any failure aborts everything.
     nonconsuming choice Redeem : ContractId RedeemReceipt
       with
         redeemer      : Party
@@ -73,10 +58,9 @@ template ExampleIntegrator
         encodedVAA    : EncodedVaa
       controller redeemer
       do
-        -- SECURITY: cids arrive from an untrusted submitter, so authenticate the
-        -- PAYLOAD: a shadow CoreState under another gg carries an attacker
-        -- guardian set. Read choice, because no CoreState stakeholder
-        -- authorizes a fetch here.
+        -- SECURITY: cids come from an untrusted submitter, so authenticate the payload: a shadow CoreState
+        -- under another guardianGovernance carries an attacker guardian set. Read choice, because no
+        -- CoreState stakeholder authorizes a fetch here.
         csGuardianGovernance <- exercise coreStateCid GetGuardianGovernance with reader = redeemer
         assertMsg "unexpected core guardianGovernance" (csGuardianGovernance == guardianGovernance)
         (vaa, _node) <- exercise coreStateCid VerifyAndConsumeVAA with
@@ -84,31 +68,28 @@ template ExampleIntegrator
           consumer = manager
           namespace
           replayNodeCid
-        -- The integrator's own acceptance check — never skip this.
+        -- Integrator acceptance check; required.
         assertMsg "not from the registered peer"
           (vaa.emitterChain == peerChain
             && vaa.emitterAddress == peerAddress)
         create RedeemReceipt with manager, redeemer, sequence = vaa.sequence, payload = vaa.payload
 
--- | Shared fixture: a bootstrapped bridge, one integrator app with its replay
--- trie root, and the CoreState disclosure users attach to redemptions.
+-- | Fixture: bootstrapped bridge, one integrator app with its replay-trie root, and the CoreState disclosure.
 data IntegratorFixture = IntegratorFixture with
   guardianGovernance : Party
-  csId               : ContractId CoreState
+  coreStateCid               : ContractId CoreState
   manager            : Party
   users              : [Party]
   intCid             : ContractId ExampleIntegrator
-  csDisc             : Disclosure
+  coreStateDisclosure             : Disclosure
 
--- | The example app's replay-trie namespace. Opaque to the core; a real
--- integrator derives it from its own stable identity (NTT: a hash of the
--- instrument id and the initial admin party).
+-- | The app's replay-trie namespace (a real integrator derives it from its stable identity).
 exampleNamespace : Text
 exampleNamespace = "example"
 
 setupIntegrator : Script IntegratorFixture
 setupIntegrator = do
-  (guardianGovernance, csId) <- setup
+  (guardianGovernance, coreStateCid) <- setup
   manager <- allocateParty "ExampleManager"
   alice <- allocateParty "RedeemAlice"
   bob <- allocateParty "RedeemBob"
@@ -123,29 +104,24 @@ setupIntegrator = do
       peerAddress = defaultGovernanceContract
   -- One-time ceremony: the manager's replay trie root.
   _ <- registerReplayRoot guardianGovernance manager exampleNamespace defaultSplitThreshold
-  -- The app's disclosure service exports the CoreState disclosure (from a
-  -- guardian participant) and, per redemption, the covering node's.
-  csDisc <- fromSome <$> queryDisclosure guardianGovernance csId
-  pure IntegratorFixture with guardianGovernance, csId, manager, users = [alice, bob], intCid, csDisc
+  -- The disclosure service exports the CoreState disclosure and, per redemption, the covering node's.
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  pure IntegratorFixture with guardianGovernance, coreStateCid, manager, users = [alice, bob], intCid, coreStateDisclosure
 
--- | End-to-end user-submitted redemption: alice redeems with her own authority
--- and two disclosures — nothing else. Replay attempts then fail for every
--- submitter regardless of node freshness (stale node dies on activeness, fresh
--- on membership), inverting the old key-based footgun where a submitter without
--- the consumer's read view could double-consume.
+-- | User-submitted redemption: alice redeems with her own authority and two disclosures. Replays then
+-- fail for every submitter (stale node on activeness, fresh node on membership).
 testIntegratorRedeem : Script ()
 testIntegratorRedeem = do
-  IntegratorFixture{guardianGovernance, csId, manager, users = [alice, bob], intCid, csDisc} <- setupIntegrator
-  -- The disclosure service resolves the covering node for the VAA's digest;
-  -- 'parseVAA' is pure, so the script computes the digest as the service would.
+  IntegratorFixture{guardianGovernance, coreStateCid, manager, users = [alice, bob], intCid, coreStateDisclosure} <- setupIntegrator
+  -- 'parseVAA' is pure, so the script computes the digest as the disclosure service would.
   let digest = (parseVAA govSetFeeVAA).hash
-  (nodeCid, nodeDisc) <- coveringDisclosure manager manager exampleNamespace digest
+  (nodeCid, nodeDisclosure) <- coveringDisclosure manager manager exampleNamespace digest
 
   -- Alice redeems: her own authority plus the two disclosures — nothing else.
-  receiptCid <- submit (actAs alice <> disclose csDisc <> disclose nodeDisc) do
+  receiptCid <- submit (actAs alice <> disclose coreStateDisclosure <> disclose nodeDisclosure) do
     exerciseCmd intCid Redeem with
       redeemer = alice
-      coreStateCid = csId
+      coreStateCid = coreStateCid
       replayNodeCid = nodeCid
       encodedVAA = govSetFeeVAA
   Some receipt <- queryContractId alice receiptCid
@@ -154,25 +130,23 @@ testIntegratorRedeem = do
 
   -- Replay with the STALE node disclosure: rejected on activeness — the
   -- consume archived that node.
-  submitMustFail (actAs bob <> disclose csDisc <> disclose nodeDisc) do
+  submitMustFail (actAs bob <> disclose coreStateDisclosure <> disclose nodeDisclosure) do
     exerciseCmd intCid Redeem with
       redeemer = bob
-      coreStateCid = csId
+      coreStateCid = coreStateCid
       replayNodeCid = nodeCid
       encodedVAA = govSetFeeVAA
 
   -- Replay with the FRESH covering node: rejected on membership.
-  (freshCid, freshDisc) <- coveringDisclosure manager manager exampleNamespace digest
-  submitMustFail (actAs bob <> disclose csDisc <> disclose freshDisc) do
+  (freshCid, freshDisclosure) <- coveringDisclosure manager manager exampleNamespace digest
+  submitMustFail (actAs bob <> disclose coreStateDisclosure <> disclose freshDisclosure) do
     exerciseCmd intCid Redeem with
       redeemer = bob
-      coreStateCid = csId
+      coreStateCid = coreStateCid
       replayNodeCid = freshCid
       encodedVAA = govSetFeeVAA
 
-  -- A second app is its own replay scope: the SAME VAA redeems there too.
-  -- Its namespace string is identical — the scope is (consumer, namespace),
-  -- so a distinct manager party alone separates the tries.
+  -- A second app is its own replay scope; the namespace string is identical, so only the manager differs.
   manager2 <- allocateParty "ExampleManager2"
   intCid2 <- submit manager2 do
     createCmd ExampleIntegrator with
@@ -183,31 +157,30 @@ testIntegratorRedeem = do
       peerChain = solanaGovernanceChainId
       peerAddress = defaultGovernanceContract
   _ <- registerReplayRoot guardianGovernance manager2 exampleNamespace defaultSplitThreshold
-  (node2Cid, node2Disc) <- coveringDisclosure manager2 manager2 exampleNamespace digest
-  receipt2Cid <- submit (actAs alice <> disclose csDisc <> disclose node2Disc) do
+  (node2Cid, node2Disclosure) <- coveringDisclosure manager2 manager2 exampleNamespace digest
+  receipt2Cid <- submit (actAs alice <> disclose coreStateDisclosure <> disclose node2Disclosure) do
     exerciseCmd intCid2 Redeem with
       redeemer = alice
-      coreStateCid = csId
+      coreStateCid = coreStateCid
       replayNodeCid = node2Cid
       encodedVAA = govSetFeeVAA
   Some receipt2 <- queryContractId alice receipt2Cid
   receipt2.manager === manager2
 
-  -- A fabricated CoreState — attacker-signed, so its guardianGovernance field
-  -- cannot name the real one — dies on the guardianGovernance pin before
-  -- verification or consumption run.
+  -- A fabricated CoreState (attacker-signed) cannot name the real guardianGovernance; the pin rejects it
+  -- before verification or consumption.
   fakeGovernance <- allocateParty "FakeGovernance"
   fakeFeeCustody <- allocateParty "FakeFeeCustody"
   fakeFeeInstrumentAdmin <- allocateParty "FakeFeeInstrumentAdmin"
-  fakeCsId <- submit (actAs fakeGovernance <> actAs fakeFeeCustody) do
+  fakeCoreStateCid <- submit (actAs fakeGovernance <> actAs fakeFeeCustody) do
     createCmd (mkInitialCoreState fakeGovernance solanaGovernanceChainId
                  defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian])
                  (InstrumentId with admin = fakeFeeInstrumentAdmin, id = "UNUSED") fakeFeeCustody)
-  fakeDisc <- fromSome <$> queryDisclosure fakeGovernance fakeCsId
-  submitMustFail (actAs alice <> disclose fakeDisc <> disclose freshDisc) do
+  fakeDisclosure <- fromSome <$> queryDisclosure fakeGovernance fakeCoreStateCid
+  submitMustFail (actAs alice <> disclose fakeDisclosure <> disclose freshDisclosure) do
     exerciseCmd intCid Redeem with
       redeemer = alice
-      coreStateCid = fakeCsId
+      coreStateCid = fakeCoreStateCid
       replayNodeCid = freshCid
       encodedVAA = govSetFeeVAA
 
@@ -234,12 +207,11 @@ shadowCoreStateWithSet1 signingGovernance signingFeeCustody shadowFeeInstrumentA
     guardianSets = Map.fromList
       [(1, GuardianSet with members = [GuardianSetMember with address = devnetGuardianSet1Key, publicKey = Some devnetGuardianSet1PubKey], expirationTime = None)]
 
--- | 'Redeem' accepts only a CoreState signed by the configured gg. Rows 3-4
--- are shadows that a throwaway gg signs.
+-- | 'Redeem' accepts only a CoreState signed by the configured guardianGovernance; rows 3-4 are shadows.
 testIntegratorCoreStatePin : Script ()
 testIntegratorCoreStatePin = do
-  (guardianGovernance, realCsId) <- setup
-  realCsDisc <- fromSome <$> queryDisclosure guardianGovernance realCsId
+  (guardianGovernance, realCoreStateCid) <- setup
+  realCoreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance realCoreStateCid
   throwawayGovernance <- allocateParty "ThrowawayGovernance"
   throwawayFeeCustody <- allocateParty "ThrowawayFeeCustody"
   throwawayFeeInstrumentAdmin <- allocateParty "ThrowawayFeeInstrumentAdmin"
@@ -248,24 +220,24 @@ testIntegratorCoreStatePin = do
     createCmd (shadowCoreState throwawayGovernance throwawayFeeCustody throwawayFeeInstrumentAdmin)
   shadowFakeGuardiansCid <- submit (actAs throwawayGovernance <> actAs throwawayFeeCustody) do
     createCmd (shadowCoreStateWithSet1 throwawayGovernance throwawayFeeCustody throwawayFeeInstrumentAdmin)
-  shadowRealGuardiansDisc <- fromSome <$> queryDisclosure throwawayGovernance shadowRealGuardiansCid
-  shadowFakeGuardiansDisc <- fromSome <$> queryDisclosure throwawayGovernance shadowFakeGuardiansCid
+  shadowRealGuardiansDisclosure <- fromSome <$> queryDisclosure throwawayGovernance shadowRealGuardiansCid
+  shadowFakeGuardiansDisclosure <- fromSome <$> queryDisclosure throwawayGovernance shadowFakeGuardiansCid
 
   let set1PeerAddress = parseHexTextOrAbort "000000000000000000000000000000000000000000000000000000000000002a"
       pinCases =
-        [ CoreStatePinCase "real CoreState accepted" realCsId realCsDisc
+        [ CoreStatePinCase "real CoreState accepted" realCoreStateCid realCoreStateDisclosure
             govSetFeeVAA solanaGovernanceChainId defaultGovernanceContract
             guardianGovernance None
-        , CoreStatePinCase "real CoreState rejects a set-1 VAA" realCsId realCsDisc
+        , CoreStatePinCase "real CoreState rejects a set-1 VAA" realCoreStateCid realCoreStateDisclosure
             set1MessageVAA 2 set1PeerAddress
             guardianGovernance (Some "unknown guardian set index")
-        , CoreStatePinCase "shadow with real guardians" shadowRealGuardiansCid shadowRealGuardiansDisc
+        , CoreStatePinCase "shadow with real guardians" shadowRealGuardiansCid shadowRealGuardiansDisclosure
             govSetFeeVAA solanaGovernanceChainId defaultGovernanceContract
             guardianGovernance (Some "unexpected core guardianGovernance")
-        , CoreStatePinCase "shadow with fake guardians" shadowFakeGuardiansCid shadowFakeGuardiansDisc
+        , CoreStatePinCase "shadow with fake guardians" shadowFakeGuardiansCid shadowFakeGuardiansDisclosure
             set1MessageVAA 2 set1PeerAddress
             guardianGovernance (Some "unexpected core guardianGovernance")
-        , CoreStatePinCase "integrator configured with a wrong gg" realCsId realCsDisc
+        , CoreStatePinCase "integrator configured with a wrong gg" realCoreStateCid realCoreStateDisclosure
             govSetFeeVAA solanaGovernanceChainId defaultGovernanceContract
             throwawayGovernance (Some "unexpected core guardianGovernance")
         ]
@@ -283,8 +255,8 @@ testIntegratorCoreStatePin = do
         peerAddress = pinCase.peerAddress
     _ <- registerReplayRoot guardianGovernance manager exampleNamespace defaultSplitThreshold
     let digest = (parseVAA pinCase.encodedVAA).hash
-    (nodeCid, nodeDisc) <- coveringDisclosure manager manager exampleNamespace digest
-    redeemResult <- trySubmit (actAs redeemer <> disclose pinCase.coreStateDisclosure <> disclose nodeDisc) do
+    (nodeCid, nodeDisclosure) <- coveringDisclosure manager manager exampleNamespace digest
+    redeemResult <- trySubmit (actAs redeemer <> disclose pinCase.coreStateDisclosure <> disclose nodeDisclosure) do
       exerciseCmd integratorCid Redeem with
         redeemer
         coreStateCid = pinCase.coreStateCid
@@ -299,8 +271,7 @@ testIntegratorCoreStatePin = do
           (expectedMessage `isInfixOf` failureStatus.message)
       (Some _, Left otherError) -> abort (pinCase.caseName <> ": unexpected error: " <> show otherError)
 
--- | Premise of the gg pin: a CoreState that names the real gg needs the real
--- gg's signature.
+-- | A CoreState that names the real guardianGovernance needs its signature.
 testOutsiderCannotForgeCoreStateOfRealGuardianGovernance : Script ()
 testOutsiderCannotForgeCoreStateOfRealGuardianGovernance = do
   (guardianGovernance, _) <- setup

@@ -22,9 +22,7 @@ import Test.TestCore
   , devnetGuardianSet1PubKey, set0SetFeeZeroVAA )
 import Test.TestRedTeamCore (checkAttackFailedWith)
 
-----------------------------------------------------------------------
 -- Fixtures
-----------------------------------------------------------------------
 
 timestampOf : EncodedVaa -> Int
 timestampOf encodedVAA = (parseVAA encodedVAA).timestamp
@@ -84,9 +82,7 @@ readCoreState guardianGovernance coreStateCid =
 syntheticBaseTimestampSeconds : Int
 syntheticBaseTimestampSeconds = 1600000000
 
-----------------------------------------------------------------------
 -- 1. CoreState precondition
-----------------------------------------------------------------------
 
 data CoreStateShapeCase = CoreStateShapeCase with
     caseName      : Text
@@ -146,9 +142,7 @@ testCoreStatePreconditionBoundsGovernanceCollections = do
     tryCreateCoreState (shapeCase.reshape genesisState)
       >>= checkCoreStateCreateOutcome shapeCase.caseName shapeCase.isAccepted
 
-----------------------------------------------------------------------
 -- 2. Digest capacity boundaries
-----------------------------------------------------------------------
 
 data DigestCapacityCase = DigestCapacityCase with
     caseName                      : Text
@@ -177,17 +171,17 @@ testGovernanceDigestCapacityBoundaries = do
         ]
   forA_ (numberCases cases) \(caseNumber, capacityCase) -> do
     genesisState <- genesisStateWithLabel ("Capacity" <> show caseNumber) 0
-    let gg = genesisState.guardianGovernance
+    let guardianGovernance = genesisState.guardianGovernance
     coreStateCid <- createCoreState genesisState with
       consumedGovernance = syntheticConsumedGovernance capacityCase.prefilledDigestCount
         capacityCase.prefilledFirstTimestampSeconds capacityCase.prefilledTimestampStepSeconds
-    successorCid <- submitGovernanceVAA gg coreStateCid govSetFeeVAA
-    successor <- readCoreState gg successorCid
+    successorCid <- submitGovernanceVAA guardianGovernance coreStateCid govSetFeeVAA
+    successor <- readCoreState guardianGovernance successorCid
     Map.size successor.consumedGovernance === capacityCase.expectedDigestCount
     successor.evictedGovernanceMaxTimestampSeconds === capacityCase.expectedFloor
     Map.member (digestOfVAA govSetFeeVAA) successor.consumedGovernance === capacityCase.expectNewDigestRetained
     successor.messageFee === 1000
-    replayResult <- trySubmitGovernanceVAA gg successorCid govSetFeeVAA
+    replayResult <- trySubmitGovernanceVAA guardianGovernance successorCid govSetFeeVAA
     checkAttackFailedWith ("replay after " <> capacityCase.caseName)
       (if capacityCase.expectNewDigestRetained then "governance: action already consumed" else evictedFloorErrorText)
       replayResult
@@ -195,38 +189,34 @@ testGovernanceDigestCapacityBoundaries = do
 evictedFloorErrorText : Text
 evictedFloorErrorText = "governance: VAA timestamp at or below the evicted governance timestamp floor"
 
-----------------------------------------------------------------------
 -- 3. Replay of an evicted digest
-----------------------------------------------------------------------
 
 -- | A later VAA evicts 'govSetFeeVAA'; its replay fails on the floor and changes nothing.
 testEvictedGovernanceDigestReplayRejected : Script ()
 testEvictedGovernanceDigestReplayRejected = do
   genesisState <- genesisStateWithLabel "EvictedReplay" 0
-  let gg = genesisState.guardianGovernance
+  let guardianGovernance = genesisState.guardianGovernance
       feeTimestamp = timestampOf govSetFeeVAA
   assertMsg "fixture order" (feeTimestamp + maxRetainedGovernanceDigests < timestampOf set0SetFeeZeroVAA)
   coreStateCid <- createCoreState genesisState with
     consumedGovernance = syntheticConsumedGovernance (maxRetainedGovernanceDigests - 1) (feeTimestamp + 1) 1
-  feeCid <- submitGovernanceVAA gg coreStateCid govSetFeeVAA
-  feeState <- readCoreState gg feeCid
+  feeCid <- submitGovernanceVAA guardianGovernance coreStateCid govSetFeeVAA
+  feeState <- readCoreState guardianGovernance feeCid
   Map.size feeState.consumedGovernance === maxRetainedGovernanceDigests
   feeState.evictedGovernanceMaxTimestampSeconds === None
-  zeroFeeCid <- submitGovernanceVAA gg feeCid set0SetFeeZeroVAA
-  zeroFeeState <- readCoreState gg zeroFeeCid
+  zeroFeeCid <- submitGovernanceVAA guardianGovernance feeCid set0SetFeeZeroVAA
+  zeroFeeState <- readCoreState guardianGovernance zeroFeeCid
   Map.size zeroFeeState.consumedGovernance === maxRetainedGovernanceDigests
   Map.member (digestOfVAA govSetFeeVAA) zeroFeeState.consumedGovernance === False
   Map.member (digestOfVAA set0SetFeeZeroVAA) zeroFeeState.consumedGovernance === True
   zeroFeeState.evictedGovernanceMaxTimestampSeconds === Some feeTimestamp
   zeroFeeState.messageFee === 0
-  replayResult <- trySubmitGovernanceVAA gg zeroFeeCid govSetFeeVAA
+  replayResult <- trySubmitGovernanceVAA guardianGovernance zeroFeeCid govSetFeeVAA
   checkAttackFailedWith "replay of the evicted digest" evictedFloorErrorText replayResult
-  afterReplay <- readCoreState gg zeroFeeCid
+  afterReplay <- readCoreState guardianGovernance zeroFeeCid
   afterReplay === zeroFeeState
 
-----------------------------------------------------------------------
 -- 4. Floor boundary
-----------------------------------------------------------------------
 
 -- | A VAA passes only with a timestamp strictly above the floor.
 testGovernanceTimestampFloorBoundary : Script ()
@@ -240,44 +230,40 @@ testGovernanceTimestampFloorBoundary = do
         ]
   forA_ (numberCases cases) \(caseNumber, (caseName, floorSeconds, isAccepted)) -> do
     genesisState <- genesisStateWithLabel ("Floor" <> show caseNumber) 0
-    let gg = genesisState.guardianGovernance
+    let guardianGovernance = genesisState.guardianGovernance
     coreStateCid <- createCoreState genesisState with evictedGovernanceMaxTimestampSeconds = floorSeconds
-    result <- trySubmitGovernanceVAA gg coreStateCid govTransferFeesVAA
+    result <- trySubmitGovernanceVAA guardianGovernance coreStateCid govTransferFeesVAA
     case (isAccepted, result) of
       (True, Right successorCid) -> do
-        successor <- readCoreState gg successorCid
+        successor <- readCoreState guardianGovernance successorCid
         successor.evictedGovernanceMaxTimestampSeconds === floorSeconds
         Map.keys successor.consumedGovernance === [digestOfVAA govTransferFeesVAA]
       (True, Left submitError) -> abort (caseName <> ": rejected: " <> show submitError)
       (False, _) -> checkAttackFailedWith caseName evictedFloorErrorText result
 
-----------------------------------------------------------------------
 -- 5. Replay after a guardian set upgrade
-----------------------------------------------------------------------
 
 -- | After the 0 to 1 upgrade, each set-0 governance VAA fails on the current-index check.
 -- The upgrade keeps the digests of set 0 and leaves the floor at None.
 testGuardianSetUpgradeReplayRejectedByCurrentIndex : Script ()
 testGuardianSetUpgradeReplayRejectedByCurrentIndex = do
   genesisState <- genesisStateWithLabel "UpgradeReplay" 0
-  let gg = genesisState.guardianGovernance
+  let guardianGovernance = genesisState.guardianGovernance
   coreStateCid <- createCoreState genesisState
-  contractUpgradeCid <- submitGovernanceVAA gg coreStateCid govContractUpgradeVAA
-  upgradedCid <- submitGovernanceVAA gg contractUpgradeCid govGuardianSetUpgradeVAA
-  upgraded <- readCoreState gg upgradedCid
+  contractUpgradeCid <- submitGovernanceVAA guardianGovernance coreStateCid govContractUpgradeVAA
+  upgradedCid <- submitGovernanceVAA guardianGovernance contractUpgradeCid govGuardianSetUpgradeVAA
+  upgraded <- readCoreState guardianGovernance upgradedCid
   upgraded.guardianSetIndex === 1
   Map.keys upgraded.consumedGovernance
     === Map.keys (Map.fromList [(digestOfVAA govContractUpgradeVAA, ()), (digestOfVAA govGuardianSetUpgradeVAA, ())])
   upgraded.evictedGovernanceMaxTimestampSeconds === None
   forA_ [("upgrade VAA", govGuardianSetUpgradeVAA), ("contract upgrade VAA", govContractUpgradeVAA), ("fee VAA", govSetFeeVAA)]
     \(caseName, encodedVAA) -> do
-      result <- trySubmitGovernanceVAA gg upgradedCid encodedVAA
+      result <- trySubmitGovernanceVAA guardianGovernance upgradedCid encodedVAA
       checkAttackFailedWith caseName "governance: not signed by current guardian set" result
-  readCoreState gg upgradedCid >>= (=== upgraded)
+  readCoreState guardianGovernance upgradedCid >>= (=== upgraded)
 
-----------------------------------------------------------------------
 -- 6. Guardian set pruning
-----------------------------------------------------------------------
 
 data GuardianSetPruneCase = GuardianSetPruneCase with
     caseName             : Text
@@ -318,20 +304,18 @@ testGovernancePrunesStoredGuardianSets = do
         ]
   forA_ (numberCases cases) \(caseNumber, pruneCase) -> do
     genesisState <- genesisStateWithLabel ("Prune" <> show caseNumber) current
-    let gg = genesisState.guardianGovernance
+    let guardianGovernance = genesisState.guardianGovernance
         storedSets = foldl
           (\sets (index, expiryOffset) -> Map.insert index (previousGuardianSetExpiringAt (addRelTime now expiryOffset)) sets)
           genesisState.guardianSets pruneCase.previousSets
     coreStateCid <- createCoreState genesisState with guardianSets = storedSets
-    successorCid <- submitGovernanceVAA gg coreStateCid pruneCase.encodedVAA
-    successor <- readCoreState gg successorCid
+    successorCid <- submitGovernanceVAA guardianGovernance coreStateCid pruneCase.encodedVAA
+    successor <- readCoreState guardianGovernance successorCid
     assertMsg (pruneCase.caseName <> ": stored indices " <> show (Map.keys successor.guardianSets))
       (Map.keys successor.guardianSets == pruneCase.expectedStoredIndices)
     assertMsg (pruneCase.caseName <> ": over capacity") (Map.size successor.guardianSets <= maxStoredGuardianSets)
 
-----------------------------------------------------------------------
 -- 6b. GuardianSetUpgrade below the floor
-----------------------------------------------------------------------
 
 data UpgradeBelowFloorCase = UpgradeBelowFloorCase with
     caseName           : Text
@@ -350,25 +334,23 @@ testGuardianSetUpgradeBelowFloorApplies = do
         ]
   forA_ (numberCases cases) \(caseNumber, upgradeCase) -> do
     genesisState <- genesisStateWithLabel ("UpgradeBelowFloor" <> show caseNumber) nonZeroGenesisGuardianSetIndex
-    let gg = genesisState.guardianGovernance
+    let guardianGovernance = genesisState.guardianGovernance
         floorSeconds = Some (upgradeTimestamp + upgradeCase.floorOffsetSeconds)
     coreStateCid <- createCoreState genesisState with
       evictedGovernanceMaxTimestampSeconds = floorSeconds
       consumedGovernance = upgradeCase.retainedDigests
-    feeResult <- trySubmitGovernanceVAA gg coreStateCid govSetFeeVAASignedBySet7
+    feeResult <- trySubmitGovernanceVAA guardianGovernance coreStateCid govSetFeeVAASignedBySet7
     checkAttackFailedWith (upgradeCase.caseName <> ": fee VAA") evictedFloorErrorText feeResult
-    upgradedCid <- submitGovernanceVAA gg coreStateCid govGuardianSetUpgrade7To8VAA
-    upgraded <- readCoreState gg upgradedCid
+    upgradedCid <- submitGovernanceVAA guardianGovernance coreStateCid govGuardianSetUpgrade7To8VAA
+    upgraded <- readCoreState guardianGovernance upgradedCid
     upgraded.guardianSetIndex === nonZeroGenesisGuardianSetIndex + 1
     upgraded.consumedGovernance === upgradeCase.retainedDigests
     upgraded.evictedGovernanceMaxTimestampSeconds === floorSeconds
-    replayResult <- trySubmitGovernanceVAA gg upgradedCid govGuardianSetUpgrade7To8VAA
+    replayResult <- trySubmitGovernanceVAA guardianGovernance upgradedCid govGuardianSetUpgrade7To8VAA
     checkAttackFailedWith (upgradeCase.caseName <> ": replay") "governance: not signed by current guardian set" replayResult
-    readCoreState gg upgradedCid >>= (=== upgraded)
+    readCoreState guardianGovernance upgradedCid >>= (=== upgraded)
 
-----------------------------------------------------------------------
 -- 7. Postcondition checks
-----------------------------------------------------------------------
 
 checkPostconditionOutcome : Text -> Optional Text -> Either Text () -> Script ()
 checkPostconditionOutcome caseName expectedError outcome = case (expectedError, outcome) of
@@ -472,9 +454,7 @@ testCheckGovernanceBoundsGuardianSets = do
   forA_ keptCases \(caseName, appliedState, afterState, expectedError) ->
     checkPostconditionOutcome caseName expectedError (checkGovernanceBoundsGuardianSets appliedState afterState now)
 
-----------------------------------------------------------------------
 -- 8. Capacity constants
-----------------------------------------------------------------------
 
 -- | The guardian set capacity holds the current set and one previous set; the digest map holds at least one digest.
 testGovernanceCollectionCapacitiesAreUsable : Script ()

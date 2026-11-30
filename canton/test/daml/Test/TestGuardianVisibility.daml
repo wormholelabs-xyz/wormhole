@@ -1,10 +1,6 @@
--- | Guardian visibility of the attestation surface through @guardianGovernance@.
---
--- Every guardian participant hosts @guardianGovernance@, so it is the party
--- that makes guardians informees of each 'PublishMessage'. Script-level proxy
--- for "informee of the consuming exercise": the successor contract is visible
--- to the party ('query' / 'queryContractId'). The Go integration test covers
--- the update stream.
+-- | Guardian visibility through @guardianGovernance@, which every guardian participant hosts. The
+-- proxy for "informee of the consuming exercise" is that the successor contract is visible to the party.
+-- The Go integration test covers the update stream.
 module Test.TestGuardianVisibility where
 
 import Daml.Script
@@ -21,42 +17,41 @@ import Wormhole.Core.Bytes
 -- | Alice owns the emitter; guardianGovernance sees it after a publish.
 testGovernanceSeesThirdPartyPublishedMessage : Script ()
 testGovernanceSeesThirdPartyPublishedMessage = do
-  (guardianGovernance, csId) <- setup
+  (guardianGovernance, coreStateCid) <- setup
   alice <- allocateParty "Alice"
-  emitterId <- registerEmitter guardianGovernance alice
-  _ <- publishVia guardianGovernance csId alice emitterId 7 (parseHexTextOrAbort "deadbeef") 0
+  emitterCid <- registerEmitter guardianGovernance alice
+  _ <- publishVia guardianGovernance coreStateCid alice emitterCid 7 (parseHexTextOrAbort "deadbeef") 0
 
-  [(_, em)] <- query @Emitter guardianGovernance
-  em.owner === alice
-  em.sequence === 1
+  [(_, publishedEmitter)] <- query @Emitter guardianGovernance
+  publishedEmitter.owner === alice
+  publishedEmitter.sequence === 1
 
 -- | guardianGovernance sees the successor CoreState after a governance VAA.
 testGovernanceSeesCoreStateTransitions : Script ()
 testGovernanceSeesCoreStateTransitions = do
-  (guardianGovernance, csId) <- setup
+  (guardianGovernance, coreStateCid) <- setup
   relayer <- allocateParty "VisibilityRelayer"
-  Some cs <- queryContractId guardianGovernance csId
-  cs.guardianSetIndex === 0
-  guardianAddressesOf (fromSome (Map.lookup 0 cs.guardianSets)) === [devnetGuardian]
+  Some coreState <- queryContractId guardianGovernance coreStateCid
+  coreState.guardianSetIndex === 0
+  guardianAddressesOf (fromSome (Map.lookup 0 coreState.guardianSets)) === [devnetGuardian]
 
-  newCsId <- submitGovernanceAs guardianGovernance relayer csId govSetFeeVAA
-  Some cs' <- queryContractId guardianGovernance newCsId
-  cs'.messageFee === 1000
+  newCoreStateCid <- submitGovernanceAs guardianGovernance relayer coreStateCid govSetFeeVAA
+  Some upgradedCoreState <- queryContractId guardianGovernance newCoreStateCid
+  upgradedCoreState.messageFee === 1000
 
 -- | Emitter stakeholders are the owner and guardianGovernance only.
 testOutsiderSeesNoMessage : Script ()
 testOutsiderSeesNoMessage = do
-  (guardianGovernance, csId) <- setup
+  (guardianGovernance, coreStateCid) <- setup
   alice <- allocateParty "Alice"
   outsider <- allocateParty "Outsider"
-  emitterId <- registerEmitter guardianGovernance alice
-  _ <- publishVia guardianGovernance csId alice emitterId 7 (parseHexTextOrAbort "deadbeef") 0
+  emitterCid <- registerEmitter guardianGovernance alice
+  _ <- publishVia guardianGovernance coreStateCid alice emitterCid 7 (parseHexTextOrAbort "deadbeef") 0
 
   emitters <- query @Emitter outsider
   assertMsg "outsider must not see the emitter" (null emitters)
 
--- | EmitterRegistry stakeholders: guardianGovernance only. The onboarding fee
--- admin needs a disclosure.
+-- | EmitterRegistry stakeholders: guardianGovernance only (the onboarding fee admin needs a disclosure).
 testGovernanceSeesRegistry : Script ()
 testGovernanceSeesRegistry = do
   (guardianGovernance, _) <- setup
@@ -84,30 +79,29 @@ testGovernanceSignsEveryEmitter = do
 -- | Publish and archive of an integrator's emitter require the owner.
 testGovernanceHasNoEmitterAuthority : Script ()
 testGovernanceHasNoEmitterAuthority = do
-  (guardianGovernance, csId) <- setup
+  (guardianGovernance, coreStateCid) <- setup
   alice <- allocateParty "Alice"
-  emitterId <- registerEmitter guardianGovernance alice
+  emitterCid <- registerEmitter guardianGovernance alice
 
   submitMustFail guardianGovernance do
-    exerciseCmd emitterId PublishMessage with
+    exerciseCmd emitterCid PublishMessage with
       nonce = 1, payload = parseHexTextOrAbort "00", consistencyLevel = 0
-      coreStateCid = csId, payer = alice, feeAllocation = None
+      coreStateCid = coreStateCid, payer = alice, feeAllocation = None
   -- guardianGovernance as payer: only the owner's authority is missing.
   submitMustFail guardianGovernance do
-    exerciseCmd emitterId PublishMessage with
+    exerciseCmd emitterCid PublishMessage with
       nonce = 1, payload = parseHexTextOrAbort "00", consistencyLevel = 0
-      coreStateCid = csId, payer = guardianGovernance, feeAllocation = None
-  submitMustFail guardianGovernance do archiveCmd emitterId
+      coreStateCid = coreStateCid, payer = guardianGovernance, feeAllocation = None
+  submitMustFail guardianGovernance do archiveCmd emitterCid
 
-  (_, msg) <- publishVia guardianGovernance csId alice emitterId 7 (parseHexTextOrAbort "dead") 0
+  (_, msg) <- publishVia guardianGovernance coreStateCid alice emitterCid 7 (parseHexTextOrAbort "dead") 0
   msg.sequence === 0
 
--- | An Emitter from a registry under a rogue guardianGovernance is visible to
--- that rogue party only, and publishing it against the real CoreState aborts
--- on the guardianGovernance pin.
+-- | An Emitter from a rogue-governance registry is visible to the rogue party only; publishing it against
+-- the real CoreState aborts on the guardianGovernance pin.
 testRogueGovernanceEmitterCannotPublishOnRealCoreState : Script ()
 testRogueGovernanceEmitterCannotPublishOnRealCoreState = do
-  (guardianGovernance, csId) <- setup
+  (guardianGovernance, coreStateCid) <- setup
   rogueGovernance <- allocateParty "RogueGovernance"
   alice <- allocateParty "Alice"
   rogueRegistryCid <- submit rogueGovernance do
@@ -123,8 +117,8 @@ testRogueGovernanceEmitterCannotPublishOnRealCoreState = do
   realGovernanceView <- queryContractId guardianGovernance rogueEmitterCid
   realGovernanceView === None
 
-  csDisclosure <- fromSome <$> queryDisclosure guardianGovernance csId
+  csDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
   submitMustFail (actAs alice <> disclose csDisclosure) do
     exerciseCmd rogueEmitterCid PublishMessage with
       nonce = 1, payload = parseHexTextOrAbort "00", consistencyLevel = 0
-      coreStateCid = csId, payer = alice, feeAllocation = None
+      coreStateCid = coreStateCid, payer = alice, feeAllocation = None
