@@ -218,6 +218,7 @@ testAddressVector =
 
 -- | A party cannot forge an existing emitter's address: the address includes @owner@ and 'Emitter' is
 -- owner-co-signed. A forger with guardianGovernance only derives a different address.
+-- This is the invariant guardians verify by replay.
 testImpersonationBlocked : Script ()
 testImpersonationBlocked = do
   (guardianGovernance, _) <- setup
@@ -226,18 +227,21 @@ testImpersonationBlocked = do
   aliceEmitterCid <- registerEmitter guardianGovernance alice
   Some aliceEmitter <- queryContractId alice aliceEmitterCid
 
+  -- (a) Mallory alone cannot forge Alice's address.
   submitMustFail mallory do
     createCmd Emitter with
       guardianGovernance = aliceEmitter.guardianGovernance, owner = alice
       emitterId = 0
       emitterAddress = aliceEmitter.emitterAddress, sequence = 0
 
+  -- (b) Mallory without guardianGovernance cannot create an emitter.
   submitMustFail mallory do
     createCmd Emitter with
       guardianGovernance = aliceEmitter.guardianGovernance, owner = mallory
       emitterId = 0
       emitterAddress = emitterAddressFor guardianGovernance mallory 0, sequence = 0
 
+  -- (c) With guardianGovernance, a same-id emitter for Mallory has a different address.
   malloryEmitterCid <- submit (actAs mallory <> actAs guardianGovernance) do
     createCmd Emitter with
       guardianGovernance = aliceEmitter.guardianGovernance, owner = mallory

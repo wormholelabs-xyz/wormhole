@@ -1,5 +1,5 @@
 -- | TransferFees governance: each accepted VAA creates exactly one 'FeeWithdrawalAuthorization'.
--- Signed VAA literals come from node/pkg/cantonclient/transfer_fees_vectorgen_test.go.
+-- Signed VAA literals are drift-guarded by node/pkg/cantonclient/transfer_fees_vectorgen_test.go.
 module Test.TestTransferFees where
 
 import Daml.Script

@@ -29,7 +29,8 @@ mockFee : Int
 mockFee = 1000  -- what govSetFeeVAA sets
 
 -- | Publish-fee lifecycle: free at fee 0, gated after the governance fee change (stale CoreState cid
--- fails on activeness), paid with an exact allocation that lands whole in the fee recipient's holdings.
+-- fails on activeness), paid with an exact allocation that lands whole in the fee recipient's holdings
+-- and cannot be spent twice.
 testMessageFeeLifecycle : Script ()
 testMessageFeeLifecycle = do
   (guardianGovernance, mockAdmin, coreStateCid, mockFeeInstrument, feeRecipient) <- setupFees
