@@ -7,7 +7,9 @@
 // (`topology.transactions.generate`), signed by the owner's external signer over its hash
 // (GG_OWNER_SIGN_ARGV_*, `Signature.fromExternalSigning`), then loaded signed (`topology.transactions.load`).
 // The participant handles hashes, public keys and signatures only. Owner private keys stay in guardian custody.
-// Vault-backed signing is used only for the participant's own consent-to-host signature.
+// Production runs this same code path; only GG_OWNER_SIGN_ARGV_* differs (a custody signer instead of guardian_key_tool.js).
+// Vault-backed signing is used only for the participant's own consent-to-host signature; using it for owner signatures
+// would require importing guardian keys into the node.
 // PartyToParticipant.partySigningKeys carries the owner keys; PartyToKeyMapping is deprecated since Canton 3.4.
 //
 // Environment:
@@ -167,7 +169,7 @@ val synchronizerTopologyStore: TopologyStoreId = TopologyStoreId.Synchronizer(sy
 val protocolVersion = com.digitalasset.canton.version.ProtocolVersion.latest
 
 // --- Load the three owner public keys and give Canton their exact fingerprint/namespace. ---
-// `.fingerprint` of `SigningPublicKey.create` equals the one `keys.public.upload` computes server-side.
+// `SigningPublicKey.create` is a pure value constructor (no vault access); its `.fingerprint` equals the one `keys.public.upload` computes server-side.
 def loadOwnerKey(pubFile: String): SigningPublicKey = {
   val publicKeyDer = ByteString.copyFrom(Files.readAllBytes(Paths.get(pubFile)))
   SigningPublicKey
@@ -178,6 +180,7 @@ val ownerPubkeys = ownerPubkeyFiles.map(loadOwnerKey)
 val ownerNamespaces = ownerPubkeys.map(k => Namespace(k.fingerprint))
 
 // externalSign: GG_OWNER_SIGN_ARGV_i signs the topology transaction hash; the raw signature becomes a Canton `Signature`.
+// The signer runs outside this JVM; the script never sees owner private keys.
 def externalSign(signerArgv: Seq[String], hash: Hash, fingerprint: Fingerprint): Signature = {
   val hashHex = bytesToHex(hash.getCryptographicEvidence.toByteArray)
   val signatureBytes = runOwnerSigner(signerArgv, hashHex, fingerprint.toProtoPrimitive)
