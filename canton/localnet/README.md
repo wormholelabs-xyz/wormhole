@@ -736,7 +736,7 @@ These scripts run the Wormhole NTT layer on LocalNet.
 The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `b4d944e`.
 Set `NTT_REPO_DIR` to the root of that checkout.
 The default is `../ntt`, next to this repository.
-`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.12.3, `ntt` 0.6.2, `wormhole-genesis` 0.2.2 and `token-cip0056` 0.2.0.
+`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.12.4, `ntt` 0.6.2, `wormhole-genesis` 0.2.2 and `token-cip0056` 0.2.0.
 The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.12.3.
 `ntt_upload_dars.sh` stops if a DAR has a different package ID.
 `ntt_pinned_package_id` in `ntt_offline_lib.sh` holds the package ID of each `ntt` version.
@@ -768,7 +768,7 @@ To run one step only, use the step script. Run the steps in the sequence of the 
 
 | Step | Script | Result |
 | --- | --- | --- |
-| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.12.3. |
+| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.12.4. |
 | 2 | `ntt_governance.sh` | One `NttGovernance` root and one `CoinFactory` exist. The script records the `rootIdentity` of the root. |
 | 3 | `ntt_watcher.sh start` | The watcher harness reads `app-provider`. |
 | 4 | `ntt_burn_mint.sh` | A relayer mints 2.5 tokens to a user. The user burns 1.0 token. |
