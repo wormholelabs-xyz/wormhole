@@ -1,0 +1,89 @@
+// Decode a prepared transaction of the Ledger API interactive submission, calculate its hash in this console, and
+// sign that hash with your owner key. Needs prelude.canton.
+// The hash comes from the decoder and the hash function of the Canton release of your console jar: the same code
+// that your participant runs when it executes the transaction. The console does not ask a participant for the hash.
+//
+// PREPARED_STEP:
+//   decode   Reads REQUEST_FILE (JSON with preparedTransaction, base64). Writes DECODED_FILE: the hash that this
+//            console calculates, and the complete transaction as JSON for the checks of the shell script.
+//   sign     Calculates the hash again. Stops unless it is EXPECTED_HASH. Signs it with your owner key and writes
+//            RESPONSE_FILE.
+import com.daml.ledger.api.v2.interactive.interactive_submission_service.PreparedTransaction
+import com.daml.ledger.api.v2.interactive.InteractiveSubmissionServiceOuterClass
+import com.digitalasset.canton.platform.apiserver.services.command.interactive.codec.PreparedTransactionDecoder
+import com.digitalasset.canton.ledger.api.services.InteractiveSubmissionService.ExecuteRequest
+import com.digitalasset.canton.version.HashingSchemeVersion
+import com.digitalasset.canton.logging.{ErrorLoggingContext, LoggingContextWithTrace, NamedLoggerFactory}
+import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.data.DeduplicationPeriod
+import com.digitalasset.daml.lf.data.{Ref, Time}
+import scala.concurrent.Await
+import scala.concurrent.duration._
+
+val preparedStep = requiredEnvironmentVariable("PREPARED_STEP")
+val preparedRequestJson = readJsonFile(requiredEnvironmentVariable("REQUEST_FILE"), "request")
+check(jsonField[String](preparedRequestJson, "hashingSchemeVersion", "request") == "HASHING_SCHEME_VERSION_V2",
+  "the request does not use the hashing scheme version 2")
+val preparedTransactionBytes = base64ToBytes(jsonField[String](preparedRequestJson, "preparedTransaction", "request"), "preparedTransaction")
+val preparedTransaction = PreparedTransaction.parseFrom(preparedTransactionBytes)
+
+// The decoder of the participant takes an execute request. Only the prepared transaction goes into the hash.
+val calculatedHash: Hash = {
+  val loggerFactory = NamedLoggerFactory.root
+  val decoder = new PreparedTransactionDecoder(loggerFactory)
+  val loggingContext = LoggingContextWithTrace(loggerFactory)(TraceContext.empty)
+  val errorLoggingContext = ErrorLoggingContext.forClass(loggerFactory, classOf[PreparedTransactionDecoder], Map.empty, TraceContext.empty)
+  val executeRequest = ExecuteRequest(
+    Ref.UserId.assertFromString("guardian-hash-check"),
+    Ref.SubmissionId.assertFromString("guardian-hash-check"),
+    DeduplicationPeriod.DeduplicationDuration(java.time.Duration.ofSeconds(1)),
+    Map.empty,
+    preparedTransaction,
+    HashingSchemeVersion.V2,
+    Time.Timestamp.Epoch,
+  )
+  // The decoder runs on this thread: a script lambda on another thread blocks on the class initialization of the script.
+  val decoded = Await.result(
+    decoder.decode(executeRequest)(scala.concurrent.ExecutionContext.parasitic, loggingContext, errorLoggingContext), 60.seconds)
+  decoded.computeHash(HashingSchemeVersion.V2, protocolVersion).fold(error => stop(s"cannot calculate the hash: $error"), hash => hash)
+}
+// The owner keys sign the 32 bytes of the SHA-256 hash.
+val calculatedHashBytes: Array[Byte] = {
+  // A Canton hash is a multihash: 0x12 (SHA-256), 0x20 (32 bytes), then the hash.
+  val multihash = calculatedHash.getCryptographicEvidence.toByteArray
+  check(multihash.length == 34 && multihash(0) == 0x12 && multihash(1) == 0x20, "the calculated hash is not a SHA-256 multihash")
+  multihash.drop(2)
+}
+val calculatedHashHex = bytesToHex(calculatedHashBytes)
+
+preparedStep match {
+  case "decode" =>
+    val transactionJson = com.google.protobuf.util.JsonFormat.printer().omittingInsignificantWhitespace()
+      .print(InteractiveSubmissionServiceOuterClass.PreparedTransaction.parseFrom(preparedTransactionBytes))
+    say(s"calculated hash $calculatedHashHex")
+    writeNewTextFile(requiredEnvironmentVariable("DECODED_FILE"),
+      s"""{"calculatedHash":"$calculatedHashHex","preparedTransaction":$transactionJson}""" + "\n", "decoded transaction")
+  case "sign" =>
+    val expectedHashHex = requiredEnvironmentVariable("EXPECTED_HASH")
+    check(calculatedHashHex == expectedHashHex, s"the calculated hash $calculatedHashHex is not the checked hash $expectedHashHex")
+    val guardianName = requiredEnvironmentVariable("GUARDIAN_NAME")
+    val (ownerKey, ownerKeyDer) = loadOwnerPublicKeyFile(requiredEnvironmentVariable("OWNER_PUBLIC_KEY_FILE"))
+    val signatureHex = ownerSignaturesFromFile match {
+      case Some(signatures) => signatures.getOrElse(calculatedHashHex, stop(s"the owner signatures file has no signature of $calculatedHashHex"))
+      case None => runOwnerSigner(calculatedHashHex)
+    }
+    check(signatureHex.matches(s"^[0-9a-f]{${ed25519SignatureLengthBytes * 2}}$$"),
+      s"the signature has ${signatureHex.length} characters, expected ${ed25519SignatureLengthBytes * 2} lowercase hex")
+    check(ownerSignatureIsValid(ownerKeyDer, calculatedHashBytes, hexToBytes(signatureHex, "signature")),
+      s"the signature is not a valid Ed25519 signature of $calculatedHashHex by your owner key ${ownerKey.fingerprint.toProtoPrimitive}")
+    say(s"signed $calculatedHashHex with the owner key ${ownerKey.fingerprint.toProtoPrimitive}")
+    writeNewTextFile(requiredEnvironmentVariable("RESPONSE_FILE"), Json.obj(
+      "version" -> Json.fromInt(1),
+      "guardian" -> Json.fromString(guardianName),
+      "ownerFingerprint" -> Json.fromString(ownerKey.fingerprint.toProtoPrimitive),
+      "hash" -> Json.fromString(calculatedHashHex),
+      "signature" -> Json.fromString(signatureHex),
+    ).spaces2 + "\n", "genesis response")
+  case other => stop(s"unknown PREPARED_STEP '$other'")
+}
+say(s"DONE prepared_transaction $preparedStep")
