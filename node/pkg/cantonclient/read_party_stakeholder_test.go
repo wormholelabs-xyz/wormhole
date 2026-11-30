@@ -12,60 +12,60 @@ import (
 
 func TestReadPartySignsExercisedEmitter(t *testing.T) {
 	realTransientEmitter := emitterCreatedEvent("emitter-transient", pinnedPackageID, "Emitter", realEmitterSignatories, nil).GetCreated()
-	unpinnedTmpl := pinnedTmpl
-	unpinnedTmpl.AcceptedPackageIDs = AcceptAnyPackageID()
+	unpinnedTemplate := pinnedTemplate
+	unpinnedTemplate.AcceptedPackageIDs = AcceptAnyPackageID()
 	cases := []struct {
 		name          string
 		consuming     bool
 		acsDelta      bool
 		contractID    string
 		createdEvents map[string]*apiv2.CreatedEvent
-		tmpl          TemplateID
+		template      TemplateID
 		readScope     ReadScope
 		wantAccepted  bool
 	}{
 		{name: "consuming exercise with acs_delta is accepted", consuming: true, acsDelta: true, contractID: "emitter-active",
-			tmpl: pinnedTmpl, readScope: governanceReadScope, wantAccepted: true},
+			template: pinnedTemplate, readScope: governanceReadScope, wantAccepted: true},
 		{name: "non-consuming exercise with acs_delta is rejected", consuming: false, acsDelta: true, contractID: "emitter-active",
-			tmpl: pinnedTmpl, readScope: governanceReadScope},
+			template: pinnedTemplate, readScope: governanceReadScope},
 		{name: "transient real emitter is accepted", consuming: true, contractID: "emitter-transient",
 			createdEvents: map[string]*apiv2.CreatedEvent{"emitter-transient": realTransientEmitter},
-			tmpl:          pinnedTmpl, readScope: governanceReadScope, wantAccepted: true},
+			template:      pinnedTemplate, readScope: governanceReadScope, wantAccepted: true},
 		{name: "non-consuming exercise on a transient real emitter is rejected", consuming: false, contractID: "emitter-transient",
 			createdEvents: map[string]*apiv2.CreatedEvent{"emitter-transient": realTransientEmitter},
-			tmpl:          pinnedTmpl, readScope: governanceReadScope},
+			template:      pinnedTemplate, readScope: governanceReadScope},
 		{name: "transient real emitter without a read-as party is rejected", consuming: true, contractID: "emitter-transient",
 			createdEvents: map[string]*apiv2.CreatedEvent{"emitter-transient": realTransientEmitter},
-			tmpl:          pinnedTmpl, readScope: anyPartyReadScope},
+			template:      pinnedTemplate, readScope: anyPartyReadScope},
 		{name: "transient real emitter without a package pin is rejected", consuming: true, contractID: "emitter-transient",
 			createdEvents: map[string]*apiv2.CreatedEvent{"emitter-transient": realTransientEmitter},
-			tmpl:          unpinnedTmpl, readScope: governanceReadScope},
+			template:      unpinnedTemplate, readScope: governanceReadScope},
 		{name: "witness-only exercise without a create is rejected", consuming: true, contractID: "emitter-witnessed",
 			createdEvents: map[string]*apiv2.CreatedEvent{"emitter-transient": realTransientEmitter},
-			tmpl:          pinnedTmpl, readScope: governanceReadScope},
+			template:      pinnedTemplate, readScope: governanceReadScope},
 		{name: "ambiguous contract id is rejected", consuming: true, contractID: "emitter-transient",
 			createdEvents: map[string]*apiv2.CreatedEvent{"emitter-transient": nil},
-			tmpl:          pinnedTmpl, readScope: governanceReadScope},
+			template:      pinnedTemplate, readScope: governanceReadScope},
 		{name: "transient rogue emitter is rejected", consuming: true, contractID: "emitter-rogue",
 			createdEvents: map[string]*apiv2.CreatedEvent{"emitter-rogue": emitterCreatedEvent("emitter-rogue", pinnedPackageID, "Emitter", rogueEmitterSignatories, nil).GetCreated()},
-			tmpl:          pinnedTmpl, readScope: governanceReadScope},
+			template:      pinnedTemplate, readScope: governanceReadScope},
 		{name: "transient rogue emitter observed by the read-as party is rejected", consuming: true, contractID: "emitter-rogue",
 			createdEvents: map[string]*apiv2.CreatedEvent{"emitter-rogue": emitterCreatedEvent("emitter-rogue", pinnedPackageID, "Emitter", rogueEmitterSignatories, []string{governanceParty}).GetCreated()},
-			tmpl:          pinnedTmpl, readScope: governanceReadScope},
+			template:      pinnedTemplate, readScope: governanceReadScope},
 		{name: "transient emitter of another package is rejected", consuming: true, contractID: "emitter-lookalike",
 			createdEvents: map[string]*apiv2.CreatedEvent{"emitter-lookalike": emitterCreatedEvent("emitter-lookalike", lookalikePackageID, "Emitter", realEmitterSignatories, nil).GetCreated()},
-			tmpl:          pinnedTmpl, readScope: governanceReadScope},
+			template:      pinnedTemplate, readScope: governanceReadScope},
 		{name: "transient contract of another template is rejected", consuming: true, contractID: "registry-0",
 			createdEvents: map[string]*apiv2.CreatedEvent{"registry-0": emitterCreatedEvent("registry-0", pinnedPackageID, "EmitterRegistry", realEmitterSignatories, nil).GetCreated()},
-			tmpl:          pinnedTmpl, readScope: governanceReadScope},
+			template:      pinnedTemplate, readScope: governanceReadScope},
 		{name: "transient emitter with no template id is rejected", consuming: true, contractID: "emitter-untyped",
 			createdEvents: map[string]*apiv2.CreatedEvent{"emitter-untyped": {ContractId: "emitter-untyped", Signatories: realEmitterSignatories}},
-			tmpl:          pinnedTmpl, readScope: governanceReadScope},
+			template:      pinnedTemplate, readScope: governanceReadScope},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			exercised := &apiv2.ExercisedEvent{ContractId: tc.contractID, TemplateId: emitterTemplateIDUnder(pinnedPackageID), Consuming: tc.consuming, AcsDelta: tc.acsDelta}
-			assert.Equal(t, tc.wantAccepted, readPartySignsExercisedEmitter(exercised, tc.createdEvents, tc.tmpl, sampleRecordTime, tc.readScope))
+			assert.Equal(t, tc.wantAccepted, readPartySignsExercisedEmitter(exercised, tc.createdEvents, tc.template, sampleRecordTime, tc.readScope))
 		})
 	}
 }
@@ -111,7 +111,7 @@ func TestReadPartySignsExercisedEmitterInUpgradeWindow(t *testing.T) {
 			created := emitterCreatedEvent("emitter-transient", tc.createdPackageID, "Emitter", realEmitterSignatories, nil).GetCreated()
 			exercised := &apiv2.ExercisedEvent{ContractId: "emitter-transient", TemplateId: emitterTemplateIDUnder(tc.exercisedPackageID), Consuming: true}
 			createdEvents := map[string]*apiv2.CreatedEvent{"emitter-transient": created}
-			assert.Equal(t, tc.wantAccepted, readPartySignsExercisedEmitter(exercised, createdEvents, upgradeWindowTmpl, tc.recordTime, governanceReadScope))
+			assert.Equal(t, tc.wantAccepted, readPartySignsExercisedEmitter(exercised, createdEvents, upgradeWindowTemplate, tc.recordTime, governanceReadScope))
 		})
 	}
 }
@@ -120,9 +120,9 @@ func TestCreatedEventsByContractIDMarksDuplicateContractIDs(t *testing.T) {
 	first := emitterCreatedEvent("emitter-0", pinnedPackageID, "Emitter", realEmitterSignatories, nil)
 	second := emitterCreatedEvent("emitter-0", pinnedPackageID, "Emitter", rogueEmitterSignatories, nil)
 	unique := emitterCreatedEvent("emitter-1", pinnedPackageID, "Emitter", realEmitterSignatories, nil)
-	tx := &apiv2.Transaction{Events: []*apiv2.Event{first, publishOnContractEvent("emitter-0", true, false, 0), second, unique}}
+	transaction := &apiv2.Transaction{Events: []*apiv2.Event{first, publishOnContractEvent("emitter-0", true, false, 0), second, unique}}
 
-	createdEvents := createdEventsByContractID(tx)
+	createdEvents := createdEventsByContractID(transaction)
 
 	require.Len(t, createdEvents, 2)
 	assert.Nil(t, createdEvents["emitter-0"])

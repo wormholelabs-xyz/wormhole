@@ -5,14 +5,13 @@ import (
 	"regexp"
 )
 
-// CorePackageName is the Daml package name of the core bridge (canton/core/daml.yaml `name`).
+// CorePackageName is the Daml package name of the core bridge.
 const CorePackageName = "wormhole-core"
 
 // corePackageVersionPattern is MAJOR.MINOR.PATCH, each part at most 9 digits without leading zeros.
 var corePackageVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
 
-// CorePackageVersion is a wormhole-core package version. The zero value means
-// "not configured", which only unsafe dev mode admits.
+// CorePackageVersion is a wormhole-core package version; the zero value, "not configured", is for unsafe dev mode only.
 type CorePackageVersion struct {
 	versionText string
 }
@@ -28,9 +27,7 @@ func (version CorePackageVersion) String() string { return version.versionText }
 
 func (version CorePackageVersion) IsZero() bool { return version.versionText == "" }
 
-// VettedPackageMetadata is one VettedPackage entry of ListVettedPackages.
-// PackageName and PackageVersion are empty when the package was not uploaded
-// to the queried participant.
+// VettedPackageMetadata is one VettedPackage entry; PackageName and PackageVersion are empty when the participant lacks the package.
 type VettedPackageMetadata struct {
 	PackageID      string
 	PackageName    string
@@ -46,12 +43,9 @@ const (
 	PackageMetadataVerdictNotYetVetted
 )
 
-// CheckVettedPackageMatchesExpected is Verified iff at least one entry for
-// packageID carries metadata and every such entry names CorePackageName at
-// exactly expectedVersion. Any other metadata for packageID is Mismatched.
-//
-// SECURITY: this catches operator copy errors. The author of a look-alike
-// package chooses its name and version, so it is not a security boundary.
+// CheckVettedPackageMatchesExpected is Verified iff at least one entry for packageID carries metadata and every such
+// entry names CorePackageName at exactly expectedVersion; other metadata is Mismatched.
+// SECURITY: catches operator copy errors only; a look-alike package chooses its own name and version.
 func CheckVettedPackageMatchesExpected(entries []VettedPackageMetadata, packageID PackageID, expectedVersion CorePackageVersion) PackageMetadataVerdict {
 	if packageID.isZero() || expectedVersion.IsZero() {
 		panic("cantonclient: metadata check needs a package id and an expected version")

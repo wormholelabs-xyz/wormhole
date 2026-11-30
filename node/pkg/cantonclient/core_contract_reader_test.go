@@ -519,7 +519,7 @@ func TestSubscribeCoreContractUpdatesDeliversOneAdvancePerTransaction(t *testing
 		offsetCheckpointResponse(6),
 		coreTransaction(8,
 			archivedLedgerEvent(archivedCoreEvent(CoreContractTemplateReplayNode, 8, testCoreContractIDHex)),
-			createdLedgerEvent(createdCoreEvent(CoreContractTemplateReplayNode, 8, testOtherContractIDHex, map[string]*apiv2.Value{"prefix": digestNibblePrefixVal(pinnedPackageID, "a70")})),
+			createdLedgerEvent(createdCoreEvent(CoreContractTemplateReplayNode, 8, testOtherContractIDHex, map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "a70")})),
 		),
 		offsetCheckpointResponse(8),
 		offsetCheckpointResponse(11),

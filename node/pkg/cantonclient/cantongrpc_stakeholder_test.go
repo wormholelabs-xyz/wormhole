@@ -71,11 +71,11 @@ func TestMessagesFromTxRequiresReadPartyStakeholder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			core, logs := observer.New(zapcore.WarnLevel)
 			countBefore := publishWithoutReadPartyStakeholderCount(t)
-			tx := &apiv2.Transaction{UpdateId: sampleUpdateIDHex, Events: []*apiv2.Event{
+			transaction := &apiv2.Transaction{UpdateId: sampleUpdateIDHex, Events: []*apiv2.Event{
 				publishMessageEventWithStakeholderFlags(tc.consuming, tc.acsDelta, 5),
 			}}
 
-			messages := messagesFromTx(tx, pinnedTmpl, "PublishMessage", governanceReadScope, zap.New(core))
+			messages := messagesFromTx(transaction, pinnedTemplate, "PublishMessage", governanceReadScope, zap.New(core))
 
 			checkReadPartyStakeholderOutcome(t, tc, messages, publishWithoutReadPartyStakeholderCount(t)-countBefore, logs)
 		})
@@ -93,7 +93,7 @@ func TestGetTransactionByUpdateIDRequiresReadPartyStakeholder(t *testing.T) {
 				publishMessageEventWithStakeholderFlags(tc.consuming, tc.acsDelta, 5))}
 			client := &grpcClient{update: service, readScope: governanceReadScope, logger: zap.New(core)}
 
-			transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, pinnedTmpl, "PublishMessage")
+			transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, pinnedTemplate, "PublishMessage")
 			require.NoError(t, err)
 
 			checkReadPartyStakeholderOutcome(t, tc, transaction.Messages, publishWithoutReadPartyStakeholderCount(t)-countBefore, logs)

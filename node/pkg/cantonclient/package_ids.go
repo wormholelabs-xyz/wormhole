@@ -27,14 +27,14 @@ func ParsePackageID(packageIDHex string) (PackageID, error) {
 	return PackageID{hexID: packageIDHex}, nil
 }
 
-func (id PackageID) String() string { return id.hexID }
+func (packageID PackageID) String() string { return packageID.hexID }
 
-func (id PackageID) isZero() bool { return id.hexID == "" }
+func (packageID PackageID) isZero() bool { return packageID.hexID == "" }
 
 // MaxRetiringPackageWindow bounds a retiring id's deadline minus the guardian's startup wall clock.
 const MaxRetiringPackageWindow = 7 * 24 * time.Hour
 
-// The window is at least one hour and at most 30 days (typed-constant underflow fails to compile).
+// Compile-time check: the window is between one hour and 30 days.
 const (
 	_ = uint64(MaxRetiringPackageWindow - time.Hour)
 	_ = uint64(30*24*time.Hour - MaxRetiringPackageWindow)
@@ -43,8 +43,7 @@ const (
 // RetiringPackageDeadlineLayout is RFC 3339 in UTC with whole seconds.
 const RetiringPackageDeadlineLayout = "2006-01-02T15:04:05Z"
 
-// RetiringPackageID is a core package id the watcher accepts only for
-// transactions with a record time strictly before acceptedBeforeRecordTime.
+// RetiringPackageID is a core package id accepted only for record times before acceptedBeforeRecordTime.
 type RetiringPackageID struct {
 	packageID                PackageID
 	expectedVersion          CorePackageVersion
@@ -62,15 +61,14 @@ func (retiring RetiringPackageID) AcceptedBeforeRecordTime() time.Time {
 	return retiring.acceptedBeforeRecordTime
 }
 
-// CurrentPackageConfig is the operator input for the current id. Version is
-// empty only in unsafe dev mode.
+// CurrentPackageConfig is the operator input for the current id; Version is empty only in unsafe dev mode.
 type CurrentPackageConfig struct {
 	PackageIDHex string
 	Version      string
 }
 
-// RetiringPackageConfig is the operator input for the retiring id. Every field
-// is empty outside an upgrade window. Version is empty only in unsafe dev mode.
+// RetiringPackageConfig is the operator input for the retiring id. Every field is empty outside an upgrade window;
+// Version is empty only in unsafe dev mode.
 type RetiringPackageConfig struct {
 	PackageIDHex     string
 	AcceptedUntilUTC string
@@ -84,9 +82,8 @@ type PinnedCorePackage struct {
 	ExpectedVersion CorePackageVersion
 }
 
-// AcceptedPackageIDs is the set of wormhole-core package ids whose
-// PublishMessage exercises the watcher emits. The zero value accepts nothing.
-//
+// AcceptedPackageIDs is the set of wormhole-core package ids whose PublishMessage exercises the watcher emits.
+// The zero value accepts nothing.
 // SECURITY: every accepted id must be a guardian-approved, vetted core version.
 // Messages executed by any accepted id are signed under that version's checks.
 type AcceptedPackageIDs struct {
@@ -179,11 +176,10 @@ func (verdict PublishPackageVerdict) AcceptedRole() (AcceptedPackageRole, bool) 
 	}
 }
 
-// ParseAcceptedPackageIDs requires a current id. retiring is empty outside an
-// upgrade window; otherwise it is a second id with an accepted-until deadline
-// no more than MaxRetiringPackageWindow after startupWallClock. The bound
-// applies to each startup, so a later startup can set a later deadline. A
-// deadline in the past is valid: it keeps pre-deadline messages recoverable.
+// ParseAcceptedPackageIDs requires a current id. retiring is empty outside an upgrade window; otherwise it needs a
+// deadline at most MaxRetiringPackageWindow after startupWallClock.
+// The bound applies at each startup, so a later startup can set a later deadline.
+// A past deadline is valid: it keeps pre-deadline messages recoverable.
 func ParseAcceptedPackageIDs(currentConfig CurrentPackageConfig, retiring RetiringPackageConfig, startupWallClock time.Time) (AcceptedPackageIDs, error) {
 	current, err := ParsePackageID(currentConfig.PackageIDHex)
 	if err != nil {
@@ -247,13 +243,12 @@ func parseRetiringPackageDeadline(deadlineText string) (time.Time, error) {
 }
 
 // AcceptAnyPackageID matches every package that declares the watched template.
-// Unsafe dev mode only: a look-alike package can forge messages under it.
+// SECURITY: unsafe dev mode only; a look-alike package can forge messages under it.
 func AcceptAnyPackageID() AcceptedPackageIDs {
 	return AcceptedPackageIDs{set: anyPackageSet{}}
 }
 
-// VerdictForPublish decides one exercise from ledger data only:
-// executingPackageIDHex is the event's raw package id, recordTime its transaction's record time.
+// VerdictForPublish decides one exercise: executingPackageIDHex is the event package id, recordTime the transaction record time.
 func (accepted AcceptedPackageIDs) VerdictForPublish(executingPackageIDHex string, recordTime time.Time) PublishPackageVerdict {
 	if accepted.set == nil {
 		return PublishPackageVerdictRejectedUnpinned

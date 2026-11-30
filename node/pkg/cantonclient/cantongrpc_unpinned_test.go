@@ -20,7 +20,7 @@ func unrelatedTemplateEvent(packageID string) *apiv2.Event {
 		TemplateId: &apiv2.Identifier{PackageId: packageID, ModuleName: "Wormhole.Core.State", EntityName: "EmitterRegistry"},
 		Choice:     "PublishMessage",
 		ExerciseResult: tupleResult("00deadbeef", wormholeRecord(map[string]*apiv2.Value{
-			"payload": variantVal(messagePayloadVariantID(packageID), messagePayloadConstructor, textVal("deadbeef")),
+			"payload": variantValue(messagePayloadVariantID(packageID), messagePayloadConstructor, textValue("deadbeef")),
 		})),
 	}}}
 }
@@ -37,41 +37,41 @@ func publishWithoutRecordTimeCount() float64 {
 	return testutil.ToFloat64(publishesWithoutRecordTime)
 }
 
-// upgradeWindowTmpl accepts pinnedPackageID and, before testRetiringDeadline, retiringPinnedPackageID.
-var upgradeWindowTmpl = TemplateID{AcceptedPackageIDs: mustParseAcceptedPackageIDs(pinnedPackageID, retiringPinnedPackageID), ModuleName: "Wormhole.Core.State", EntityName: "Emitter"}
+// upgradeWindowTemplate accepts pinnedPackageID and, before testRetiringDeadline, retiringPinnedPackageID.
+var upgradeWindowTemplate = TemplateID{AcceptedPackageIDs: mustParseAcceptedPackageIDs(pinnedPackageID, retiringPinnedPackageID), ModuleName: "Wormhole.Core.State", EntityName: "Emitter"}
 
-// rollbackTmpl is a rollback: the retiring id of upgradeWindowTmpl is current again.
-var rollbackTmpl = TemplateID{AcceptedPackageIDs: mustParseAcceptedPackageIDs(retiringPinnedPackageID, ""), ModuleName: "Wormhole.Core.State", EntityName: "Emitter"}
+// rollbackTemplate makes the retiring id of upgradeWindowTemplate current again.
+var rollbackTemplate = TemplateID{AcceptedPackageIDs: mustParseAcceptedPackageIDs(retiringPinnedPackageID, ""), ModuleName: "Wormhole.Core.State", EntityName: "Emitter"}
 
 func TestMessagesFromTxCountsUnpinnedPublishes(t *testing.T) {
 	cases := []struct {
 		name                  string
-		tmpl                  TemplateID
+		template              TemplateID
 		executingPackageID    string
 		event                 *apiv2.Event
 		wantMessages          int
 		wantUnpinnedIncrement float64
 	}{
-		{name: "primary package is emitted", tmpl: pinnedTmpl, executingPackageID: pinnedPackageID, event: publishMessageEvent(pinnedPackageID, 5), wantMessages: 1},
-		{name: "retiring package without a window is counted", tmpl: pinnedTmpl, executingPackageID: retiringPinnedPackageID, event: publishMessageEvent(retiringPinnedPackageID, 6), wantUnpinnedIncrement: 1},
-		{name: "other package with the pinned template is counted", tmpl: pinnedTmpl, executingPackageID: lookalikePackageID, event: publishMessageEvent(lookalikePackageID, 6), wantUnpinnedIncrement: 1},
-		{name: "unrelated template is ignored", tmpl: pinnedTmpl, executingPackageID: "unrelated-package", event: unrelatedTemplateEvent("unrelated-package")},
-		{name: "unrelated template under the pinned package is ignored", tmpl: pinnedTmpl, executingPackageID: pinnedPackageID, event: unrelatedTemplateEvent(pinnedPackageID)},
-		{name: "window: current package is emitted", tmpl: upgradeWindowTmpl, executingPackageID: pinnedPackageID, event: publishMessageEvent(pinnedPackageID, 5), wantMessages: 1},
-		{name: "window: retiring package before the deadline is emitted", tmpl: upgradeWindowTmpl, executingPackageID: retiringPinnedPackageID, event: publishMessageEvent(retiringPinnedPackageID, 6), wantMessages: 1},
-		{name: "window: other package is counted", tmpl: upgradeWindowTmpl, executingPackageID: lookalikePackageID, event: publishMessageEvent(lookalikePackageID, 7), wantUnpinnedIncrement: 1},
-		{name: "window: empty package id is counted", tmpl: upgradeWindowTmpl, executingPackageID: "", event: publishMessageEvent("", 8), wantUnpinnedIncrement: 1},
-		{name: "window: unrelated template under the retiring package is ignored", tmpl: upgradeWindowTmpl, executingPackageID: retiringPinnedPackageID, event: unrelatedTemplateEvent(retiringPinnedPackageID)},
-		{name: "rollback: former retiring package is emitted", tmpl: rollbackTmpl, executingPackageID: retiringPinnedPackageID, event: publishMessageEvent(retiringPinnedPackageID, 9), wantMessages: 1},
-		{name: "rollback: former current package is counted", tmpl: rollbackTmpl, executingPackageID: pinnedPackageID, event: publishMessageEvent(pinnedPackageID, 10), wantUnpinnedIncrement: 1},
+		{name: "primary package is emitted", template: pinnedTemplate, executingPackageID: pinnedPackageID, event: publishMessageEvent(pinnedPackageID, 5), wantMessages: 1},
+		{name: "retiring package without a window is counted", template: pinnedTemplate, executingPackageID: retiringPinnedPackageID, event: publishMessageEvent(retiringPinnedPackageID, 6), wantUnpinnedIncrement: 1},
+		{name: "other package with the pinned template is counted", template: pinnedTemplate, executingPackageID: lookalikePackageID, event: publishMessageEvent(lookalikePackageID, 6), wantUnpinnedIncrement: 1},
+		{name: "unrelated template is ignored", template: pinnedTemplate, executingPackageID: "unrelated-package", event: unrelatedTemplateEvent("unrelated-package")},
+		{name: "unrelated template under the pinned package is ignored", template: pinnedTemplate, executingPackageID: pinnedPackageID, event: unrelatedTemplateEvent(pinnedPackageID)},
+		{name: "window: current package is emitted", template: upgradeWindowTemplate, executingPackageID: pinnedPackageID, event: publishMessageEvent(pinnedPackageID, 5), wantMessages: 1},
+		{name: "window: retiring package before the deadline is emitted", template: upgradeWindowTemplate, executingPackageID: retiringPinnedPackageID, event: publishMessageEvent(retiringPinnedPackageID, 6), wantMessages: 1},
+		{name: "window: other package is counted", template: upgradeWindowTemplate, executingPackageID: lookalikePackageID, event: publishMessageEvent(lookalikePackageID, 7), wantUnpinnedIncrement: 1},
+		{name: "window: empty package id is counted", template: upgradeWindowTemplate, executingPackageID: "", event: publishMessageEvent("", 8), wantUnpinnedIncrement: 1},
+		{name: "window: unrelated template under the retiring package is ignored", template: upgradeWindowTemplate, executingPackageID: retiringPinnedPackageID, event: unrelatedTemplateEvent(retiringPinnedPackageID)},
+		{name: "rollback: former retiring package is emitted", template: rollbackTemplate, executingPackageID: retiringPinnedPackageID, event: publishMessageEvent(retiringPinnedPackageID, 9), wantMessages: 1},
+		{name: "rollback: former current package is counted", template: rollbackTemplate, executingPackageID: pinnedPackageID, event: publishMessageEvent(pinnedPackageID, 10), wantUnpinnedIncrement: 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			core, logs := observer.New(zapcore.WarnLevel)
 			countBefore := unpinnedPublishCount(tc.executingPackageID)
-			tx := withLedgerTimes(&apiv2.Transaction{UpdateId: sampleUpdateIDHex, Events: []*apiv2.Event{tc.event}}, sampleEffectiveAt, testRetiringDeadline.Add(-time.Second))
+			transaction := withLedgerTimes(&apiv2.Transaction{UpdateId: sampleUpdateIDHex, Events: []*apiv2.Event{tc.event}}, sampleEffectiveAt, testRetiringDeadline.Add(-time.Second))
 
-			messages := messagesFromTx(tx, tc.tmpl, "PublishMessage", governanceReadScope, zap.New(core))
+			messages := messagesFromTx(transaction, tc.template, "PublishMessage", governanceReadScope, zap.New(core))
 
 			assert.Len(t, messages, tc.wantMessages)
 			assert.Equal(t, tc.wantUnpinnedIncrement, unpinnedPublishCount(tc.executingPackageID)-countBefore)
@@ -83,7 +83,7 @@ func TestMessagesFromTxCountsUnpinnedPublishes(t *testing.T) {
 			fields := logs.All()[0].ContextMap()
 			assert.Equal(t, sampleUpdateIDHex, fields["updateId"])
 			assert.Equal(t, tc.executingPackageID, fields["executingPackageId"])
-			assert.Equal(t, tc.tmpl.AcceptedPackageIDs.String(), fields["acceptedPackageIds"])
+			assert.Equal(t, tc.template.AcceptedPackageIDs.String(), fields["acceptedPackageIds"])
 		})
 	}
 }
@@ -111,9 +111,9 @@ func TestMessagesFromTxAppliesRetiringDeadline(t *testing.T) {
 			afterDeadlineBefore := retiringPackagePublishAfterDeadlineCount()
 			missingRecordTimeBefore := publishWithoutRecordTimeCount()
 			unpinnedBefore := unpinnedPublishCount(tc.executingPackageID)
-			tx := withLedgerTimes(&apiv2.Transaction{UpdateId: sampleUpdateIDHex, Events: []*apiv2.Event{publishMessageEvent(tc.executingPackageID, 3)}}, sampleEffectiveAt, tc.recordTime)
+			transaction := withLedgerTimes(&apiv2.Transaction{UpdateId: sampleUpdateIDHex, Events: []*apiv2.Event{publishMessageEvent(tc.executingPackageID, 3)}}, sampleEffectiveAt, tc.recordTime)
 
-			messages := messagesFromTx(tx, upgradeWindowTmpl, "PublishMessage", governanceReadScope, zap.New(core))
+			messages := messagesFromTx(transaction, upgradeWindowTemplate, "PublishMessage", governanceReadScope, zap.New(core))
 
 			assert.Len(t, messages, tc.wantMessages)
 			assert.Equal(t, tc.wantAfterDeadlineIncrement, retiringPackagePublishAfterDeadlineCount()-afterDeadlineBefore)
@@ -130,12 +130,12 @@ func TestMessagesFromTxAppliesRetiringDeadline(t *testing.T) {
 
 func TestMessagesFromTxWithoutPinCountsNothing(t *testing.T) {
 	core, logs := observer.New(zapcore.WarnLevel)
-	unpinnedTmpl := pinnedTmpl
-	unpinnedTmpl.AcceptedPackageIDs = AcceptAnyPackageID()
+	unpinnedTemplate := pinnedTemplate
+	unpinnedTemplate.AcceptedPackageIDs = AcceptAnyPackageID()
 	countBefore := unpinnedPublishCount(lookalikePackageID)
-	tx := &apiv2.Transaction{UpdateId: sampleUpdateIDHex, Events: []*apiv2.Event{publishMessageEvent(lookalikePackageID, 7)}}
+	transaction := &apiv2.Transaction{UpdateId: sampleUpdateIDHex, Events: []*apiv2.Event{publishMessageEvent(lookalikePackageID, 7)}}
 
-	messages := messagesFromTx(tx, unpinnedTmpl, "PublishMessage", governanceReadScope, zap.New(core))
+	messages := messagesFromTx(transaction, unpinnedTemplate, "PublishMessage", governanceReadScope, zap.New(core))
 
 	assert.Len(t, messages, 1)
 	assert.Zero(t, unpinnedPublishCount(lookalikePackageID)-countBefore)
@@ -157,19 +157,19 @@ func TestUnpinnedPackageLabelsCapDistinctValues(t *testing.T) {
 func TestMessagesFromTxSetsAcceptedPackageRole(t *testing.T) {
 	cases := []struct {
 		name               string
-		tmpl               TemplateID
+		template           TemplateID
 		executingPackageID string
 		wantRole           AcceptedPackageRole
 	}{
-		{name: "current id", tmpl: upgradeWindowTmpl, executingPackageID: pinnedPackageID, wantRole: AcceptedPackageRoleCurrent},
-		{name: "retiring id before the deadline", tmpl: upgradeWindowTmpl, executingPackageID: retiringPinnedPackageID, wantRole: AcceptedPackageRoleRetiring},
-		{name: "wildcard", tmpl: testTmpl, executingPackageID: lookalikePackageID, wantRole: AcceptedPackageRoleCurrent},
+		{name: "current id", template: upgradeWindowTemplate, executingPackageID: pinnedPackageID, wantRole: AcceptedPackageRoleCurrent},
+		{name: "retiring id before the deadline", template: upgradeWindowTemplate, executingPackageID: retiringPinnedPackageID, wantRole: AcceptedPackageRoleRetiring},
+		{name: "wildcard", template: testTemplate, executingPackageID: lookalikePackageID, wantRole: AcceptedPackageRoleCurrent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tx := withLedgerTimes(&apiv2.Transaction{UpdateId: sampleUpdateIDHex, Events: []*apiv2.Event{publishMessageEvent(tc.executingPackageID, 4)}}, sampleEffectiveAt, testRetiringDeadline.Add(-time.Second))
+			transaction := withLedgerTimes(&apiv2.Transaction{UpdateId: sampleUpdateIDHex, Events: []*apiv2.Event{publishMessageEvent(tc.executingPackageID, 4)}}, sampleEffectiveAt, testRetiringDeadline.Add(-time.Second))
 
-			messages := messagesFromTx(tx, tc.tmpl, "PublishMessage", governanceReadScope, zap.NewNop())
+			messages := messagesFromTx(transaction, tc.template, "PublishMessage", governanceReadScope, zap.NewNop())
 
 			require.Len(t, messages, 1)
 			assert.Equal(t, tc.wantRole, messages[0].AcceptedPackageRole)

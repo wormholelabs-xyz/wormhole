@@ -18,15 +18,12 @@ import (
 	"google.golang.org/grpc/credentials/oauth"
 )
 
-// OAuthAudience is the optional `audience` parameter of the client-credentials token request. The zero value sends
-// no audience. Set it to the participant's Ledger API target audience when the identity provider adds `aud` only on
-// request (Auth0 style).
+// OAuthAudience is the optional `audience` parameter of the token request; the zero value sends none.
 type OAuthAudience struct {
 	value string
 }
 
-// ParseOAuthAudience returns the zero OAuthAudience for an empty string. It rejects invalid UTF-8, whitespace and
-// control characters at any position.
+// ParseOAuthAudience accepts an empty string or text without invalid UTF-8, whitespace or control characters.
 func ParseOAuthAudience(rawAudience string) (OAuthAudience, error) {
 	if rawAudience == "" {
 		return OAuthAudience{}, nil
@@ -59,8 +56,8 @@ type OAuthTokenURL struct {
 }
 
 // ParseOAuthTokenURL accepts an absolute https URL with a host name and an optional port, path and query.
-// SECURITY: an http token URL sends the client secret in plaintext. User information in the URL leaks a credential
-// into logs, so no error message repeats the URL. RFC 6749 section 3.2 forbids a fragment.
+// SECURITY: http sends the client secret in plaintext; user information leaks into logs, so no error repeats the URL.
+// RFC 6749 section 3.2 forbids a fragment.
 func ParseOAuthTokenURL(rawTokenURL string) (OAuthTokenURL, error) {
 	if rawTokenURL == "" {
 		return OAuthTokenURL{}, errors.New("OAuth token URL is empty")
@@ -110,13 +107,8 @@ type OAuthClientCredentials struct {
 	Audience     OAuthAudience
 }
 
-// newOAuthPerRPCCredentials builds per-RPC credentials that attach an OAuth2
-// client-credentials bearer token to every call. The oauth2 TokenSource caches
-// the token and refreshes it before expiry, so no manual refresh loop is
-// needed. PerRPCCredentials only cover NEW calls: Canton terminates long-lived
-// streams when the token they were opened with expires, which surfaces as a
-// stream error and is handled by the watcher's resubscribe-from-last-offset
-// logic.
+// newOAuthPerRPCCredentials attaches a cached, self-refreshing bearer token to every new call.
+// An open stream ends when its token expires; the watcher resubscribes from the last offset.
 func newOAuthPerRPCCredentials(ctx context.Context, clientCredentials OAuthClientCredentials) credentials.PerRPCCredentials {
 	return oauth.TokenSource{TokenSource: newClientCredentialsTokenSource(ctx, clientCredentials, nil)}
 }
@@ -124,8 +116,7 @@ func newOAuthPerRPCCredentials(ctx context.Context, clientCredentials OAuthClien
 // oauthTokenRequestTimeout bounds one token request, including the TLS handshake and the response body.
 const oauthTokenRequestTimeout = 30 * time.Second
 
-// newOAuthTokenHTTPClient returns the HTTP client of the token request. A nil transport selects
-// http.DefaultTransport.
+// newOAuthTokenHTTPClient returns the token request client; a nil transport selects http.DefaultTransport.
 func newOAuthTokenHTTPClient(transport http.RoundTripper) *http.Client {
 	return &http.Client{
 		Transport:     transport,
@@ -135,14 +126,12 @@ func newOAuthTokenHTTPClient(transport http.RoundTripper) *http.Client {
 }
 
 // refuseOAuthTokenEndpointRedirect fails every redirect of the token request.
-// SECURITY: a 307 or 308 redirect resends the request body, with the client secret, to the redirect target.
+// SECURITY: a 307 or 308 redirect resends the client secret to the redirect target.
 func refuseOAuthTokenEndpointRedirect(_ *http.Request, _ []*http.Request) error {
 	return errors.New("OAuth token endpoint answered with a redirect; token requests do not follow redirects")
 }
 
-// newClientCredentialsTokenSource is the testable seam beneath the gRPC
-// wrapper: a caching, self-refreshing token source for the client-credentials
-// grant. Production passes a nil tokenEndpointTransport; tests pass the transport of an httptest TLS server.
+// newClientCredentialsTokenSource returns a caching token source; tests pass the transport of an httptest TLS server.
 func newClientCredentialsTokenSource(ctx context.Context, clientCredentials OAuthClientCredentials, tokenEndpointTransport http.RoundTripper) oauth2.TokenSource {
 	// SECURITY: Do not pass an OAuthTokenURL that ParseOAuthTokenURL did not make.
 	if _, err := ParseOAuthTokenURL(clientCredentials.TokenURL.value); err != nil {
@@ -160,9 +149,7 @@ func newClientCredentialsTokenSource(ctx context.Context, clientCredentials OAut
 	return clientCredentialsConfig.TokenSource(tokenRequestContext)
 }
 
-// NewOAuthDialOption enables OAuth2 client-credentials authentication (e.g. a
-// Keycloak-fronted Ledger API) on the connection. Requires TLS transport;
-// dialing plaintext with these credentials fails.
+// NewOAuthDialOption enables OAuth2 client-credentials authentication; dialing plaintext with it fails.
 func NewOAuthDialOption(ctx context.Context, clientCredentials OAuthClientCredentials) grpc.DialOption {
 	return grpc.WithPerRPCCredentials(newOAuthPerRPCCredentials(ctx, clientCredentials))
 }

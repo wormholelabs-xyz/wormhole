@@ -8,13 +8,10 @@ import (
 	"go.uber.org/zap"
 )
 
-// maxDistinctUnpinnedPackageLabels bounds the executing_package_id label set.
-// Any party can upload a package that declares the pinned module and entity,
-// so the set of observed package ids is attacker-influenced.
+// maxDistinctUnpinnedPackageLabels bounds the executing_package_id label set; any party can upload a look-alike package.
 const maxDistinctUnpinnedPackageLabels = 8
 
-// unpinnedPackageOverflowLabel labels package ids seen after the cap. Package
-// ids are hex hashes, so it cannot collide with one.
+// unpinnedPackageOverflowLabel labels package ids seen after the cap; it cannot collide with a hex id.
 const unpinnedPackageOverflowLabel = "other"
 
 var unpinnedPublishMessages = promauto.NewCounterVec(
@@ -23,8 +20,7 @@ var unpinnedPublishMessages = promauto.NewCounterVec(
 		Help: "PublishMessage exercises on the pinned template that the watcher dropped because a package other than --cantonPackageID or --cantonRetiringPackageID executed them",
 	}, []string{"executing_package_id"})
 
-// unpinnedPackageLabels assigns each executing package id its own label until
-// maxDistinctUnpinnedPackageLabels ids are labeled, then the overflow label.
+// unpinnedPackageLabels labels each executing package id until the cap, then uses the overflow label.
 type unpinnedPackageLabels struct {
 	mu                sync.Mutex
 	labeledPackageIDs map[string]struct{}
@@ -49,9 +45,8 @@ func (labels *unpinnedPackageLabels) labelForPackageID(executingPackageID string
 
 var unpinnedPublishPackageLabels = newUnpinnedPackageLabels()
 
-// recordUnpinnedPublish logs and counts an exercise of the watched choice on
-// the pinned module and entity under a package id outside the accepted set.
-// Callers drop the exercise: the package pin is a security boundary.
+// recordUnpinnedPublish logs and counts an exercise under a package id outside the accepted set.
+// SECURITY: callers drop the exercise; the package pin is a security boundary.
 func recordUnpinnedPublish(updateID string, executingPackageID string, acceptedPackageIDs AcceptedPackageIDs, logger *zap.Logger) {
 	unpinnedPublishMessages.WithLabelValues(unpinnedPublishPackageLabels.labelForPackageID(executingPackageID)).Inc()
 	if logger == nil {

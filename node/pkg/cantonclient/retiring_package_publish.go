@@ -33,7 +33,7 @@ func recordRetiringPackagePublishAfterDeadline(updateID string, executingPackage
 		zap.Time("recordTime", recordTime))
 }
 
-// recordPublishWithoutRecordTime logs and counts a retiring-core publish the deadline cannot be checked for.
+// recordPublishWithoutRecordTime logs and counts a retiring-core publish without a record time.
 func recordPublishWithoutRecordTime(updateID string, executingPackageID string, logger *zap.Logger) {
 	publishesWithoutRecordTime.Inc()
 	if logger == nil {

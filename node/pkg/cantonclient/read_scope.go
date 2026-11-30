@@ -8,16 +8,15 @@ import (
 
 const (
 	partyIDDelimiter = "::"
-	// Canton UniqueIdentifier identifier: String185.
+	// Canton String185.
 	maxPartyIDHintLen = 185
-	// Multihash of a SHA-256 digest: 0x12 (sha2-256), 0x20 (32 bytes).
+	// SHA-256 multihash header: 0x12, 0x20.
 	partyIDFingerprintPrefix = "1220"
 	partyIDFingerprintLen    = len(partyIDFingerprintPrefix) + 64
 )
 
-// PartyID is a Canton party id `<hint>::<fingerprint>`. The fingerprint is a
-// namespace fingerprint in the form Canton generates: 1220 + 64 lowercase hex.
-// The hint is 1 to 185 characters of [A-Za-z0-9_-].
+// PartyID is a Canton party id `<hint>::<fingerprint>`.
+// Fingerprint: 1220 + 64 lowercase hex. Hint: 1 to 185 characters of [A-Za-z0-9_-].
 type PartyID struct {
 	text string
 }
@@ -76,8 +75,8 @@ func checkPartyIDFingerprint(fingerprint string) error {
 }
 
 // String is the party id as the Ledger API carries it.
-func (p PartyID) String() string {
-	return p.text
+func (partyID PartyID) String() string {
+	return partyID.text
 }
 
 type readScopeKind uint8
@@ -88,8 +87,7 @@ const (
 	readScopeKindAnyPartyUnsafeDevMode
 )
 
-// ReadScope is the party set the watcher reads: the guardianGovernance party,
-// or every party on the participant (unsafe dev mode only).
+// ReadScope is the party set the watcher reads: the guardianGovernance party, or every party (unsafe dev mode only).
 type ReadScope struct {
 	kind                    readScopeKind
 	guardianGovernanceParty PartyID
@@ -113,8 +111,7 @@ func ReadAnyPartyUnsafeDevMode(unsafeDevMode bool) (ReadScope, error) {
 	return ReadScope{kind: readScopeKindAnyPartyUnsafeDevMode}, nil
 }
 
-// ParseReadScope maps the read-as party flag to a ReadScope. Empty selects any
-// party, which only unsafe dev mode admits.
+// ParseReadScope maps the read-as party flag to a ReadScope; empty selects any party, admitted only in unsafe dev mode.
 func ParseReadScope(readAsParty string, unsafeDevMode bool) (ReadScope, error) {
 	if readAsParty == "" {
 		return ReadAnyPartyUnsafeDevMode(unsafeDevMode)
@@ -127,15 +124,15 @@ func ParseReadScope(readAsParty string, unsafeDevMode bool) (ReadScope, error) {
 }
 
 // CheckWasConstructed rejects the zero ReadScope.
-func (s ReadScope) CheckWasConstructed() error {
-	switch s.kind {
+func (readScope ReadScope) CheckWasConstructed() error {
+	switch readScope.kind {
 	case readScopeKindGuardianGovernance:
-		if s.guardianGovernanceParty == (PartyID{}) {
+		if readScope.guardianGovernanceParty == (PartyID{}) {
 			return errReadScopeNotConstructed
 		}
 		return nil
 	case readScopeKindAnyPartyUnsafeDevMode:
-		if s.guardianGovernanceParty != (PartyID{}) {
+		if readScope.guardianGovernanceParty != (PartyID{}) {
 			return errReadScopeNotConstructed
 		}
 		return nil
@@ -147,23 +144,23 @@ func (s ReadScope) CheckWasConstructed() error {
 }
 
 // GuardianGovernanceParty is the read-as party of a guardianGovernance scope.
-func (s ReadScope) GuardianGovernanceParty() (PartyID, bool) {
-	if s.kind != readScopeKindGuardianGovernance {
+func (readScope ReadScope) GuardianGovernanceParty() (PartyID, bool) {
+	if readScope.kind != readScopeKindGuardianGovernance {
 		return PartyID{}, false
 	}
-	return s.guardianGovernanceParty, true
+	return readScope.guardianGovernanceParty, true
 }
 
 // IsAnyPartyUnsafeDevMode reports the any-party scope.
-func (s ReadScope) IsAnyPartyUnsafeDevMode() bool {
-	return s.kind == readScopeKindAnyPartyUnsafeDevMode
+func (readScope ReadScope) IsAnyPartyUnsafeDevMode() bool {
+	return readScope.kind == readScopeKindAnyPartyUnsafeDevMode
 }
 
 // String is for logs.
-func (s ReadScope) String() string {
-	switch s.kind {
+func (readScope ReadScope) String() string {
+	switch readScope.kind {
 	case readScopeKindGuardianGovernance:
-		return s.guardianGovernanceParty.String()
+		return readScope.guardianGovernanceParty.String()
 	case readScopeKindAnyPartyUnsafeDevMode:
 		return "any party (unsafe dev mode)"
 	case readScopeKindNotConstructed:

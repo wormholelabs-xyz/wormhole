@@ -12,9 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestOAuthPerRPCCredentials proves the client-credentials grant is executed
-// against the token endpoint and the resulting bearer token is attached as
-// per-RPC authorization metadata.
+// The client-credentials grant runs against the token endpoint and the bearer token is attached per RPC.
 func TestOAuthPerRPCCredentials(t *testing.T) {
 	var gotGrant, gotID, gotSecret string
 	tokenEndpoint := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,9 +39,7 @@ func TestOAuthPerRPCCredentials(t *testing.T) {
 	assert.Equal(t, "cid", gotID)
 	assert.Equal(t, "csecret", gotSecret)
 
-	// The gRPC wrapper must refuse plaintext transports: bearer tokens on an
-	// unencrypted channel would leak credentials. (Its GetRequestMetadata can
-	// only run inside a real TLS-backed RPC, so it is not exercised here.)
+	// Plaintext transports are refused: a bearer token on an unencrypted channel leaks.
 	perRPCCredentials := newOAuthPerRPCCredentials(context.Background(), OAuthClientCredentials{TokenURL: tokenURL, ClientID: "cid", ClientSecret: "csecret"})
 	assert.True(t, perRPCCredentials.RequireTransportSecurity())
 }
