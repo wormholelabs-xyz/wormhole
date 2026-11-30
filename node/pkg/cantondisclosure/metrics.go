@@ -26,9 +26,8 @@ const (
 	IndexRebuildReasonReadPartyRehosted IndexRebuildReason = "read_party_rehosted"
 )
 
-// NewMetricsRegistry returns a new registry with the disclosure metrics of served and the Go runtime and process
-// metrics. The service serves it on its status address; only these registries hold the disclosure metrics.
-// Each call returns a separate registry; the counters are shared by every registry of the process.
+// NewMetricsRegistry returns a registry with the disclosure metrics of served, the Go runtime metrics and the process
+// metrics. Each call returns a separate registry; the counters are shared by every registry of the process.
 func (served *ServedIndex) NewMetricsRegistry() (*prometheus.Registry, error) {
 	if served == nil {
 		return nil, errors.New("cantondisclosure: metrics registry of a nil served index")
@@ -141,7 +140,6 @@ func allServiceReadinessStatuses() []ServiceReadinessStatus {
 	return statuses
 }
 
-// The counters are registered by NewMetricsRegistry only.
 var (
 	readPartyHostingReadFailuresCounter = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "wormhole_canton_disclosure_read_party_hosting_read_failures_total",

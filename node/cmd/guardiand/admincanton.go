@@ -78,7 +78,7 @@ type cantonPublishListing struct {
 	SkippedForeignRegistrarCount int
 }
 
-// parseListPublishesReadScope requires a guardianGovernance party: the command has no unsafe dev mode.
+// parseListPublishesReadScope requires a guardianGovernance party.
 func parseListPublishesReadScope(readAsParty string) (cantonclient.ReadScope, error) {
 	return cantonclient.ParseReadScope(readAsParty, false)
 }
