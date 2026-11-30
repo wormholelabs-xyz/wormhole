@@ -1,86 +1,36 @@
-// Canton console topology script: bootstrap `guardianGovernance` as an
-// external, decentralized-namespace party owned by a k-of-n threshold of
-// guardian keys (default 2-of-3), following the same pattern the Canton
-// Network DSO party uses.
+// Canton console script: bootstrap `guardianGovernance` as an external party of a decentralized namespace owned by
+// a k-of-n threshold of guardian keys (default 2-of-3).
+// Run: `dpm canton-console --bootstrap guardian_governance.canton` against a running participant.
+// Driver: setup_guardian_governance.sh.
 //
-// Run via `dpm canton-console --bootstrap guardian_governance.canton` against
-// a running participant (sandbox locally; a real participant connected to
-// the CN global synchronizer in production -- see canton/README.md). The
-// bash wrapper `setup_guardian_governance.sh` drives this end to end.
+// EXTERNAL SIGNING: each owner-authorized topology transaction is generated unsigned
+// (`topology.transactions.generate`), signed by the owner's external signer over its hash
+// (GG_OWNER_SIGN_ARGV_*, `Signature.fromExternalSigning`), then loaded signed (`topology.transactions.load`).
+// The participant handles hashes, public keys and signatures only. Owner private keys stay in guardian custody.
+// Vault-backed signing is used only for the participant's own consent-to-host signature.
+// PartyToParticipant.partySigningKeys carries the owner keys; PartyToKeyMapping is deprecated since Canton 3.4.
 //
-// EXTERNAL SIGNING FLOW: every owner-authorized topology transaction is built
-// in three explicit steps -- generated UNSIGNED (`topology.transactions.generate`),
-// signed by each owner's external signer over the transaction hash
-// (GG_OWNER_SIGN_ARGV_*, wrapped via `Signature.fromExternalSigning`), and only
-// then submitted fully signed (`topology.transactions.load`). The participant
-// only ever handles hashes, public keys, and signatures; owner private keys
-// stay inside guardian custody (HSM/KMS/offline signer) and never touch the
-// participant host. Production uses this exact code path -- local/test and
-// production differ only in what GG_OWNER_SIGN_ARGV_* points at (this repo's
-// `guardian_key_tool.js` vs. a real custody CLI), not in the
-// topology-construction code.
-//
-// Vault-backed signing (the console's one-call convenience methods such as
-// `topology.decentralized_namespaces.propose` / `party_to_participant_mappings
-// .propose` with `signedBy=<fingerprint>`, or `transactions.sign`) draws
-// private keys from the participant's own crypto vault, so it is used here
-// only for the participant's own identity key -- the consent-to-host
-// signature below; using it for owner signatures would require importing
-// guardian keys into the node.
-//
-// PartyToKeyMapping is deliberately NOT used: it was deprecated in Canton 3.4
-// in favor of putting the party's signing keys directly on PartyToParticipant
-// via `partySigningKeys` (a `SigningKeysWithThreshold`), which is what this
-// script does.
-//
-// Configuration (environment variables; see setup_guardian_governance.sh for
-// the values it sets):
-//   GG_OWNER_PUBKEY_1/2/3   Paths to the three owners' Ed25519 public keys,
-//                           DER-encoded X.509 SubjectPublicKeyInfo (the same
-//                           format `openssl` and Node's `crypto` module
-//                           produce, and what `guardian_key_tool.js generate`
-//                           writes as `<prefix>.pub`). Required.
-//   GG_OWNER_SIGN_ARGV_1/2/3
-//                           Signer command as a JSON array of strings: the
-//                           program, then its arguments, for example
-//                           ["node", "guardian_key_tool.js", "sign", "owner1.key"].
-//                           The script appends the hex-encoded hash as the last
-//                           argument, with no shell, and reads 64 bytes of raw
-//                           Ed25519 signature as lowercase hex from stdout.
-//                           This is the pluggable custody boundary: locally it
-//                           runs guardian_key_tool.js against a same-host key
-//                           file; in production it should invoke a real
-//                           HSM/KMS/offline signer. Required.
-//   GG_THRESHOLD            Signing/authorization threshold, k of 3. Default 2.
-//   GG_PARTY_NAME           Party name allocated under the decentralized
-//                           namespace. Default "guardianGovernance".
-//   GG_FEE_CUSTODY_PARTY_NAME
-//                           Name of a second party under the same namespace,
-//                           with the same hosts, confirmation threshold and
-//                           signing keys: the CoreState fee recipient. Empty
-//                           or unset: no second party.
-//   GG_NTT_CUSTODY_PARTY_NAME
-//                           Name of a third party under the same namespace,
-//                           with the same hosts, confirmation threshold and
-//                           signing keys: the NTT reserve custodian. Empty
-//                           or unset: no third party.
-//   GG_SYNCHRONIZER_ALIAS   Alias of the synchronizer to submit topology to.
-//                           Default: the participant's sole connected
-//                           synchronizer (fails if there is more than one and
-//                           this is unset).
-//   GG_ARTIFACTS_FILE       Output path for the artifacts JSON (party id,
-//                           namespace id, owner fingerprints/pubkey paths,
-//                           threshold). Default "guardian-governance-artifacts.json".
-//   GG_HOSTING_PARTICIPANTS Comma-separated console names of the participants
-//                           that host the party at Confirmation. The first
-//                           one submits the topology. Default: the sole
-//                           participant bound in the console session.
-//   GG_CONFIRMATION_THRESHOLD
-//                           PartyToParticipant confirmation threshold across
-//                           the hosting participants. Required when
-//                           GG_HOSTING_PARTICIPANTS names more than one
-//                           participant, and then a majority of them;
-//                           default 1 for one participant.
+// Environment:
+//   GG_OWNER_PUBKEY_1/2/3     Required. Paths to the owners' Ed25519 public keys, DER X.509 SubjectPublicKeyInfo
+//                             (the `<prefix>.pub` file of `guardian_key_tool.js generate`).
+//   GG_OWNER_SIGN_ARGV_1/2/3  Required. Signer command as a JSON array, for example
+//                             ["node", "guardian_key_tool.js", "sign", "owner1.key"]. The script appends the
+//                             hex hash as the last argument, runs without a shell, and reads the 64-byte raw
+//                             Ed25519 signature as lowercase hex from stdout. Custody boundary: an HSM, KMS
+//                             or offline signer in production.
+//   GG_THRESHOLD              Signing threshold, k of 3. Default 2.
+//   GG_PARTY_NAME             Party name under the namespace. Default "guardianGovernance".
+//   GG_FEE_CUSTODY_PARTY_NAME Second party under the namespace, same hosts, threshold and keys: the CoreState
+//                             fee recipient. Empty or unset: no second party.
+//   GG_NTT_CUSTODY_PARTY_NAME Third party under the namespace, same hosts, threshold and keys: the NTT reserve
+//                             custodian. Empty or unset: no third party.
+//   GG_SYNCHRONIZER_ALIAS     Synchronizer for the topology. Default: the sole connected synchronizer; fails
+//                             on more than one when unset.
+//   GG_ARTIFACTS_FILE         Output artifacts JSON. Default "guardian-governance-artifacts.json".
+//   GG_HOSTING_PARTICIPANTS   Comma-separated console names of the Confirmation hosts. The first submits the
+//                             topology. Default: the sole participant bound in the console session.
+//   GG_CONFIRMATION_THRESHOLD PartyToParticipant confirmation threshold. Required for more than one hosting
+//                             participant, and then a majority of them. Default 1 for one participant.
 
 import com.digitalasset.canton.topology._
 import com.digitalasset.canton.topology.transaction._
@@ -217,10 +167,7 @@ val synchronizerTopologyStore: TopologyStoreId = TopologyStoreId.Synchronizer(sy
 val protocolVersion = com.digitalasset.canton.version.ProtocolVersion.latest
 
 // --- Load the three owner public keys and give Canton their exact fingerprint/namespace. ---
-// `SigningPublicKey.create` is a pure value constructor (no vault access, no
-// private-key material involved); its `.fingerprint` matches exactly what
-// `keys.public.upload` would compute server-side for the same bytes, so the
-// namespace derivation below is correct without needing a round trip.
+// `.fingerprint` of `SigningPublicKey.create` equals the one `keys.public.upload` computes server-side.
 def loadOwnerKey(pubFile: String): SigningPublicKey = {
   val publicKeyDer = ByteString.copyFrom(Files.readAllBytes(Paths.get(pubFile)))
   SigningPublicKey
@@ -230,10 +177,7 @@ def loadOwnerKey(pubFile: String): SigningPublicKey = {
 val ownerPubkeys = ownerPubkeyFiles.map(loadOwnerKey)
 val ownerNamespaces = ownerPubkeys.map(k => Namespace(k.fingerprint))
 
-// Invoke this owner's external signer (GG_OWNER_SIGN_ARGV_i) over the given
-// topology-transaction hash and wrap the raw signature bytes it returns as a
-// Canton `Signature`. The signer never runs inside this JVM process and this
-// script never sees (or could see) any owner's private key material.
+// externalSign: GG_OWNER_SIGN_ARGV_i signs the topology transaction hash; the raw signature becomes a Canton `Signature`.
 def externalSign(signerArgv: Seq[String], hash: Hash, fingerprint: Fingerprint): Signature = {
   val hashHex = bytesToHex(hash.getCryptographicEvidence.toByteArray)
   val signatureBytes = runOwnerSigner(signerArgv, hashHex, fingerprint.toProtoPrimitive)
@@ -267,10 +211,7 @@ def awaitTopology(description: String)(isEffective: => Boolean): Unit = {
 println(s"[guardian-governance] owner namespaces: ${ownerNamespaces.mkString(", ")}")
 
 // --- Step 1: each owner's root NamespaceDelegation, self-signed externally. ---
-// A namespace's root key must have an explicit self-signed NamespaceDelegation
-// on record before Canton will accept further signatures "as" that namespace
-// (this bootstraps the namespace's root of trust, the same way a node's own
-// identity key does).
+// Canton accepts signatures "as" a namespace only after its root key has a self-signed NamespaceDelegation.
 val rootDelegations = (ownerNamespaces, ownerPubkeys, ownerSignerArgvs).zipped.map { (ns, pub, signerArgv) =>
   val mapping = NamespaceDelegation
     .create(ns, pub, DelegationRestriction.CanSignAllMappings)
@@ -287,11 +228,7 @@ awaitTopology("owner root namespace delegations") {
 println("[guardian-governance] root namespace delegations loaded")
 
 // --- Step 2: DecentralizedNamespaceDefinition, threshold-of-3, all 3 owners externally sign. ---
-// Creating a brand-new decentralized namespace requires every declared owner
-// to authorize it (the namespace does not exist yet, so its own threshold
-// cannot yet govern authorization of this transaction); the threshold takes
-// effect for everything that references the namespace afterwards -- including
-// amending this very definition later (owner rotation).
+// Creation needs every declared owner: the namespace threshold governs only later transactions, owner rotation included.
 val ownerNamespaceSet: Set[Namespace] = ownerNamespaces.toSet
 val decentralizedNamespace = DecentralizedNamespaceDefinition.computeNamespace(ownerNamespaceSet)
 val decentralizedNamespaceDefinition = DecentralizedNamespaceDefinition.tryCreate(decentralizedNamespace, threshold, ownerNamespaceSet)
@@ -308,10 +245,7 @@ awaitTopology("decentralized namespace definition") {
 }
 println(s"[guardian-governance] decentralized namespace created: $decentralizedNamespace (threshold ${threshold.value}-of-${ownerNamespaces.size})")
 
-// --- Step 3: allocate the party under the decentralized namespace, host it at
-// Confirmation, and register the same owner keys as its threshold signing
-// keys (PartyToParticipant.partySigningKeys -- the modern replacement for the
-// deprecated standalone PartyToKeyMapping). ---
+// --- Step 3: allocate the party, host it at Confirmation, register the owner keys as partySigningKeys. ---
 val signingKeys = SigningKeysWithThreshold(NonEmpty.mk(Set, ownerPubkeys.head, ownerPubkeys.tail: _*), threshold)
 // allocateNamespaceParty: one party under the decentralized namespace, hosted at Confirmation by each hosting
 // participant, with the owner keys as its threshold signing keys.
@@ -332,9 +266,7 @@ def allocateNamespaceParty(name: String): PartyId = {
   val signedPartyToParticipantOwnersOnly = partyToParticipantOwnerSignatures.tail.foldLeft(
     SignedTopologyTransaction.withSignature(unsignedPartyToParticipant, partyToParticipantOwnerSignatures.head, isProposal = false, protocolVersion)
   )(_.addSingleSignature(_))
-  // Each hosting participant must also consent to host the party; that is a
-  // LOCAL signature (that participant's own identity key), added via its
-  // vault-backed `transactions.sign`, not an external one.
+  // Hosting consent: local signature of each participant's own identity key (vault-backed `transactions.sign`).
   val signedPartyToParticipant = hostingParticipants.foldLeft(signedPartyToParticipantOwnersOnly: GenericSignedTopologyTransaction) { (signedSoFar, host) =>
     host.topology.transactions
       .sign(Seq(signedSoFar), synchronizerTopologyStore, signedBy = Seq(host.id.uid.namespace.fingerprint))
@@ -358,9 +290,7 @@ val partyId = allocateNamespaceParty(partyName)
 val feeCustodyPartyId: Option[PartyId] = feeCustodyPartyName.map(allocateNamespaceParty)
 val nttCustodyPartyId: Option[PartyId] = nttCustodyPartyName.map(allocateNamespaceParty)
 
-// --- Artifacts: the handoff to (a) the local test harness's assertions and
-// (b) the eventual CN-synchronizer submission. Deliberately plain hand-built
-// JSON (no library dependency) since the shape is flat and fully known here. ---
+// --- Artifacts JSON: input of the test harness assertions and of the synchronizer submission. ---
 def jsonString(s: String): String = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 val ownersJson = (ownerNamespaces, ownerPubkeyFiles).zipped.map { (ns, pubFile) =>
   s"""    { "namespace": ${jsonString(ns.fingerprint.toProtoPrimitive)}, "publicKeyFile": ${jsonString(pubFile)} }"""

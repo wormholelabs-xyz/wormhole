@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A7 rehearsal: a transaction with guardianGovernance as informee runs only on packages that every
+# Rehearsal: a transaction with guardianGovernance as informee runs only on packages that every
 # guardianGovernance host vetted, not only a confirmation-threshold number of hosts.
 #   1. Vet wormhole-localnet-vetting-probe 1.0.0 on all three hosts.
 #   2. Vet 2.0.0 on app-provider only (unvet it on sv and app-user if a previous run vetted it).

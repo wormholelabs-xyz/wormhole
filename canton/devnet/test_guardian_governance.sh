@@ -1,29 +1,20 @@
 #!/usr/bin/env bash
-#
-# Local end-to-end test for the guardianGovernance external-party bootstrap.
-# Starts (or reuses) a `dpm sandbox`, runs setup_guardian_governance.sh, then
-# asserts:
-#
-#   - Rejected setups (hosting participants, confirmation threshold, owner
-#     signature shape) fail before the first topology load.
-#   - DN created: 3 owners, threshold 2.
-#   - Party allocated: guardianGovernance::<dn>, hosted at Confirmation,
-#     2-of-3 party signing keys. feeCustody::<dn> and nttCustody::<dn>
-#     allocated in the same namespace.
-#   - The local party LabsOperator creates one WormholeGenesisOffer.
-#   - AcceptGenesis with 1-of-3 guardianGovernance signatures: rejected.
-#   - AcceptGenesis with no namespace signature (the operator alone): rejected
-#     (anti-forgery -- the crux property).
-#   - No feeCustody signature, 1-of-3 feeCustody, or no nttCustody signature:
-#     rejected.
-#   - 2-of-3 for each of the three parties: AcceptGenesis commits.
-#   - A rerun finds the CoreState and stops.
+# Local end-to-end test of the guardianGovernance external-party bootstrap.
+# Starts (or reuses) a `dpm sandbox`, runs setup_guardian_governance.sh, then asserts:
+#   - rejected setups (hosting participants, confirmation threshold, owner signature shape) fail before the first
+#     topology load
+#   - namespace: 3 owners, threshold 2
+#   - party guardianGovernance::<namespace> hosted at Confirmation with 2-of-3 signing keys; feeCustody and
+#     nttCustody allocated in the same namespace
+#   - LabsOperator creates one WormholeGenesisOffer
+#   - AcceptGenesis is rejected with 1-of-3 guardianGovernance signatures, with no namespace signature (operator
+#     alone), with no feeCustody signature, with 1-of-3 feeCustody, and with no nttCustody signature
+#   - AcceptGenesis commits with 2-of-3 for each of the three parties
+#   - a rerun finds the CoreState and stops
 #
 # Usage: test_guardian_governance.sh
-#   Assumes `dpm sandbox` is NOT already running on :6865/:6864 -- this script
-#   starts one in a scratch directory and tears it down on exit. Set
-#   GG_TEST_REUSE_SANDBOX=1 to instead reuse an already-running sandbox
-#   (skips start/stop; useful for interactive debugging).
+#   Needs no `dpm sandbox` on :6865/:6864: the script starts one in a scratch directory and stops it on exit.
+#   GG_TEST_REUSE_SANDBOX=1 reuses a running sandbox and skips start and stop.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,8 +56,7 @@ list_sandbox_process_tree() {
 # shellcheck disable=SC2329 # invoked via trap
 cleanup() {
   if [ -n "${SANDBOX_PID}" ]; then
-    # `dpm sandbox` forks the JVM as a child; collect the tree before the
-    # parent dies and the JVM is reparented to init.
+    # Collect the tree before the parent dies: the sandbox JVM is its child.
     local sandbox_pids
     sandbox_pids="$(list_sandbox_process_tree | xargs)"
     log "stopping sandbox process tree (pids ${sandbox_pids})"
@@ -119,9 +109,7 @@ val p = sandbox
 println("PACKAGE_ID=" + p.dars.upload("${CORE_DAR}"))
 println("GENESIS_PACKAGE_ID=" + p.dars.upload("${GENESIS_DAR}"))
 EOF
-# The Ledger API port accepts connections slightly before the participant has
-# finished auto-connecting to its built-in synchronizer; DAR upload needs a
-# synchronizer to vet against, so retry briefly rather than racing it.
+# The Ledger API port opens before the participant connects to its built-in synchronizer; DAR upload needs one to vet. Retry.
 GG_CORE_PACKAGE_ID=""
 for _ in $(seq 1 15); do
   UPLOAD_OUT="$(dpm canton-console --no-tty --bootstrap "${UPLOAD_SCRIPT}" < /dev/null 2>&1)"

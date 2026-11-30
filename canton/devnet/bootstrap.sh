@@ -1,42 +1,29 @@
 #!/usr/bin/env bash
-#
-# Bootstrap the Wormhole core bridge on the Canton sandbox: allocate the
-# guardianGovernance party and create the CoreState (with the devnet guardian) by
-# running the Test.TestCore:setup Daml Script.
+# Bootstrap the core bridge on the Canton sandbox: allocate guardianGovernance and create the CoreState
+# (devnet guardian) with the Test.TestCore:setup Daml Script.
 set -euo pipefail
 
-# Reach the sandbox over localhost: this runs in the same pod as the canton-node
-# container, and the `canton` Service has no endpoint until the pod is Ready —
-# which won't happen until this bootstrap finishes (the /canton/success readiness
-# gate), so using the Service name here would deadlock.
-HOST="${CANTON_HOST:-localhost}"
-PORT="${CANTON_LEDGER_API_PORT:-6865}"
-# The test DAR carries the Test.TestCore:setup script and packs core's DALFs, so
-# --upload-dar uploads (and vets) the core package too.
-DAR=/canton/wormhole-core-test.dar
-RESULT=/canton/setup-result.json
+# Localhost: the `canton` Service has no endpoint until the pod is Ready, which waits for this script (/canton/success).
+LEDGER_API_HOST="${CANTON_HOST:-localhost}"
+LEDGER_API_PORT="${CANTON_LEDGER_API_PORT:-6865}"
+# The test DAR packs core's DALFs, so --upload-dar vets the core package too.
+CORE_TEST_DAR_PATH=/canton/wormhole-core-test.dar
+SETUP_RESULT_FILE=/canton/setup-result.json
 
-/canton/devnet/wait_for_ledger.sh "${HOST}" "${PORT}"
+/canton/devnet/wait_for_ledger.sh "${LEDGER_API_HOST}" "${LEDGER_API_PORT}"
 
 echo "[canton] running Test.TestCore:setup"
-# Canton Network toolchain: `dpm script`. --upload-dar uploads AND vets the DAR
-# (synchronously) before running, which is required on Canton 3.x — a bare
-# upload races package vetting and the first create fails with
-# PACKAGE_SELECTION_FAILED. Note the flag is --ledger-port (not --port).
+# --upload-dar uploads and vets before the run; a bare upload races vetting (PACKAGE_SELECTION_FAILED on Canton 3.x).
 dpm script \
-  --dar "${DAR}" \
+  --dar "${CORE_TEST_DAR_PATH}" \
   --upload-dar yes \
   --script-name Test.TestCore:setup \
-  --ledger-host "${HOST}" \
-  --ledger-port "${PORT}" \
-  --output-file "${RESULT}"
+  --ledger-host "${LEDGER_API_HOST}" \
+  --ledger-port "${LEDGER_API_PORT}" \
+  --output-file "${SETUP_RESULT_FILE}"
 
-# The setup script returns a tuple {"_1": <GuardianGovernance>, "_2": <ContractId>}
-# as JSON. The party id is the only quoted value containing "::" (the namespace
-# separator). guardianGovernance is the party a production guardian reads as via
-# --cantonReadAsParty. The devnet sandbox is a single participant, so no topology
-# work is needed; the id is surfaced for information / wiring only.
-GOVERNANCE_PARTY="$(grep -oE '"[^"]*::[^"]*"' "${RESULT}" | sed -n '1p' | tr -d '"')"
+# Result: {"_1": <GuardianGovernance>, "_2": <ContractId>}. The party id is the only quoted value with "::".
+GOVERNANCE_PARTY="$(grep -oE '"[^"]*::[^"]*"' "${SETUP_RESULT_FILE}" | sed -n '1p' | tr -d '"')"
 echo "[canton] setup complete; guardianGovernance party (--cantonReadAsParty): ${GOVERNANCE_PARTY}"
 
 touch /canton/success

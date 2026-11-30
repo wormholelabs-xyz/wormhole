@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# L5 snapshot forgery (LocalNet only): run console/forge_coin_contract.canton with a Ledger API token for app-provider.
+# Snapshot forgery (LocalNet only): run console/forge_coin_contract.canton with a Ledger API token for app-provider.
 # Usage: forge_coin_contract.sh            generate FORGE_COIN_COUNT invented coins into FORGE_OUTPUT_FILE
 #        FORGE_MODE=merge FORGE_MERGE_BASE=<export.gz> FORGE_MERGE_OUTPUT=<out.gz> forge_coin_contract.sh
 # Generate mode writes the attacker party and the forged coin ids to $LOCALNET_STATE_DIR/guardian4/forgery.json, which
