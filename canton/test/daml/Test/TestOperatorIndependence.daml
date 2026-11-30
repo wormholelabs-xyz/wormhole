@@ -25,9 +25,7 @@ import Test.TestCore
 import Test.TestRedTeamCore (checkAttackFailedWith, rtAppMessageBySet0, rtGuardianSetUpgradeWrongEmitterAddress,
   rtGuardianSetUpgradeWrongEmitterChain, rtSetMessageFeeBySet1BelowQuorum, upgradeToSet1)
 
-----------------------------------------------------------------------
 -- Helpers
-----------------------------------------------------------------------
 
 -- | The core parties of one test bridge, read back from its genesis contracts.
 data CoreBridge = CoreBridge with
@@ -115,9 +113,7 @@ transferFeesRecipient = parseHexTextOrAbort (mconcat (replicate 32 "d4"))
 transferFeesAmount : Int
 transferFeesAmount = 9
 
-----------------------------------------------------------------------
 -- Test 1: signatories and observers
-----------------------------------------------------------------------
 
 data StakeholderCase = StakeholderCase with
     templateName         : Text
@@ -133,10 +129,10 @@ testCoreTemplateSignatoriesAndObservers = do
   owner <- allocateParty "StakeholderOwner"
   consumer <- allocateParty "StakeholderConsumer"
   relayer <- allocateParty "StakeholderRelayer"
-  let gg = bridge.guardianGovernance
-  Some coreState <- queryContractId gg bridge.coreStateCid
-  Some emitterRegistry <- queryContractId gg bridge.emitterRegistryCid
-  Some replayRegistry <- queryContractId gg bridge.replayRegistryCid
+  let guardianGovernance = bridge.guardianGovernance
+  Some coreState <- queryContractId guardianGovernance bridge.coreStateCid
+  Some emitterRegistry <- queryContractId guardianGovernance bridge.emitterRegistryCid
+  Some replayRegistry <- queryContractId guardianGovernance bridge.replayRegistryCid
   emitterCid <- registerEmitterAs bridge owner
   Some emitter <- queryContractId owner emitterCid
   rootCid <- claimReplayRootAs bridge consumer "stakeholders" 1
@@ -146,15 +142,15 @@ testCoreTemplateSignatoriesAndObservers = do
   Some child <- queryContractId consumer childCid
   nibbleCountOfPrefix child.prefix === 1
   _ <- relayGovernance bridge relayer bridge.coreStateCid govTransferFeesVAA
-  [(_, feeWithdrawal)] <- query @FeeWithdrawalAuthorization gg
+  [(_, feeWithdrawal)] <- query @FeeWithdrawalAuthorization guardianGovernance
   let cases =
-        [ StakeholderCase "CoreState" (signatory coreState) (observer coreState) [gg, bridge.feeCustody]
-        , StakeholderCase "EmitterRegistry" (signatory emitterRegistry) (observer emitterRegistry) [gg]
-        , StakeholderCase "ReplayRootRegistry" (signatory replayRegistry) (observer replayRegistry) [gg]
-        , StakeholderCase "Emitter" (signatory emitter) (observer emitter) [owner, gg]
-        , StakeholderCase "ReplayNode root" (signatory root) (observer root) [consumer, gg]
-        , StakeholderCase "ReplayNode child" (signatory child) (observer child) [consumer, gg]
-        , StakeholderCase "FeeWithdrawalAuthorization" (signatory feeWithdrawal) (observer feeWithdrawal) [gg]
+        [ StakeholderCase "CoreState" (signatory coreState) (observer coreState) [guardianGovernance, bridge.feeCustody]
+        , StakeholderCase "EmitterRegistry" (signatory emitterRegistry) (observer emitterRegistry) [guardianGovernance]
+        , StakeholderCase "ReplayRootRegistry" (signatory replayRegistry) (observer replayRegistry) [guardianGovernance]
+        , StakeholderCase "Emitter" (signatory emitter) (observer emitter) [owner, guardianGovernance]
+        , StakeholderCase "ReplayNode root" (signatory root) (observer root) [consumer, guardianGovernance]
+        , StakeholderCase "ReplayNode child" (signatory child) (observer child) [consumer, guardianGovernance]
+        , StakeholderCase "FeeWithdrawalAuthorization" (signatory feeWithdrawal) (observer feeWithdrawal) [guardianGovernance]
         ]
   forA_ cases \stakeholderCase -> do
     assertMsg (stakeholderCase.templateName <> ": signatories " <> show stakeholderCase.actualSignatories)
@@ -162,9 +158,7 @@ testCoreTemplateSignatoriesAndObservers = do
     assertMsg (stakeholderCase.templateName <> ": observers " <> show stakeholderCase.actualObservers)
       (null stakeholderCase.actualObservers)
 
-----------------------------------------------------------------------
 -- Test 2: each core function needs only the caller's authority
-----------------------------------------------------------------------
 
 -- | Each submission acts as the listed caller only, with disclosures from a
 -- guardian participant.
@@ -178,16 +172,16 @@ testEachCoreFunctionNeedsOnlyCallerAuthority = do
   consumer <- allocateParty "CallerOnlyConsumer"
   verifier <- allocateParty "CallerOnlyVerifier"
   relayer <- allocateParty "CallerOnlyRelayer"
-  let gg = bridge.guardianGovernance
+  let guardianGovernance = bridge.guardianGovernance
 
   -- RegisterEmitter: requester only.
   registryDisclosure <- discloseAsGuardianGovernance bridge bridge.emitterRegistryCid
   (_, emitterCid) <- submit (actAs requester <> disclose registryDisclosure) do
     exerciseCmd bridge.emitterRegistryCid RegisterEmitter with
       requester, payer = requester, coreStateCid = None, feeAllocation = None
-      expectedGuardianGovernance = gg
+      expectedGuardianGovernance = guardianGovernance
   Some emitter <- queryContractId requester emitterCid
-  emitter.emitterAddress === emitterAddressFor gg requester 0
+  emitter.emitterAddress === emitterAddressFor guardianGovernance requester 0
 
   -- PublishMessage at fee 0: owner only.
   coreStateDisclosure <- discloseAsGuardianGovernance bridge bridge.coreStateCid
@@ -195,18 +189,18 @@ testEachCoreFunctionNeedsOnlyCallerAuthority = do
     exerciseCmd emitterCid PublishMessage with
       nonce = 1, payload = parseHexTextOrAbort "aa", consistencyLevel = 0
       coreStateCid = bridge.coreStateCid, payer = requester, feeAllocation = None
-  firstMessage.registrar === gg
+  firstMessage.registrar === guardianGovernance
   firstMessage.sequence === 0
 
   -- ClaimReplayRoot: consumer only.
   replayRegistryDisclosure <- discloseAsGuardianGovernance bridge bridge.replayRegistryCid
-  (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering gg consumer "caller-only"
+  (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance consumer "caller-only"
   rootCid <- submit (actAs consumer <> disclose replayRegistryDisclosure <> disclose claimedRootsNodeDisclosure) do
     exerciseCmd bridge.replayRegistryCid ClaimReplayRoot with
       consumer, namespace = "caller-only", splitThreshold = defaultSplitThreshold, payer = consumer
-      coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = gg, claimedRootsNodeCid
+      coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
   Some root <- queryContractId consumer rootCid
-  sort (signatory root) === sort [consumer, gg]
+  sort (signatory root) === sort [consumer, guardianGovernance]
 
   -- VerifyAndConsumeVAA: consumer only.
   (consumedVAA, consumedNodeCid) <- submit (actAs consumer <> disclose coreStateDisclosure) do
@@ -222,19 +216,19 @@ testEachCoreFunctionNeedsOnlyCallerAuthority = do
 
   -- SubmitGovernanceVAA: relayer only, for each core governance action.
   feeCoreStateCid <- relayGovernance bridge relayer bridge.coreStateCid govSetFeeVAA
-  Some feeCoreState <- queryContractId gg feeCoreStateCid
+  Some feeCoreState <- queryContractId guardianGovernance feeCoreStateCid
   feeCoreState.messageFee === 1000
   transferCoreStateCid <- relayGovernance bridge relayer feeCoreStateCid govTransferFeesVAA
-  [(_, feeWithdrawal)] <- query @FeeWithdrawalAuthorization gg
+  [(_, feeWithdrawal)] <- query @FeeWithdrawalAuthorization guardianGovernance
   feeWithdrawal.amount === transferFeesAmount
   feeWithdrawal.recipient === transferFeesRecipient
   upgradeCoreStateCid <- relayGovernance bridge relayer transferCoreStateCid govContractUpgradeVAA
-  Some upgradeCoreState <- queryContractId gg upgradeCoreStateCid
+  Some upgradeCoreState <- queryContractId guardianGovernance upgradeCoreStateCid
   assertMsg "ContractUpgrade digest not consumed"
     (Map.member (parseVAA govContractUpgradeVAA).hash upgradeCoreState.consumedGovernance)
   upgradedAt <- getTime
   setUpgradeCoreStateCid <- relayGovernance bridge relayer upgradeCoreStateCid govGuardianSetUpgradeVAA
-  Some setUpgradeCoreState <- queryContractId gg setUpgradeCoreStateCid
+  Some setUpgradeCoreState <- queryContractId guardianGovernance setUpgradeCoreStateCid
   setUpgradeCoreState.guardianSetIndex === 1
   (fromSome (Map.lookup 0 setUpgradeCoreState.guardianSets)).expirationTime
     === Some (addRelTime upgradedAt (seconds guardianSetExpirySeconds))
@@ -251,16 +245,16 @@ testEachCoreFunctionNeedsOnlyCallerAuthority = do
   feeCustodyBalance === feeToDecimal 1000
 
   -- SetRegistrationFee and SetClaimFee: the onboarding fee admin only.
-  [(currentRegistryCid, currentRegistry)] <- query @EmitterRegistry gg
+  [(currentRegistryCid, currentRegistry)] <- query @EmitterRegistry guardianGovernance
   currentRegistryDisclosure <- discloseAsGuardianGovernance bridge currentRegistryCid
   repricedRegistryCid <- submit (actAs bridge.onboardingFeeAdmin <> disclose currentRegistryDisclosure) do
     exerciseCmd currentRegistryCid SetRegistrationFee with newRegistrationFee = 5
-  Some repricedRegistry <- queryContractId gg repricedRegistryCid
+  Some repricedRegistry <- queryContractId guardianGovernance repricedRegistryCid
   repricedRegistry.nextId === currentRegistry.nextId
   repricedRegistry.registrationFee === 5
   repricedReplayRegistryCid <- submit (actAs bridge.onboardingFeeAdmin <> disclose replayRegistryDisclosure) do
     exerciseCmd bridge.replayRegistryCid SetClaimFee with newClaimFee = 7
-  Some repricedReplayRegistry <- queryContractId gg repricedReplayRegistryCid
+  Some repricedReplayRegistry <- queryContractId guardianGovernance repricedReplayRegistryCid
   repricedReplayRegistry.claimFee === 7
 
   partyWithNoRoleCoreStates <- query @CoreState partyWithNoRole
@@ -274,9 +268,7 @@ testEachCoreFunctionNeedsOnlyCallerAuthority = do
   length partyWithNoRoleReplayRegistries === 0
   length partyWithNoRoleReplayNodes === 0
 
-----------------------------------------------------------------------
 -- Test 3: attacks by a party with no role fail
-----------------------------------------------------------------------
 
 -- | Each create, archive or change of a core contract by a party with no role fails.
 testPartyWithNoRoleHasNoCorePower : Script ()
@@ -284,8 +276,8 @@ testPartyWithNoRoleHasNoCorePower = do
   bridge <- setupCoreBridge "NoRole" None
   partyWithNoRole <- allocateParty "NoRoleParty"
   alice <- allocateParty "NoRoleAlice"
-  let gg = bridge.guardianGovernance
-  Some coreState <- queryContractId gg bridge.coreStateCid
+  let guardianGovernance = bridge.guardianGovernance
+  Some coreState <- queryContractId guardianGovernance bridge.coreStateCid
   coreStateDisclosure <- discloseAsGuardianGovernance bridge bridge.coreStateCid
   registryDisclosure <- discloseAsGuardianGovernance bridge bridge.emitterRegistryCid
   replayRegistryDisclosure <- discloseAsGuardianGovernance bridge bridge.replayRegistryCid
@@ -295,16 +287,16 @@ testPartyWithNoRoleHasNoCorePower = do
         [ ("create CoreState naming the real gg", discardResult $ trySubmit asPartyWithNoRole do
               createCmd coreState with consumedGovernance = Map.empty)
         , ("create EmitterRegistry with nextId 0 naming the real gg", discardResult $ trySubmit asPartyWithNoRole do
-              createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = gg, onboardingFeeAdmin = partyWithNoRole) 0))
+              createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = guardianGovernance, onboardingFeeAdmin = partyWithNoRole) 0))
         , ("create ReplayRootRegistry naming the real gg", discardResult $ trySubmit asPartyWithNoRole do
-              createCmd (mkInitialReplayRootRegistry (RegistryParties with guardianGovernance = gg, onboardingFeeAdmin = partyWithNoRole) 0))
+              createCmd (mkInitialReplayRootRegistry (RegistryParties with guardianGovernance = guardianGovernance, onboardingFeeAdmin = partyWithNoRole) 0))
         , ("create Emitter for itself under the real gg", discardResult $ trySubmit asPartyWithNoRole do
               createCmd Emitter with
-                guardianGovernance = gg, owner = partyWithNoRole, emitterId = 0
-                emitterAddress = emitterAddressFor gg partyWithNoRole 0, sequence = 0)
+                guardianGovernance = guardianGovernance, owner = partyWithNoRole, emitterId = 0
+                emitterAddress = emitterAddressFor guardianGovernance partyWithNoRole 0, sequence = 0)
         , ("create ReplayNode for Alice", discardResult $ trySubmit asPartyWithNoRole do
               createCmd ReplayNode with
-                consumer = alice, guardianGovernance = gg, namespace = "stolen", prefix = parseHexTextOrAbort ""
+                consumer = alice, guardianGovernance = guardianGovernance, namespace = "stolen", prefix = parseHexTextOrAbort ""
                 splitThreshold = defaultSplitThreshold, consumed = Set.empty)
         , ("archive CoreState", discardResult $ trySubmit (asPartyWithNoRole <> allDisclosures) do archiveCmd bridge.coreStateCid)
         , ("archive EmitterRegistry", discardResult $ trySubmit (asPartyWithNoRole <> allDisclosures) do archiveCmd bridge.emitterRegistryCid)
@@ -324,12 +316,10 @@ testPartyWithNoRoleHasNoCorePower = do
   forA_ authorizationAttacks \(attackName, attack) -> attack >>= checkFailsOnMissingAuthorization attackName
   applicationVAAResult <- tryRelayGovernance bridge partyWithNoRole bridge.coreStateCid rtAppMessageBySet0
   checkAttackFailedWith "SubmitGovernanceVAA with an application VAA" "governance: wrong emitter" applicationVAAResult
-  Some coreStateAfterAttacks <- queryContractId gg bridge.coreStateCid
+  Some coreStateAfterAttacks <- queryContractId guardianGovernance bridge.coreStateCid
   coreStateAfterAttacks === coreState
 
-----------------------------------------------------------------------
 -- Test 4: relayed governance rejects each invalid VAA
-----------------------------------------------------------------------
 
 data InvalidGovernanceCase = InvalidGovernanceCase with
     caseName      : Text
@@ -393,9 +383,7 @@ testRelayedGovernanceRejectsInvalidVAA = do
     Some after <- queryContractId bridge.guardianGovernance preparedCid
     after === before
 
-----------------------------------------------------------------------
 -- Test 5: governance keeps each genesis field
-----------------------------------------------------------------------
 
 testGovernanceGenesisFieldChecksRejectEachChange : Script ()
 testGovernanceGenesisFieldChecksRejectEachChange = do
@@ -417,11 +405,9 @@ testGovernanceGenesisFieldChecksRejectEachChange = do
       (Some expectedText, Left message) | message == expectedText -> pure ()
       (_, outcome) -> abort (caseName <> ": unexpected outcome " <> show outcome)
 
-----------------------------------------------------------------------
 -- Test 6: shadow anchors under a rogue gg
-----------------------------------------------------------------------
 
--- | Contracts that a rogue gg signs never pass for the real anchor.
+-- | Contracts that a rogue guardianGovernance signs never pass for the real anchor.
 testShadowAnchorsAreRejected : Script ()
 testShadowAnchorsAreRejected = do
   mockAdmin <- allocateParty "ShadowMockAdmin"
@@ -431,7 +417,7 @@ testShadowAnchorsAreRejected = do
   rogueFeeCustody <- allocateParty "ShadowRogueFeeCustody"
   owner <- allocateParty "ShadowOwner"
   consumer <- allocateParty "ShadowConsumer"
-  let gg = bridge.guardianGovernance
+  let guardianGovernance = bridge.guardianGovernance
       rogueParties = RegistryParties with guardianGovernance = rogueGovernance, onboardingFeeAdmin = rogueGovernance
   shadowCoreStateCid <- submit (actAs rogueGovernance <> actAs rogueFeeCustody) do
     createCmd (mkInitialCoreState rogueGovernance solanaGovernanceChainId defaultGovernanceContract
@@ -441,7 +427,7 @@ testShadowAnchorsAreRejected = do
   emitterCid <- registerEmitterAs bridge owner
 
   -- Paid onboarding on the real registries.
-  [(registryCid, _)] <- query @EmitterRegistry gg
+  [(registryCid, _)] <- query @EmitterRegistry guardianGovernance
   registryDisclosure <- discloseAsGuardianGovernance bridge registryCid
   paidRegistryCid <- submit (actAs bridge.onboardingFeeAdmin <> disclose registryDisclosure) do
     exerciseCmd registryCid SetRegistrationFee with newRegistrationFee = 500
@@ -472,14 +458,14 @@ testShadowAnchorsAreRejected = do
   registrationResult <- discardResult $ trySubmit (actAs owner <> disclose paidRegistryDisclosure <> disclose shadowCoreStateDisclosure) do
     exerciseCmd paidRegistryCid RegisterEmitter with
       requester = owner, payer = owner, coreStateCid = Some shadowCoreStateCid
-      feeAllocation = Some registrationPayment, expectedGuardianGovernance = gg
+      feeAllocation = Some registrationPayment, expectedGuardianGovernance = guardianGovernance
   checkAttackFailedWith "RegisterEmitter on a shadow CoreState" "core state guardianGovernance mismatch" registrationResult
-  (shadowClaimNodeCid, shadowClaimNodeDisclosure) <- claimedRootsNodeCovering gg consumer "shadow"
+  (shadowClaimNodeCid, shadowClaimNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance consumer "shadow"
   claimResult <- discardResult $ trySubmit
     (actAs consumer <> disclose paidReplayRegistryDisclosure <> disclose shadowCoreStateDisclosure <> disclose shadowClaimNodeDisclosure) do
     exerciseCmd paidReplayRegistryCid ClaimReplayRoot with
       consumer, namespace = "shadow", splitThreshold = defaultSplitThreshold, payer = consumer
-      coreStateCid = Some shadowCoreStateCid, feeAllocation = Some claimPayment, expectedGuardianGovernance = gg
+      coreStateCid = Some shadowCoreStateCid, feeAllocation = Some claimPayment, expectedGuardianGovernance = guardianGovernance
       claimedRootsNodeCid = shadowClaimNodeCid
   checkAttackFailedWith "ClaimReplayRoot on a shadow CoreState" "core state guardianGovernance mismatch" claimResult
   consumeResult <- discardResult $ trySubmit (actAs consumer <> disclose coreStateDisclosure) do
@@ -489,19 +475,17 @@ testShadowAnchorsAreRejected = do
   checkAttackFailedWith "VerifyAndConsumeVAA on a shadow ReplayNode" "replay node guardianGovernance mismatch" consumeResult
   rogueRegistrationResult <- discardResult $ trySubmit (actAs owner <> disclose rogueRegistryDisclosure) do
     exerciseCmd rogueRegistryCid RegisterEmitter with
-      requester = owner, payer = owner, coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = gg
+      requester = owner, payer = owner, coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = guardianGovernance
   checkAttackFailedWith "RegisterEmitter on a shadow EmitterRegistry" "registry guardianGovernance mismatch" rogueRegistrationResult
   rogueClaimResult <- discardResult $ trySubmit
     (actAs consumer <> disclose rogueReplayRegistryDisclosure <> disclose shadowClaimNodeDisclosure) do
     exerciseCmd rogueReplayRegistryCid ClaimReplayRoot with
       consumer, namespace = "shadow", splitThreshold = defaultSplitThreshold, payer = consumer
-      coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = gg
+      coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = guardianGovernance
       claimedRootsNodeCid = shadowClaimNodeCid
   checkAttackFailedWith "ClaimReplayRoot on a shadow ReplayRootRegistry" "replay root registry guardianGovernance mismatch" rogueClaimResult
 
-----------------------------------------------------------------------
 -- Test 7: fee allocation controllers exclude gg
-----------------------------------------------------------------------
 
 testGuardianGovernanceIsNeverAFeeAllocationController : Script ()
 testGuardianGovernanceIsNeverAFeeAllocationController = do
@@ -509,59 +493,55 @@ testGuardianGovernanceIsNeverAFeeAllocationController = do
   let feeInstrument = InstrumentId with admin = mockAdmin, id = "MOCK"
   bridge <- setupCoreBridge "NeverController" (Some feeInstrument)
   relayer <- allocateParty "NeverControllerRelayer"
-  let gg = bridge.guardianGovernance
-  ggEmitterCid <- registerEmitterAs bridge gg
+  let guardianGovernance = bridge.guardianGovernance
+  ggEmitterCid <- registerEmitterAs bridge guardianGovernance
   freeCoreStateDisclosure <- discloseAsGuardianGovernance bridge bridge.coreStateCid
-  (ggEmitterAfterFreePublishCid, freeMessage) <- submit (actAs gg <> disclose freeCoreStateDisclosure) do
+  (ggEmitterAfterFreePublishCid, freeMessage) <- submit (actAs guardianGovernance <> disclose freeCoreStateDisclosure) do
     exerciseCmd ggEmitterCid PublishMessage with
       nonce = 0, payload = parseHexTextOrAbort "aa", consistencyLevel = 0
-      coreStateCid = bridge.coreStateCid, payer = gg, feeAllocation = None
+      coreStateCid = bridge.coreStateCid, payer = guardianGovernance, feeAllocation = None
   freeMessage.sequence === 0
   paidCoreStateCid <- relayGovernance bridge relayer bridge.coreStateCid govSetFeeVAA
   paidCoreStateDisclosure <- discloseAsGuardianGovernance bridge paidCoreStateCid
-  ggPayment <- mintAndAllocate mockAdmin gg bridge.feeCustody feeInstrument (feeToDecimal 1000)
-  paidResult <- discardResult $ trySubmit (actAs gg <> disclose paidCoreStateDisclosure) do
+  ggPayment <- mintAndAllocate mockAdmin guardianGovernance bridge.feeCustody feeInstrument (feeToDecimal 1000)
+  paidResult <- discardResult $ trySubmit (actAs guardianGovernance <> disclose paidCoreStateDisclosure) do
     exerciseCmd ggEmitterAfterFreePublishCid PublishMessage with
       nonce = 1, payload = parseHexTextOrAbort "bb", consistencyLevel = 0
-      coreStateCid = paidCoreStateCid, payer = gg, feeAllocation = Some ggPayment
+      coreStateCid = paidCoreStateCid, payer = guardianGovernance, feeAllocation = Some ggPayment
   checkAttackFailedWith "gg pays a fee" "fee payer must not be guardianGovernance" paidResult
-  Some coreState <- queryContractId gg paidCoreStateCid
-  genesisResult <- trySubmit gg do createCmd coreState with feeRecipient = gg
+  Some coreState <- queryContractId guardianGovernance paidCoreStateCid
+  genesisResult <- trySubmit guardianGovernance do createCmd coreState with feeRecipient = guardianGovernance
   checkFailsOnPrecondition "feeRecipient is gg at genesis" genesisResult
 
-----------------------------------------------------------------------
 -- Test 8: gg is the registrar of each emitter address
-----------------------------------------------------------------------
 
 testEmitterAddressUsesGuardianGovernanceAsRegistrar : Script ()
 testEmitterAddressUsesGuardianGovernanceAsRegistrar = do
   bridge <- setupCoreBridge "Registrar" None
-  let gg = bridge.guardianGovernance
+  let guardianGovernance = bridge.guardianGovernance
   owners <- mapA (\ownerNumber -> allocateParty ("RegistrarOwner" <> show ownerNumber)) [0 .. 2]
   forA_ (numberCases owners) \(expectedEmitterId, owner) -> do
     emitterCid <- registerEmitterAs bridge owner
     Some emitter <- queryContractId owner emitterCid
     emitter.emitterId === expectedEmitterId
-    emitter.emitterAddress === emitterAddressFor gg owner expectedEmitterId
-    (_, message) <- publishVia gg bridge.coreStateCid owner emitterCid 0 (parseHexTextOrAbort "aa") 0
-    message.registrar === gg
+    emitter.emitterAddress === emitterAddressFor guardianGovernance owner expectedEmitterId
+    (_, message) <- publishVia guardianGovernance bridge.coreStateCid owner emitterCid 0 (parseHexTextOrAbort "aa") 0
+    message.registrar === guardianGovernance
     message.owner === owner
     message.emitterId === expectedEmitterId
 
-----------------------------------------------------------------------
 -- Test 9: the onboarding fee admin changes only onboarding fees
-----------------------------------------------------------------------
 
 testOnboardingFeeAdminChangesOnlyOnboardingFees : Script ()
 testOnboardingFeeAdminChangesOnlyOnboardingFees = do
   bridge <- setupCoreBridge "FeeAdmin" None
   newFeeAdmin <- allocateParty "FeeAdminSuccessor"
   stranger <- allocateParty "FeeAdminStranger"
-  let gg = bridge.guardianGovernance
+  let guardianGovernance = bridge.guardianGovernance
       feeAdmin = bridge.onboardingFeeAdmin
-  Some coreState <- queryContractId gg bridge.coreStateCid
-  Some registry <- queryContractId gg bridge.emitterRegistryCid
-  Some replayRegistry <- queryContractId gg bridge.replayRegistryCid
+  Some coreState <- queryContractId guardianGovernance bridge.coreStateCid
+  Some registry <- queryContractId guardianGovernance bridge.emitterRegistryCid
+  Some replayRegistry <- queryContractId guardianGovernance bridge.replayRegistryCid
   coreStateDisclosure <- discloseAsGuardianGovernance bridge bridge.coreStateCid
   registryDisclosure <- discloseAsGuardianGovernance bridge bridge.emitterRegistryCid
   replayRegistryDisclosure <- discloseAsGuardianGovernance bridge bridge.replayRegistryCid
@@ -570,11 +550,11 @@ testOnboardingFeeAdminChangesOnlyOnboardingFees = do
   -- Rows 1 and 2: each choice changes only its fee.
   repricedRegistryCid <- submit (actAs feeAdmin <> withRegistries) do
     exerciseCmd bridge.emitterRegistryCid SetRegistrationFee with newRegistrationFee = 5
-  Some repricedRegistry <- queryContractId gg repricedRegistryCid
+  Some repricedRegistry <- queryContractId guardianGovernance repricedRegistryCid
   repricedRegistry === registry with registrationFee = 5
   repricedReplayRegistryCid <- submit (actAs feeAdmin <> disclose replayRegistryDisclosure) do
     exerciseCmd bridge.replayRegistryCid SetClaimFee with newClaimFee = 7
-  Some repricedReplayRegistry <- queryContractId gg repricedReplayRegistryCid
+  Some repricedReplayRegistry <- queryContractId guardianGovernance repricedReplayRegistryCid
   repricedReplayRegistry === replayRegistry with claimFee = 7
   repricedRegistryDisclosure <- discloseAsGuardianGovernance bridge repricedRegistryCid
   repricedReplayRegistryDisclosure <- discloseAsGuardianGovernance bridge repricedReplayRegistryCid
@@ -612,14 +592,14 @@ testOnboardingFeeAdminChangesOnlyOnboardingFees = do
         ]
   forA_ feeAdminAttacks \(attackName, attack) -> attack >>= checkFailsOnMissingAuthorization attackName
 
-  -- Row 11: gg replaces the admin on both registries; only the admin field changes.
-  replacedRegistryCid <- submit gg do
+  -- Row 11: guardianGovernance replaces the admin on both registries; only the admin field changes.
+  replacedRegistryCid <- submit guardianGovernance do
     exerciseCmd repricedRegistryCid ReplaceEmitterRegistryFeeAdmin with newOnboardingFeeAdmin = newFeeAdmin
-  Some replacedRegistry <- queryContractId gg replacedRegistryCid
+  Some replacedRegistry <- queryContractId guardianGovernance replacedRegistryCid
   replacedRegistry === repricedRegistry with onboardingFeeAdmin = newFeeAdmin
-  replacedReplayRegistryCid <- submit gg do
+  replacedReplayRegistryCid <- submit guardianGovernance do
     exerciseCmd repricedReplayRegistryCid ReplaceReplayRootRegistryFeeAdmin with newOnboardingFeeAdmin = newFeeAdmin
-  Some replacedReplayRegistry <- queryContractId gg replacedReplayRegistryCid
+  Some replacedReplayRegistry <- queryContractId guardianGovernance replacedReplayRegistryCid
   replacedReplayRegistry === repricedReplayRegistry with onboardingFeeAdmin = newFeeAdmin
 
   -- Row 12: only the new admin sets each fee; maxOnboardingFee is accepted.
@@ -633,16 +613,14 @@ testOnboardingFeeAdminChangesOnlyOnboardingFees = do
   checkFailsOnMissingAuthorization "former admin sets the claim fee" formerAdminClaimFeeResult
   newAdminRegistryCid <- submit (actAs newFeeAdmin <> disclose replacedRegistryDisclosure) do
     exerciseCmd replacedRegistryCid SetRegistrationFee with newRegistrationFee = 6
-  Some newAdminRegistry <- queryContractId gg newAdminRegistryCid
+  Some newAdminRegistry <- queryContractId guardianGovernance newAdminRegistryCid
   newAdminRegistry === replacedRegistry with registrationFee = 6
   maxClaimFeeReplayRegistryCid <- submit (actAs newFeeAdmin <> disclose replacedReplayRegistryDisclosure) do
     exerciseCmd replacedReplayRegistryCid SetClaimFee with newClaimFee = maxOnboardingFee
-  Some maxClaimFeeReplayRegistry <- queryContractId gg maxClaimFeeReplayRegistryCid
+  Some maxClaimFeeReplayRegistry <- queryContractId guardianGovernance maxClaimFeeReplayRegistryCid
   maxClaimFeeReplayRegistry === replacedReplayRegistry with claimFee = maxOnboardingFee
 
-----------------------------------------------------------------------
 -- Test 10: a compromised onboarding fee admin stops only onboarding
-----------------------------------------------------------------------
 
 data ExpectedStepOutcome
   = StepCommits
@@ -666,7 +644,7 @@ checkStepOutcome caseName expectedOutcome submitResult = case expectedOutcome of
 
 -- | The admin prices out new registrations and claims. Existing emitters,
 -- verification, replay roots and governance continue, and the fee
--- destination stays feeCustody. A gg ceremony restores onboarding.
+-- destination stays feeCustody. A guardianGovernance ceremony restores onboarding.
 testCompromisedFeeAdminStopsOnlyOnboarding : Script ()
 testCompromisedFeeAdminStopsOnlyOnboarding = do
   bridge <- setupCoreBridge "CompromisedFeeAdmin" None
@@ -675,12 +653,12 @@ testCompromisedFeeAdminStopsOnlyOnboarding = do
   newcomer <- allocateParty "CompromisedFeeAdminNewcomer"
   relayer <- allocateParty "CompromisedFeeAdminRelayer"
   successorFeeAdmin <- allocateParty "CompromisedFeeAdminSuccessor"
-  let gg = bridge.guardianGovernance
+  let guardianGovernance = bridge.guardianGovernance
       feeAdmin = bridge.onboardingFeeAdmin
   emitterCid <- registerEmitterAs bridge owner
   rootCid <- claimReplayRootAs bridge consumer "compromised-fee-admin" defaultSplitThreshold
-  Some coreState <- queryContractId gg bridge.coreStateCid
-  [(registryCid, _)] <- query @EmitterRegistry gg
+  Some coreState <- queryContractId guardianGovernance bridge.coreStateCid
+  [(registryCid, _)] <- query @EmitterRegistry guardianGovernance
 
   registryDisclosure <- discloseAsGuardianGovernance bridge registryCid
   pricedOutRegistryCid <- submit (actAs feeAdmin <> disclose registryDisclosure) do
@@ -692,20 +670,20 @@ testCompromisedFeeAdminStopsOnlyOnboarding = do
   pricedOutReplayRegistryDisclosure <- discloseAsGuardianGovernance bridge pricedOutReplayRegistryCid
   coreStateDisclosure <- discloseAsGuardianGovernance bridge bridge.coreStateCid
   emitterDisclosure <- discloseAsGuardianGovernance bridge emitterCid
-  (newcomerNodeCid, newcomerNodeDisclosure) <- claimedRootsNodeCovering gg newcomer "newcomer"
+  (newcomerNodeCid, newcomerNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance newcomer "newcomer"
 
   let cases =
         [ CompromisedFeeAdminCase "new registration without a fee"
             (discardResult $ trySubmit (actAs newcomer <> disclose pricedOutRegistryDisclosure) do
               exerciseCmd pricedOutRegistryCid RegisterEmitter with
                 requester = newcomer, payer = newcomer, coreStateCid = None, feeAllocation = None
-                expectedGuardianGovernance = gg)
+                expectedGuardianGovernance = guardianGovernance)
             (StepFailsWithText "registration fee due")
         , CompromisedFeeAdminCase "new replay root claim without a fee"
             (discardResult $ trySubmit (actAs newcomer <> disclose pricedOutReplayRegistryDisclosure <> disclose newcomerNodeDisclosure) do
               exerciseCmd pricedOutReplayRegistryCid ClaimReplayRoot with
                 consumer = newcomer, namespace = "newcomer", splitThreshold = defaultSplitThreshold, payer = newcomer
-                coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = gg
+                coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = guardianGovernance
                 claimedRootsNodeCid = newcomerNodeCid)
             (StepFailsWithText "claim fee due")
         , CompromisedFeeAdminCase "admin archives an existing emitter"
@@ -737,13 +715,13 @@ testCompromisedFeeAdminStopsOnlyOnboarding = do
         ]
   forA_ cases \compromisedCase ->
     compromisedCase.step >>= checkStepOutcome compromisedCase.caseName compromisedCase.expectedOutcome
-  [(_, coreStateAfterGovernance)] <- query @CoreState gg
+  [(_, coreStateAfterGovernance)] <- query @CoreState guardianGovernance
   coreStateAfterGovernance.feeRecipient === bridge.feeCustody
 
-  -- The gg ceremony replaces the admin; the successor restores free onboarding.
-  replacedRegistryCid <- submit gg do
+  -- The guardianGovernance ceremony replaces the admin; the successor restores free onboarding.
+  replacedRegistryCid <- submit guardianGovernance do
     exerciseCmd pricedOutRegistryCid ReplaceEmitterRegistryFeeAdmin with newOnboardingFeeAdmin = successorFeeAdmin
-  replacedReplayRegistryCid <- submit gg do
+  replacedReplayRegistryCid <- submit guardianGovernance do
     exerciseCmd pricedOutReplayRegistryCid ReplaceReplayRootRegistryFeeAdmin with newOnboardingFeeAdmin = successorFeeAdmin
   replacedRegistryDisclosure <- discloseAsGuardianGovernance bridge replacedRegistryCid
   replacedReplayRegistryDisclosure <- discloseAsGuardianGovernance bridge replacedReplayRegistryCid
@@ -756,11 +734,9 @@ testCompromisedFeeAdminStopsOnlyOnboarding = do
   newcomerEmitter.emitterId === 1
   newcomerRootCid <- claimReplayRootAs bridge newcomer "newcomer" defaultSplitThreshold
   Some newcomerRoot <- queryContractId newcomer newcomerRootCid
-  sort (signatory newcomerRoot) === sort [newcomer, gg]
+  sort (signatory newcomerRoot) === sort [newcomer, guardianGovernance]
 
-----------------------------------------------------------------------
 -- Test 11: target chain rule of each governance action
-----------------------------------------------------------------------
 
 -- | Relay is permissionless, so the target chain rule of 'applyGovernance'
 -- is the full gate on where a governance VAA applies.

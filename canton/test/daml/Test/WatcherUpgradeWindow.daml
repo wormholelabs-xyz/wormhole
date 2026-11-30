@@ -1,12 +1,9 @@
--- | Ledger fixture for the Go watcher upgrade-window integration test
--- (node/pkg/watchers/canton/watcher_upgrade_window_integration_test.go). The
--- test runs 'integrationUpgradeWindowPublish' once from this DAR (retiring
--- core) and once from a copy built against the current core version, so each
--- publish executes under a different wormhole-core package id. It then runs
--- 'integrationPublishOnExistingEmitter' from the current-core copy on the
--- emitter the retiring core created, and again from this DAR on the same
--- emitter, which the current core wrote last, with a package preference for
--- the retiring core.
+-- | Fixture for the Go upgrade-window integration test
+-- (node/pkg/watchers/canton/watcher_upgrade_window_integration_test.go). 'integrationUpgradeWindowPublish'
+-- runs from this DAR (retiring core) and from a copy built against the current core, so each publish runs
+-- under a different wormhole-core package id. 'integrationPublishOnExistingEmitter' then runs from the
+-- current-core copy on the emitter the retiring core created, and again from this DAR with a package
+-- preference for the retiring core.
 module Test.WatcherUpgradeWindow where
 
 import Daml.Script
@@ -48,8 +45,7 @@ integrationUpgradeWindowPublish input = do
     emitterId = message.emitterId
     sequence = message.sequence
 
--- | 'preferredCorePackageId' pins the executing core package. Without it,
--- Daml Script resolves wormhole-core to the newest vetted version.
+-- | 'preferredCorePackageId' pins the executing core package; otherwise Daml Script uses the newest vetted version.
 data ExistingEmitterPublishInput = ExistingEmitterPublishInput with
     bridge : RealBridge
     owner : Party
@@ -58,14 +54,14 @@ data ExistingEmitterPublishInput = ExistingEmitterPublishInput with
 
 -- | 'publishVia' with an optional package-id preference for the submission.
 publishPreferring : Optional Text -> Party -> ContractId CoreState -> Party -> ContractId Emitter -> Int -> MessagePayload -> Int -> Script (ContractId Emitter, WormholeMessage)
-publishPreferring None guardianGovernance csId owner emCid nonce payload consistencyLevel =
-  publishVia guardianGovernance csId owner emCid nonce payload consistencyLevel
-publishPreferring (Some corePackageId) guardianGovernance csId owner emCid nonce payload consistencyLevel = do
-  csDisc <- fromSome <$> queryDisclosure guardianGovernance csId
-  submit (actAs owner <> disclose csDisc <> packagePreference [PackageId corePackageId]) do
-    exerciseCmd emCid PublishMessage with
+publishPreferring None guardianGovernance coreStateCid owner emitterCid nonce payload consistencyLevel =
+  publishVia guardianGovernance coreStateCid owner emitterCid nonce payload consistencyLevel
+publishPreferring (Some corePackageId) guardianGovernance coreStateCid owner emitterCid nonce payload consistencyLevel = do
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  submit (actAs owner <> disclose coreStateDisclosure <> packagePreference [PackageId corePackageId]) do
+    exerciseCmd emitterCid PublishMessage with
       nonce, payload, consistencyLevel
-      coreStateCid = csId
+      coreStateCid = coreStateCid
       payer = owner
       feeAllocation = None
 

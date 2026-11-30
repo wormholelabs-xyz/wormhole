@@ -1,8 +1,5 @@
--- | Fee-payment tests: 'chargeFee' consuming mock CIP-0056 allocations across
--- all three charge points (publish / emitter registration / replay-root
--- claim), the validation matrix, and the custody assertions (fees land in
--- feeRecipient's — feeCustody's — holdings; 'TransferFees' mints the
--- withdrawal authorization).
+-- | Fee-payment tests: 'chargeFee' with mock CIP-0056 allocations at all three charge points (publish,
+-- emitter registration, replay-root claim), the validation matrix, and custody (fees land in feeCustody).
 module Test.TestFees where
 
 import Daml.Script
@@ -19,122 +16,118 @@ import Test.MockToken
 import Test.TestCore (claimedRootsNodeCovering, setupWithInstrument, registerEmitter, govSetFeeVAA, devnetGenesisGuardian)
 import Wormhole.Core.Bytes
 
--- | Bridge bootstrapped with a mock fee instrument; returns the pieces every
--- fee test needs. The govSetFeeVAA fixture sets messageFee = 1000 (= 1e-7
--- tokens) when submitted.
+-- | Bridge with a mock fee instrument; govSetFeeVAA sets messageFee = 1000 when submitted.
 setupFees : Script (Party, Party, ContractId CoreState, InstrumentId, Party)
 setupFees = do
   mockAdmin <- allocateParty "MockAdmin"
-  let inst = InstrumentId with admin = mockAdmin, id = "MOCK"
-  (guardianGovernance, csId) <- setupWithInstrument (Some inst)
-  Some cs <- queryContractId guardianGovernance csId
-  pure (guardianGovernance, mockAdmin, csId, inst, cs.feeRecipient)
+  let mockFeeInstrument = InstrumentId with admin = mockAdmin, id = "MOCK"
+  (guardianGovernance, coreStateCid) <- setupWithInstrument (Some mockFeeInstrument)
+  Some coreState <- queryContractId guardianGovernance coreStateCid
+  pure (guardianGovernance, mockAdmin, coreStateCid, mockFeeInstrument, coreState.feeRecipient)
 
 mockFee : Int
 mockFee = 1000  -- what govSetFeeVAA sets
 
--- | The full publish-fee lifecycle: free at fee 0, gated after the
--- governance fee change (with the stale CoreState cid failing on activeness),
--- paid with an exact allocation — which lands whole in the fee recipient's
--- holdings and cannot be spent twice.
+-- | Publish-fee lifecycle: free at fee 0, gated after the governance fee change (stale CoreState cid
+-- fails on activeness), paid with an exact allocation that lands whole in the fee recipient's holdings.
 testMessageFeeLifecycle : Script ()
 testMessageFeeLifecycle = do
-  (guardianGovernance, mockAdmin, csId, inst, feeRecipient) <- setupFees
+  (guardianGovernance, mockAdmin, coreStateCid, mockFeeInstrument, feeRecipient) <- setupFees
   alice <- allocateParty "FeeAlice"
-  emId <- registerEmitter guardianGovernance alice
-  csDisc0 <- fromSome <$> queryDisclosure guardianGovernance csId
+  emitterCid <- registerEmitter guardianGovernance alice
+  csDisc0 <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
 
   -- Fee 0: publishes are free (no allocation).
-  (em0Cid, msg0) <- submit (actAs alice <> disclose csDisc0) do
-    exerciseCmd emId PublishMessage with
+  (emitterCidAfterFirstPublish, msg0) <- submit (actAs alice <> disclose csDisc0) do
+    exerciseCmd emitterCid PublishMessage with
       nonce = 1, payload = parseHexTextOrAbort "aa", consistencyLevel = 0
-      coreStateCid = csId, payer = alice, feeAllocation = None
+      coreStateCid = coreStateCid, payer = alice, feeAllocation = None
   msg0.sequence === 0
 
   -- Governance raises the fee to 1000.
-  csId' <- submit guardianGovernance do
-    exerciseCmd csId SubmitGovernanceVAA with
+  coreStateCid' <- submit guardianGovernance do
+    exerciseCmd coreStateCid SubmitGovernanceVAA with
       submitter = guardianGovernance
       encodedVAA = govSetFeeVAA
-  csDisc <- fromSome <$> queryDisclosure guardianGovernance csId'
-  let emId1 = em0Cid
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid'
+  let emId1 = emitterCidAfterFirstPublish
 
   -- The stale CoreState cid fails on activeness (retry protocol: re-resolve).
   submitMustFail (actAs alice <> disclose csDisc0) do
     exerciseCmd emId1 PublishMessage with
       nonce = 2, payload = parseHexTextOrAbort "bb", consistencyLevel = 0
-      coreStateCid = csId, payer = alice, feeAllocation = None
+      coreStateCid = coreStateCid, payer = alice, feeAllocation = None
   -- Fee due, no allocation: rejected.
-  submitMustFail (actAs alice <> disclose csDisc) do
+  submitMustFail (actAs alice <> disclose coreStateDisclosure) do
     exerciseCmd emId1 PublishMessage with
       nonce = 2, payload = parseHexTextOrAbort "bb", consistencyLevel = 0
-      coreStateCid = csId', payer = alice, feeAllocation = None
+      coreStateCid = coreStateCid', payer = alice, feeAllocation = None
 
   -- Exact allocation: publish succeeds, WormholeMessage unchanged, the fee
   -- lands whole in feeRecipient's (feeCustody's) holdings.
-  feePay <- mintAndAllocate mockAdmin alice feeRecipient inst (feeToDecimal mockFee)
-  (em1Cid, msg1) <- submit (actAs alice <> disclose csDisc) do
+  feePay <- mintAndAllocate mockAdmin alice feeRecipient mockFeeInstrument (feeToDecimal mockFee)
+  (emitterCidAfterSecondPublish, msg1) <- submit (actAs alice <> disclose coreStateDisclosure) do
     exerciseCmd emId1 PublishMessage with
       nonce = 2, payload = parseHexTextOrAbort "bb", consistencyLevel = 0
-      coreStateCid = csId', payer = alice, feeAllocation = Some feePay
+      coreStateCid = coreStateCid', payer = alice, feeAllocation = Some feePay
   msg1.sequence === 1
   msg1.payload === parseHexTextOrAbort "bb"
-  bal <- mockBalance mockAdmin feeRecipient inst
-  bal === feeToDecimal mockFee
+  feeRecipientBalance <- mockBalance mockAdmin feeRecipient mockFeeInstrument
+  feeRecipientBalance === feeToDecimal mockFee
 
   -- The allocation is consumed: reusing it fails on activeness.
-  let emId2 = em1Cid
-  submitMustFail (actAs alice <> disclose csDisc) do
+  let emId2 = emitterCidAfterSecondPublish
+  submitMustFail (actAs alice <> disclose coreStateDisclosure) do
     exerciseCmd emId2 PublishMessage with
       nonce = 3, payload = parseHexTextOrAbort "cc", consistencyLevel = 0
-      coreStateCid = csId', payer = alice, feeAllocation = Some feePay
+      coreStateCid = coreStateCid', payer = alice, feeAllocation = Some feePay
 
 -- | Every way an allocation can be wrong, each dying on its own check.
 testFeeValidationMatrix : Script ()
 testFeeValidationMatrix = do
-  (guardianGovernance, mockAdmin, csId, inst, feeRecipient) <- setupFees
+  (guardianGovernance, mockAdmin, coreStateCid, mockFeeInstrument, feeRecipient) <- setupFees
   alice <- allocateParty "MatrixAlice"
   mallory <- allocateParty "MatrixMallory"
-  emId <- registerEmitter guardianGovernance alice
-  csId' <- submit guardianGovernance do
-    exerciseCmd csId SubmitGovernanceVAA with
+  emitterCid <- registerEmitter guardianGovernance alice
+  coreStateCid' <- submit guardianGovernance do
+    exerciseCmd coreStateCid SubmitGovernanceVAA with
       submitter = guardianGovernance
       encodedVAA = govSetFeeVAA
-  csDisc <- fromSome <$> queryDisclosure guardianGovernance csId'
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid'
   now <- getTime
-  let publishWith feePay = exerciseCmd emId PublishMessage with
+  let publishWith feePay = exerciseCmd emitterCid PublishMessage with
         nonce = 1, payload = parseHexTextOrAbort "aa", consistencyLevel = 0
-        coreStateCid = csId', payer = alice, feeAllocation = Some feePay
+        coreStateCid = coreStateCid', payer = alice, feeAllocation = Some feePay
 
   -- Wrong receiver: pays mallory, not the fee recipient.
-  wrongReceiver <- mintAndAllocate mockAdmin alice mallory inst (feeToDecimal mockFee)
-  submitMustFail (actAs alice <> disclose csDisc) do publishWith wrongReceiver
+  wrongReceiver <- mintAndAllocate mockAdmin alice mallory mockFeeInstrument (feeToDecimal mockFee)
+  submitMustFail (actAs alice <> disclose coreStateDisclosure) do publishWith wrongReceiver
   -- Wrong instrument id.
   wrongInst <- mintAndAllocate mockAdmin alice feeRecipient
     (InstrumentId with admin = mockAdmin, id = "OTHER") (feeToDecimal mockFee)
-  submitMustFail (actAs alice <> disclose csDisc) do publishWith wrongInst
+  submitMustFail (actAs alice <> disclose coreStateDisclosure) do publishWith wrongInst
   -- Underpayment by one unit.
-  underPay <- mintAndAllocate mockAdmin alice feeRecipient inst (feeToDecimal (mockFee - 1))
-  submitMustFail (actAs alice <> disclose csDisc) do publishWith underPay
+  underPay <- mintAndAllocate mockAdmin alice feeRecipient mockFeeInstrument (feeToDecimal (mockFee - 1))
+  submitMustFail (actAs alice <> disclose coreStateDisclosure) do publishWith underPay
   -- Honest template, wrong signer: the leg CLAIMS the right instrument, but
   -- the instrument admin never signed — the authenticity pin fires.
   imposter <- allocateParty "ImposterAdmin"
-  wrongSigner <- mintAndAllocate imposter alice feeRecipient inst (feeToDecimal mockFee)
-  submitMustFail (actAs alice <> disclose csDisc) do publishWith wrongSigner
+  wrongSigner <- mintAndAllocate imposter alice feeRecipient mockFeeInstrument (feeToDecimal mockFee)
+  submitMustFail (actAs alice <> disclose coreStateDisclosure) do publishWith wrongSigner
   -- Hostile template lying in its view: same pin.
   fakeCid <- submit alice do
     createCmd FakeAllocation with
-      allocation = mkAllocationSpec alice feeRecipient inst (feeToDecimal mockFee) now
+      allocation = mkAllocationSpec alice feeRecipient mockFeeInstrument (feeToDecimal mockFee) now
   let fakePay = (toInterfaceContractId @Allocation fakeCid, emptyExtraArgs)
-  submitMustFail (actAs alice <> disclose csDisc) do publishWith fakePay
+  submitMustFail (actAs alice <> disclose coreStateDisclosure) do publishWith fakePay
   -- Executor other than the payer.
-  let payerAllocationSpec = mkAllocationSpec alice feeRecipient inst (feeToDecimal mockFee) now
+  let payerAllocationSpec = mkAllocationSpec alice feeRecipient mockFeeInstrument (feeToDecimal mockFee) now
   wrongExecutorCid <- submit (actAs alice <> actAs mockAdmin) do
     createCmd MockAllocation with
       admin = mockAdmin
       allocation = payerAllocationSpec with
         settlement = payerAllocationSpec.settlement with executor = mallory
-  wrongExecutorResult <- trySubmit (actAs alice <> disclose csDisc) do
+  wrongExecutorResult <- trySubmit (actAs alice <> disclose coreStateDisclosure) do
     publishWith (toInterfaceContractId @Allocation wrongExecutorCid, emptyExtraArgs)
   case wrongExecutorResult of
     Left (FailureStatusError failureStatus) ->
@@ -145,124 +138,117 @@ testFeeValidationMatrix = do
   -- A fabricated fee-0 CoreState cannot waive the fee: the guardianGovernance pin fires.
   fakeGov <- allocateParty "MatrixFakeGov"
   fakeFeeCustody <- allocateParty "MatrixFakeFeeCustody"
-  fakeCsId <- submit (actAs fakeGov <> actAs fakeFeeCustody) do
+  fakeCoreStateCid <- submit (actAs fakeGov <> actAs fakeFeeCustody) do
     createCmd (mkInitialCoreState fakeGov solanaGovernanceChainId
-                 defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]) inst fakeFeeCustody)
-  fakeDisc <- fromSome <$> queryDisclosure fakeGov fakeCsId
-  submitMustFail (actAs alice <> disclose fakeDisc) do
-    exerciseCmd emId PublishMessage with
+                 defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]) mockFeeInstrument fakeFeeCustody)
+  fakeDisclosure <- fromSome <$> queryDisclosure fakeGov fakeCoreStateCid
+  submitMustFail (actAs alice <> disclose fakeDisclosure) do
+    exerciseCmd emitterCid PublishMessage with
       nonce = 1, payload = parseHexTextOrAbort "aa", consistencyLevel = 0
-      coreStateCid = fakeCsId, payer = alice, feeAllocation = None
+      coreStateCid = fakeCoreStateCid, payer = alice, feeAllocation = None
 
--- | At fee 0 an attached allocation is rejected outright — funds that are not
--- owed are never consumed, and the payer can recover a stranded allocation
--- via Allocation_Withdraw (sender-alone choice).
+-- | At fee 0 an attached allocation is rejected; the payer recovers it via Allocation_Withdraw.
 testNoFeeDueAndRecovery : Script ()
 testNoFeeDueAndRecovery = do
-  (guardianGovernance, mockAdmin, csId, inst, feeRecipient) <- setupFees
+  (guardianGovernance, mockAdmin, coreStateCid, mockFeeInstrument, feeRecipient) <- setupFees
   alice <- allocateParty "RecoveryAlice"
-  emId <- registerEmitter guardianGovernance alice
-  csDisc <- fromSome <$> queryDisclosure guardianGovernance csId
-  feePay@(allocCid, extraArgs) <- mintAndAllocate mockAdmin alice feeRecipient inst 1.0
-  submitMustFail (actAs alice <> disclose csDisc) do
-    exerciseCmd emId PublishMessage with
+  emitterCid <- registerEmitter guardianGovernance alice
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  feePay@(allocCid, extraArgs) <- mintAndAllocate mockAdmin alice feeRecipient mockFeeInstrument 1.0
+  submitMustFail (actAs alice <> disclose coreStateDisclosure) do
+    exerciseCmd emitterCid PublishMessage with
       nonce = 1, payload = parseHexTextOrAbort "aa", consistencyLevel = 0
-      coreStateCid = csId, payer = alice, feeAllocation = Some feePay
+      coreStateCid = coreStateCid, payer = alice, feeAllocation = Some feePay
   -- Recovery: the payer withdraws alone; the funds come back to her.
   _ <- submit alice do exerciseCmd allocCid Allocation_Withdraw with extraArgs
-  aliceBal <- mockBalance mockAdmin alice inst
+  aliceBal <- mockBalance mockAdmin alice mockFeeInstrument
   aliceBal === 1.0
 
--- | Overpayment transfers the WHOLE leg amount — allocations are
--- all-or-nothing; padding against a fee raise is a tip, not refunded change.
+-- | Overpayment transfers the WHOLE leg amount (allocations are all-or-nothing; no refund).
 testOverpayTransfersWholeAmount : Script ()
 testOverpayTransfersWholeAmount = do
-  (guardianGovernance, mockAdmin, csId, inst, feeRecipient) <- setupFees
+  (guardianGovernance, mockAdmin, coreStateCid, mockFeeInstrument, feeRecipient) <- setupFees
   alice <- allocateParty "OverpayAlice"
-  emId <- registerEmitter guardianGovernance alice
-  csId' <- submit guardianGovernance do
-    exerciseCmd csId SubmitGovernanceVAA with
+  emitterCid <- registerEmitter guardianGovernance alice
+  coreStateCid' <- submit guardianGovernance do
+    exerciseCmd coreStateCid SubmitGovernanceVAA with
       submitter = guardianGovernance
       encodedVAA = govSetFeeVAA
-  csDisc <- fromSome <$> queryDisclosure guardianGovernance csId'
-  feePay <- mintAndAllocate mockAdmin alice feeRecipient inst (feeToDecimal (2 * mockFee))
-  _ <- submit (actAs alice <> disclose csDisc) do
-    exerciseCmd emId PublishMessage with
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid'
+  feePay <- mintAndAllocate mockAdmin alice feeRecipient mockFeeInstrument (feeToDecimal (2 * mockFee))
+  _ <- submit (actAs alice <> disclose coreStateDisclosure) do
+    exerciseCmd emitterCid PublishMessage with
       nonce = 1, payload = parseHexTextOrAbort "aa", consistencyLevel = 0
-      coreStateCid = csId', payer = alice, feeAllocation = Some feePay
-  bal <- mockBalance mockAdmin feeRecipient inst
-  bal === feeToDecimal (2 * mockFee)
+      coreStateCid = coreStateCid', payer = alice, feeAllocation = Some feePay
+  feeRecipientBalance <- mockBalance mockAdmin feeRecipient mockFeeInstrument
+  feeRecipientBalance === feeToDecimal (2 * mockFee)
 
--- | Onboarding fees: a nonzero-fee 'EmitterRegistry' charges registration
--- through the CoreState (both disclosures attached), and rejects missing
--- CoreState or missing allocation.
+-- | Onboarding fees: a nonzero-fee 'EmitterRegistry' charges through the CoreState and rejects a
+-- missing CoreState or allocation.
 testRegistrationFee : Script ()
 testRegistrationFee = do
-  (guardianGovernance, mockAdmin, csId, inst, feeRecipient) <- setupFees
-  Some cs <- queryContractId guardianGovernance csId
+  (guardianGovernance, mockAdmin, coreStateCid, mockFeeInstrument, feeRecipient) <- setupFees
+  Some coreState <- queryContractId guardianGovernance coreStateCid
   bob <- allocateParty "RegFeeBob"
-  regCid <- submit guardianGovernance do
+  registryCid <- submit guardianGovernance do
     createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance, onboardingFeeAdmin = guardianGovernance) 500)
-  regDisc <- fromSome <$> queryDisclosure guardianGovernance regCid
-  csDisc <- fromSome <$> queryDisclosure guardianGovernance csId
+  registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
   -- Fee due: no CoreState / no allocation both rejected.
-  submitMustFail (actAs bob <> disclose regDisc) do
-    exerciseCmd regCid RegisterEmitter with
+  submitMustFail (actAs bob <> disclose registryDisclosure) do
+    exerciseCmd registryCid RegisterEmitter with
       requester = bob, payer = bob, coreStateCid = None, feeAllocation = None
       expectedGuardianGovernance = guardianGovernance
-  submitMustFail (actAs bob <> disclose regDisc <> disclose csDisc) do
-    exerciseCmd regCid RegisterEmitter with
-      requester = bob, payer = bob, coreStateCid = Some csId, feeAllocation = None
+  submitMustFail (actAs bob <> disclose registryDisclosure <> disclose coreStateDisclosure) do
+    exerciseCmd registryCid RegisterEmitter with
+      requester = bob, payer = bob, coreStateCid = Some coreStateCid, feeAllocation = None
       expectedGuardianGovernance = guardianGovernance
   -- Paid registration succeeds; the fee lands with the recipient.
-  feePay <- mintAndAllocate mockAdmin bob feeRecipient inst (feeToDecimal 500)
-  (regCid', emCid) <- submit (actAs bob <> disclose regDisc <> disclose csDisc) do
-    exerciseCmd regCid RegisterEmitter with
-      requester = bob, payer = bob, coreStateCid = Some csId, feeAllocation = Some feePay
+  feePay <- mintAndAllocate mockAdmin bob feeRecipient mockFeeInstrument (feeToDecimal 500)
+  (registryCid', emitterCid) <- submit (actAs bob <> disclose registryDisclosure <> disclose coreStateDisclosure) do
+    exerciseCmd registryCid RegisterEmitter with
+      requester = bob, payer = bob, coreStateCid = Some coreStateCid, feeAllocation = Some feePay
       expectedGuardianGovernance = guardianGovernance
-  Some em <- queryContractId bob emCid
-  em.owner === bob
-  bal <- mockBalance mockAdmin feeRecipient inst
-  bal === feeToDecimal 500
+  Some bobEmitter <- queryContractId bob emitterCid
+  bobEmitter.owner === bob
+  feeRecipientBalance <- mockBalance mockAdmin feeRecipient mockFeeInstrument
+  feeRecipientBalance === feeToDecimal 500
 
-  -- A distinct payer works: the requester and payer need not be the same
-  -- party (RegisterManager's use case — the registering admin pays on behalf
-  -- of a gg-authority requester). Consuming choice: re-resolve the fresh
-  -- registry cid returned above.
-  regDisc' <- fromSome <$> queryDisclosure guardianGovernance regCid'
+  -- Requester and payer may differ (the registering admin pays for a guardianGovernance requester).
+  -- Consuming choice: re-resolve the registry cid returned above.
+  registryDisclosure' <- fromSome <$> queryDisclosure guardianGovernance registryCid'
   dave <- allocateParty "RegFeeDave"
   regPayer <- allocateParty "RegFeeDavePayer"
-  payerFeePay <- mintAndAllocate mockAdmin regPayer feeRecipient inst (feeToDecimal 500)
-  (_, emCid2) <- submit (actAs dave <> actAs regPayer <> disclose regDisc' <> disclose csDisc) do
-    exerciseCmd regCid' RegisterEmitter with
-      requester = dave, payer = regPayer, coreStateCid = Some csId, feeAllocation = Some payerFeePay
+  payerFeePay <- mintAndAllocate mockAdmin regPayer feeRecipient mockFeeInstrument (feeToDecimal 500)
+  (_, secondEmitterCid) <- submit (actAs dave <> actAs regPayer <> disclose registryDisclosure' <> disclose coreStateDisclosure) do
+    exerciseCmd registryCid' RegisterEmitter with
+      requester = dave, payer = regPayer, coreStateCid = Some coreStateCid, feeAllocation = Some payerFeePay
       expectedGuardianGovernance = guardianGovernance
-  Some em2 <- queryContractId dave emCid2
-  em2.owner === dave
-  bal2 <- mockBalance mockAdmin feeRecipient inst
-  bal2 === feeToDecimal 1000
+  Some daveEmitter <- queryContractId dave secondEmitterCid
+  daveEmitter.owner === dave
+  feeRecipientBalanceAfterSecondCharge <- mockBalance mockAdmin feeRecipient mockFeeInstrument
+  feeRecipientBalanceAfterSecondCharge === feeToDecimal 1000
 
--- | Only the onboarding fee admin sets the registration fee. The fee change
--- keeps @nextId@, the choice rejects a negative fee or one above
--- maxOnboardingFee, and the next registration pays the new fee.
+-- | Only the onboarding fee admin sets the registration fee: @nextId@ is kept, a negative fee or one above
+-- maxOnboardingFee is rejected, and the next registration pays the new fee.
 testSetRegistrationFee : Script ()
 testSetRegistrationFee = do
-  (guardianGovernance, mockAdmin, csId, inst, feeRecipient) <- setupFees
+  (guardianGovernance, mockAdmin, coreStateCid, mockFeeInstrument, feeRecipient) <- setupFees
   outsider <- allocateParty "SetFeeOutsider"
   _ <- registerEmitter guardianGovernance outsider
   _ <- registerEmitter guardianGovernance outsider
-  [(regCid, reg)] <- query @EmitterRegistry guardianGovernance
-  reg.nextId === 2
-  reg.registrationFee === 0
-  registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance regCid
-  let feeAdmin = reg.onboardingFeeAdmin
+  [(registryCid, registry)] <- query @EmitterRegistry guardianGovernance
+  registry.nextId === 2
+  registry.registrationFee === 0
+  registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
+  let feeAdmin = registry.onboardingFeeAdmin
       unauthorizedSubmitters =
         [ ("guardianGovernance alone", actAs guardianGovernance)
         , ("outsider", actAs outsider <> disclose registryDisclosure)
         ]
   forA_ unauthorizedSubmitters \(submitterName, submitter) -> do
     setFeeResult <- trySubmit submitter do
-      exerciseCmd regCid SetRegistrationFee with newRegistrationFee = 500
+      exerciseCmd registryCid SetRegistrationFee with newRegistrationFee = 500
     case setFeeResult of
       Left (AuthorizationError _) -> pure ()
       Left otherError -> abort ("SetRegistrationFee from " <> submitterName <> ": " <> show otherError)
@@ -273,173 +259,160 @@ testSetRegistrationFee = do
     , ("a fee above maxOnboardingFee", maxOnboardingFee + 1, "registration fee exceeds maxOnboardingFee")
     ] \(caseName, newRegistrationFee, expectedText) -> do
     setFeeResult <- trySubmit (actAs feeAdmin <> disclose registryDisclosure) do
-      exerciseCmd regCid SetRegistrationFee with newRegistrationFee
+      exerciseCmd registryCid SetRegistrationFee with newRegistrationFee
     case setFeeResult of
       Left setFeeError | expectedText `isInfixOf` show setFeeError -> pure ()
       Left otherError -> abort ("SetRegistrationFee with " <> caseName <> ": " <> show otherError)
       Right _ -> abort ("SetRegistrationFee accepted " <> caseName)
 
   feeRegCid <- submit (actAs feeAdmin <> disclose registryDisclosure) do
-    exerciseCmd regCid SetRegistrationFee with newRegistrationFee = 500
+    exerciseCmd registryCid SetRegistrationFee with newRegistrationFee = 500
   Some feeReg <- queryContractId guardianGovernance feeRegCid
-  feeReg === reg with registrationFee = 500
-  staleRegistry <- queryContractId guardianGovernance regCid
+  feeReg === registry with registrationFee = 500
+  staleRegistry <- queryContractId guardianGovernance registryCid
   staleRegistry === None
 
   bob <- allocateParty "SetFeeBob"
-  regDisc <- fromSome <$> queryDisclosure guardianGovernance feeRegCid
-  csDisc <- fromSome <$> queryDisclosure guardianGovernance csId
-  submitMustFail (actAs bob <> disclose regDisc) do
+  registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance feeRegCid
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  submitMustFail (actAs bob <> disclose registryDisclosure) do
     exerciseCmd feeRegCid RegisterEmitter with
       requester = bob, payer = bob, coreStateCid = None, feeAllocation = None
       expectedGuardianGovernance = guardianGovernance
-  feePay <- mintAndAllocate mockAdmin bob feeRecipient inst (feeToDecimal 500)
-  (_, emCid) <- submit (actAs bob <> disclose regDisc <> disclose csDisc) do
+  feePay <- mintAndAllocate mockAdmin bob feeRecipient mockFeeInstrument (feeToDecimal 500)
+  (_, emitterCid) <- submit (actAs bob <> disclose registryDisclosure <> disclose coreStateDisclosure) do
     exerciseCmd feeRegCid RegisterEmitter with
-      requester = bob, payer = bob, coreStateCid = Some csId, feeAllocation = Some feePay
+      requester = bob, payer = bob, coreStateCid = Some coreStateCid, feeAllocation = Some feePay
       expectedGuardianGovernance = guardianGovernance
-  Some em <- queryContractId bob emCid
-  em.emitterId === 2
+  Some bobEmitter <- queryContractId bob emitterCid
+  bobEmitter.emitterId === 2
 
 -- | Same for a nonzero-fee 'ReplayRootRegistry' claim.
 testClaimFee : Script ()
 testClaimFee = do
-  (guardianGovernance, mockAdmin, csId, inst, feeRecipient) <- setupFees
-  Some cs <- queryContractId guardianGovernance csId
+  (guardianGovernance, mockAdmin, coreStateCid, mockFeeInstrument, feeRecipient) <- setupFees
+  Some coreState <- queryContractId guardianGovernance coreStateCid
   carol <- allocateParty "ClaimFeeCarol"
-  regCid <- submit guardianGovernance do
+  registryCid <- submit guardianGovernance do
     createCmd (mkInitialReplayRootRegistry (RegistryParties with guardianGovernance, onboardingFeeAdmin = guardianGovernance) 300)
-  regDisc <- fromSome <$> queryDisclosure guardianGovernance regCid
-  csDisc <- fromSome <$> queryDisclosure guardianGovernance csId
-  (carolNodeCid, carolNodeDisc) <- claimedRootsNodeCovering guardianGovernance carol "fees"
-  submitMustFail (actAs carol <> disclose regDisc <> disclose csDisc <> disclose carolNodeDisc) do
-    exerciseCmd regCid ClaimReplayRoot with
+  registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  (carolNodeCid, carolNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance carol "fees"
+  submitMustFail (actAs carol <> disclose registryDisclosure <> disclose coreStateDisclosure <> disclose carolNodeDisclosure) do
+    exerciseCmd registryCid ClaimReplayRoot with
       consumer = carol, namespace = "fees", splitThreshold = 4
-      payer = carol, coreStateCid = Some csId, feeAllocation = None
+      payer = carol, coreStateCid = Some coreStateCid, feeAllocation = None
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid = carolNodeCid
-  feePay <- mintAndAllocate mockAdmin carol feeRecipient inst (feeToDecimal 300)
-  rootCid <- submit (actAs carol <> disclose regDisc <> disclose csDisc <> disclose carolNodeDisc) do
-    exerciseCmd regCid ClaimReplayRoot with
+  feePay <- mintAndAllocate mockAdmin carol feeRecipient mockFeeInstrument (feeToDecimal 300)
+  rootCid <- submit (actAs carol <> disclose registryDisclosure <> disclose coreStateDisclosure <> disclose carolNodeDisclosure) do
+    exerciseCmd registryCid ClaimReplayRoot with
       consumer = carol, namespace = "fees", splitThreshold = 4
-      payer = carol, coreStateCid = Some csId, feeAllocation = Some feePay
+      payer = carol, coreStateCid = Some coreStateCid, feeAllocation = Some feePay
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid = carolNodeCid
   Some root <- queryContractId carol rootCid
   hexTextOf root.prefix === ""
-  bal <- mockBalance mockAdmin feeRecipient inst
-  bal === feeToDecimal 300
+  feeRecipientBalance <- mockBalance mockAdmin feeRecipient mockFeeInstrument
+  feeRecipientBalance === feeToDecimal 300
 
-  -- A distinct payer works: the consumer and payer need not be the same
-  -- party (RegisterManager's use case — the registering admin pays on
-  -- behalf of gg, the replay-scope consumer).
+  -- Consumer and payer may differ (the registering admin pays for guardianGovernance).
   dave <- allocateParty "ClaimFeeDave"
   claimPayer <- allocateParty "ClaimFeeDavePayer"
-  payerFeePay <- mintAndAllocate mockAdmin claimPayer feeRecipient inst (feeToDecimal 300)
-  (daveNodeCid, daveNodeDisc) <- claimedRootsNodeCovering guardianGovernance dave "fees"
-  rootCid2 <- submit (actAs dave <> actAs claimPayer <> disclose regDisc <> disclose csDisc <> disclose daveNodeDisc) do
-    exerciseCmd regCid ClaimReplayRoot with
+  payerFeePay <- mintAndAllocate mockAdmin claimPayer feeRecipient mockFeeInstrument (feeToDecimal 300)
+  (daveNodeCid, daveNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance dave "fees"
+  rootCid2 <- submit (actAs dave <> actAs claimPayer <> disclose registryDisclosure <> disclose coreStateDisclosure <> disclose daveNodeDisclosure) do
+    exerciseCmd registryCid ClaimReplayRoot with
       consumer = dave, namespace = "fees", splitThreshold = 4
-      payer = claimPayer, coreStateCid = Some csId, feeAllocation = Some payerFeePay
+      payer = claimPayer, coreStateCid = Some coreStateCid, feeAllocation = Some payerFeePay
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid = daveNodeCid
   Some root2 <- queryContractId dave rootCid2
   hexTextOf root2.prefix === ""
-  bal2 <- mockBalance mockAdmin feeRecipient inst
-  bal2 === feeToDecimal 600
+  feeRecipientBalanceAfterSecondCharge <- mockBalance mockAdmin feeRecipient mockFeeInstrument
+  feeRecipientBalanceAfterSecondCharge === feeToDecimal 600
 
 -- | SetMessageFee leaves the withdrawal authorization list empty.
 -- Test.TestTransferFees covers the TransferFees path.
 testNoSpuriousWithdrawalAuthorization : Script ()
 testNoSpuriousWithdrawalAuthorization = do
-  (guardianGovernance, _, csId, _, _) <- setupFees
+  (guardianGovernance, _, coreStateCid, _, _) <- setupFees
   _ <- submit guardianGovernance do
-    exerciseCmd csId SubmitGovernanceVAA with
+    exerciseCmd coreStateCid SubmitGovernanceVAA with
       submitter = guardianGovernance
       encodedVAA = govSetFeeVAA
   auths <- query @FeeWithdrawalAuthorization guardianGovernance
   auths === []
 
-----------------------------------------------------------------------
--- guardianGovernance pin: the shadow-CoreState fee-redirect regression
-----------------------------------------------------------------------
---
--- A rogue gg and fee custody party can sign a second, ledger-valid 'CoreState'.
--- Each call site pins 'GetGuardianGovernance' against the gg committed on the
--- emitter/registry before charging, and checks the gg that the charge returns.
--- Each test builds that forgery and asserts the failure carries
--- "guardianGovernance mismatch".
+-- guardianGovernance pin: a rogue guardianGovernance and fee custody party can sign a second
+-- ledger-valid 'CoreState'. Each call site pins 'GetGuardianGovernance' against the anchor on the
+-- emitter or registry before charging. Each test builds that forgery and expects "guardianGovernance mismatch".
 
--- | 'PublishMessage' pins the Emitter's guardianGovernance anchor. The forged
--- CoreState even has its (rogue) messageFee raised and a matching allocation
--- attached, so the charge WOULD succeed against @rogueGov@ — the pin rejects it
--- first.
+-- | 'PublishMessage' pins the Emitter's guardianGovernance anchor. The forged CoreState has a raised
+-- fee and a matching allocation, so the charge would succeed against @rogueGov@; the pin rejects it first.
 testPublishPinsGuardianGovernance : Script ()
 testPublishPinsGuardianGovernance = do
-  (guardianGovernance, mockAdmin, _realCsId, inst, _realRecipient) <- setupFees
+  (guardianGovernance, mockAdmin, _realCoreStateCid, mockFeeInstrument, _realRecipient) <- setupFees
   alice <- allocateParty "PinPublishAlice"
   rogueGov <- allocateParty "RoguePublishGov"
-  emId <- registerEmitter guardianGovernance alice
-  -- The shadow CoreState: signed by a rogue gg and fee custody party.
+  emitterCid <- registerEmitter guardianGovernance alice
+  -- The shadow CoreState: signed by a rogue guardianGovernance and fee custody party.
   rogueFeeCustody <- allocateParty "RoguePublishFeeCustody"
-  fakeCsId <- submit (actAs rogueGov <> actAs rogueFeeCustody) do
+  fakeCoreStateCid <- submit (actAs rogueGov <> actAs rogueFeeCustody) do
     createCmd (mkInitialCoreState rogueGov solanaGovernanceChainId
-                 defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]) inst rogueFeeCustody)
-  fakeCsId' <- submit rogueGov do
-    exerciseCmd fakeCsId SubmitGovernanceVAA with
+                 defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]) mockFeeInstrument rogueFeeCustody)
+  fakeCoreStateCid' <- submit rogueGov do
+    exerciseCmd fakeCoreStateCid SubmitGovernanceVAA with
       submitter = rogueGov
       encodedVAA = govSetFeeVAA
-  fakeDisc <- fromSome <$> queryDisclosure rogueGov fakeCsId'
-  feePay <- mintAndAllocate mockAdmin alice rogueFeeCustody inst (feeToDecimal mockFee)
-  res <- trySubmit (actAs alice <> disclose fakeDisc) do
-    exerciseCmd emId PublishMessage with
+  fakeDisclosure <- fromSome <$> queryDisclosure rogueGov fakeCoreStateCid'
+  feePay <- mintAndAllocate mockAdmin alice rogueFeeCustody mockFeeInstrument (feeToDecimal mockFee)
+  submitResult <- trySubmit (actAs alice <> disclose fakeDisclosure) do
+    exerciseCmd emitterCid PublishMessage with
       nonce = 1, payload = parseHexTextOrAbort "aa", consistencyLevel = 0
-      coreStateCid = fakeCsId', payer = alice, feeAllocation = Some feePay
-  case res of
+      coreStateCid = fakeCoreStateCid', payer = alice, feeAllocation = Some feePay
+  case submitResult of
     Left (FailureStatusError fs) ->
       assertMsg ("expected a guardianGovernance pin failure, got: " <> fs.message)
         ("guardianGovernance mismatch" `isInfixOf` fs.message)
     Left err -> abort ("expected a guardianGovernance pin failure, got: " <> show err)
     Right _ -> abort "PublishMessage accepted a shadow CoreState under a rogue guardianGovernance"
 
--- | 'RegisterEmitter' pins the registry's guardianGovernance anchor. The
--- nonzero-fee registry is anchored to the real gg; the forged CoreState routes
--- its @registrationFee@ to a rogue fee custody party, and a fully-funded allocation is
--- attached — the pin rejects it before the charge.
+-- | 'RegisterEmitter' pins the registry's guardianGovernance anchor. The forged CoreState routes
+-- @registrationFee@ to a rogue custody party with a funded allocation; the pin rejects it first.
 testRegisterEmitterPinsGuardianGovernance : Script ()
 testRegisterEmitterPinsGuardianGovernance = do
-  (guardianGovernance, mockAdmin, realCsId, inst, _realRecipient) <- setupFees
-  Some cs <- queryContractId guardianGovernance realCsId
+  (guardianGovernance, mockAdmin, realCoreStateCid, mockFeeInstrument, _realRecipient) <- setupFees
+  Some coreState <- queryContractId guardianGovernance realCoreStateCid
   bob <- allocateParty "PinRegBob"
   rogueGov <- allocateParty "RogueRegGov"
   -- A real, nonzero-fee registry pinned to the REAL guardianGovernance.
-  regCid <- submit guardianGovernance do
+  registryCid <- submit guardianGovernance do
     createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance, onboardingFeeAdmin = guardianGovernance) 500)
-  regDisc <- fromSome <$> queryDisclosure guardianGovernance regCid
+  registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
   rogueFeeCustody <- allocateParty "RogueRegFeeCustody"
-  fakeCsId <- submit (actAs rogueGov <> actAs rogueFeeCustody) do
+  fakeCoreStateCid <- submit (actAs rogueGov <> actAs rogueFeeCustody) do
     createCmd (mkInitialCoreState rogueGov solanaGovernanceChainId
-                 defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]) inst rogueFeeCustody)
-  fakeDisc <- fromSome <$> queryDisclosure rogueGov fakeCsId
-  feePay <- mintAndAllocate mockAdmin bob rogueFeeCustody inst (feeToDecimal 500)
-  res <- trySubmit (actAs bob <> disclose regDisc <> disclose fakeDisc) do
-    exerciseCmd regCid RegisterEmitter with
+                 defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]) mockFeeInstrument rogueFeeCustody)
+  fakeDisclosure <- fromSome <$> queryDisclosure rogueGov fakeCoreStateCid
+  feePay <- mintAndAllocate mockAdmin bob rogueFeeCustody mockFeeInstrument (feeToDecimal 500)
+  submitResult <- trySubmit (actAs bob <> disclose registryDisclosure <> disclose fakeDisclosure) do
+    exerciseCmd registryCid RegisterEmitter with
       requester = bob
       payer = bob
-      coreStateCid = Some fakeCsId
+      coreStateCid = Some fakeCoreStateCid
       feeAllocation = Some feePay
       expectedGuardianGovernance = guardianGovernance
-  case res of
+  case submitResult of
     Left (FailureStatusError fs) ->
       assertMsg ("expected a guardianGovernance pin failure, got: " <> fs.message)
         ("guardianGovernance mismatch" `isInfixOf` fs.message)
     Left err -> abort ("expected a guardianGovernance pin failure, got: " <> show err)
     Right _ -> abort "RegisterEmitter accepted a shadow CoreState under a rogue guardianGovernance"
 
--- | A requester pins the registry's guardianGovernance with
--- @expectedGuardianGovernance@.
+-- | A requester pins the registry's guardianGovernance with @expectedGuardianGovernance@.
 testRegisterEmitterChecksExpectedGuardianGovernance : Script ()
 testRegisterEmitterChecksExpectedGuardianGovernance = do
-  (guardianGovernance, _, realCsId, _, _) <- setupFees
-  Some cs <- queryContractId guardianGovernance realCsId
-  let realGovernance = cs.guardianGovernance
+  (guardianGovernance, _, realCoreStateCid, _, _) <- setupFees
+  Some coreState <- queryContractId guardianGovernance realCoreStateCid
+  let realGovernance = coreState.guardianGovernance
   rogueGovernance <- allocateParty "ExpectedGovRogue"
   requester <- allocateParty "ExpectedGovRequester"
   _ <- submit rogueGovernance do
@@ -469,31 +442,29 @@ testRegisterEmitterChecksExpectedGuardianGovernance = do
       (Some failureText, Left registrationError) ->
         abort (caseName <> ": expected '" <> failureText <> "', got: " <> show registrationError)
 
--- | 'ClaimReplayRoot' pins the registry's guardianGovernance anchor. Same
--- forgery, routing the @claimFee@ to a rogue fee custody party; the pin rejects it before the
--- charge.
+-- | 'ClaimReplayRoot' pins the registry's guardianGovernance anchor; same forgery routing @claimFee@.
 testClaimReplayRootPinsGuardianGovernance : Script ()
 testClaimReplayRootPinsGuardianGovernance = do
-  (guardianGovernance, mockAdmin, realCsId, inst, _realRecipient) <- setupFees
-  Some cs <- queryContractId guardianGovernance realCsId
+  (guardianGovernance, mockAdmin, realCoreStateCid, mockFeeInstrument, _realRecipient) <- setupFees
+  Some coreState <- queryContractId guardianGovernance realCoreStateCid
   carol <- allocateParty "PinClaimCarol"
   rogueGov <- allocateParty "RogueClaimGov"
-  regCid <- submit guardianGovernance do
+  registryCid <- submit guardianGovernance do
     createCmd (mkInitialReplayRootRegistry (RegistryParties with guardianGovernance, onboardingFeeAdmin = guardianGovernance) 300)
-  regDisc <- fromSome <$> queryDisclosure guardianGovernance regCid
+  registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
   rogueFeeCustody <- allocateParty "RogueClaimFeeCustody"
-  fakeCsId <- submit (actAs rogueGov <> actAs rogueFeeCustody) do
+  fakeCoreStateCid <- submit (actAs rogueGov <> actAs rogueFeeCustody) do
     createCmd (mkInitialCoreState rogueGov solanaGovernanceChainId
-                 defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]) inst rogueFeeCustody)
-  fakeDisc <- fromSome <$> queryDisclosure rogueGov fakeCsId
-  feePay <- mintAndAllocate mockAdmin carol rogueFeeCustody inst (feeToDecimal 300)
-  (carolNodeCid, carolNodeDisc) <- claimedRootsNodeCovering guardianGovernance carol "fees"
-  res <- trySubmit (actAs carol <> disclose regDisc <> disclose fakeDisc <> disclose carolNodeDisc) do
-    exerciseCmd regCid ClaimReplayRoot with
+                 defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]) mockFeeInstrument rogueFeeCustody)
+  fakeDisclosure <- fromSome <$> queryDisclosure rogueGov fakeCoreStateCid
+  feePay <- mintAndAllocate mockAdmin carol rogueFeeCustody mockFeeInstrument (feeToDecimal 300)
+  (carolNodeCid, carolNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance carol "fees"
+  submitResult <- trySubmit (actAs carol <> disclose registryDisclosure <> disclose fakeDisclosure <> disclose carolNodeDisclosure) do
+    exerciseCmd registryCid ClaimReplayRoot with
       consumer = carol, namespace = "fees", splitThreshold = 4
-      payer = carol, coreStateCid = Some fakeCsId, feeAllocation = Some feePay
+      payer = carol, coreStateCid = Some fakeCoreStateCid, feeAllocation = Some feePay
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid = carolNodeCid
-  case res of
+  case submitResult of
     Left (FailureStatusError fs) ->
       assertMsg ("expected a guardianGovernance pin failure, got: " <> fs.message)
         ("guardianGovernance mismatch" `isInfixOf` fs.message)

@@ -169,10 +169,10 @@ testRegenesisHelpersAbortOnInvalidRoots = do
 testRegenesisCoreStateRejectsEarlierGovernance : Script ()
 testRegenesisCoreStateRejectsEarlierGovernance = do
   firstRoot <- genesisStateWithLabel "RegenesisLedgerFirst" 0
-  let gg = firstRoot.guardianGovernance
+  let guardianGovernance = firstRoot.guardianGovernance
   firstRootCid <- createCoreState firstRoot
-  upgradedCid <- submitGovernanceVAA gg firstRootCid govGuardianSetUpgradeVAA
-  upgradedRoot <- readCoreState gg upgradedCid
+  upgradedCid <- submitGovernanceVAA guardianGovernance firstRootCid govGuardianSetUpgradeVAA
+  upgradedRoot <- readCoreState guardianGovernance upgradedCid
   let feeTimestamp = timestampOf govSetFeeVAA
       feeRoot = firstRoot with consumedGovernance = Map.fromList [(digestOfVAA govSetFeeVAA, feeTimestamp)]
       newerRoot = firstRoot with

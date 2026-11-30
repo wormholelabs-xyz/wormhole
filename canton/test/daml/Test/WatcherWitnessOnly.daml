@@ -1,12 +1,8 @@
--- | Ledger fixtures for the Go watcher integration test of the read-party
--- stakeholder check
--- (node/pkg/watchers/canton/watcher_witness_only_integration_test.go).
---
--- The real guardianGovernance observes 'WitnessedPublisher', so it witnesses
--- the nested 'PublishMessage' on an 'Emitter' of a rogue-governance registry,
--- whose stakeholders are the owner and the rogue party. The watcher
--- must drop that publish. The forged message has the trusted emitter's
--- identity and sequence.
+-- | Fixtures for the Go watcher test of the read-party stakeholder check
+-- (node/pkg/watchers/canton/watcher_witness_only_integration_test.go). The real guardianGovernance
+-- observes 'WitnessedPublisher', so it witnesses a nested 'PublishMessage' on an 'Emitter' of a
+-- rogue-governance registry whose stakeholders are the owner and the rogue party. The watcher must
+-- drop it; the forged message has the trusted emitter's identity and sequence.
 module Test.WatcherWitnessOnly where
 
 import Daml.Script

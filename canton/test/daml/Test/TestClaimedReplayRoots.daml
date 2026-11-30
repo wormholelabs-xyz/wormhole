@@ -137,9 +137,8 @@ checkClaimedRootsTreeRecordsPair guardianGovernance consumer namespace = do
   Some node <- queryContractId guardianGovernance nodeCid
   checkReplayNodeRecordsDigest node (claimedRootDigest consumer namespace) === True
 
--- | Plan table. Rows run in order on one bridge. Each integrator claim submits
--- as the integrator alone: the gg authority of the registry body consumes in
--- the claimed-roots tree.
+-- | Rows run in order on one bridge. Each integrator claim submits as the integrator alone; the
+-- registry body's guardianGovernance authority consumes in the claimed-roots tree.
 claimRootCases : [ClaimRootCase]
 claimRootCases =
   [ ClaimRootCase "first claim by a plain integrator" ClaimByIntegrator "app" CoveringClaimedRootsNode None
@@ -225,8 +224,7 @@ testClaimReplayRootAfterClaimedRootsTreeSplits = do
       nonCoveringResult <- tryClaimReplayRootWithNode guardianGovernance integrator unclaimedNamespace nonCoveringNode
       checkAttackFailedWith "claimed-roots node that does not cover the pair" "replay node does not cover digest" nonCoveringResult
 
--- | A same-gg re-genesis keeps the claimed-roots tree of the first genesis:
--- claims consume in it, so a pair claimed before the re-genesis stays claimed.
+-- | A same-guardianGovernance re-genesis keeps the claimed-roots tree: a pair claimed earlier stays claimed.
 testSameGuardianGovernanceRegenesisReusesClaimedRootsTree : Script ()
 testSameGuardianGovernanceRegenesisReusesClaimedRootsTree = do
   (guardianGovernance, firstCoreStateCid) <- setup

@@ -1,9 +1,6 @@
--- | Ledger fixtures for the Go watcher integration test of publishes on an
--- 'Emitter' that the same transaction creates
--- (node/pkg/watchers/canton/watcher_transient_emitter_integration_test.go).
---
--- The participant sets acs_delta false on such a publish, because the
--- exercised contract is transient.
+-- | Fixtures for the Go watcher test of publishes on an 'Emitter' created in the same transaction
+-- (node/pkg/watchers/canton/watcher_transient_emitter_integration_test.go). The participant sets acs_delta
+-- false on such a publish because the exercised contract is transient.
 module Test.WatcherTransientEmitter where
 
 import Daml.Script

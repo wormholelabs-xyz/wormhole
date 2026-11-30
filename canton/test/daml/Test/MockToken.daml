@@ -1,13 +1,7 @@
--- | A minimal CIP-0056 token for tests: just enough of the 'Holding' and
--- 'Allocation' interfaces for 'Wormhole.Core.Fees.chargeFee' to validate and
--- execute against, without the splice-amulet dependency closure. Deliberate
--- divergences from a real registry: no deadline enforcement (registry-side by
--- design) and no locking/change (each allocation is minted whole). Fidelity
--- against real amulet belongs to devnet validation (README Open Questions).
---
--- 'FakeAllocation' proves the admin-signature pin: its view CLAIMS an arbitrary
--- instrument but carries only the sender's signature — a genuine allocation is
--- co-signed by the instrument admin, which cannot be forged.
+-- | Minimal CIP-0056 token: the 'Holding' and 'Allocation' interfaces that 'Wormhole.Core.Fees.chargeFee'
+-- needs. Diverges from a real registry: no deadline enforcement, no locking or change (allocations are
+-- minted whole). 'FakeAllocation' proves the admin-signature pin: its view claims any instrument but only
+-- the sender signed; a genuine allocation is co-signed by the instrument admin.
 module Test.MockToken where
 
 import Daml.Script
@@ -78,9 +72,8 @@ template MockAllocation
           senderHoldingCids = [cid]
           meta = emptyMetadata
 
--- | A hostile allocation: the view claims whatever instrument it likes, the
--- implementation moves nothing, and — the detectable part — the instrument
--- admin never signed it.
+-- | Hostile allocation: the view claims any instrument, the implementation moves nothing, and the
+-- instrument admin never signed it.
 template FakeAllocation
   with
     allocation : AllocationSpecification
@@ -119,9 +112,8 @@ data FeeRegistryAttack
       forgedPayload    : MessagePayload
   deriving (Eq, Show)
 
--- | An admin-signed allocation that passes every 'chargeFee' check. Its execute
--- body runs @attack@ with the authority it receives, then settles like
--- 'MockAllocation'.
+-- | Admin-signed allocation that passes every 'chargeFee' check; its execute body runs @attack@ with
+-- the authority it receives, then settles like 'MockAllocation'.
 template HostileFeeAllocation
   with
     admin      : Party
@@ -177,9 +169,7 @@ template DirectFeeChargeHarness
       controller harnessOwner, feeChargeParties.payer, feeChargeParties.feeRecipient
       do chargeFee feeChargeParties feeInstrument feeDue feeAllocation
 
--- | The bridge's allocation convention: @executor = sender = payer@,
--- @receiver@ = the fee recipient. Timestamps are placeholders — the mock does
--- not enforce deadlines.
+-- | Bridge allocation convention: @executor = sender = payer@, @receiver@ = fee recipient. Timestamps are placeholders.
 mkAllocationSpec : Party -> Party -> InstrumentId -> Decimal -> Time -> AllocationSpecification
 mkAllocationSpec payer recipient instrument amount now = AllocationSpecification with
   settlement = SettlementInfo with
@@ -197,9 +187,8 @@ mkAllocationSpec payer recipient instrument amount now = AllocationSpecification
     instrumentId = instrument
     meta = emptyMetadata
 
--- | Simulates the wallet+registry side: mint an allocation of @amount@ from
--- @payer@ to @recipient@, co-signed by the instrument admin, packaged with
--- empty 'ExtraArgs' (the mock needs no registry choice context).
+-- | Wallet and registry side: mint an allocation of @amount@ from @payer@ to @recipient@, co-signed by the
+-- instrument admin, with empty 'ExtraArgs'.
 mintAndAllocate : Party -> Party -> Party -> InstrumentId -> Decimal -> Script (ContractId Allocation, ExtraArgs)
 mintAndAllocate admin payer recipient instrument amount = do
   now <- getTime
