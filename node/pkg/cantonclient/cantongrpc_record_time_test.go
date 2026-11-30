@@ -46,7 +46,7 @@ func TestMessageEventsCarryRecordTime(t *testing.T) {
 			withLedgerTimes(streamed.GetTransaction(), sampleEffectiveAt, tc.recordTime)
 			client := newTestGrpcClient(scriptedStream(release, streamed))
 			events := make(chan CantonMessageEvent, 1)
-			subscription, err := client.SubscribeUpdates(context.Background(), 0, testTmpl, "PublishMessage", events)
+			subscription, err := client.SubscribeUpdates(context.Background(), 0, testTemplate, "PublishMessage", events)
 			require.NoError(t, err)
 			defer subscription.Unsubscribe()
 
@@ -61,7 +61,7 @@ func TestMessageEventsCarryRecordTime(t *testing.T) {
 			withLedgerTimes(response.GetTransaction(), sampleEffectiveAt, tc.recordTime)
 			client := &grpcClient{update: &fakeUpdateByIDService{response: response}, readScope: governanceReadScope, logger: zap.NewNop()}
 
-			transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, testTmpl, "PublishMessage")
+			transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, testTemplate, "PublishMessage")
 			require.NoError(t, err)
 
 			require.Len(t, transaction.Messages, 1)

@@ -34,7 +34,7 @@ func mustReadScope(readAsParty string, unsafeDevMode bool) ReadScope {
 	return readScope
 }
 
-var pinnedTmpl = TemplateID{AcceptedPackageIDs: mustParseAcceptedPackageIDs(pinnedPackageID, ""), ModuleName: "Wormhole.Core.State", EntityName: "Emitter"}
+var pinnedTemplate = TemplateID{AcceptedPackageIDs: mustParseAcceptedPackageIDs(pinnedPackageID, ""), ModuleName: "Wormhole.Core.State", EntityName: "Emitter"}
 
 // mustParseAcceptedPackageIDs gives a non-empty retiring id the deadline testRetiringDeadline.
 func mustParseAcceptedPackageIDs(currentHex string, retiringHex string) AcceptedPackageIDs {
@@ -66,8 +66,8 @@ func publishMessageEvent(packageID string, sequence int64) *apiv2.Event {
 		TemplateId: &apiv2.Identifier{PackageId: packageID, ModuleName: "Wormhole.Core.State", EntityName: "Emitter"},
 		Choice:     "PublishMessage",
 		ExerciseResult: tupleResult("00deadbeef", wormholeRecord(map[string]*apiv2.Value{
-			"sequence": int64Val(sequence),
-			"payload":  variantVal(messagePayloadVariantID(packageID), messagePayloadConstructor, textVal("deadbeef")),
+			"sequence": int64Value(sequence),
+			"payload":  variantValue(messagePayloadVariantID(packageID), messagePayloadConstructor, textValue("deadbeef")),
 		})),
 		Consuming: true,
 		AcsDelta:  true,
@@ -95,7 +95,7 @@ func TestGetTransactionByUpdateIDAcceptsBothWindowPackages(t *testing.T) {
 	client := &grpcClient{update: service, readScope: governanceReadScope, logger: zap.NewNop()}
 	countBefore := unpinnedPublishCount(lookalikePackageID)
 
-	transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, upgradeWindowTmpl, "PublishMessage")
+	transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, upgradeWindowTemplate, "PublishMessage")
 	require.NoError(t, err)
 
 	require.Len(t, transaction.Messages, 2, "only the look-alike package event must be filtered")
@@ -113,7 +113,7 @@ func TestGetTransactionByUpdateIDAppliesPartyFilterAndPackagePin(t *testing.T) {
 	)}
 	client := &grpcClient{update: service, readScope: governanceReadScope, logger: zap.NewNop()}
 
-	transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, pinnedTmpl, "PublishMessage")
+	transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, pinnedTemplate, "PublishMessage")
 	require.NoError(t, err)
 
 	require.NotNil(t, service.lastRequest)
@@ -156,7 +156,7 @@ func TestGetTransactionByUpdateIDAppliesRetiringDeadline(t *testing.T) {
 			afterDeadlineBefore := retiringPackagePublishAfterDeadlineCount()
 			missingRecordTimeBefore := publishWithoutRecordTimeCount()
 
-			transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, upgradeWindowTmpl, "PublishMessage")
+			transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, upgradeWindowTemplate, "PublishMessage")
 			require.NoError(t, err)
 
 			sequences := make([]uint64, 0, len(transaction.Messages))
@@ -184,7 +184,7 @@ func TestGetTransactionByUpdateIDRejectsBadResponse(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &grpcClient{update: &fakeUpdateByIDService{response: tc.response}, readScope: anyPartyReadScope, logger: zap.NewNop()}
-			_, err := client.GetTransactionByUpdateID(context.Background(), updateID, pinnedTmpl, "PublishMessage")
+			_, err := client.GetTransactionByUpdateID(context.Background(), updateID, pinnedTemplate, "PublishMessage")
 			assert.Error(t, err)
 		})
 	}
@@ -220,7 +220,7 @@ func TestSubscribeUpdatesCarriesOffsetIndependentUpdateID(t *testing.T) {
 		streamedTransaction(sampleUpdateIDHex, 762, publishMessageEvent(pinnedPackageID, 5)),
 	))
 	events := make(chan CantonMessageEvent, 2)
-	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTmpl, "PublishMessage", events)
+	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", events)
 	require.NoError(t, err)
 	defer subscription.Unsubscribe()
 
@@ -239,7 +239,7 @@ func TestSubscribeUpdatesFailsOnMalformedUpdateID(t *testing.T) {
 		streamedTransaction("590", 590, publishMessageEvent(pinnedPackageID, 5)),
 	))
 	events := make(chan CantonMessageEvent, 1)
-	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTmpl, "PublishMessage", events)
+	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", events)
 	require.NoError(t, err)
 	defer subscription.Unsubscribe()
 
@@ -262,7 +262,7 @@ func TestSubscribeUpdatesIgnoresUpdateIDOfUnrelatedTransaction(t *testing.T) {
 		streamedTransaction(sampleUpdateIDHex, 2, publishMessageEvent(pinnedPackageID, 5)),
 	))
 	events := make(chan CantonMessageEvent, 1)
-	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTmpl, "PublishMessage", events)
+	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", events)
 	require.NoError(t, err)
 	defer subscription.Unsubscribe()
 

@@ -131,7 +131,7 @@ func TestGetTransactionByUpdateIDOnTransientEmitters(t *testing.T) {
 			service := &fakeUpdateByIDService{response: transactionResponse(sampleUpdateIDHex, 590, tc.events...)}
 			client := &grpcClient{update: service, readScope: governanceReadScope, logger: zap.NewNop()}
 
-			transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, pinnedTmpl, "PublishMessage")
+			transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, pinnedTemplate, "PublishMessage")
 			require.NoError(t, err)
 
 			assert.Equal(t, tc.wantSequences, sequencesOf(transaction.Messages))
@@ -158,15 +158,15 @@ func TestSubscribeUpdatesOnTransientEmitters(t *testing.T) {
 				return nil, context.Canceled
 			}}
 			client := &grpcClient{update: &fakeUpdateService{stream: stream}, readScope: governanceReadScope, logger: zap.NewNop()}
-			out := make(chan CantonMessageEvent, len(tc.events))
-			subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTmpl, "PublishMessage", out)
+			eventSink := make(chan CantonMessageEvent, len(tc.events))
+			subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", eventSink)
 			require.NoError(t, err)
 			defer subscription.Unsubscribe()
 
 			var sequences []uint64
 			for range tc.wantSequences {
 				select {
-				case event := <-out:
+				case event := <-eventSink:
 					sequences = append(sequences, event.Message.Sequence)
 				case <-time.After(2 * time.Second):
 					t.Fatalf("received %d of %d messages", len(sequences), len(tc.wantSequences))
@@ -176,7 +176,7 @@ func TestSubscribeUpdatesOnTransientEmitters(t *testing.T) {
 			require.Eventually(t, func() bool {
 				return publishWithoutReadPartyStakeholderCount(t)-countBefore == tc.wantDropped
 			}, 2*time.Second, 10*time.Millisecond)
-			assert.Never(t, func() bool { return len(out) > 0 }, 100*time.Millisecond, 10*time.Millisecond)
+			assert.Never(t, func() bool { return len(eventSink) > 0 }, 100*time.Millisecond, 10*time.Millisecond)
 		})
 	}
 }
@@ -250,7 +250,7 @@ func TestMessagesFromTxOnTransientEmittersInUpgradeWindow(t *testing.T) {
 			afterDeadlineBefore := retiringPackagePublishAfterDeadlineCount()
 			transaction := withLedgerTimes(&apiv2.Transaction{UpdateId: sampleUpdateIDHex, Events: tc.events}, sampleEffectiveAt, tc.recordTime)
 
-			messages := messagesFromTx(transaction, upgradeWindowTmpl, "PublishMessage", governanceReadScope, zap.NewNop())
+			messages := messagesFromTx(transaction, upgradeWindowTemplate, "PublishMessage", governanceReadScope, zap.NewNop())
 
 			var roles []AcceptedPackageRole
 			for _, message := range messages {

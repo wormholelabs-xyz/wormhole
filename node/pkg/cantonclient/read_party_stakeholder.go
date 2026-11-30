@@ -16,8 +16,7 @@ var publishesWithoutReadPartyStakeholder = promauto.NewCounter(
 		Help: "PublishMessage exercises on the pinned template that the watcher dropped because the read-as party is not a stakeholder of the Emitter",
 	})
 
-// recordPublishWithoutReadPartyStakeholder logs and counts a publish that the
-// read-as party only witnesses. Callers drop the exercise.
+// recordPublishWithoutReadPartyStakeholder logs and counts a publish the read-as party only witnesses.
 func recordPublishWithoutReadPartyStakeholder(updateID string, logger *zap.Logger) {
 	publishesWithoutReadPartyStakeholder.Inc()
 	if logger == nil {
@@ -27,11 +26,10 @@ func recordPublishWithoutReadPartyStakeholder(updateID string, logger *zap.Logge
 		zap.String("updateId", updateID))
 }
 
-// createdEventsByContractID indexes the CreatedEvents of a transaction. A
-// contract id that occurs twice maps to nil, which no exercise accepts.
-func createdEventsByContractID(tx *apiv2.Transaction) map[string]*apiv2.CreatedEvent {
+// createdEventsByContractID indexes the CreatedEvents of a transaction; a repeated contract id maps to nil.
+func createdEventsByContractID(transaction *apiv2.Transaction) map[string]*apiv2.CreatedEvent {
 	createdEvents := make(map[string]*apiv2.CreatedEvent)
-	for _, event := range tx.GetEvents() {
+	for _, event := range transaction.GetEvents() {
 		created := event.GetCreated()
 		if created == nil {
 			continue
@@ -45,16 +43,12 @@ func createdEventsByContractID(tx *apiv2.Transaction) map[string]*apiv2.CreatedE
 	return createdEvents
 }
 
-// readPartySignsExercisedEmitter reports whether the read-as party is a stakeholder
-// of the contract that a consuming exercise on the pinned template consumes.
-//
-// SECURITY: acs_delta on a consuming exercise is true only when the contract
-// existed before the transaction and a read-as party is its stakeholder. For a
-// contract that the same transaction creates, acs_delta is false, and the
-// CreatedEvent in createdEvents must show the read-as party as a signatory of the
-// pinned template. Emitter has no observers, so a stakeholder is a signatory.
-// SECURITY: the CreatedEvent must name the exercise's package id, accepted at recordTime.
-func readPartySignsExercisedEmitter(exercised *apiv2.ExercisedEvent, createdEvents map[string]*apiv2.CreatedEvent, tmpl TemplateID, recordTime time.Time, readScope ReadScope) bool {
+// readPartySignsExercisedEmitter reports whether the read-as party is a stakeholder of the contract a consuming exercise consumes.
+// SECURITY: acs_delta is true only for a contract that existed before the transaction with a read-as stakeholder.
+// For a contract created in the same transaction, createdEvents must show the read-as party as signatory
+// of the pinned template; Emitter has no observers, so a stakeholder is a signatory.
+// SECURITY: the CreatedEvent must name the exercise package id, accepted at recordTime.
+func readPartySignsExercisedEmitter(exercised *apiv2.ExercisedEvent, createdEvents map[string]*apiv2.CreatedEvent, template TemplateID, recordTime time.Time, readScope ReadScope) bool {
 	if !exercised.GetConsuming() {
 		return false
 	}
@@ -62,14 +56,14 @@ func readPartySignsExercisedEmitter(exercised *apiv2.ExercisedEvent, createdEven
 		return true
 	}
 	readAsParty, isGuardianGovernance := readScope.GuardianGovernanceParty()
-	if !isGuardianGovernance || tmpl.AcceptedPackageIDs.MatchesAnyPackage() {
+	if !isGuardianGovernance || template.AcceptedPackageIDs.MatchesAnyPackage() {
 		return false
 	}
 	created := createdEvents[exercised.GetContractId()]
 	if created == nil {
 		return false
 	}
-	if !templateNameMatches(created.GetTemplateId(), tmpl) {
+	if !templateNameMatches(created.GetTemplateId(), template) {
 		return false
 	}
 	createdPackageID := created.GetTemplateId().GetPackageId()
@@ -79,7 +73,7 @@ func readPartySignsExercisedEmitter(exercised *apiv2.ExercisedEvent, createdEven
 	if createdPackageID != exercised.GetTemplateId().GetPackageId() {
 		return false
 	}
-	if _, isAccepted := tmpl.AcceptedPackageIDs.VerdictForPublish(createdPackageID, recordTime).AcceptedRole(); !isAccepted {
+	if _, isAccepted := template.AcceptedPackageIDs.VerdictForPublish(createdPackageID, recordTime).AcceptedRole(); !isAccepted {
 		return false
 	}
 	return slices.Contains(created.GetSignatories(), readAsParty.String())

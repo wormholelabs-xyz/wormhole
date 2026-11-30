@@ -21,21 +21,16 @@ type CoreContractReader interface {
 	// GetLedgerEnd maps to StateService.GetLedgerEnd.
 	GetLedgerEnd(ctx context.Context) (int64, error)
 
-	// ReadPartyIsHosted is true when a connected synchronizer hosts the guardianGovernance party on this participant,
-	// at any permission. Maps to StateService.GetConnectedSynchronizers.
+	// ReadPartyIsHosted is true when a connected synchronizer hosts the guardianGovernance party at any permission.
 	ReadPartyIsHosted(ctx context.Context) (bool, error)
 
-	// ReadActiveCoreContracts returns the active disclosed core contracts at
-	// activeAtOffset, with their created event blobs. Above replayNodeLimit,
-	// the result keeps the singletons only and reports ReplayNodesTruncated.
-	// Maps to StateService.GetActiveContracts.
+	// ReadActiveCoreContracts returns the active disclosed core contracts at activeAtOffset with their created event blobs.
+	// Above replayNodeLimit the result keeps the singletons only and reports ReplayNodesTruncated.
 	ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit ReplayNodeSnapshotLimit) (ActiveCoreContracts, error)
 
-	// SubscribeCoreContractUpdates delivers on out, in ledger order, one
-	// CoreContractLedgerAdvance per transaction with core contract events and
-	// per offset checkpoint after beginExclusive. Offsets strictly increase.
-	// Maps to UpdateService.GetUpdates in the ACS_DELTA shape.
-	SubscribeCoreContractUpdates(ctx context.Context, beginExclusive int64, out chan<- CoreContractLedgerAdvance) (*Subscription, error)
+	// SubscribeCoreContractUpdates delivers one CoreContractLedgerAdvance per core contract transaction and per
+	// offset checkpoint after beginExclusive, in ledger order with strictly increasing offsets (ACS_DELTA shape).
+	SubscribeCoreContractUpdates(ctx context.Context, beginExclusive int64, advanceSink chan<- CoreContractLedgerAdvance) (*Subscription, error)
 
 	Close() error
 }
@@ -43,14 +38,14 @@ type CoreContractReader interface {
 // MaxActiveCoreContractsPerSnapshot bounds the ReplayNode count of one ReadActiveCoreContracts call.
 const MaxActiveCoreContractsPerSnapshot = 1 << 23
 
-// Bounds of the byte terms of a ReplayNodeSnapshotLimit. maxReplayNodeSnapshotChargedBytes keeps each sum inside int64.
+// Byte-term bounds of a ReplayNodeSnapshotLimit; they keep each sum inside int64.
 const (
 	maxReplayNodeSnapshotChargedBytes         int64 = 1 << 40
 	maxReplayNodeSnapshotOverheadBytesPerNode int64 = 1 << 20
 )
 
-// ReplayNodeSnapshotLimit bounds the ReplayNodes that one ReadActiveCoreContracts call keeps: at most
-// maxReplayNodeCount nodes, and at most maxChargedBytes of blob bytes plus overheadBytesPerNode per node.
+// ReplayNodeSnapshotLimit bounds the ReplayNodes of one ReadActiveCoreContracts call: at most maxReplayNodeCount nodes
+// and maxChargedBytes of blob bytes plus overheadBytesPerNode per node.
 type ReplayNodeSnapshotLimit struct {
 	maxReplayNodeCount   int
 	maxChargedBytes      int64
@@ -100,9 +95,9 @@ func (snapshot ActiveCoreContracts) ReplayNodesTruncated() bool {
 	return snapshot.replayNodesTruncated
 }
 
-// activeCoreContractCollector keeps the ReplayNodes that replayNodeLimit admits and at most
+// activeCoreContractCollector keeps the ReplayNodes within replayNodeLimit and at most
 // maxActiveSingletonContractsPerTemplate instances of each singleton template.
-// A singleton-only collector has the zero limit and refuses every ReplayNode.
+// The zero limit makes a singleton-only collector that refuses every ReplayNode.
 type activeCoreContractCollector struct {
 	replayNodeLimit           ReplayNodeSnapshotLimit
 	contracts                 []CreatedCoreContract
@@ -137,8 +132,7 @@ func (collector *activeCoreContractCollector) isSingletonOnly() bool {
 	return collector.replayNodeLimit.maxReplayNodeCount == 0
 }
 
-// maxReceivedEntryCount is the largest entry count of one read: every kept contract plus the
-// first ReplayNode above the limit, at which the read stops.
+// maxReceivedEntryCount is every kept contract plus the first ReplayNode above the limit.
 func (collector *activeCoreContractCollector) maxReceivedEntryCount() int {
 	return collector.replayNodeLimit.maxReplayNodeCount + 1 + maxActiveSingletonContractsPerSnapshot
 }
@@ -152,8 +146,7 @@ func (collector *activeCoreContractCollector) countReceivedEntry() error {
 	return nil
 }
 
-// keepActiveContract keeps contract. It returns replayNodeLimitExceeded at the first ReplayNode
-// above the count or byte limit; the caller stops the read there.
+// keepActiveContract returns replayNodeLimitExceeded at the first ReplayNode above the count or byte limit.
 func (collector *activeCoreContractCollector) keepActiveContract(contract CreatedCoreContract) (replayNodeLimitExceeded bool, err error) {
 	template := contract.TemplateID().Template()
 	if template == CoreContractTemplateReplayNode {
@@ -163,7 +156,7 @@ func (collector *activeCoreContractCollector) keepActiveContract(contract Create
 		if collector.replayNodeCount == collector.replayNodeLimit.maxReplayNodeCount {
 			return true, nil
 		}
-		// The blob is bounded by the gRPC message size, so the sum stays inside int64.
+		// Blob size is bounded by the gRPC message size; the sum stays inside int64.
 		nodeChargedBytes := int64(contract.CreatedEventBlobByteCount()) + collector.replayNodeLimit.overheadBytesPerNode
 		if collector.replayNodeChargedBytes+nodeChargedBytes > collector.replayNodeLimit.maxChargedBytes {
 			return true, nil
@@ -184,7 +177,7 @@ func (collector *activeCoreContractCollector) keepActiveContract(contract Create
 	return false, nil
 }
 
-// collectedActiveCoreContracts is the kept contracts. A singleton-only collector reports truncated ReplayNodes.
+// collectedActiveCoreContracts returns the kept contracts; a singleton-only collector reports truncated ReplayNodes.
 func (collector *activeCoreContractCollector) collectedActiveCoreContracts() ActiveCoreContracts {
 	if len(collector.contracts) != len(collector.keptContractIDs) {
 		panic("cantonclient: kept contract count differs from the kept contract ids")
@@ -206,7 +199,7 @@ func (collector *activeCoreContractCollector) collectedActiveCoreContracts() Act
 	return ActiveCoreContracts{contracts: collector.contracts, replayNodesTruncated: isSingletonOnly}
 }
 
-// corePackageNameReference is the package-name reference format that template filters require since Canton 3.5.
+// corePackageNameReference is the package-name reference that template filters require.
 const corePackageNameReference = "#" + CorePackageName
 
 // CoreContractUpdateKind is the ledger effect of one CoreContractUpdate.
@@ -225,7 +218,6 @@ type CoreContractUpdate struct {
 	archived ArchivedCoreContract
 }
 
-// Offset is the participant offset of the transaction of the event.
 func (update CoreContractUpdate) Offset() int64 { return update.offset }
 
 func (update CoreContractUpdate) Kind() CoreContractUpdateKind { return update.kind }
@@ -247,17 +239,16 @@ func (update CoreContractUpdate) Archived() (ArchivedCoreContract, bool) {
 // maxCoreContractUpdatesPerTransaction bounds the core contract events of one delivered transaction.
 const maxCoreContractUpdatesPerTransaction = 1 << 16
 
-// CoreContractLedgerAdvance is the ledger progress of one stream element: the
-// core contract updates of one transaction, or an offset checkpoint without updates.
+// CoreContractLedgerAdvance is one stream element: the core contract updates of a transaction, or an offset checkpoint.
 type CoreContractLedgerAdvance struct {
 	offset  int64
 	updates []CoreContractUpdate
 }
 
-// Offset is the participant offset that the stream reached.
+// Offset is the participant offset reached.
 func (advance CoreContractLedgerAdvance) Offset() int64 { return advance.offset }
 
-// Updates is a copy of the transaction updates, in event order. Empty for an offset checkpoint.
+// Updates is a copy of the updates in event order; empty for an offset checkpoint.
 func (advance CoreContractLedgerAdvance) Updates() []CoreContractUpdate {
 	return slices.Clone(advance.updates)
 }
@@ -272,8 +263,8 @@ type grpcCoreContractReader struct {
 	decoder coreContractDecoder
 }
 
-// NewCoreContractReader dials the Ledger API at rpc. readScope must be a
-// guardianGovernance scope. transportCreds follows NewCantonGrpcClient.
+// NewCoreContractReader dials the Ledger API at rpc; readScope must be a guardianGovernance scope.
+// transportCreds follows NewCantonGrpcClient.
 func NewCoreContractReader(rpc string, readScope ReadScope, approved ApprovedCorePackages, transportCreds credentials.TransportCredentials, opts ...grpc.DialOption) (CoreContractReader, error) {
 	decoder, err := newCoreContractDecoder(readScope, approved)
 	if err != nil {
@@ -334,9 +325,8 @@ func (reader *grpcCoreContractReader) ReadPartyIsHosted(ctx context.Context) (bo
 	return false, nil
 }
 
-// eventFormat filters the disclosed core templates of every core package
-// version for the guardianGovernance party, with created event blobs. Template
-// filters take a package name, so the decoder rejects each unapproved package id.
+// eventFormat filters the disclosed core templates of every core package version for guardianGovernance, with created event blobs.
+// Template filters take a package name; the decoder rejects each unapproved package id.
 func (decoder coreContractDecoder) eventFormat() *apiv2.EventFormat {
 	return decoder.eventFormatForTemplates(disclosedCoreContractTemplates[:])
 }
@@ -370,8 +360,7 @@ func (decoder coreContractDecoder) eventFormatForTemplates(templates []CoreContr
 	}
 }
 
-// ReadActiveCoreContracts reads every disclosed core contract. At the first ReplayNode above
-// replayNodeLimit it stops that read and reads the singletons alone at the same offset.
+// ReadActiveCoreContracts reads every disclosed core contract; above replayNodeLimit it rereads the singletons alone at the same offset.
 func (reader *grpcCoreContractReader) ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit ReplayNodeSnapshotLimit) (ActiveCoreContracts, error) {
 	if activeAtOffset < 0 {
 		return ActiveCoreContracts{}, fmt.Errorf("GetActiveContracts: negative offset %d", activeAtOffset)
@@ -398,8 +387,7 @@ func (reader *grpcCoreContractReader) ReadActiveCoreContracts(ctx context.Contex
 	return snapshot, nil
 }
 
-// receiveActiveCoreContracts feeds one GetActiveContracts stream into collector until io.EOF or
-// the first ReplayNode above the collector limit.
+// receiveActiveCoreContracts feeds one GetActiveContracts stream into collector until io.EOF or the collector limit.
 func (reader *grpcCoreContractReader) receiveActiveCoreContracts(ctx context.Context, activeAtOffset int64, eventFormat *apiv2.EventFormat, collector *activeCoreContractCollector) (replayNodeLimitExceeded bool, err error) {
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -411,8 +399,7 @@ func (reader *grpcCoreContractReader) receiveActiveCoreContracts(ctx context.Con
 	if err != nil {
 		return false, fmt.Errorf("GetActiveContracts(%d): %w", activeAtOffset, err)
 	}
-	// The snapshot has one entry per synchronizer that a contract is active on; the collector refuses a repeated kept contract id.
-	// collector.maxReceivedEntryCount bounds the loop.
+	// One entry per synchronizer a contract is active on. collector.maxReceivedEntryCount bounds the loop.
 	for entryIndex := 0; ; entryIndex++ {
 		response, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -446,7 +433,7 @@ func (reader *grpcCoreContractReader) receiveActiveCoreContracts(ctx context.Con
 	}
 }
 
-func (reader *grpcCoreContractReader) SubscribeCoreContractUpdates(ctx context.Context, beginExclusive int64, out chan<- CoreContractLedgerAdvance) (*Subscription, error) {
+func (reader *grpcCoreContractReader) SubscribeCoreContractUpdates(ctx context.Context, beginExclusive int64, advanceSink chan<- CoreContractLedgerAdvance) (*Subscription, error) {
 	if beginExclusive < 0 {
 		return nil, fmt.Errorf("GetUpdates: negative begin offset %d", beginExclusive)
 	}
@@ -458,7 +445,7 @@ func (reader *grpcCoreContractReader) SubscribeCoreContractUpdates(ctx context.C
 				TransactionShape: apiv2.TransactionShape_TRANSACTION_SHAPE_ACS_DELTA,
 				EventFormat:      reader.decoder.eventFormat(),
 			},
-			// Requested so that a core contract moving between synchronizers fails the stream.
+			// A core contract moving between synchronizers fails the stream.
 			IncludeReassignments: reader.decoder.eventFormat(),
 		},
 	})
@@ -492,7 +479,7 @@ func (reader *grpcCoreContractReader) SubscribeCoreContractUpdates(ctx context.C
 			select {
 			case <-streamCtx.Done():
 				return
-			case out <- advance:
+			case advanceSink <- advance:
 			}
 		}
 	}()
@@ -525,11 +512,10 @@ func (decoder coreContractDecoder) decodeUpdatesResponse(response *apiv2.GetUpda
 	}
 }
 
-// ErrCoreContractStreamDecode wraps a SubscribeCoreContractUpdates failure on an update that the decoder refuses.
-// A reconnect from the same offset receives the same update.
+// ErrCoreContractStreamDecode wraps a SubscribeCoreContractUpdates failure on an update the decoder refuses; a reconnect from the same offset receives it again.
 var ErrCoreContractStreamDecode = errors.New("cantonclient: core contract update refused by the decoder")
 
-// prunedDataAccessedErrorID is the Canton error id of a read below the pruning offset (state_service.proto).
+// prunedDataAccessedErrorID is the Canton error id of a read below the pruning offset.
 const prunedDataAccessedErrorID = "PARTICIPANT_PRUNED_DATA_ACCESSED"
 
 // IsPrunedOffsetError is true for FAILED_PRECONDITION/PARTICIPANT_PRUNED_DATA_ACCESSED anywhere in the error chain.
@@ -541,8 +527,7 @@ func IsPrunedOffsetError(err error) bool {
 	return grpcStatus.Code() == codes.FailedPrecondition && strings.Contains(grpcStatus.Message(), prunedDataAccessedErrorID)
 }
 
-// decodeTransactionCoreContractUpdates decodes every event of an ACS_DELTA
-// transaction whose offset must follow previousOffset.
+// decodeTransactionCoreContractUpdates decodes every event of an ACS_DELTA transaction; its offset must follow previousOffset.
 func (decoder coreContractDecoder) decodeTransactionCoreContractUpdates(transaction *apiv2.Transaction, previousOffset int64) ([]CoreContractUpdate, error) {
 	if transaction == nil {
 		return nil, errors.New("missing transaction")

@@ -7,8 +7,8 @@ import (
 	"fmt"
 )
 
-// approvedCorePackagesJSON lists every wormhole-core package id a guardian may
-// pin outside unsafe dev mode. Change it only through a reviewed guardiand release.
+// approvedCorePackagesJSON lists every wormhole-core package id a guardian may pin outside unsafe dev mode.
+// Change it only through a reviewed guardiand release.
 //
 //go:embed approved_core_packages.json
 var approvedCorePackagesJSON []byte
@@ -26,8 +26,7 @@ type approvedCorePackageEntry struct {
 	Version   string `json:"version"`
 }
 
-// DefaultApprovedCorePackages is the list compiled into guardiand. It panics
-// on a malformed file; TestDefaultApprovedCorePackagesFile covers it.
+// DefaultApprovedCorePackages is the list compiled into guardiand; it panics on a malformed file.
 func DefaultApprovedCorePackages() ApprovedCorePackages {
 	approved, err := ParseApprovedCorePackages(approvedCorePackagesJSON)
 	if err != nil {

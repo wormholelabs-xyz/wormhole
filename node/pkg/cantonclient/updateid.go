@@ -6,26 +6,21 @@ import (
 	"fmt"
 )
 
-// UpdateIDTxIDLen is the byte length of a Canton update id: a SHA2-256
-// multihash (2-byte header, 32-byte digest).
+// UpdateIDTxIDLen is the byte length of an update id: SHA2-256 multihash, 2-byte header and 32-byte digest.
 const UpdateIDTxIDLen = 34
 
-// updateIDHexLen is the length of the lowercase hex update id the Ledger API returns.
 const updateIDHexLen = 2 * UpdateIDTxIDLen
 
-// updateIDMultihashHeader is the multihash header: SHA2-256 (0x12), 32-byte digest (0x20).
+// SHA2-256 (0x12), 32-byte digest (0x20).
 var updateIDMultihashHeader = [2]byte{0x12, 0x20}
 
-// UpdateID is a Canton update (transaction) id. Every participant hosting the
-// transaction reports the same update id, unlike the participant-local offset.
+// UpdateID is a Canton update (transaction) id, identical on every participant hosting the transaction.
 // The zero value is invalid; construct with ParseUpdateID or UpdateIDFromTxID.
 type UpdateID struct {
 	multihash [UpdateIDTxIDLen]byte
 }
 
-// ParseUpdateID parses the Ledger API's update_id string: exactly
-// updateIDHexLen lowercase hex characters beginning with the SHA2-256
-// multihash header "1220".
+// ParseUpdateID parses the Ledger API update_id: exactly updateIDHexLen lowercase hex characters starting with "1220".
 func ParseUpdateID(updateIDHex string) (UpdateID, error) {
 	if len(updateIDHex) != updateIDHexLen {
 		return UpdateID{}, fmt.Errorf("canton update id %q: got %d characters, want %d", updateIDHex, len(updateIDHex), updateIDHexLen)
@@ -34,15 +29,14 @@ func ParseUpdateID(updateIDHex string) (UpdateID, error) {
 	if err != nil {
 		return UpdateID{}, fmt.Errorf("canton update id %q: %w", updateIDHex, err)
 	}
-	// Lowercase only, so each update id has exactly one TxID and one string form.
+	// One string form per update id.
 	if hex.EncodeToString(multihash) != updateIDHex {
 		return UpdateID{}, fmt.Errorf("canton update id %q: not lowercase hex", updateIDHex)
 	}
 	return UpdateIDFromTxID(multihash)
 }
 
-// UpdateIDFromTxID decodes a TxID produced by UpdateID.TxID, as carried in
-// gossipv1.ObservationRequest.tx_hash.
+// UpdateIDFromTxID decodes a TxID produced by UpdateID.TxID.
 func UpdateIDFromTxID(txID []byte) (UpdateID, error) {
 	if len(txID) != UpdateIDTxIDLen {
 		return UpdateID{}, fmt.Errorf("canton TxID: got %d bytes, want %d", len(txID), UpdateIDTxIDLen)
@@ -55,18 +49,17 @@ func UpdateIDFromTxID(txID []byte) (UpdateID, error) {
 	return updateID, nil
 }
 
-// TxID returns the hex-decoded update id (UpdateIDTxIDLen bytes) for
-// MessagePublication.TxID. Its 0x-hex form is the Ledger API update_id.
-func (u UpdateID) TxID() []byte {
-	return bytes.Clone(u.multihash[:])
+// TxID returns the update id as UpdateIDTxIDLen bytes, for MessagePublication.TxID.
+func (updateID UpdateID) TxID() []byte {
+	return bytes.Clone(updateID.multihash[:])
 }
 
-// String returns the Ledger API update_id string.
-func (u UpdateID) String() string {
-	return hex.EncodeToString(u.multihash[:])
+// String returns the Ledger API update_id.
+func (updateID UpdateID) String() string {
+	return hex.EncodeToString(updateID.multihash[:])
 }
 
-// IsZero reports whether u is the zero value.
-func (u UpdateID) IsZero() bool {
-	return u == UpdateID{}
+// IsZero reports the zero value.
+func (updateID UpdateID) IsZero() bool {
+	return updateID == UpdateID{}
 }

@@ -37,27 +37,27 @@ func testCoreContractDecoder(t *testing.T) coreContractDecoder {
 	return decoder
 }
 
-func digestNibblePrefixVal(packageID string, nibbles string) *apiv2.Value {
-	return variantVal(&apiv2.Identifier{PackageId: packageID, ModuleName: digestNibblePrefixVariant.moduleName, EntityName: digestNibblePrefixVariant.entityName},
-		digestNibblePrefixVariant.constructor, textVal(nibbles))
+func digestNibblePrefixValue(packageID string, nibbles string) *apiv2.Value {
+	return variantValue(&apiv2.Identifier{PackageId: packageID, ModuleName: digestNibblePrefixVariant.moduleName, EntityName: digestNibblePrefixVariant.entityName},
+		digestNibblePrefixVariant.constructor, textValue(nibbles))
 }
 
 // baselineCreateArguments is a valid create-argument set of template in pinnedPackageID.
 func baselineCreateArguments(template CoreContractTemplate) map[string]*apiv2.Value {
 	switch template {
 	case CoreContractTemplateCoreState:
-		return map[string]*apiv2.Value{"guardianGovernance": partyVal(governanceParty), "chainId": int64Val(75), "feeRecipient": partyVal(testConsumerPartyID)}
+		return map[string]*apiv2.Value{"guardianGovernance": partyValue(governanceParty), "chainId": int64Value(75), "feeRecipient": partyValue(testConsumerPartyID)}
 	case CoreContractTemplateEmitterRegistry:
-		return map[string]*apiv2.Value{"guardianGovernance": partyVal(governanceParty), "onboardingFeeAdmin": partyVal(testConsumerPartyID), "registrationFee": int64Val(0), "nextId": int64Val(1)}
+		return map[string]*apiv2.Value{"guardianGovernance": partyValue(governanceParty), "onboardingFeeAdmin": partyValue(testConsumerPartyID), "registrationFee": int64Value(0), "nextId": int64Value(1)}
 	case CoreContractTemplateReplayRootRegistry:
-		return map[string]*apiv2.Value{"guardianGovernance": partyVal(governanceParty), "onboardingFeeAdmin": partyVal(testConsumerPartyID), "claimFee": int64Val(0)}
+		return map[string]*apiv2.Value{"guardianGovernance": partyValue(governanceParty), "onboardingFeeAdmin": partyValue(testConsumerPartyID), "claimFee": int64Value(0)}
 	case CoreContractTemplateReplayNode:
 		return map[string]*apiv2.Value{
-			"consumer":           partyVal(testConsumerPartyID),
-			"guardianGovernance": partyVal(governanceParty),
-			"namespace":          textVal("ntt-manager"),
-			"prefix":             digestNibblePrefixVal(pinnedPackageID, "a7"),
-			"splitThreshold":     int64Val(128),
+			"consumer":           partyValue(testConsumerPartyID),
+			"guardianGovernance": partyValue(governanceParty),
+			"namespace":          textValue("ntt-manager"),
+			"prefix":             digestNibblePrefixValue(pinnedPackageID, "a7"),
+			"splitThreshold":     int64Value(128),
 		}
 	default:
 		panic("unknown template")
@@ -141,11 +141,11 @@ func TestDecodeCreatedReplayNodeKeyEdges(t *testing.T) {
 		wantNamespace     string
 		wantPrefixNibbles string
 	}{
-		{name: "root prefix", overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixVal(pinnedPackageID, "")}, wantNamespace: "ntt-manager", wantPrefixNibbles: ""},
-		{name: "prefix of 63 nibbles", overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixVal(pinnedPackageID, strings.Repeat("f", 63))}, wantNamespace: "ntt-manager", wantPrefixNibbles: strings.Repeat("f", 63)},
-		{name: "namespace of 1 character", overrides: map[string]*apiv2.Value{"namespace": textVal("n")}, wantNamespace: "n", wantPrefixNibbles: "a7"},
-		{name: "namespace of 128 characters", overrides: map[string]*apiv2.Value{"namespace": textVal(strings.Repeat("n", 128))}, wantNamespace: strings.Repeat("n", 128), wantPrefixNibbles: "a7"},
-		{name: "namespace of 128 multi-byte characters", overrides: map[string]*apiv2.Value{"namespace": textVal(strings.Repeat("é", 128))}, wantNamespace: strings.Repeat("é", 128), wantPrefixNibbles: "a7"},
+		{name: "root prefix", overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "")}, wantNamespace: "ntt-manager", wantPrefixNibbles: ""},
+		{name: "prefix of 63 nibbles", overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, strings.Repeat("f", 63))}, wantNamespace: "ntt-manager", wantPrefixNibbles: strings.Repeat("f", 63)},
+		{name: "namespace of 1 character", overrides: map[string]*apiv2.Value{"namespace": textValue("n")}, wantNamespace: "n", wantPrefixNibbles: "a7"},
+		{name: "namespace of 128 characters", overrides: map[string]*apiv2.Value{"namespace": textValue(strings.Repeat("n", 128))}, wantNamespace: strings.Repeat("n", 128), wantPrefixNibbles: "a7"},
+		{name: "namespace of 128 multi-byte characters", overrides: map[string]*apiv2.Value{"namespace": textValue(strings.Repeat("é", 128))}, wantNamespace: strings.Repeat("é", 128), wantPrefixNibbles: "a7"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,7 +165,7 @@ func TestDecodeReplayNodePrefixOfAnotherApprovedPackage(t *testing.T) {
 	require.NoError(t, err)
 	decoder, err := newCoreContractDecoder(governanceReadScope, approved)
 	require.NoError(t, err)
-	event := createdCoreEvent(CoreContractTemplateReplayNode, 7, testCoreContractIDHex, map[string]*apiv2.Value{"prefix": digestNibblePrefixVal(retiringPinnedPackageID, "a7")})
+	event := createdCoreEvent(CoreContractTemplateReplayNode, 7, testCoreContractIDHex, map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(retiringPinnedPackageID, "a7")})
 	contract, err := decoder.decodeCreatedCoreContract(event, testSynchronizerID)
 	require.NoError(t, err)
 	assert.Equal(t, pinnedPackageID, contract.TemplateID().PackageID().String())
@@ -207,28 +207,28 @@ func TestDecodeCreatedCoreContractRejects(t *testing.T) {
 		{name: "empty created event blob", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) { event.CreatedEventBlob = nil }, wantErr: "empty created event blob"},
 		{name: "missing create arguments", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) { event.CreateArguments = nil }, wantErr: "missing record"},
 		{name: "duplicate field", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) {
-			event.CreateArguments.Fields = append(event.CreateArguments.Fields, &apiv2.RecordField{Label: "guardianGovernance", Value: partyVal(governanceParty)})
+			event.CreateArguments.Fields = append(event.CreateArguments.Fields, &apiv2.RecordField{Label: "guardianGovernance", Value: partyValue(governanceParty)})
 		}, wantErr: "duplicate field"},
 		{name: "missing guardianGovernance", template: CoreContractTemplateEmitterRegistry, overrides: map[string]*apiv2.Value{"guardianGovernance": nil}, wantErr: `missing field "guardianGovernance"`},
-		{name: "guardianGovernance of wrong type", template: CoreContractTemplateReplayRootRegistry, overrides: map[string]*apiv2.Value{"guardianGovernance": textVal(governanceParty)}, wantErr: "is not a party"},
-		{name: "malformed guardianGovernance party", template: CoreContractTemplateCoreState, overrides: map[string]*apiv2.Value{"guardianGovernance": partyVal("guardianGovernance::1220abcd")}, wantErr: "fingerprint length"},
-		{name: "guardianGovernance other than the read party", template: CoreContractTemplateCoreState, overrides: map[string]*apiv2.Value{"guardianGovernance": partyVal(testConsumerPartyID)}, wantErr: "is not the read party"},
+		{name: "guardianGovernance of wrong type", template: CoreContractTemplateReplayRootRegistry, overrides: map[string]*apiv2.Value{"guardianGovernance": textValue(governanceParty)}, wantErr: "is not a party"},
+		{name: "malformed guardianGovernance party", template: CoreContractTemplateCoreState, overrides: map[string]*apiv2.Value{"guardianGovernance": partyValue("guardianGovernance::1220abcd")}, wantErr: "fingerprint length"},
+		{name: "guardianGovernance other than the read party", template: CoreContractTemplateCoreState, overrides: map[string]*apiv2.Value{"guardianGovernance": partyValue(testConsumerPartyID)}, wantErr: "is not the read party"},
 		{name: "missing consumer", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"consumer": nil}, wantErr: `missing field "consumer"`},
-		{name: "malformed consumer party", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"consumer": partyVal("consumer")}, wantErr: "has no '::'"},
-		{name: "consumer of wrong type", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"consumer": int64Val(1)}, wantErr: "is not a party"},
+		{name: "malformed consumer party", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"consumer": partyValue("consumer")}, wantErr: "has no '::'"},
+		{name: "consumer of wrong type", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"consumer": int64Value(1)}, wantErr: "is not a party"},
 		{name: "missing namespace", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"namespace": nil}, wantErr: `missing field "namespace"`},
-		{name: "namespace of wrong type", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"namespace": int64Val(1)}, wantErr: "is not text"},
-		{name: "empty namespace", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"namespace": textVal("")}, wantErr: "outside [1, 128]"},
-		{name: "oversized namespace", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"namespace": textVal(strings.Repeat("n", 129))}, wantErr: "length 129 is outside [1, 128]"},
+		{name: "namespace of wrong type", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"namespace": int64Value(1)}, wantErr: "is not text"},
+		{name: "empty namespace", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"namespace": textValue("")}, wantErr: "outside [1, 128]"},
+		{name: "oversized namespace", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"namespace": textValue(strings.Repeat("n", 129))}, wantErr: "length 129 is outside [1, 128]"},
 		{name: "missing prefix", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": nil}, wantErr: `missing field "prefix"`},
-		{name: "prefix as plain text", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": textVal("a7")}, wantErr: "is not a variant"},
-		{name: "prefix of 64 nibbles", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixVal(pinnedPackageID, strings.Repeat("a", 64))}, wantErr: "length 64 exceeds 63"},
-		{name: "uppercase prefix", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixVal(pinnedPackageID, "A7")}, wantErr: "not lowercase hex"},
-		{name: "non-hex prefix", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixVal(pinnedPackageID, "g")}, wantErr: "not lowercase hex"},
-		{name: "prefix variant of an unapproved package", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixVal(testUnapprovedPackageID, "a7")}, wantErr: "not in the approved list"},
-		{name: "prefix variant with a malformed package id", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixVal("#wormhole-core", "a7")}, wantErr: "lowercase hex characters"},
+		{name: "prefix as plain text", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": textValue("a7")}, wantErr: "is not a variant"},
+		{name: "prefix of 64 nibbles", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, strings.Repeat("a", 64))}, wantErr: "length 64 exceeds 63"},
+		{name: "uppercase prefix", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "A7")}, wantErr: "not lowercase hex"},
+		{name: "non-hex prefix", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "g")}, wantErr: "not lowercase hex"},
+		{name: "prefix variant of an unapproved package", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(testUnapprovedPackageID, "a7")}, wantErr: "not in the approved list"},
+		{name: "prefix variant with a malformed package id", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue("#wormhole-core", "a7")}, wantErr: "lowercase hex characters"},
 		{name: "prefix with wrong constructor", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{
-			"prefix": variantVal(&apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: digestNibblePrefixVariant.moduleName, EntityName: digestNibblePrefixVariant.entityName}, "DigestNibbleSuffix", textVal("a7")),
+			"prefix": variantValue(&apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: digestNibblePrefixVariant.moduleName, EntityName: digestNibblePrefixVariant.entityName}, "DigestNibbleSuffix", textValue("a7")),
 		}, wantErr: "has constructor"},
 	}
 	for _, tc := range cases {

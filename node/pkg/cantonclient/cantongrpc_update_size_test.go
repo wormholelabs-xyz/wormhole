@@ -35,7 +35,7 @@ func (s *largeUpdateServer) publishTransaction() *apiv2.Transaction {
 		Events: []*apiv2.Event{{Event: &apiv2.Event_Exercised{Exercised: &apiv2.ExercisedEvent{
 			TemplateId:     &apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: "Wormhole.Core.State", EntityName: "Emitter"},
 			Choice:         "PublishMessage",
-			ExerciseResult: tupleResult("00deadbeef", wormholeRecord(map[string]*apiv2.Value{"payload": messagePayloadVal(s.payloadHex)})),
+			ExerciseResult: tupleResult("00deadbeef", wormholeRecord(map[string]*apiv2.Value{"payload": messagePayloadValue(s.payloadHex)})),
 			Consuming:      true,
 			AcsDelta:       true,
 		}}}},
@@ -91,13 +91,13 @@ func TestSubscribeUpdatesUpdateSizeLimit(t *testing.T) {
 	for _, testCase := range updateSizeCases() {
 		t.Run(testCase.name, func(t *testing.T) {
 			client := dialLargeUpdateServer(t, strings.Repeat("ab", testCase.payloadHexCharCount/2))
-			out := make(chan CantonMessageEvent, 1)
-			subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTmpl, "PublishMessage", out)
+			eventSink := make(chan CantonMessageEvent, 1)
+			subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", eventSink)
 			require.NoError(t, err)
 			defer subscription.Unsubscribe()
 
 			select {
-			case event := <-out:
+			case event := <-eventSink:
 				require.True(t, testCase.isReceived, "update above the limit was received")
 				assert.Len(t, event.Message.Payload, testCase.payloadHexCharCount/2)
 			case subscriptionErr := <-subscription.Err():
@@ -116,7 +116,7 @@ func TestGetTransactionByUpdateIDUpdateSizeLimit(t *testing.T) {
 	for _, testCase := range updateSizeCases() {
 		t.Run(testCase.name, func(t *testing.T) {
 			client := dialLargeUpdateServer(t, strings.Repeat("ab", testCase.payloadHexCharCount/2))
-			transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, pinnedTmpl, "PublishMessage")
+			transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, pinnedTemplate, "PublishMessage")
 			if !testCase.isReceived {
 				require.Error(t, err)
 				assert.Equal(t, codes.ResourceExhausted, status.Code(err))

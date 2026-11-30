@@ -4,8 +4,7 @@ import (
 	apiv2 "github.com/certusone/wormhole/node/pkg/cantonclient/proto/gen/com/daml/ledger/api/v2"
 )
 
-// DecodeCreatedCoreContractForTest decodes event with the production core contract decoder.
-// Do not call it outside tests: it exists so that other packages test with decoded values.
+// DecodeCreatedCoreContractForTest decodes event with the production decoder. Do not call it outside tests.
 func DecodeCreatedCoreContractForTest(readScope ReadScope, approved ApprovedCorePackages, event *apiv2.CreatedEvent, synchronizerIDText string) (CreatedCoreContract, error) {
 	decoder, err := newCoreContractDecoder(readScope, approved)
 	if err != nil {
@@ -14,8 +13,7 @@ func DecodeCreatedCoreContractForTest(readScope ReadScope, approved ApprovedCore
 	return decoder.decodeCreatedCoreContract(event, synchronizerIDText)
 }
 
-// DecodeCoreContractUpdatesResponseForTest decodes one GetUpdates response with the production stream decoder.
-// Do not call it outside tests: it exists so that other packages test with decoded values.
+// DecodeCoreContractUpdatesResponseForTest decodes one GetUpdates response with the production decoder. Do not call it outside tests.
 func DecodeCoreContractUpdatesResponseForTest(readScope ReadScope, approved ApprovedCorePackages, response *apiv2.GetUpdatesResponse, previousOffset int64) (advance CoreContractLedgerAdvance, movesTheOffset bool, err error) {
 	decoder, err := newCoreContractDecoder(readScope, approved)
 	if err != nil {
@@ -24,9 +22,8 @@ func DecodeCoreContractUpdatesResponseForTest(readScope ReadScope, approved Appr
 	return decoder.decodeUpdatesResponse(response, previousOffset)
 }
 
-// CollectActiveCoreContractsForTest applies the ReadActiveCoreContracts limits to contracts in order: at the first
-// ReplayNode above replayNodeLimit it keeps the singletons of contracts alone, as the singleton-only read does.
-// Do not call it outside tests: it exists so that fake readers in other packages enforce the same limits.
+// CollectActiveCoreContractsForTest applies the ReadActiveCoreContracts limits to contracts in order.
+// Do not call it outside tests.
 func CollectActiveCoreContractsForTest(contracts []CreatedCoreContract, replayNodeLimit ReplayNodeSnapshotLimit) (ActiveCoreContracts, error) {
 	collector, err := newActiveCoreContractCollector(replayNodeLimit)
 	if err != nil {

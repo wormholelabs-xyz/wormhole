@@ -38,7 +38,7 @@ const (
 	fixtureGuardianSetIndex     = uint32(0)
 	fixtureSetMessageFeeAmount  = uint64(1000)
 
-	// Ethereum mainnet core getCurrentGuardianSetIndex() on 2026-11-18.
+	// Ethereum mainnet core getCurrentGuardianSetIndex().
 	nonZeroGenesisGuardianSetIndex = uint32(7)
 	set7SetMessageFeeSequence      = uint64(7)
 	set7GuardianSetUpgradeSequence = uint64(8)
