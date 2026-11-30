@@ -8,7 +8,7 @@ import (
 )
 
 // deployedCorePackageIDHex is wormhole-core 0.12.4 built with Daml SDK 3.7.3.
-const deployedCorePackageIDHex = "faeee8ba35e09ef11300cfb26683b1296caf3dc0a707b8c69ba0e68a0ed9c612"
+const deployedCorePackageIDHex = "c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467"
 
 // replacedCore0123PackageIDHex is wormhole-core 0.12.3 built with Daml SDK 3.7.3: same behavior as 0.12.4, different source locations.
 const replacedCore0123PackageIDHex = "32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371"

@@ -1309,7 +1309,7 @@ The `canton-list-publishes` admin command accepts the same `--cantonAuthAudience
 
 In one package line, `core/daml.yaml` sets `upgrades:` to the vendored DAR of the previous release.
 `damlc` then rejects a build that is not a valid smart contract upgrade (SCU) of it.
-The 0.12.4 main package id is `faeee8ba35e09ef11300cfb26683b1296caf3dc0a707b8c69ba0e68a0ed9c612` (Daml SDK 3.7.3).
+The 0.12.4 main package id is `c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467` (Daml SDK 3.7.3).
 0.12.4 replaces the 0.12.3 build (`32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371`).
 
 The 0.12.3 main package id is `32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371` (Daml SDK 3.7.3).

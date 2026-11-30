@@ -12,6 +12,7 @@ source: daml
 # 0.12.0 is not SCU-compatible with 0.11.1 (GuardianSet and choice signatures changed); participants need a fresh wormhole-core line.
 # 0.12.1 replaces 0.12.0 (TransferFees accepts chain 0); no participant vetted 0.12.0.
 # 0.12.3 replaces 0.12.2 (ClaimReplayRoot takes claimedRootsNodeCid); no participant vetted 0.12.2.
+# 0.12.4 replaces 0.12.3 (comments and private names only); no participant vetted 0.12.3.
 dependencies:
   - daml-prim
   - daml-stdlib

@@ -27,7 +27,8 @@
 -- for one (consumer, namespace) fails: 'ClaimReplayRoot' consumes
 -- 'claimedRootDigest' in the claimed-roots tree (namespace
 -- 'claimedRootsNamespace', consumer guardianGovernance). When
--- @consumer == guardianGovernance@ (NTT), guardianGovernance alone signs.
+-- This also binds code that runs with inherited guardianGovernance authority (NTT).
+-- When @consumer == guardianGovernance@ (NTT), guardianGovernance alone signs.
 --
 -- OFF-LEDGER: a disclosure service locates the covering node by
 -- (consumer, namespace, prefix); it is untrusted, a wrong node only fails.

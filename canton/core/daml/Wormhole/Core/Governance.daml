@@ -8,7 +8,7 @@ import Wormhole.Core.Bytes
 coreModule : HexBytes
 coreModule = parseHexTextOrAbort "00000000000000000000000000000000000000000000000000000000436f7265"
 
--- | A parsed governance action.
+-- | A parsed governance action. @RecoverChainId@ (EVM action 5) is absent: it repairs @block.chainid@ after an EVM fork.
 data GovernanceAction
   = ContractUpgrade
       with chain : Int; newContract : UniversalAddress

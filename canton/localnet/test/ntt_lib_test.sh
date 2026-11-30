@@ -325,8 +325,8 @@ pinned_ntt_version="$(sed -nE 's/^readonly NTT_VERSION="\$\{NTT_PIN_VERSION:-([0
 pinned_ntt_package_id="$(ntt_pinned_package_id "$pinned_ntt_version")" || failure_count=$((failure_count + 1))
 pinned_genesis_package_id="$(pinned_value_in_ntt_lib WORMHOLE_GENESIS_PACKAGE_ID)" || failure_count=$((failure_count + 1))
 pinned_genesis_version="$(pinned_value_in_ntt_lib WORMHOLE_GENESIS_VERSION)" || failure_count=$((failure_count + 1))
-check_case "pinned core id is the SDK 3.7.3 0.12.4 build faeee8ba" 0 - - \
-  test "$pinned_core_package_id" == "faeee8ba35e09ef11300cfb26683b1296caf3dc0a707b8c69ba0e68a0ed9c612"
+check_case "pinned core id is the SDK 3.7.3 0.12.4 build c927dd91" 0 - - \
+  test "$pinned_core_package_id" == "c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467"
 check_case "pinned core id is not the replaced SDK 3.7.3 0.12.3 build 32abbcd2" 0 - - \
   test "$pinned_core_package_id" != "32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371"
 check_case "pinned core id is not the replaced SDK 3.7.3 0.12.2 build e162e0c0" 0 - - \

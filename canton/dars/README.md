@@ -70,7 +70,7 @@ The 0.8.3 main package id is `9d546b11014d1272be6b09a0ff9f6204a3401333829531d360
 The first 0.8.3 build, `b5613c61c1aac18db84a87e2eb13cde6d544dd953d10c40de0440747e92a7e69`, is replaced.
 It accepts `guardianGovernance` as the fee instrument admin. Do not deploy it.
 
-The 0.12.4 main package id is `faeee8ba35e09ef11300cfb26683b1296caf3dc0a707b8c69ba0e68a0ed9c612` (Daml SDK 3.7.3).
+The 0.12.4 main package id is `c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467` (Daml SDK 3.7.3).
 0.12.4 replaces 0.12.3 (`32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371`).
 
 0.12.3 `ClaimReplayRoot` takes the argument `claimedRootsNodeCid`.
