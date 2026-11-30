@@ -493,7 +493,8 @@ with Canton Coin or any standard token, chosen at genesis
   each authorization backs at most one transfer
   (`docs/canton_guardian_operations.md` §7.6). Key custody enforces "only per
   authorization", the same trust plane as the guardian keys.
-- Token Standard **V2** (CIP-0112) is a parallel `-v2` interface family.
+- Token Standard **V2** (CIP-0112) is approved but not yet on mainnet. It
+  arrives as a parallel `-v2` interface family.
   `Wormhole.Core.Fees.chargeFee` is the single seam where support would be
   added.
 
@@ -613,7 +614,7 @@ ContractUpgrade and SetMessageFee accept chain 75 only.
 | **ContractUpgrade**    | 1   | `chain(2) ‖ newContract(32)`                     | Records intent + emits an event. On Canton, "upgrade" = a [Daml package upgrade](https://docs.daml.com/upgrade/); `newContract` holds the new package-id (32 bytes). See note. |
 | **GuardianSetUpgrade** | 2   | `chain(2) ‖ newIndex(4) ‖ len(1) ‖ keys(20·len)` | Validates `newIndex == current+1`; sets old set's `expirationTime = effectiveTime + 86400`; stores new set. Each new member keeps a known key of its address (§5).                         |
 | **SetMessageFee**      | 3   | `chain(2) ‖ fee(32)`                             | Updates `messageFee`. A fee of 2^63 or more aborts.                                                                                                                                        |
-| **TransferFees**       | 4   | `chain(2) ‖ amount(32) ‖ recipient(32)`          | Creates one `FeeWithdrawalAuthorization` (amount, recipient, VAA digest). Chain 75 or 0. An amount of 2^63 or more aborts. A chain 0 VAA is also valid on the EVM, Solana, CosmWasm cores. These cores use different units. They also use different recipient formats. |
+| **TransferFees**       | 4   | `chain(2) ‖ amount(32) ‖ recipient(32)`          | Creates one `FeeWithdrawalAuthorization` (amount, recipient, VAA digest). Chain 75 or 0. An amount of 2^63 or more aborts. A chain 0 VAA is also valid on the EVM, Solana and CosmWasm cores. These cores use different units. They also use different recipient formats. |
 
 `RecoverChainId` (EVM action 5) is **EVM-specific** (it repairs `block.chainid`
 after a fork) and has no analog on Canton; it is intentionally omitted.
@@ -1220,6 +1221,9 @@ The participant offset stays in use for one purpose: the stream resume point
 after a restart (`lastOffset`). It is local to the participant, so it does not
 leave the guardian.
 
+A guardian rejects a reobservation request with another `TxID` format.
+The operations guide (`docs/canton_guardian_operations.md` §8.1) gives the upgrade rule.
+
 ### 7.3 `Run` loop (three goroutines, mirrors Sui)
 
 ```mermaid
@@ -1747,7 +1751,7 @@ to an upgrade that keeps the signatories:
 procedure for the upgrade from 0.6.0 to 0.7.0 on three `guardianGovernance`
 hosts. Each LocalNet participant hosts `guardianGovernance`, so each
 participant is a guardian participant and an informee participant. The script
-needs a LocalNet with a 0.6.0 genesis.
+needs a LocalNet with a 0.6.0 genesis. The script is not in this repository.
 The tag `canton/core-0.6-0.8.2-dars` (commit `1e5bf52f07`) has the script and
 its procedure in `localnet/README.md`. The results
 below are from the run at commit `395103f5e`. That run had no maximum canary
