@@ -2,10 +2,10 @@
 
 ## Status
 
-Option 1 merged in #75 (`wormhole-core` 0.8.0).
-Option 5 is on the branch `canton/overnight-u2-fixes`, also in 0.8.0.
+Option 1 is in `wormhole-core` 0.8.0.
+Option 5 is also in 0.8.0.
 `wormhole-core` 0.9.0 removes the `operator` party from each core template.
-`guardianGovernance` is now the registrar and the sole signatory of `EmitterRegistry`.
+`guardianGovernance` is the registrar and the sole signatory of `EmitterRegistry`.
 The section [Implementation of options 1 and 5](#implementation-of-options-1-and-5) gives the change, the version decision, the deployment, and the scan.
 
 Status of each finding in 0.9.0:
@@ -234,17 +234,19 @@ Use option 3 only if a guardian ceremony for the registry is not possible.
   The template precondition rejects a negative fee and a fee above `maxOnboardingFee`.
 - `ReplaceEmitterRegistryFeeAdmin` is a consuming choice with the controller `guardianGovernance`.
   It is the emergency ceremony that replaces the admin.
-- `ensure` clauses bound the counters:
+- Template preconditions bound the counters:
   - `EmitterRegistry`: `0 <= nextId <= maxEmitterId + 1` and `0 <= registrationFee <= maxOnboardingFee`.
   - `Emitter`: `0 <= emitterId <= maxEmitterId` and `0 <= sequence <= maxEmitterSequence`.
   - `maxEmitterId` is 2^53 - 1, so every tool reads an id exactly. `maxEmitterSequence` is one below the `Int` maximum.
   - `maxOnboardingFee` is 10^16 units of 10^-10, that is 10^6 fee-instrument units. It bounds the registration fee and the claim fee.
-  - A registry at `maxEmitterId + 1` issues no more ids: the next registration fails on the `Emitter` `ensure` clause.
+  - A registry at `maxEmitterId + 1` issues no more ids: the next registration fails on the `Emitter` precondition.
 - The watcher drops each `PublishMessage` event that is not consuming.
   It accepts a consuming event with `acs_delta` true. The participant sets `acs_delta` only when the read-as party is a stakeholder of a contract that existed before the transaction.
-  The participant also sets `acs_delta` false when the same transaction creates the `Emitter`, for example two publishes in one transaction, or `RegisterEmitter` and a publish.
+  The participant sets `acs_delta` false when the same transaction creates the `Emitter`.
+  Examples: two publishes in one transaction, or `RegisterEmitter` with a publish.
   For such an event, the watcher finds the `CreatedEvent` with the same contract id in the transaction.
-  The watcher accepts the event only if that `CreatedEvent` is of the pinned `Emitter` template and package, and its signatories include the read-as party.
+  The watcher accepts the event only if that `CreatedEvent` is of the pinned `Emitter` template and package.
+  Its signatories must include the read-as party.
   The ledger effects shape of the stream and of `GetUpdateById` includes these `CreatedEvent`s.
   Each drop increments `wormhole_canton_publish_without_read_party_stakeholder_total` and writes a WARN log with the update id.
   The check applies to the stream and to reobservation.
@@ -286,7 +288,7 @@ The admin changes only the fee. `guardianGovernance`, the guardian threshold par
 - `testRedTeamA14EmitterSignatoriesAreOwnerAndGovernance` and `testGovernanceSignsEveryEmitter`.
   The signatories of an `Emitter` are exactly the owner and `guardianGovernance`.
 - `testEmitterAddressUsesGuardianGovernanceAsRegistrar` and `testPartyWithNoRoleHasNoCorePower` (`Test/TestOperatorIndependence.daml`).
-- `testEmitterIdBounds` (`Test/TestCore.daml`). A table over each `ensure` bound, including the exhausted registry.
+- `testEmitterIdBounds` (`Test/TestCore.daml`). A table over each precondition bound, including the exhausted registry.
 - `testRegisterEmitterChecksExpectedGuardianGovernance` (`Test/TestFees.daml`).
 - `testSetRegistrationFee` (`Test/TestFees.daml`).
   `guardianGovernance` alone and an outsider cannot change the fee.
@@ -303,11 +305,12 @@ The admin changes only the fee. `guardianGovernance`, the guardian threshold par
 - `testArchives` (`Test/TestCore.daml`). A stranger cannot archive the registry. `guardianGovernance` alone can.
 - `TestMessagesFromTxRequiresReadPartyStakeholder` and `TestGetTransactionByUpdateIDRequiresReadPartyStakeholder` (`node/pkg/cantonclient`).
 - `TestReadPartySignsExercisedEmitter`, `TestGetTransactionByUpdateIDOnTransientEmitters`, and `TestSubscribeUpdatesOnTransientEmitters` (`node/pkg/cantonclient`).
-  A `CreatedEvent` of another package, of another template, of another contract id, or without the read-as party as a signatory does not unlock a publish.
+  A `CreatedEvent` of another package, template or contract id does not unlock a publish.
+  A `CreatedEvent` without the read-as party as a signatory does not unlock it either.
 - `TestCantonWatcherPublishesOnTransientEmitters` (`node/pkg/watchers/canton`, tag `integration`, fixture `Test/WatcherTransientEmitter.daml`).
-  Two publishes on one `Emitter` in one transaction, and `RegisterEmitter` and a publish in one transaction.
+  One transaction has two publishes on one `Emitter`. Another transaction has `RegisterEmitter` with a publish.
   The watcher emits each message with its sequence, on the stream and on reobservation.
-  The same transaction shape on a rogue registry is dropped, on the stream and on reobservation.
+  The watcher drops the same transaction shape on a rogue registry, on the stream and on reobservation.
 - `TestCantonWatcherDropsWitnessOnlyPublish` (`node/pkg/watchers/canton`, tag `integration`).
   The real `guardianGovernance` witnesses a nested publish on an `Emitter` of a rogue registry.
   The forged message has the identity and sequence of a trusted emitter.
@@ -322,7 +325,7 @@ The admin changes only the fee. `guardianGovernance`, the guardian threshold par
 The registry stays one contract. Each `RegisterEmitter` consumes it.
 Thus the contention does not change.
 
-`guardianGovernance` is now a signatory of the consumed registry and of its successor.
+`guardianGovernance` is a signatory of the consumed registry and of its successor.
 Thus each participant that hosts `guardianGovernance` is an informee of each `RegisterEmitter`.
 Each host with the confirmation permission is also a confirmer.
 A registration completes only when the confirmation threshold of `guardianGovernance` approves it.
@@ -352,10 +355,11 @@ Decisions:
 - Options 1 and 5 are both in `wormhole-core` 0.8.0.
   No participant outside LocalNet vetted 0.7.0 or 0.8.0, and no guardian signed a chain-75 VAA from them.
 - The package name does not change. Thus 0.8.0 stays on the `wormhole-core` upgrade line.
-- In 0.8.0, `core/daml.yaml` keeps the SCU check: `upgrades:` names the vendored 0.7.0 DAR (`dars/wormhole-core-0.7.0.dar`, `7a22a1c4`, now removed).
+- In 0.8.0, `core/daml.yaml` keeps the SCU check: `upgrades:` names the vendored 0.7.0 DAR (`dars/wormhole-core-0.7.0.dar`, `7a22a1c4`, removed).
   The check covers all other templates and choices.
 - 0.8.0 starts from a fresh genesis. There is no migration package for 0.7.0 contracts.
-- 0.8.0, 0.8.1 and 0.8.2 are withdrawn. `wormhole-core` 0.8.3 adds `feeCustody` as the fee recipient and a `CoreState` signatory
+- 0.8.0, 0.8.1 and 0.8.2 are withdrawn.
+  `wormhole-core` 0.8.3 adds `feeCustody` as the fee recipient. It also adds `feeCustody` as a `CoreState` signatory
   (`REDTEAM.md`, F1-core).
 - 0.8.3 is withdrawn: the operator signs its core contracts.
 - 0.9.0 removes the operator. It is not an SCU upgrade of 0.8.x, so `core/daml.yaml` has no `upgrades:` line.
@@ -435,14 +439,13 @@ The script fails if one of these conditions occurs:
 
 Rebuild NTT on `wormhole-core` 0.9.0 (NTT-first rule).
 `RegisterManager` must pass `expectedGuardianGovernance = guardianGovernance` (a `Party`) to `RegisterEmitter`.
-The NTT test package needs changes: tests that create or archive a registry or an `Emitter` without `guardianGovernance` now fail.
+The NTT test package needs changes: tests that create or archive a registry or an `Emitter` without `guardianGovernance` fail.
 
 ### LocalNet rehearsal
 
-The LocalNet rehearsal of 2026-11-17 tested a migration from 0.7.0 to a 0.8.0 that changed only `EmitterRegistry`.
+A LocalNet rehearsal tested a migration from 0.7.0 to a 0.8.0 that changed only `EmitterRegistry`.
 Option 5 also changes `Emitter`, so that migration path does not apply.
-This branch removes its script.
-Results of that run that still apply:
+These results of that run still apply:
 
 - Each participant accepted the 0.8.0 upload as an upgrade of 0.7.0.
 - A choice on a 0.7.0 contract whose signatories 0.8.0 changes failed with `INTERPRETATION_UPGRADE_ERROR_VALIDATION_FAILED`.
@@ -453,9 +456,8 @@ Results of that run that still apply:
 
 ### Open items
 
-These items need a Daml change, thus a new `wormhole-core` package id.
+This item needs a Daml change, thus a new `wormhole-core` package id.
 
-- 0.9.0 makes `expectedGuardianGovernance` of `RegisterEmitter` a mandatory `Party`. 0.9.0 closes this item.
 - `TestRedTeamCore.daml` "A9 signature count zero" expects `ArithmeticError`, not the `no quorum` check of `verifyVAA`.
   Add a case that also removes the signature bytes, and expect `no quorum`.
 

@@ -26,12 +26,12 @@ the Wormhole whitepapers:
 - [0004 — Message Publishing](../whitepapers/0004_message_publishing.md)
 - [node watcher README](../node/pkg/watchers/README.md)
 
-> **Status:** initial implementation. The Daml packages **compile and tests pass
-> on Daml SDK 3.7.3**, including on-chain VAA verification validated against a
-> real guardian-signed VAA and the cross-language address derivation pinned by a
-> shared test vector. The remaining mainnet-gating item — the exact Ledger-API
-> protobuf surface — plus the guardian hosting topology are tracked in
-> [Open Questions & Validation Items](#11-open-questions--validation-items).
+> **Status:** The Daml packages **compile and the tests pass on Daml SDK
+> 3.7.3**. The tests include on-chain VAA checks against a real guardian-signed
+> VAA. They also include the cross-language address derivation against a shared
+> test vector. [Open Questions & Validation Items](#11-open-questions--validation-items)
+> tracks the open items: the exact Ledger-API protobuf surface and the guardian
+> hosting topology.
 
 ---
 
@@ -41,22 +41,22 @@ Wormhole's core bridge has two responsibilities on every chain:
 
 1. **Publish** messages — an on-chain caller emits a message; the guardians
    observe it, reach quorum, and produce a signed VAA.
-2. **Verify** messages (VAAs) on-chain — needed so the chain can act on
-   governance VAAs (guardian-set upgrades, fees, upgrades) and so higher-level
-   protocols (token bridge, etc.) can verify inbound VAAs.
+2. **Check** messages (VAAs) on-chain. The chain needs this to act on
+   governance VAAs (guardian-set upgrades, fees, upgrades). Higher-level
+   protocols (token bridge, etc.) need it to check inbound VAAs.
 
 Canton is structurally unlike EVM/Solana/Sui, and those differences drive the
 design:
 
 | Concept                   | EVM                                         | Canton                                                                                                                                                 |
 | ------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Smart-contract model      | Solidity contract with mutable storage      | Daml **templates**; state is the set of **active contracts** (UTXO-like). State is changed by **archiving** a contract and **creating** its successor. |
+| Smart-contract model      | Solidity contract with mutable storage      | Daml **templates**; state is the set of **active contracts** (UTXO-like). A choice changes state: it **archives** a contract and **creates** its successor. |
 | Calling a method          | `CALL` to an address                        | **Exercising a choice** on a contract                                                                                                                  |
 | Identity / "address"      | 20-byte account/contract address            | **Party ID** (a string `hint::fingerprint`) and **contract IDs**                                                                                       |
 | Event log                 | `LOG`/`event` topics                        | Ledger-API **events** (`CreatedEvent`, `ExercisedEvent`) in the transaction stream                                                                     |
 | Block / height            | block number                                | **participant offset** (monotone `int64`) into the update stream. Each participant assigns its own offsets.                                            |
 | Transaction hash          | 32-byte transaction hash                    | **update id**: a SHA2-256 multihash as lowercase hex. It is the same on every participant (§7.2).                                                      |
-| Finality                  | probabilistic (reorgs) → consistency levels | deterministic: once a transaction is committed by the sequencer/mediator it is final. No reorgs.                                                       |
+| Finality                  | probabilistic (reorgs) → consistency levels | deterministic: the sequencer/mediator commits a transaction, and then it is final. No reorgs.                                                       |
 | Node API the watcher uses | JSON-RPC / `eth_getLogs`                    | **Ledger API v2** (gRPC), `UpdateService` streaming                                                                                                    |
 | Crypto available on-chain | `ecrecover`, `keccak256` precompiles        | Daml `keccak256` and `secp256k1` built-ins (see §5)                                                                                                    |
 
@@ -75,15 +75,15 @@ The most consequential differences:
   **public keys** (not just their 20-byte addresses), bound to the canonical
   addresses from the governance VAA (§5).
 - **No global mutable singletons; no contract keys.** The "core bridge
-  contract" is modeled as a single long-lived **`CoreState`** contract, archived
-  and recreated on every governance transition. Contract keys exist on Canton
-  3.7 (Daml-LF 2.3) but are **not unique** — multiple active contracts may share
-  a key ([docs](https://docs.canton.network/appdev/modules/m3-contract-keys#contract-keys))
-  — and lookups resolve against the submission's readers, with negative results
-  failing open (§4.6). They can carry neither uniqueness nor authenticity, so
-  this package uses none: contracts are addressed **by contract-id**, resolved
-  from a stakeholder's own ACS or via the disclosure service (§4.7), and
-  authenticated by their **payloads** (signatories cannot be forged). The
+  contract" is a single long-lived **`CoreState`** contract. Each governance
+  transition archives and recreates it. Contract keys exist on Canton
+  3.7 (Daml-LF 2.3) but are **not unique**: multiple active contracts can share
+  a key ([docs](https://docs.canton.network/appdev/modules/m3-contract-keys#contract-keys)).
+  Lookups resolve against the submission's readers, and negative results
+  fail open (§4.6). Keys carry neither uniqueness nor authenticity, so
+  this package uses none. Contracts have **contract-id** addresses. A stakeholder
+  resolves them from its own ACS or through the disclosure service (§4.7).
+  The **payload** of each contract authenticates it, because nobody can forge a signatory. The
   **`guardianGovernance`** (a k-of-n threshold party) and `feeCustody` sign the
   `CoreState`. Only the guardian threshold can create a guardian set
   (§4.1). Per-emitter uniqueness is a **registry** that allocates ids plus
@@ -117,7 +117,7 @@ flowchart TD
     watcher --> proc["guardian processor → quorum → signed VAA"]
 ```
 
-The watcher is **read-only**: it never submits to Canton. It observes the
+The watcher only reads the ledger. It never submits to Canton. It observes the
 `PublishMessage` choice's result event, reads the `WormholeMessage` out of the
 result tuple's second element, maps it to a
 [`common.MessagePublication`](../node/pkg/common/chainlock.go), and hands it to
@@ -144,9 +144,8 @@ for governance (`consumedGovernance`, §4.4) and for integrator VAAs (the
 `ReplayNode` trie, §4.6). The on-chain Daml verifier reconstructs and re-hashes
 the body and checks signatures against the stored guardian set (§5).
 
-`ChainID` for Canton is **75** (`ChainIDCanton`). Upstream assigned 72 (Robinhood)
-and 73 (Hydration) after this branch first claimed 72; Canton moved to 75, leaving
-74 as headroom. It is registered in [`sdk/vaa/structs.go`](../sdk/vaa/structs.go).
+`ChainID` for Canton is **75** (`ChainIDCanton`).
+[`sdk/vaa/structs.go`](../sdk/vaa/structs.go) defines it.
 
 ---
 
@@ -194,8 +193,8 @@ Guardians sign each VAA with the global index in the VAA header.
 `mkInitialCoreState` takes a `GenesisGuardianSet` (the index and the members), as Sui
 `setup.move` does. Each `GenesisGuardian` must have a guardian address and its public key (§5). EVM `Setup.sol` fixes index 0 and relays each upgrade VAA.
 The template precondition applies to each create, including raw creates from the
-genesis scripts: each index is 0 to 4294967295, the current set exists and does
-not expire, each other set has a lower index and an expiry, and each set has 1 to
+genesis scripts. Each index is 0 to 4294967295. The current set exists and does
+not expire. Each other set has a lower index and an expiry. Each set has 1 to
 255 distinct, non-zero, 20-byte lowercase addresses.
 Each public key in a set must derive the address of its member (`checkGuardianSetMembersAreWellFormed`).
 A `CoreState` without governance history must have a public key for each guardian (`checkGenesisStateHasEveryGuardianKey`).
@@ -204,8 +203,8 @@ This rule applies to genesis and to raw creates from the genesis scripts.
 
 **Guardian visibility.** Every guardian participant hosts `guardianGovernance`
 (§10), so guardians see what that party sees: `CoreState` and every `Emitter`
-as a signatory (§4.2). The ledger-model rule that makes
-this sufficient: **informees of a _consuming_ exercise include the contract's
+as a signatory (§4.2). The ledger-model rule behind
+this: **informees of a _consuming_ exercise include the contract's
 stakeholders**. `SubmitGovernanceVAA` and `PublishMessage` are both consuming, so
 guardians see every governance transition and the full message surface;
 nonconsuming `ParseAndVerifyVAA` (§4.3) is a pure read. Its `Emitter` signature
@@ -305,9 +304,10 @@ template Emitter
 ```
 
 `RegisterEmitter` copies the registry's `guardianGovernance` onto the created
-`Emitter`. `guardianGovernance` is a signatory of every `Emitter`, thus a
-stakeholder of every publish exercise (and its `WormholeMessage` result) and of
-the sequence-bumped successor `Emitter` create, for every owner (§4.1, §10).
+`Emitter`. `guardianGovernance` is a signatory of every `Emitter`. Thus it is a
+stakeholder of every publish exercise with its `WormholeMessage` result. It is also a
+stakeholder of the sequence-bumped successor `Emitter` create. This holds for every
+owner (§4.1, §10).
 `guardianGovernance` alone cannot publish or archive: each needs the owner too.
 
 The watcher accepts a consuming `PublishMessage` event only if its read-as
@@ -346,11 +346,11 @@ keccak256( utf8("wormhole:emitter:v1")
 
 where `registrar` is `guardianGovernance`. One `guardianGovernance` is one
 deployment. The 4-byte length prefixes make the preimage
-injective across the two variable-length party ids. It is computed **on-ledger**
-at allocation (Daml `DA.Crypto.Text` is stable since 3.5) and stored in
-`emitterAddress` for integrators to read, but the guardian watcher **re-derives**
-it from the `WormholeMessage` fields and is the sole source of truth — a corrupt
-on-ledger value cannot spoof it.
+injective across the two variable-length party ids. Daml computes the address
+**on-ledger** at allocation (Daml `DA.Crypto.Text` is stable since 3.5). The
+`Emitter` stores it in `emitterAddress` for integrators to read. The guardian
+watcher **re-derives** it from the `WormholeMessage` fields. The watcher is the
+sole source of truth, so a corrupt on-ledger value cannot spoof it.
 
 **Impersonation is cryptographically prevented (the `msg.sender` guarantee).**
 Because the `owner` is both a **signatory** of the `Emitter` and part of the
@@ -358,9 +358,9 @@ address preimage, only a transaction carrying the owner's authority can create a
 contract whose address is the owner's. A party without the owner signature
 cannot emit under an existing emitter address: guardian replay rejects the
 forge. A duplicate under a different owner derives a **different**, untrusted
-address. This is the
-invariant guardians verify — "the transaction is Daml-valid under the vetted
-package" — with no bespoke watcher logic (see [§10](#10-trust-model--deployment-topology)).
+address. Guardians check this
+invariant: "the transaction is Daml-valid under the vetted
+package". It needs no bespoke watcher logic (see [§10](#10-trust-model--deployment-topology)).
 Registry-allocated ids give per-owner uniqueness and let one party hold **many**
 emitters, matching Sui's multiple `EmitterCap`s. `guardianGovernance` signs
 the registry, so only the guardian threshold resets the id sequence (A14-3). It
@@ -393,11 +393,11 @@ choice PublishMessage : (ContractId Emitter, WormholeMessage)
 ```
 
 The choice's **exercise result** is `(ContractId Emitter, WormholeMessage)` —
-the sequence-bumped successor cid paired with the message. The successor
-`Emitter` is recreated with both signatures inherited from the consumed
-contract; the owner is a signatory, so the successor's **cid also arrives on
-its own ACS** as the transaction's `CreatedEvent`, and the next publish
-addresses that cid directly — stakeholders never need an off-ledger resolver
+the sequence-bumped successor cid paired with the message. The choice
+recreates the successor `Emitter` with both signatures inherited from the consumed
+contract. The owner is a signatory, so the successor's **cid also arrives on
+its own ACS** as the transaction's `CreatedEvent`. The next publish
+addresses that cid directly. Stakeholders need no off-ledger resolver
 (§4.7). The watcher reads the tuple's `WormholeMessage` element directly from
 the `ExercisedEvent.exercise_result` on the Ledger-API stream (see §7). The
 `WormholeMessage` record is the wire contract between Daml and the watcher:
@@ -415,9 +415,8 @@ data WormholeMessage = WormholeMessage with
 ```
 
 Equivalent to the EVM `LogMessagePublished(sender, sequence, nonce, payload,
-consistencyLevel)` event (`Implementation.sol:12`), except the `sender` (emitter
-address) is **derived by the watcher** from `(registrar, owner, emitterId)`
-rather than carried in the record. The VAA **timestamp** is not carried in the
+consistencyLevel)` event (`Implementation.sol:12`). The record does not carry the `sender` (emitter
+address). The **watcher derives** it from `(registrar, owner, emitterId)`. The VAA **timestamp** is not carried in the
 record either: per whitepaper 0001/0004 the guardian derives it from the block,
 so the watcher reads it from the transaction's **ledger effective time**
 (`Transaction.effective_at`) — see §7.1.
@@ -449,12 +448,13 @@ with Canton Coin or any standard token, chosen at genesis
 - `Allocation_ExecuteTransfer` needs sender ∧ receiver ∧ executor authority
   jointly, and the receiver is the fee recipient — so all charging routes
   through `CoreState` choices (`ChargeMessageFee` / `ChargeFee`), where the
-  recipient's authority is inherited. `PublishMessage` therefore references the
-  `CoreState` on every publish (EVM parity: the current `messageFee` is read each
-  call; a stale cid fails closed and is re-resolved). The fee is charged to
-  `payer`, which equals `owner` for a direct publish but is named explicitly when
-  an app publishes on a user's behalf (NTT §10); `payer` co-controls the publish,
-  so it cannot be a third party who did not authorize spending its funds.
+  choice inherits the recipient's authority. `PublishMessage` therefore references the
+  `CoreState` on every publish. This is EVM parity: each call reads the current
+  `messageFee`. A stale cid fails closed, and the caller resolves it again. The
+  choice charges the fee to `payer`. `payer` equals `owner` for a direct publish.
+  An app that publishes on behalf of a user names `payer` explicitly (NTT §10).
+  `payer` co-controls the publish, so it cannot be a third party who did not
+  authorize the spend of its funds.
   Registries charge their `registrationFee`/`claimFee` the same way, skipping the
   `CoreState` entirely at fee 0. Before charging, every call site pins the
   `CoreState` by exercising `GetGuardianGovernance` against the
@@ -493,8 +493,7 @@ with Canton Coin or any standard token, chosen at genesis
   each authorization backs at most one transfer
   (`docs/canton_guardian_operations.md` §7.6). Key custody enforces "only per
   authorization", the same trust plane as the guardian keys.
-- Token Standard **V2** (CIP-0112) is approved but not yet on mainnet; it
-  arrives as a parallel `-v2` interface family, and
+- Token Standard **V2** (CIP-0112) is a parallel `-v2` interface family.
   `Wormhole.Core.Fees.chargeFee` is the single seam where support would be
   added.
 
@@ -524,8 +523,8 @@ A signature by a guardian without an attached key fails with
 authority. `SubmitGovernanceVAA` below is consuming: its successor
 `CoreState` inherits the `guardianGovernance` and `feeCustody` signatures from
 the archived contract. Any external
-protocol — the token bridge, NTT, anything else — can verify a VAA as itself.
-The one real requirement is visibility, not authorization: a non-stakeholder
+protocol (the token bridge, NTT, any other) can check a VAA as itself.
+The one real need is visibility, not authorization: a non-stakeholder
 needs `CoreState` explicitly disclosed to reference it at all, via Daml's
 [Explicit Contract
 Disclosure](https://docs.digitalasset.com/build/3.4/sdlc-howtos/applications/develop/explicit-contract-disclosure.html)
@@ -537,22 +536,22 @@ in-memory
 (`test/daml/Test/TestCore.daml:testParseAndVerifyVAAByExternalVerifier`) and
 against a live sandbox/participant
 ([`node/pkg/watchers/canton/core_verify_vaa_integration_test.go`](../node/pkg/watchers/canton/core_verify_vaa_integration_test.go)):
-a party that is not a `CoreState` stakeholder verifies a real guardian-signed
+a party that is not a `CoreState` stakeholder checks a real guardian-signed
 VAA as itself.
 
 Integrators that must consume a VAA (redeem exactly once) use
-`VerifyAndConsumeVAA` instead, which verifies **and** records consumption
+`VerifyAndConsumeVAA` instead, which checks the VAA and records consumption
 atomically (§4.6).
 
 ### 4.4 Governance
 
 Governance follows [0002](../whitepapers/0002_governance_messaging.md). A single
-`SubmitGovernanceVAA` choice on `CoreState` verifies the VAA and dispatches on
+`SubmitGovernanceVAA` choice on `CoreState` checks the VAA and dispatches on
 the parsed action. Its controller is `submitter`, an argument: any party submits
 a governance VAA (EVM `Governance.sol` parity). The guardian signatures are the
 authority. A submitter that is not a stakeholder needs the `CoreState`
-disclosure (§4.7). Module identifier is **`"Core"`**
-(`0x00..00436f7265`, 32 bytes). A governance VAA is accepted only if (matching
+disclosure (§4.7). The module identifier is **`"Core"`**
+(`0x00..00436f7265`, 32 bytes). The choice accepts a governance VAA only if (matching
 `Governance.sol:190`):
 
 1. `verifyVAA` passes against the **current** guardian set;
@@ -603,7 +602,7 @@ The procedure is in `docs/canton_guardian_operations.md` §7.3.1.
 
 Supported actions (parity with `GovernanceStructs.sol`). Each packet must have
 the exact length that `sdk/vaa/payloads.go` serializes: 67 bytes for
-ContractUpgrade and SetMessageFee, `40 + 20·len` for GuardianSetUpgrade, and 99
+ContractUpgrade, 67 bytes for SetMessageFee, `40 + 20·len` bytes for GuardianSetUpgrade, 99 bytes
 for TransferFees.
 
 Target chain: GuardianSetUpgrade and TransferFees accept chain 75 or chain 0.
@@ -611,10 +610,10 @@ ContractUpgrade and SetMessageFee accept chain 75 only.
 
 | Action                 | ID  | Payload (after 32-byte module + 1-byte action)   | Behavior                                                                                                                                                                                   |
 | ---------------------- | --- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **ContractUpgrade**    | 1   | `chain(2) ‖ newContract(32)`                     | Records intent + emits an event. On Canton, "upgrade" = a [Daml package upgrade](https://docs.daml.com/upgrade/); `newContract` is interpreted as the new package-id (32 bytes). See note. |
+| **ContractUpgrade**    | 1   | `chain(2) ‖ newContract(32)`                     | Records intent + emits an event. On Canton, "upgrade" = a [Daml package upgrade](https://docs.daml.com/upgrade/); `newContract` holds the new package-id (32 bytes). See note. |
 | **GuardianSetUpgrade** | 2   | `chain(2) ‖ newIndex(4) ‖ len(1) ‖ keys(20·len)` | Validates `newIndex == current+1`; sets old set's `expirationTime = effectiveTime + 86400`; stores new set. Each new member keeps a known key of its address (§5).                         |
 | **SetMessageFee**      | 3   | `chain(2) ‖ fee(32)`                             | Updates `messageFee`. A fee of 2^63 or more aborts.                                                                                                                                        |
-| **TransferFees**       | 4   | `chain(2) ‖ amount(32) ‖ recipient(32)`          | Creates one `FeeWithdrawalAuthorization` (amount, recipient, VAA digest). Chain 75 or 0. An amount of 2^63 or more aborts. A chain 0 VAA is also valid on the EVM, Solana and CosmWasm cores, which use different units and recipient formats. |
+| **TransferFees**       | 4   | `chain(2) ‖ amount(32) ‖ recipient(32)`          | Creates one `FeeWithdrawalAuthorization` (amount, recipient, VAA digest). Chain 75 or 0. An amount of 2^63 or more aborts. A chain 0 VAA is also valid on the EVM, Solana, CosmWasm cores. These cores use different units. They also use different recipient formats. |
 
 `RecoverChainId` (EVM action 5) is **EVM-specific** (it repairs `block.chainid`
 after a fork) and has no analog on Canton; it is intentionally omitted.
@@ -648,20 +647,20 @@ A rejected upgrade would keep an old guardian set active, so the upgrade removes
 
 Governance replay protection is the bounded `consumedGovernance` map inside `CoreState`
 (§4.4) — fine there, because governance actions are rare and already churn the
-singleton. App VAAs (token bridge / NTT) must **not** be recorded that way: Daml
-values have no structural sharing across contract updates, so an ever-growing
-set would be reserialized into every create node (payload size, participant DB
-write, and network cost all linear in history), and every integrator's consume
-would contend on the one singleton contract.
+singleton. Do **not** record app VAAs (token bridge / NTT) that way. Daml
+values have no structural sharing across contract updates. An ever-growing
+set would reserialize into every create node. Payload size, participant DB
+write and network cost are all linear in history. Every integrator's consume
+would also contend on the one singleton contract.
 
-They also must not be recorded as per-digest keyed contracts (the design this
-replaces): Canton LF 2.3 key lookups resolve once, on the submitting
+Do not record them as per-digest keyed contracts either. Canton LF 2.3 key lookups resolve once, on the submitting
 participant, against the submission's readers, and the result is a pinned
 input to validation. Confirming participants re-check authorization,
-conformance, and the activeness of every contract a transaction _uses_ — but
-they do **not** re-run key lookups against their own stores (with non-unique
-keys and per-party visibility there is no canonical answer, and local
-re-checks would make validation nondeterministic and leak private state). A
+conformance, and the activeness of every contract a transaction _uses_. They
+do **not** re-run key lookups against their own stores.
+With non-unique keys, per-party visibility leaves no canonical answer.
+Local re-checks would make validation nondeterministic.
+They would also leak private state. A
 _positive_ resolution names a cid that is consistency-checked like any input;
 a _negative_ one names nothing and **fails open**. Replay protection is
 precisely a negative claim ("this digest was never consumed"), so it cannot be
@@ -692,9 +691,9 @@ template ReplayNode
 A trie starts as one root (empty prefix, empty set). `ConsumeDigest`
 (consuming, controller `consumer`) checks the node covers the digest, rejects
 if the suffix is already present, and recreates the node with it inserted.
-When the node is at `splitThreshold`, the consume instead **splits** it: all
-16 children are created (one per nibble, empty ones included), suffixes
-bucketed by their first nibble, which is dropped. Internal nodes are never
+When the node is at `splitThreshold`, the consume instead **splits** it. The
+split creates all 16 children (one per nibble, empty ones included). It buckets
+suffixes by their first nibble and drops that nibble. Internal nodes are never
 stored. **The invariant: a scope's active nodes partition the digest space —
 every digest has exactly one covering node**, so membership in that node is
 global consumption truth.
@@ -707,12 +706,12 @@ the digest. Soundness is **submitter-independent**: any submitter with a
 disclosure of the current covering node gets a correct check, and a wrong or
 stale node can only fail the transaction, never replay. Where the key design
 failed _open_ (a lookup that misses waves a replay through), the trie fails
-_closed_ (an archived subspace has no covering node — nothing verifies).
+_closed_ (an archived subspace has no covering node, so no consume can succeed).
 
 `VerifyAndConsumeVAA` (nonconsuming, on `CoreState`, flexible controller
-`consumer`) takes the covering node's cid, verifies the VAA (§5), binds the
+`consumer`) takes the covering node's cid, checks the VAA (§5), binds the
 node to the (consumer, namespace, guardianGovernance) scope, and exercises
-`ConsumeDigest` with the digest — verify + consume + act in one transaction.
+`ConsumeDigest` with the digest: check + consume + act in one transaction.
 A node of another `guardianGovernance` fails with "replay node
 guardianGovernance mismatch".
 
@@ -803,14 +802,14 @@ One first genesis for each `guardianGovernance` party stays a guardian procedure
 The other first-genesis contracts use the same procedure.
 `Test.TestClaimedReplayRoots` runs a same-party re-genesis and shows that a repeated claim of an earlier pair fails.
 
-**The disclosure service.** Submitters locate the covering node off-ledger: a
-service indexes the active nodes by (consumer, namespace, prefix) (following
-the `CreatedEvent`s that consumes and splits produce) and serves, for a digest,
-the covering node's cid plus its explicit disclosure — alongside the
-`CoreState` disclosure it already serves (§4.3). It is **untrusted for
+**The disclosure service.** Submitters locate the covering node off-ledger.
+A service indexes the active nodes by (consumer, namespace, prefix). It follows
+the `CreatedEvent`s of each consume and each split. For a digest, it serves
+the covering node's cid plus its explicit disclosure, alongside the
+`CoreState` disclosure it already serves (§4.3). Its answers need **no trust for
 safety**: the worst it can do is serve a wrong or stale node, which fails the
-transaction. It is trusted for _liveness_ only, like any RPC endpoint. §4.7
-aggregates every resolution the service must provide.
+transaction. Clients trust it for _liveness_ only, like any RPC endpoint. §4.7
+lists every resolution the service must provide.
 The command `guardiand canton-disclosure-service` serves the covering node at
 `GET /v1/replay-node` and the claimed-roots node at `GET /v1/claimed-roots-node` (§4.7).
 The Daml tests simulate the service with the script helper
@@ -820,9 +819,9 @@ The Daml tests simulate the service with the script helper
 [`test/daml/Test/ExampleIntegrator.daml`](test/daml/Test/ExampleIntegrator.daml)
 (test package only): the end user herself exercises `Redeem` on the app
 contract with two disclosures attached (CoreState + covering node) and nothing
-else — no read grants, no `readAs`, no relayer queue. The manager's
-_authority_ for the consume is inherited from the app contract's signatory;
-its _visibility_ is simply not needed. `testIntegratorRedeem` pins the
+else — no read grants, no `readAs`, no relayer queue. The manager inherits its
+_authority_ for the consume from the app contract's signatory.
+It needs no _visibility_. `testIntegratorRedeem` pins the
 inversion of the key-based design's failure mode: replay attempts by arbitrary
 submitters fail on activeness (stale node) or membership (fresh node) — never
 succeed.
@@ -851,7 +850,7 @@ disclosure blob) for X". The complete inventory it must serve:
 
 | Contract                                 | Index                              | Needed by                                                              | Disclosure attachment?                                                            | Churn                                                      |
 | ---------------------------------------- | ---------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `CoreState`                              | the one true instance              | §4.3 verify, §4.6 consume, and EVERY publish / fee'd onboarding (§4.2) | yes — every non-stakeholder submitter (incl. all publishers)                      | per governance action (rare)                               |
+| `CoreState`                              | the one true instance              | §4.3 check, §4.6 consume, and EVERY publish / fee'd onboarding (§4.2) | yes — every non-stakeholder submitter (incl. all publishers)                      | per governance action (rare)                               |
 | `ReplayNode`                             | (consumer, namespace, prefix covering digest) | every `VerifyAndConsumeVAA` / integrator redeem; `ClaimReplayRoot` (claimed-roots tree) | yes for non-stakeholders (e.g. end users); the consumer itself only needs the cid | every consume under that node                              |
 | `EmitterRegistry`                        | guardianGovernance                 | `RegisterEmitter`, `SetRegistrationFee`                                | yes — the requester or the onboarding fee admin submits                           | per emitter registration and per fee or admin change       |
 | `ReplayRootRegistry`                     | guardianGovernance                 | `ClaimReplayRoot`, `SetClaimFee`                                       | yes — the consumer or the onboarding fee admin submits (cacheable blob)           | only on fee or admin change                                |
@@ -863,11 +862,11 @@ Two properties make this safe to outsource:
 
 - **Untrusted for safety.** A wrong or stale answer can only make the
   transaction fail — the trie fails closed on staleness (§4.6), and consumers
-  authenticate every resolved contract by its **payload**, never by how the
-  cid was found: `CoreState` by its signatory anchor fields (§4.1),
+  authenticate every resolved contract by its **payload**, never by the lookup path of the
+  cid: `CoreState` by its signatory anchor fields (§4.1),
   `ReplayNode` by the (consumer, namespace, guardianGovernance) binding inside
   `VerifyAndConsumeVAA` plus the app-side `guardianGovernance` pin (see
-  `ExampleIntegrator.Redeem`). The service is trusted for _liveness_ only, like
+  `ExampleIntegrator.Redeem`). Consumers trust the service for _liveness_ only, like
   any RPC endpoint.
 - **Registry pin.** A client passes `expectedGuardianGovernance = gg` (a
   mandatory `Party`) to `RegisterEmitter` and `ClaimReplayRoot`, with `gg` from
@@ -980,7 +979,7 @@ The widths come from `sdk/vaa/structs.go` and `sdk/vaa/payloads.go`.
 
 Each type is a positional single-constructor `data`, and the module export list keeps the constructor private.
 Daml code in another package builds a value only through `parseHexText`.
-The Ledger API can send any value. Thus each template `ensure` and each choice checks its byte fields again with `checkHexValueIsWellFormed`.
+The Ledger API can send any value. Thus each template precondition and each choice checks its byte fields again with `checkHexValueIsWellFormed`.
 `canton/test/forged_byte_values_test.sh` sends forged values to each boundary and checks the rejection.
 
 On the Ledger API, a value is a variant: JSON `{"tag": "MessagePayload", "value": "<hex>"}`.
@@ -997,7 +996,7 @@ has **no recovery** builtin; the relevant functions (confirmed against the
 ```haskell
 keccak256             : BytesHex -> BytesHex
 secp256k1             : SignatureHex -> BytesHex -> PublicKeyHex -> Bool  -- SHA-256s the message first
-secp256k1WithEcdsaOnly : SignatureHex -> BytesHex -> PublicKeyHex -> Bool  -- verifies the message directly
+secp256k1WithEcdsaOnly : SignatureHex -> BytesHex -> PublicKeyHex -> Bool  -- checks the message directly
 ```
 
 We use **`secp256k1WithEcdsaOnly`** because Ethereum signs the 32-byte
@@ -1014,9 +1013,9 @@ We use **`secp256k1WithEcdsaOnly`** because Ethereum signs the 32-byte
    signature and a **DER (SubjectPublicKeyInfo)** public key, both hex.
    `Wormhole.Core.VAA` DER-encodes the VAA's raw `(r, s)` (`derSignature`) and
    wraps the uncompressed point in the fixed secp256k1 SPKI prefix
-   (`derPublicKey`). The 32-byte digest is passed as the message **as-is**.
+   (`derPublicKey`). It passes the 32-byte digest as the message **as-is**.
 
-3. **Verify.** `secp256k1WithEcdsaOnly (derSignature r s) digest (derPublicKey pubKey)`.
+3. **Check.** `secp256k1WithEcdsaOnly (derSignature r s) digest (derPublicKey pubKey)`.
 
 4. **Quorum** — identical to EVM `Messages.sol:90`:
    `required = floor(numGuardians * 2 / 3) + 1`. Signatures must be in
@@ -1045,7 +1044,7 @@ Thus attach the key of each new guardian with `AttachGuardianPublicKeys` immedia
 Get each key from a signature of that guardian.
 Until the attach, a relayer can remove the signatures of guardians without a key.
 The signatures are not part of the signed body, so the digest stays the same.
-The VAA verifies if the remaining signatures reach the quorum.
+The VAA passes if the remaining signatures reach the quorum.
 
 `AttachGuardianPublicKeys` has these rules:
 
@@ -1069,13 +1068,12 @@ Each attach archives the `CoreState`. A transaction on the archived contract id 
 **Distribution to integrators.** Integrators get the guardian set through the `CoreState` disclosure.
 The disclosure service already serves this disclosure (§4.7).
 The disclosed `CoreState` contains the addresses and the public keys of each stored set.
-Thus an integrator needs no other source for guardian keys (Linear CORE-4098).
+Thus an integrator needs no other source for guardian keys.
 
 **Size.** A 19-guardian set with all keys is about 4.4 KB, and about 1.2 KB without keys.
 Thus the keys add about 3 KB for each stored set, and `CoreState` stores at most four sets.
-`CoreState` keeps at most four sets.
-Each verify and each publish discloses `CoreState`. A transaction carries about 3 KB more for each stored set.
-A verify command no longer carries about 2 KB of key hints.
+Each VAA check and each publish discloses `CoreState`. A transaction carries about 3 KB more for each stored set.
+A VAA check command carries no key hints.
 
 ### Validation status
 
@@ -1088,16 +1086,13 @@ feed a genuine VAA — signed by the well-known devnet guardian and produced by
 
 - ✅ `keccak256` hashes the **decoded** hex bytes (the double-keccak digest
   matched the signature), so the `BytesHex` semantics are as assumed;
-- ✅ `derSignature` (DER `r,s`) and `derPublicKey` (SPKI) are encoded correctly;
-- ✅ `secp256k1WithEcdsaOnly` verifies the 32-byte digest **directly** (no
+- ✅ `derSignature` (DER `r,s`) and `derPublicKey` (SPKI) encode correctly;
+- ✅ `secp256k1WithEcdsaOnly` checks the 32-byte digest **directly** (no
   pre-hash), and the pubkey→address keccak binding holds.
 
-Since Daml SDK 3.5 the `DA.Crypto.Text` builtins are **stable** (the earlier
-Alpha `-Wno-crypto-text-is-alpha` suppression is no longer needed), so the
-previous mainnet-readiness concern about depending on an Alpha builtin is
-resolved. All Daml crypto remains encapsulated in `Wormhole.Core.VAA`, and the
-same builtins now also back the on-ledger address derivation in
-`Wormhole.Core.Bytes` (`toHex` + `keccak256`).
+The `DA.Crypto.Text` builtins are **stable** since Daml SDK 3.5. All Daml
+crypto stays in `Wormhole.Core.VAA`. The same builtins also back the on-ledger
+address derivation in `Wormhole.Core.Bytes` (`toHex` + `keccak256`).
 
 ---
 
@@ -1106,10 +1101,10 @@ same builtins now also back the on-ledger address derivation in
 Canton transactions are final once committed by the synchronizer
 (sequencer + mediator); there are no reorgs. Like Sui, Canton therefore has a
 single meaningful consistency level. The watcher treats every observed message
-as final and publishes immediately. The `consistencyLevel` byte is passed
-through from the `WormholeMessage` (integrators may set it; per
+as final and publishes immediately. The watcher passes the `consistencyLevel` byte
+through from the `WormholeMessage` (integrators can set it; per
 [0001](../whitepapers/0001_generic_message_passing.md) "all other chains … this
-field will be `0`"), and the watcher does **not** gate on it.
+field will be `0`"). The watcher does **not** gate on it.
 
 ---
 
@@ -1123,11 +1118,11 @@ package.
 
 ### 7.1 `cantonclient` (Ledger API v2, gRPC)
 
-There is no official Go binding for the Daml Ledger API, so the
+There is no official Go binding for the Daml Ledger API. The repo vendors the
 `com.daml.ledger.api.v2` protobuf (the State + Update service closure, from
-**Canton 3.7.3**) are vendored under
-[`node/pkg/cantonclient/proto`](../node/pkg/cantonclient/proto) and compiled with
-the repo's `buf` toolchain; the generated stubs are committed and CI-verified
+**Canton 3.7.3**) under
+[`node/pkg/cantonclient/proto`](../node/pkg/cantonclient/proto) and compiles it with
+the repo's `buf` toolchain. The generated stubs are in the repo, and CI checks them
 (see [`node/pkg/cantonclient/README.md`](../node/pkg/cantonclient/README.md)).
 The client exposes a small interface (mirroring `suiclient.SuiClient`):
 
@@ -1161,12 +1156,12 @@ choice: `exercise_result` is the `WormholeMessage` record (§4.2), decoded from
 the Ledger-API `Value`/`Record` representation. The watcher derives the 32-byte
 emitter address from the record's `registrar`, `owner`, and `emitterId` fields
 using the canonical encoding in §4.2 (see `deriveEmitterAddress` in
-[`watcher.go`](../node/pkg/watchers/canton/watcher.go)); the encoding is pinned
-against the Daml side by a shared cross-language test vector.
+[`watcher.go`](../node/pkg/watchers/canton/watcher.go)). A shared cross-language test vector pins the encoding
+against the Daml side.
 
 **Party filter.** The `GetUpdates` and `GetUpdateById` requests use one
 `UpdateFormat` with a wildcard template filter. Outside unsafe dev mode,
-`--cantonReadAsParty` is required. Set it to the **`guardianGovernance`** party
+the watcher needs `--cantonReadAsParty`. Set it to the **`guardianGovernance`** party
 (§4.1). This party is a stakeholder of every `Emitter` and of `CoreState`, so the
 narrowed `filters_by_party` stream carries every `PublishMessage`. The watcher
 parses the value at startup. The value must have the form `<hint>::<fingerprint>`.
@@ -1174,8 +1169,8 @@ The hint has 1 to 185 characters from `[A-Za-z0-9_-]`. The fingerprint is `1220`
 and 64 lowercase hexadecimal characters. The watcher does not start with a
 different value. In unsafe dev mode an empty `--cantonReadAsParty` selects
 **`filters_for_any_party`**. The **devnet** sandbox uses this wildcard.
-`TRANSACTION_SHAPE_LEDGER_EFFECTS` is required so `ExercisedEvent`s — which carry
-the choice result — are included.
+The request needs `TRANSACTION_SHAPE_LEDGER_EFFECTS`, so the stream includes `ExercisedEvent`s.
+These carry the choice result.
 
 **Registrar pin.** When `--cantonReadAsParty` has a value, the watcher drops
 each message whose `registrar` is not equal to the read-as party. The comparison
@@ -1225,15 +1220,6 @@ The participant offset stays in use for one purpose: the stream resume point
 after a restart (`lastOffset`). It is local to the participant, so it does not
 leave the guardian.
 
-**Mixed guardian versions.** Earlier versions used a 32-byte left-padded offset
-as the `TxID`. The two encodings are not compatible:
-
-- A guardian on this version rejects a 32-byte offset `tx_hash` (length is not 34).
-- An earlier guardian rejects a 34-byte `tx_hash` (length is more than 32).
-
-Upgrade all guardians that observe Canton together, because the old and new
-TxID formats reject each other's reobservation requests.
-
 ### 7.3 `Run` loop (three goroutines, mirrors Sui)
 
 ```mermaid
@@ -1251,7 +1237,7 @@ flowchart TD
 Each observed event becomes a `common.MessagePublication`
 ([`chainlock.go`](../node/pkg/common/chainlock.go)) with
 `EmitterChain = vaa.ChainIDCanton`, `EmitterAddress = deriveEmitterAddress(registrar, owner, emitterId)`,
-`Unreliable = false`, then is sent on `msgC`.
+`Unreliable = false`. The watcher then sends it on `msgC`.
 
 ### 7.4 Configuration
 
@@ -1313,7 +1299,7 @@ The 0.12.3 main package id is `32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125
 0.12.3 has no `upgrades:` line. `ClaimReplayRoot` takes the new argument `claimedRootsNodeCid`, and genesis creates the claimed-roots tree (§4.6).
 0.12.3 replaces the 0.12.2 build (`e162e0c0d15b9e884378ee346a2d57f07e0680ac58f9c2c4bf82a86a25fb5ccd`). No participant vetted 0.12.2.
 
-The 0.12.2 main package id is `e162e0c0d15b9e884378ee346a2d57f07e0680ac58f9c2c4bf82a86a25fb5ccd` (Daml SDK 3.7.3).
+Daml SDK 3.7.3 builds 0.12.2. Its main package id is `e162e0c0d15b9e884378ee346a2d57f07e0680ac58f9c2c4bf82a86a25fb5ccd`.
 0.12.2 has no `upgrades:` line. It adds `tryGovernanceReplayRecordForRegenesisFromRecords`, the re-genesis replay merge over earlier replay records.
 The `CoreState` variants of the merge call it. Templates and choices do not change.
 0.12.2 replaces the 0.12.1 build (`2ebee1d99f4bb435c025fd1d63d4c0646a081498b403a6a83f8b17646bc92ef4`). No participant vetted 0.12.1.
@@ -1336,29 +1322,29 @@ A larger value aborts with `governance: <field> exceeds the Int range`.
 0.11.0 has no `upgrades:` line and no baseline. It changes `CoreState` field types, so it is not an SCU upgrade of 0.10.0.
 0.11.0 starts a new `wormhole-core` line. Its main package id is `3e555cc2975764a29323906d74ab513025a3ba96376210b69daa542b294352bc` (Daml SDK 3.7.3).
 0.11.0 sets a capacity on `consumedGovernance` and `guardianSets` (§4.4, §4.5).
-The 0.10.0 build (`bf75fd518ed8f524832ac25c65a353215bb472a531d7ef745bf050848936eddb`) is replaced. Its governance collections grow without a bound.
+0.11.0 replaces the 0.10.0 build (`bf75fd518ed8f524832ac25c65a353215bb472a531d7ef745bf050848936eddb`). Its governance collections grow without a bound.
 No participant outside LocalNet vetted 0.10.0. Thus 0.11.0 starts from a fresh genesis.
 
 0.10.0 has no `upgrades:` line and no baseline. It changes the types of template fields, so it is not an SCU upgrade of 0.9.0.
 0.10.0 starts a new `wormhole-core` line. Its main package id is `bf75fd518ed8f524832ac25c65a353215bb472a531d7ef745bf050848936eddb` (Daml SDK 3.7.3).
 0.10.0 replaces the `Text` byte aliases with the constrained types of §4.8. A 0.9.0 contract cannot run under 0.10.0.
 No participant outside LocalNet vetted 0.9.0. Thus 0.10.0 starts from a fresh genesis.
-The SDK 3.7.3 0.9.0 build (`a562ac78ce2617dda9dc1ccd8c7500b4e523ff7ae1d216e28f8836b1fb264034`) is replaced. Do not deploy it.
+0.10.0 replaces the SDK 3.7.3 0.9.0 build (`a562ac78ce2617dda9dc1ccd8c7500b4e523ff7ae1d216e28f8836b1fb264034`). Do not deploy it.
 
 0.9.0 has no `upgrades:` line and no baseline. It removes template fields, so it is not an SCU upgrade of 0.8.x.
 0.9.0 starts a new `wormhole-core` line. Its main package id is `a562ac78ce2617dda9dc1ccd8c7500b4e523ff7ae1d216e28f8836b1fb264034` (Daml SDK 3.7.3).
-The 0.9.0 build with Daml SDK 3.5.1 (`bba94798a73c0fafadd836ec6754cab75205cb09556d13263813151bd748006a`) is replaced. Do not deploy it.
-The first 0.9.0 build (`dd75f77780f2b93e5a30f12a04f54f9e4577c12ebcaf1720a413f09cc229af1d`) is replaced.
+The SDK 3.7.3 build replaces the 0.9.0 build with Daml SDK 3.5.1 (`bba94798a73c0fafadd836ec6754cab75205cb09556d13263813151bd748006a`). Do not deploy it.
+A later 0.9.0 build replaces the first 0.9.0 build (`dd75f77780f2b93e5a30f12a04f54f9e4577c12ebcaf1720a413f09cc229af1d`).
 It accepts `guardianGovernance` as the fee instrument admin. Do not deploy it.
-The second 0.9.0 build (`ec382591e253d8e5c9e8cd4f1de5fd3c40cb655c9f78da2d9de15af74958d66a`) is replaced.
+The second 0.9.0 build is `ec382591e253d8e5c9e8cd4f1de5fd3c40cb655c9f78da2d9de15af74958d66a`. A later build replaces it.
 Its `TransferFees` accepts chain 0, and its fee choices have no explicit bound asserts. Do not deploy it.
 
 0.8.0 adds `guardianGovernance` as a signatory of `EmitterRegistry` (A14-3) and of `Emitter` (A14-2).
 0.8.3 adds `feeRecipient` (`feeCustody`) as a signatory of `CoreState` (§4.2).
-0.8.3 also adds `ensure` rules to `CoreState`: the fee instrument admin is not `guardianGovernance` and not the `operator`.
+0.8.3 also adds preconditions to `CoreState`: the fee instrument admin is not `guardianGovernance` and not the `operator`.
 `damlc` reports these changes only as warnings.
 0.9.0 removes the `operator` party from each core template and choice (§4.1, §10).
-0.9.0 `ensure` rules on `CoreState`: `feeRecipient` is not `guardianGovernance`; the fee instrument admin is neither
+0.9.0 preconditions on `CoreState`: `feeRecipient` is not `guardianGovernance`; the fee instrument admin is neither
 `guardianGovernance` nor `feeCustody`; `messageFee` is not negative; the guardian sets are consistent.
 A 0.7.0 or 0.8.x `CoreState`, `EmitterRegistry` or `Emitter` cannot run under 0.9.0.
 No participant outside LocalNet vetted 0.7.0, 0.8.0, 0.8.1, 0.8.2, 0.8.3 or 0.9.0. Thus 0.9.0 starts from a fresh genesis, with no migration of earlier contracts.
@@ -1434,7 +1420,7 @@ before the switch.
   must also rebuild them on 0.7.0. Guardians cannot list these packages. The
   canary of step 4 shows their messages: these run under 0.6.0.
 
-`ntt` 0.3.0 (`291fcf92`) is a valid upgrade of the deployed `ntt` 0.2.0
+`ntt` 0.3.0 (`291fcf92`) is a valid upgrade of `ntt` 0.2.0
 (`8b9c3ee1`, NTT commit `1db4b3c`). `damlc` accepts the build of `ntt` 0.3.0
 with `upgrades:` set to that DAR. NTT commit `90a6b99` removed the `minter`
 field before `8b9c3ee1`. Thus `ntt` 0.2.0 managers need no migration. The LocalNet
@@ -1761,7 +1747,7 @@ to an upgrade that keeps the signatories:
 procedure for the upgrade from 0.6.0 to 0.7.0 on three `guardianGovernance`
 hosts. Each LocalNet participant hosts `guardianGovernance`, so each
 participant is a guardian participant and an informee participant. The script
-needs a LocalNet with a 0.6.0 genesis, so this repository no longer has it.
+needs a LocalNet with a 0.6.0 genesis.
 The tag `canton/core-0.6-0.8.2-dars` (commit `1e5bf52f07`) has the script and
 its procedure in `localnet/README.md`. The results
 below are from the run at commit `395103f5e`. That run had no maximum canary
@@ -1793,8 +1779,8 @@ window. Results:
   `CoreState` commit. A contract that `ntt` 0.2.0 created works under `ntt`
   0.3.0.
 - Each `ntt` 0.3.0 `PublishMessage` runs under 0.7.0 on the three hosts.
-- An earlier rehearsal unvetted 0.6.0 but kept `ntt` 0.2.0. Then each `ntt`
-  0.2.0 transaction that uses `wormhole-core` failed with `required
+- If you unvet 0.6.0 and keep `ntt` 0.2.0 vetted, each `ntt`
+  0.2.0 transaction that uses `wormhole-core` fails with `required
   dependencies not vetted`.
 
 > **NOTE:** `localnet/ntt_upload_dars.sh` vets only the packages of the NTT
@@ -2152,7 +2138,7 @@ _assertions_ and the signed-VAA / address vectors, not by the coverage metric.
 
 ### Watcher integration test (dpm + Go)
 
-The watcher's real transport is covered end-to-end by a Go integration test,
+A Go integration test covers the real transport of the watcher end to end,
 [`node/pkg/watchers/canton/watcher_integration_test.go`](../node/pkg/watchers/canton/watcher_integration_test.go)
 (`//go:build integration`):
 
@@ -2164,16 +2150,16 @@ It builds the DAR, boots a `dpm sandbox`, publishes a message via
 `dpm script --upload-dar`, then connects the **real** `cantonclient` gRPC client
 (real Ledger API v2 protos) and asserts the published `WormholeMessage` is
 observed and mapped to a `common.MessagePublication`. The test runs only when `dpm`
-and a Java 21 JDK are present. The default build excludes it. Notes learned the
-hard way and baked into the test/devnet scripts: Canton's `sandbox` binds the
-Ledger API on **6865** and does not take `--dar`/`--port`; and `dpm script` needs
-**`--upload-dar`** so package vetting is synchronous (a bare upload races vetting
-→ `PACKAGE_SELECTION_FAILED`).
+and a Java 21 JDK are present. The default build excludes it. The test and devnet scripts follow these
+constraints. The Canton `sandbox` binds the Ledger API on **6865**. It takes
+neither `--dar` nor `--port`. `dpm script` needs **`--upload-dar`** so package
+vetting is synchronous. A bare upload races vetting and fails with
+`PACKAGE_SELECTION_FAILED`.
 
 ### End-to-end with Tilt
 
-Canton is wired into [`Tiltfile`](../Tiltfile) as an **opt-in** component
-(`--canton`), mirroring the Sui setup:
+The [`Tiltfile`](../Tiltfile) has Canton as an **opt-in** component
+(`--canton`), like the Sui setup:
 
 ```
 tilt up -- --canton
@@ -2204,17 +2190,17 @@ script:
    three owner namespaces, authorized by all three;
 3. allocates `guardianGovernance::<namespace>` under it and hosts it at
    **Confirmation** permission, with the same three keys registered as its
-   threshold transaction-signing keys (`PartyToParticipant.partySigningKeys` —
-   the standalone `PartyToKeyMapping` was deprecated in Canton 3.4 in favor of
+   threshold transaction-signing keys (`PartyToParticipant.partySigningKeys`;
+   Canton 3.4 deprecated the standalone `PartyToKeyMapping` in favor of
    this); and
 4. writes an artifacts JSON (party id, decentralized-namespace id, owner
    fingerprints/public-key paths, threshold) that is the handoff to submitting
    the same topology to the CN global synchronizer later.
 
-Every topology transaction is built **unsigned**
-(`topology.transactions.generate`), signed by each owner's external signer, and
-only then submitted (`topology.transactions.load`) — the participant never holds
-an owner's private key, matching real guardian custody (HSM/KMS/offline signer).
+The script builds every topology transaction **unsigned**
+(`topology.transactions.generate`). Each owner's external signer signs it. Only
+then does the script submit it (`topology.transactions.load`). The participant
+never holds an owner's private key, as in real guardian custody (HSM/KMS/offline signer).
 `devnet/guardian_key_tool.js` is a small Ed25519 keypair/signing helper (Node's
 built-in `crypto` module only, no dependencies) that stands in for that custody
 system locally; production wires `GG_OWNER_SIGN_ARGV_1/2/3` to the real one
@@ -2243,17 +2229,16 @@ It needs the `wormhole-genesis` DAR of the NTT repository (`NTT_REPO_DIR`).
 canton/devnet/test_guardian_governance.sh
 ```
 
-**Sandbox vs. CN fidelity.** The sandbox has no SVs or decentralized
-synchronizer, so "registering with the super-validators" cannot be exercised
-locally. That step is theoretical here by construction, not by omission: the
-decentralized namespace is guardian-owned, so SVs never approve it — CN
-"registration" is just (a) onboarding a participant to the CN global
-synchronizer (one-time, SV-sponsored validator onboarding) and (b) submitting
-the _same_ topology transactions this script builds to that synchronizer instead
-of the sandbox's, where they are sequenced and seen by all participants. The
-script is synchronizer-target-parameterized (`GG_SYNCHRONIZER_ALIAS`,
-`GG_CANTON_CONSOLE_CONFIG`) for exactly that reason, and the local run proves
-the namespace/party/threshold mechanics port unchanged.
+**Sandbox vs. CN fidelity.** The sandbox has no SVs and no decentralized
+synchronizer. Thus a local run cannot exercise "registering with the
+super-validators". The decentralized namespace is guardian-owned, so SVs never
+approve it. CN "registration" has two parts. Part (a) onboards a participant to
+the CN global synchronizer (one-time, SV-sponsored validator onboarding). Part
+(b) submits the _same_ topology transactions that this script builds to that
+synchronizer instead of the sandbox's. There, all participants see them. The
+script takes the synchronizer target as parameters (`GG_SYNCHRONIZER_ALIAS`,
+`GG_CANTON_CONSOLE_CONFIG`) for that reason. The local run shows that the
+namespace/party/threshold mechanics port unchanged.
 
 **Multi-participant hosting.** The dpm sandbox has one participant, so this
 script hosts the party on one participant only. The LocalNet runbook
@@ -2274,21 +2259,19 @@ Limits of the LocalNet rehearsal:
 - The owner keys are files on the host, not keys in guardian custody.
 - The checks disconnect participants. They do not stop participant processes.
 
-### Status: opt-in while the k8s devnet path is validated
+### Status: opt-in Tilt component
 
-Unlike Sui, the `canton` component is **not** enabled by `--ci`. The guardian
-builds the real client by default (no build tag) and the devnet watcher needs no
-read-as party id (wildcard filter), so there are no functional gates left — the
-main item to finish is:
+Unlike Sui, `--ci` does **not** enable the `canton` component. The guardian
+builds the real client by default (no build tag). The devnet watcher needs no
+read-as party id (wildcard filter). No functional gate remains. One item is open:
 
-1. **Full k8s path validation.** Validated locally: the Go integration test (§9)
-   covers the watcher↔ledger path; the sandbox `0.0.0.0` bind
-   (`-C canton.participants.sandbox.ledger-api.address=0.0.0.0` → binds `*:6865`),
-   the bootstrap `dpm script --upload-dar` flow, and the same-pod localhost wiring
-   are all confirmed against a live `dpm sandbox`. What still needs a real cluster
-   run: the `canton-node` **image build** (`canton/Dockerfile`, which fetches dpm
-   and builds the DARs) and the **guardian connecting** to `canton:6865` across the
-   k8s Service.
+1. **Full k8s path validation.** A live `dpm sandbox` confirms these items: the
+   Go integration test (§9) covers the watcher↔ledger path; the sandbox `0.0.0.0` bind
+   (`-C canton.participants.sandbox.ledger-api.address=0.0.0.0` → binds `*:6865`);
+   the bootstrap `dpm script --upload-dar` flow; the same-pod localhost wiring.
+   A real cluster run must still cover two items: the `canton-node` **image build**
+   (`canton/Dockerfile` fetches dpm, then builds the DARs). It must also cover the
+   **guardian connecting** to `canton:6865` across the k8s Service.
 
 Today `--canton` stands up the **chain + contracts** for Daml-side development
 (iterating on the templates, `dpm test`); the watcher↔ledger path itself is
@@ -2316,13 +2299,14 @@ by two mechanisms:
   choice from the vetted DAR and confirming the result; a transaction commits only
   if the confirmation policy over those participants is met.
 
-**Topology.** Each guardian runs a **participant node**, and
-**`guardianGovernance`** is **hosted on every guardian participant** in its
-`PartyToParticipant` topology mapping. As signatory of `CoreState` and of every
-`Emitter`, it is an informee of every `PublishMessage` and
-`SubmitGovernanceVAA` exercise, so each guardian's participant independently
-receives and validates every attestation-bearing transaction, and an invalid one
-never appears on that participant's Ledger API — so a watcher cannot sign it.
+**Topology.** Each guardian runs a **participant node**. Each guardian participant
+**hosts `guardianGovernance`** in its `PartyToParticipant` topology mapping.
+As signatory of `CoreState` and of every `Emitter`, it is an informee of every
+`PublishMessage` exercise. It is also an informee of every `SubmitGovernanceVAA`
+exercise. Thus each guardian's participant independently receives every
+attestation-bearing transaction. It also validates each one. An invalid
+transaction never appears on that participant's Ledger API, so a watcher cannot
+sign it.
 Hosting changes need the `guardianGovernance` decentralized-namespace threshold,
 except that a participant can always drop its own hosting; so no single key can
 remove another guardian from observation.
@@ -2368,12 +2352,12 @@ fee to `maxOnboardingFee`, which stops new `RegisterEmitter` and new
 `ClaimReplayRoot` calls in practice. A fee above 0 also stops each path where
 `guardianGovernance` pays. Each fee change archives the registry, thus each
 cached registry disclosure becomes stale. The admin cannot change an existing
-`Emitter`, publish, verify, consume, apply governance, or change the fee
+`Emitter`, publish, check a VAA, consume, apply governance, or change the fee
 destination. The admin gets no funds (`testCompromisedFeeAdminStopsOnlyOnboarding`).
 
 **Liveness.** Each core function needs only the authority of its caller and the
-inherited `guardianGovernance` signature. Publish, the watcher, verify,
-verify-and-consume, registration, claim, fee charging and governance continue
+inherited `guardianGovernance` signature. Publish, the watcher, VAA check,
+consume, registration, claim, fee charging and governance continue
 when the former operator or the onboarding fee admin is offline. LocalNet
 rehearses this with the operator participant disconnected
 (`localnet/gg_operator_independence.sh`). If the onboarding fee admin is offline, only
@@ -2421,7 +2405,7 @@ makes it a `guardianGovernance` host.
    §9's `guardianGovernance` external-party bootstrap
    stands it up as a decentralized-namespace external party governed by a 2-of-3
    threshold of guardian keys (DSO-style), and its genesis co-sign ceremony is
-   confirmed locally (2-of-3 succeeds, 1-of-3 and no-signature are rejected).
+   confirmed locally (2-of-3 succeeds; 1-of-3 and no signature fail).
    Remaining before production: the CN-synchronizer submission itself (only
    designed/parameterized here, not exercised — no CN localnet available), the
    topology-level rotation flow (add/remove guardian keys without touching
@@ -2442,10 +2426,10 @@ makes it a `guardianGovernance` host.
    _before_ genesis, or run Canton party replication / ACS import so a
    late-joining participant receives prior contracts), and the confirmation
    threshold across guardian participants.
-4. **Integrator VAA verification.** _Resolved in 0.12.0:_ `CoreState` keeps the guardian
+4. **Integrator VAA verification.** _No open point._ `CoreState` keeps the guardian
    public keys, and integrators give the VAA bytes only (§5). Genesis requires each key.
    A `GuardianSetUpgrade` carries addresses only, as on EVM. `AttachGuardianPublicKeys` adds the keys of new guardians.
-   Integrators get the guardian set through the `CoreState` disclosure of the disclosure service (§4.7, Linear CORE-4098).
+   Integrators get the guardian set through the `CoreState` disclosure of the disclosure service (§4.7).
 5. **Native fees.** _Mechanism resolved:_ CIP-0056 (Token Standard V1)
    allocations, consumed atomically inside `PublishMessage` / `RegisterEmitter`
    / `ClaimReplayRoot`, with fee custody under the `feeCustody` quorum party
@@ -2467,7 +2451,7 @@ makes it a `guardianGovernance` host.
 6. **ContractUpgrade mechanism.** Each guardian participant vets the new Daml
    package out of band. Confirm this flow, and decide how strictly the recorded
    target package-id gates it.
-   (The package uses no contract keys, so the upgrade constraint that keys
-   cannot be added to a deployed template does not apply.)
+   The package uses no contract keys, so the Daml upgrade rule that bars a new key
+   on a deployed template does not apply.
 7. **Governance emitter.** Uses the standard governance emitter (Solana, chain 1,
    address `0x00..04`). Confirm for the target deployment/network.

@@ -28,7 +28,7 @@ To regenerate the fixtures, run step 3 with `CANTON_VECTORGEN=write`.
 | ID | Attack | Result | Evidence | Severity | Proposed fix |
 | - | - | - | - | - | - |
 | A1 | Skip or redirect a fee. Use a shadow `CoreState` or omit the fee input. | Held. | `testRedTeamA1FeeCannotBeSkipped`; `TestFees.test*PinsGuardianGovernance`; `testShadowAnchorsAreRejected`; `TestCantonWatcherGovernanceReaderIntegration`. | None. | None. |
-| A1-2 | Redeem a forged VAA on an integrator through a shadow `CoreState` under a throwaway `guardianGovernance`. | Fixed on `canton/integrator-gg-pin`: `ExampleIntegrator.Redeem` pins `guardianGovernance`. 0.9.0 has no operator pin. | `Test.ExampleIntegrator.testIntegratorCoreStatePin`; `testOutsiderCannotForgeCoreStateOfRealGuardianGovernance`. | Medium. | Integrators pin `guardianGovernance`. |
+| A1-2 | Redeem a forged VAA on an integrator through a shadow `CoreState` under a throwaway `guardianGovernance`. | Fixed: `ExampleIntegrator.Redeem` pins `guardianGovernance`. 0.9.0 has no operator pin. | `Test.ExampleIntegrator.testIntegratorCoreStatePin`; `testOutsiderCannotForgeCoreStateOfRealGuardianGovernance`. | Medium. | Integrators pin `guardianGovernance`. |
 | A2 | Forge a message from a look-alike package. | Held. | `TestCantonWatcherIgnoresLookalikePackage`. | None. | Keep the package-id pin. |
 | A6-1 | Send a bad guardian set upgrade. | Held. | `testRedTeamA6GuardianSetUpgradeRules`. | None. | None. |
 | A6-2 | Sign a VAA with bad signatures or the superseded set. | Held. | `testRedTeamA6QuorumAndSignerOrder`. | None. | None. |
@@ -36,15 +36,15 @@ To regenerate the fixtures, run step 3 with `CANTON_VECTORGEN=write`.
 | A9-1 | Send a malformed VAA encoding. | Held. | `testRedTeamA9MalformedEncodings`; `testRedTeamA9MalformedGovernancePayloads`. | None. | None. |
 | A9-2 | Send a governance payload with a trailing byte. | Fixed in 15684243d. | `testRedTeamA9GovernancePayloadExactLength`; `testParseGovernanceRequiresExactPacketLength`. | Low. | None. |
 | A9-3 | Publish fields that the watcher drops. | Fixed in 4143b6c74. | `testRedTeamA9PublishRejectsFieldsTheWatcherDrops`; `testRedTeamA9PublishFieldBoundaries`. | Low. | None. |
-| A9-4 | Publish a payload above 750 bytes. | Accepted by design: no core bridge caps the payload size (EVM parity). | `testRedTeamA9PublishAcceptsAnyPayloadSize`; `TestSubscribeUpdatesUpdateSizeLimit`. | None. | The watcher receive limit `maxLedgerUpdateBytes` bounds one update. |
+| A9-4 | Publish a payload above 750 bytes. | Accepted by design. No core bridge caps the payload size (EVM parity). | `testRedTeamA9PublishAcceptsAnyPayloadSize`; `TestSubscribeUpdatesUpdateSizeLimit`. | None. | The watcher receive limit `maxLedgerUpdateBytes` bounds one update. |
 | A9-5 | Replay a VAA in uppercase hex. | Held. | `testRedTeamA9HexCaseReplay`. | None. | None. |
 | A14-1 | A non-owner (in 0.8.x, the operator) creates an emitter for a third party. | Held. 0.9.0 removes the operator. | `testRedTeamA14PartyWithNoRoleCannotForgeThirdPartyEmitter`; `testPartyWithNoRoleHasNoCorePower`. | None. | None. |
-| A14-2 | The owner (in 0.8.x, with the operator) rewinds the owner sequence. | Fixed on `canton/overnight-u2-fixes`: `guardianGovernance` co-signs `Emitter`. In 0.9.0, the owner and `guardianGovernance` sign it. | `testRedTeamA14ColludingOwnerCannotDuplicateEmitter`; `testRedTeamA14EmitterSignatoriesAreOwnerAndGovernance`; `testGovernanceSignsEveryEmitter`; `testCoreTemplateSignatoriesAndObservers`. | Low. | Fresh genesis of 0.9.0 ([A14](A14_EMITTER_ID_UNIQUENESS.md)). |
-| A14-3 | A party resets the registry counter (in 0.8.x, the operator). | Fixed in #75. In 0.9.0, a reset needs `guardianGovernance` alone (k-of-n ceremony). | `testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry`; `testRedTeamA14RegistryNeedsGuardianGovernance`; `testSetRegistrationFee`; `testOnboardingFeeAdminChangesOnlyOnboardingFees`; scan test. | Medium. | Fresh genesis of 0.9.0 ([A14](A14_EMITTER_ID_UNIQUENESS.md)). |
-| A14-4 | Publish on a rogue-`guardianGovernance` `Emitter` inside a transaction that the real `guardianGovernance` witnesses. | Fixed on `canton/overnight-u2-fixes`: the watcher drops a publish where its read-as party is not a stakeholder. | `TestMessagesFromTxRequiresReadPartyStakeholder`; `TestCantonWatcherDropsWitnessOnlyPublish`. | Medium. | None. |
+| A14-2 | The owner (in 0.8.x, with the operator) rewinds the owner sequence. | Fixed: `guardianGovernance` co-signs `Emitter`. In 0.9.0, the owner and `guardianGovernance` sign it. | `testRedTeamA14ColludingOwnerCannotDuplicateEmitter`; `testRedTeamA14EmitterSignatoriesAreOwnerAndGovernance`; `testGovernanceSignsEveryEmitter`; `testCoreTemplateSignatoriesAndObservers`. | Low. | Fresh genesis of 0.9.0 ([A14](A14_EMITTER_ID_UNIQUENESS.md)). |
+| A14-3 | A party resets the registry counter (in 0.8.x, the operator). | Fixed. In 0.9.0, a reset needs `guardianGovernance` alone (k-of-n ceremony). | `testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry`; `testRedTeamA14RegistryNeedsGuardianGovernance`; `testSetRegistrationFee`; `testOnboardingFeeAdminChangesOnlyOnboardingFees`; scan test. | Medium. | Fresh genesis of 0.9.0 ([A14](A14_EMITTER_ID_UNIQUENESS.md)). |
+| A14-4 | Publish on a rogue-`guardianGovernance` `Emitter`. The transaction is one that the real `guardianGovernance` witnesses. | Fixed. The watcher drops a publish where its read-as party is not a stakeholder. | `TestMessagesFromTxRequiresReadPartyStakeholder`; `TestCantonWatcherDropsWitnessOnlyPublish`. | Medium. | None. |
 | R1 | Publish inside `try` and roll back. | Held. | `testRedTeamR1RollbackOfPublishRejected`. | None. | None. |
 | R2 | Run attacker code in the fee charge with an allocation that the instrument admin did not sign. | Held. The admin-signed registry code is F1-core. | `TestFees.testFeeValidationMatrix`. | None. | None. |
-| F1-core | Fee registry code acts as `guardianGovernance` or the `operator`. | Fixed in `wormhole-core` 0.8.3 (`feeCustody`). 0.9.0 removes the operator and rejects `feeCustody` as the fee instrument admin. | `testRedTeamF1FeeRegistryCannotActAsGuardianGovernance`; `testRedTeamF1FeeRegistryCannotPublishOnGuardianGovernanceEmitter`; `testRedTeamF1PrivilegedPartyCannotPayAFee`; `testCoreStateFeeRecipientIsADistinctCustodyParty`; `testFeeRegistryActsOnlyAsFeeCustody`; `testFeeCustodyReceivesFeesOnEveryChargePoint`; `testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter`; `testChargeFeeRejectsEachPrivilegedParty`; `testCoreStateEnsureRejectsInconsistentGenesis`; `testGuardianGovernanceIsNeverAFeeAllocationController`. | High (0.8.0 to 0.8.2, first 0.8.3 and 0.9.0 builds). | Withdraw 0.8.0, 0.8.1, 0.8.2 and 0.8.3. |
+| F1-core | Fee registry code acts as `guardianGovernance`. It can also act as the `operator`. | Fixed in `wormhole-core` 0.8.3 (`feeCustody`). 0.9.0 removes the operator. 0.9.0 rejects `feeCustody` as the fee instrument admin. | `testRedTeamF1FeeRegistryCannotActAsGuardianGovernance`; `testRedTeamF1FeeRegistryCannotPublishOnGuardianGovernanceEmitter`; `testRedTeamF1PrivilegedPartyCannotPayAFee`; `testCoreStateFeeRecipientIsADistinctCustodyParty`; `testFeeRegistryActsOnlyAsFeeCustody`; `testFeeCustodyReceivesFeesOnEveryChargePoint`; `testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter`; `testChargeFeeRejectsEachPrivilegedParty`; `testCoreStateEnsureRejectsInconsistentGenesis`; `testGuardianGovernanceIsNeverAFeeAllocationController`. | High (0.8.0 to 0.8.2, first 0.8.3 and 0.9.0 builds). | Withdraw 0.8.0, 0.8.1, 0.8.2 and 0.8.3. |
 | OI-1 | A party with no role (for example the 0.8.x operator), or a relayed governance VAA, changes core state. | Held in 0.9.0. Each core function needs only caller authority. Governance keeps the genesis fields. | `testEachCoreFunctionNeedsOnlyCallerAuthority`; `testPartyWithNoRoleHasNoCorePower`; `testRelayedGovernanceRejectsInvalidVAA`; `testGovernanceConsumedDigestCheck`; `testGovernanceGenesisFieldChecksRejectEachChange`; `testEmitterAddressUsesGuardianGovernanceAsRegistrar`. | None. | None. |
 | OI-2 | The operator participant goes offline after genesis. | Held in 0.9.0 on LocalNet. With `app-provider` disconnected, each core function and each NTT function commits. Only the onboarding fee change stops. | `canton/localnet/gg_operator_independence.sh` steps 5 to 20. | None. | None. |
 | R3 | Vet a malicious upgrade of `wormhole-core`. | Not tested. | None. | High if it occurs. | Control package vetting. |
@@ -147,8 +147,11 @@ A14-4: `guardianGovernance` witnesses each node below a node where it is an info
 Thus a `PublishMessage` on a rogue-`guardianGovernance` `Emitter` below such a node reaches the stream of `guardianGovernance`.
 `messagesFromTx` (`node/pkg/cantonclient/cantongrpc.go`) accepts a consuming `PublishMessage` event only when the read-as party is a stakeholder of the `Emitter`.
 `acs_delta` true shows this for an `Emitter` that existed before the transaction.
-For an `Emitter` that the same transaction creates, `acs_delta` is false. Then the `CreatedEvent` of that contract id must be of the package id that executed the publish, and must list the read-as party as a signatory.
-`TestCantonWatcherDropsWitnessOnlyPublish` and `TestCantonWatcherPublishesOnTransientEmitters` confirm this on SDK 3.7.3 (fixtures `Test/WatcherWitnessOnly.daml` and `Test/WatcherTransientEmitter.daml`).
+For an `Emitter` that the same transaction creates, `acs_delta` is false.
+Then the `CreatedEvent` of that contract id must be of the package id that executed the publish.
+It must also list the read-as party as a signatory.
+`TestCantonWatcherDropsWitnessOnlyPublish` confirms this on SDK 3.7.3 (fixture `Test/WatcherWitnessOnly.daml`).
+`TestCantonWatcherPublishesOnTransientEmitters` confirms this on SDK 3.7.3 (fixture `Test/WatcherTransientEmitter.daml`).
 
 ### R1: Rolled-back publish
 
@@ -176,7 +179,7 @@ Thus the registry body ran as `guardianGovernance` on each paid publish, registr
 With that authority, it can publish on each `guardianGovernance`-owned `Emitter`. The guardians sign the message.
 A payer equal to `guardianGovernance` or the `operator` gives the same result.
 A fee instrument admin equal to `guardianGovernance` or the `operator` gives the same result.
-The first 0.8.3 build (`b5613c61`) accepted such an admin. The devnet genesis and the default test setup used it.
+The first 0.8.3 build (`b5613c61`) accepted such an admin. The genesis and the default test setup used it.
 
 In 0.8.3:
 
