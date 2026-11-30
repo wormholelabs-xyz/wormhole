@@ -6,7 +6,10 @@ GUARDIAN_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly GUARDIAN_SCRIPT_DIR
 readonly GUARDIAN_CONSOLE_DIR="$GUARDIAN_SCRIPT_DIR/console"
 readonly CURL_CONNECT_TIMEOUT_SECONDS=10
-readonly CONSOLE_MAX_TIMEOUT_SECONDS=7200
+# The signer time limit of prelude.canton (ownerSignerMaxSecondsLimit).
+readonly OWNER_SIGNER_MAX_SECONDS_LIMIT=3600
+# The longest console step is `party_setup.sh sign` with the slowest signer: five hashes, and 600 s for the console.
+readonly CONSOLE_MAX_TIMEOUT_SECONDS=$(( OWNER_SIGNER_MAX_SECONDS_LIMIT * 5 + 600 ))
 
 die() {
   echo "error: $*" >&2
@@ -15,6 +18,16 @@ die() {
 
 log() {
   echo "==> $*" >&2
+}
+
+# absolute_path <path>: a relative path is taken from the current directory. The console runs in another directory,
+# so each path that it gets must be absolute.
+absolute_path() {
+  if [[ "$1" == /* ]]; then
+    printf '%s\n' "$1"
+  else
+    printf '%s\n' "$PWD/$1"
+  fi
 }
 
 require_tools() {
@@ -34,6 +47,7 @@ require_vars() {
 
 # load_config: reads GUARDIAN_ENV_FILE (default guardian.env beside the scripts) and checks the common settings.
 load_config() {
+  local path_variable
   GUARDIAN_ENV_FILE="${GUARDIAN_ENV_FILE:-$GUARDIAN_SCRIPT_DIR/guardian.env}"
   [[ -f "$GUARDIAN_ENV_FILE" ]] || die "$GUARDIAN_ENV_FILE is missing; copy guardian.env.example and fill it in"
   set -a
@@ -46,6 +60,12 @@ load_config() {
   CURL_MAX_TIME_SECONDS="${CURL_MAX_TIME_SECONDS:-120}"
   [[ "$CURL_MAX_TIME_SECONDS" =~ ^[1-9][0-9]*$ ]] || die "CURL_MAX_TIME_SECONDS is not a positive integer"
   PARTICIPANT_JSON_API_URL="${PARTICIPANT_JSON_API_URL%/}"
+  OWNER_SIGNER_MAX_SECONDS="${OWNER_SIGNER_MAX_SECONDS:-30}"
+  [[ "$OWNER_SIGNER_MAX_SECONDS" =~ ^[1-9][0-9]{0,3}$ ]] && (( OWNER_SIGNER_MAX_SECONDS <= OWNER_SIGNER_MAX_SECONDS_LIMIT )) ||
+    die "OWNER_SIGNER_MAX_SECONDS is not 1 to $OWNER_SIGNER_MAX_SECONDS_LIMIT"
+  for path_variable in WORK_DIR CANTON_CONSOLE_JAR OWNER_PUBLIC_KEY_FILE OWNER_SIGNATURES_FILE; do
+    [[ -z "${!path_variable:-}" ]] || printf -v "$path_variable" '%s' "$(absolute_path "${!path_variable}")"
+  done
   mkdir -p "$WORK_DIR"
   chmod 700 "$WORK_DIR"
   SESSION_DIR="$(mktemp -d "$WORK_DIR/session-XXXXXX")"
@@ -61,12 +81,14 @@ oidc_token() {
   if [[ -n "${OIDC_AUDIENCE:-}" ]]; then
     audience_arguments=(--data-urlencode "audience=$OIDC_AUDIENCE")
   fi
-  # The secret comes from a file, so that it stays out of the process arguments.
-  curl -fsS --connect-timeout "$CURL_CONNECT_TIMEOUT_SECONDS" --max-time "$CURL_MAX_TIME_SECONDS" "$OIDC_TOKEN_URL" \
-    --data-urlencode "grant_type=client_credentials" \
-    --data-urlencode "client_id=$client_id" \
-    --data-urlencode "client_secret@$client_secret_file" \
-    "${audience_arguments[@]}" |
+  # curl reads the secret from stdin, so that it stays out of the process arguments. The line end of the file is not
+  # part of the secret.
+  tr -d '\r\n' < "$client_secret_file" |
+    curl -fsS --connect-timeout "$CURL_CONNECT_TIMEOUT_SECONDS" --max-time "$CURL_MAX_TIME_SECONDS" "$OIDC_TOKEN_URL" \
+      --data-urlencode "grant_type=client_credentials" \
+      --data-urlencode "client_id=$client_id" \
+      --data-urlencode "client_secret@-" \
+      "${audience_arguments[@]}" |
     jq -er '.access_token' || die "the token request failed for the client $client_id"
 }
 
@@ -112,6 +134,11 @@ token_file() {
   printf '%s\n' "$file"
 }
 
+# forget_tokens: the next call of each role gets a new token. An OIDC token can expire in a long wait.
+forget_tokens() {
+  rm -f "$SESSION_DIR"/*.auth "$SESSION_DIR"/*.token
+}
+
 # token_subject <admin|watcher>: the sub claim of the token, which is the Ledger API user id.
 token_subject() {
   local payload
@@ -154,8 +181,11 @@ load_parties() {
   check_party_id nttCustody "$NTT_CUSTODY_PARTY"
   [[ "${FEE_CUSTODY_PARTY#*::}" == "${GG_PARTY#*::}" && "${NTT_CUSTODY_PARTY#*::}" == "${GG_PARTY#*::}" ]] ||
     die "the three parties of $PARTIES_FILE are not in one namespace"
-  # The JSON Ledger API takes the logical synchronizer id: strip "::<protocolVersion>-<serial>".
-  LOGICAL_SYNCHRONIZER_ID="$(jq -er '.synchronizerId' "$PARTIES_FILE" | sed -E 's/(::[^:]+)::[0-9]+-[0-9]+$/\1/')"
+  # The party record has the logical synchronizer id, which stays the same through a synchronizer upgrade. The JSON
+  # Ledger API takes it.
+  LOGICAL_SYNCHRONIZER_ID="$(jq -er '.synchronizerId' "$PARTIES_FILE")"
+  [[ "$LOGICAL_SYNCHRONIZER_ID" =~ ^[^:]+::[^:]+$ ]] ||
+    die "synchronizerId of $PARTIES_FILE is not a logical synchronizer id <name>::<fingerprint>"
 }
 
 # active_contracts <role> <party> <template-id>: the created events of the active contracts of that template that the
@@ -194,10 +224,11 @@ vetted_packages() {
 # run_console <timeout-seconds> <name> <console-script>...: runs the scripts as one bootstrap script against your
 # participant, after prelude.canton. Shows the GUARDIAN lines. The complete console output goes to
 # $WORK_DIR/logs/<name>-<time>.log. Fails unless the script reached its last line.
+# Each run gets a new admin token. Each path in the environment of a script must be absolute.
 run_console() {
-  local timeout_seconds="$1" name="$2" log_file bootstrap_script console_config admin_token timeout_command=()
+  local timeout_seconds="$1" name="$2" log_file bootstrap_script console_config admin_token run_marker timeout_command=()
   shift 2
-  require_tools java
+  require_tools java openssl
   require_vars CANTON_CONSOLE_JAR PARTICIPANT_ADMIN_API PARTICIPANT_LEDGER_API
   [[ -f "$CANTON_CONSOLE_JAR" ]] || die "CANTON_CONSOLE_JAR $CANTON_CONSOLE_JAR is missing; run fetch_console_jar.sh"
   [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] && (( timeout_seconds <= CONSOLE_MAX_TIMEOUT_SECONDS )) ||
@@ -232,18 +263,21 @@ EOF
   if command -v timeout > /dev/null; then
     timeout_command=(timeout --kill-after=10 "$timeout_seconds")
   fi
+  # SECURITY: the script prints this value in its last line. The value is new for each run, so no text of a request
+  # or a response can stand in for that line.
+  run_marker="$(openssl rand -hex 16)"
   log "console: $name (log $log_file)"
   # The console writes log/ and compiled script files to its working directory.
   (
     cd "$SESSION_DIR/console"
     # SECURITY: -XX:-UseBASE64Intrinsics is the CVE-2026-114938 stopgap of canton/localnet/canton_console.sh. The scripts
     # decode requests and signatures from base64. Remove it when every console JDK is 21.0.13.1 or later.
-    SYNCHRONIZER_ALIAS="$SYNCHRONIZER_ALIAS" "${timeout_command[@]}" java -XX:-UseBASE64Intrinsics "-Xmx${CANTON_CONSOLE_HEAP:-1g}" \
+    SYNCHRONIZER_ALIAS="$SYNCHRONIZER_ALIAS" GUARDIAN_RUN_MARKER="$run_marker" "${timeout_command[@]}" java -XX:-UseBASE64Intrinsics "-Xmx${CANTON_CONSOLE_HEAP:-1g}" \
       -jar "$CANTON_CONSOLE_JAR" --no-tty -c "$console_config" --bootstrap "$bootstrap_script" < /dev/null
   ) > "$log_file" 2>&1 || true
   rm -f "$console_config"
   grep -E '^GUARDIAN(-ERROR)?: ' "$log_file" | sed -e 's/^GUARDIAN: /    /' -e 's/^GUARDIAN-ERROR: /    ERROR: /' >&2 || true
-  if ! grep -qE "^GUARDIAN: DONE " "$log_file"; then
+  if ! grep -qxF "GUARDIAN-DONE: $run_marker" "$log_file"; then
     if ! grep -qE '^GUARDIAN-ERROR: ' "$log_file"; then
       grep -E 'Compilation Failed|error|Exception' "$log_file" | head -n 20 >&2 || true
     fi

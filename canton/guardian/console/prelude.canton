@@ -14,12 +14,21 @@ import java.nio.file.{Files, Paths, StandardOpenOption}
 import java.nio.file.attribute.PosixFilePermissions
 
 // The shell wrapper shows the lines with these two prefixes. Every other console line goes to the log file.
-def say(text: String): Unit = println(s"GUARDIAN: $text")
+// SECURITY: a name or an id of a request or a response can hold a line end. Each message is one line, so that such a
+// value cannot add a line that looks like a result of the script.
+def oneLine(text: String): String = text.map(character => if (character.isControl) ' ' else character)
+def say(text: String): Unit = println(s"GUARDIAN: ${oneLine(text)}")
 def stop(text: String): Nothing = {
-  println(s"GUARDIAN-ERROR: $text")
-  throw new RuntimeException(text)
+  println(s"GUARDIAN-ERROR: ${oneLine(text)}")
+  throw new RuntimeException(oneLine(text))
 }
 def check(condition: Boolean, text: => String): Unit = if (!condition) stop(text)
+// finished: the last statement of each script. The shell wrapper requires the line with the marker of this run: the
+// console exits with status 0 after some script errors.
+def finished(stepName: String): Unit = {
+  say(s"DONE $stepName")
+  println(s"GUARDIAN-DONE: ${requiredEnvironmentVariable("GUARDIAN_RUN_MARKER")}")
+}
 
 def requiredEnvironmentVariable(name: String): String =
   sys.env.get(name).map(_.trim).filter(_.nonEmpty).getOrElse(stop(s"missing required environment variable: $name"))
@@ -46,10 +55,14 @@ def readTextFile(fileName: String, description: String): String = {
 def readJsonFile(fileName: String, description: String): Json =
   io.circe.parser.parse(readTextFile(fileName, description)).fold(
     parseError => stop(s"$description: $fileName is not JSON: ${parseError.getMessage}"), identity)
-// writeTextFile: writes a new file with mode 0600. An existing file stays as it is and the script stops.
+// checkFileIsNew: an existing file stays as it is and the script stops. A sign step calls it before the signer runs,
+// so that no signature is made that the script cannot write.
+def checkFileIsNew(fileName: String, description: String): Unit =
+  check(!Files.exists(Paths.get(fileName)), s"$description: $fileName exists. Move it away to write it again.")
+// writeNewTextFile: writes a new file with mode 0600.
 def writeNewTextFile(fileName: String, text: String, description: String): Unit = {
   val path = Paths.get(fileName)
-  check(!Files.exists(path), s"$description: $fileName exists. Move it away to write it again.")
+  checkFileIsNew(fileName, description)
   Files.createFile(path, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
   Files.write(path, text.getBytes("UTF-8"), StandardOpenOption.WRITE)
   say(s"wrote $description: $fileName")
@@ -76,6 +89,9 @@ lazy val connectedSynchronizer = {
     .getOrElse(stop(s"your participant is not connected to the synchronizer alias '$alias'"))
 }
 lazy val physicalSynchronizerId = connectedSynchronizer.physicalSynchronizerId
+// The ceremony files name the logical id. A synchronizer upgrade changes the physical id (protocol version and
+// serial) and keeps the logical id.
+lazy val logicalSynchronizerIdText: String = physicalSynchronizerId.logical.toProtoPrimitive
 lazy val synchronizerTopologyStore: TopologyStoreId.Synchronizer = TopologyStoreId.Synchronizer(physicalSynchronizerId)
 lazy val protocolVersion = physicalSynchronizerId.protocolVersion
 

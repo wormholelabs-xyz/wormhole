@@ -160,7 +160,7 @@ def checkRequestFollowsPlan(request: CeremonyRequest): Seq[(CeremonyTransaction,
     check(requested.transaction.operation == TopologyChangeOp.Replace, s"$id has the operation ${requested.transaction.operation}, expected Replace")
     check(requested.transaction.serial == PositiveInt.one, s"$id has serial ${requested.transaction.serial.value}, expected 1")
     check(requested.transaction.mapping == expectedTransaction.mapping,
-      s"$id differs from the plan.\n  request: ${requested.transaction.mapping}\n  plan:    ${expectedTransaction.mapping}")
+      s"$id differs from the plan. Request: ${requested.transaction.mapping}. Plan: ${expectedTransaction.mapping}")
     check(hashToSignHex(requested.transaction.hash.hash) == requested.statedHashHex,
       s"$id: the request states the hash ${requested.statedHashHex}, this console calculates ${hashToSignHex(requested.transaction.hash.hash)}")
     (expectedTransaction, requested)
@@ -180,9 +180,10 @@ def describePlan(plan: CeremonyPlan): Unit = {
 def planDigest(plan: CeremonyPlan): String =
   bytesToHex(java.security.MessageDigest.getInstance("SHA-256").digest(planToJson(plan).noSpacesSortKeys.getBytes("UTF-8")))
 
+// The plan names the logical synchronizer id, so a synchronizer upgrade between two steps does not stop the ceremony.
 def checkSynchronizerOfPlan(plan: CeremonyPlan): Unit =
-  check(plan.synchronizerId == physicalSynchronizerId.toProtoPrimitive,
-    s"the plan is for the synchronizer ${plan.synchronizerId}; your participant is connected to ${physicalSynchronizerId.toProtoPrimitive}")
+  check(plan.synchronizerId == logicalSynchronizerIdText,
+    s"the plan is for the synchronizer ${plan.synchronizerId}; your participant is connected to $logicalSynchronizerIdText")
 
 // --- State on the synchronizer, as your participant shows it ---
 def effectiveNamespaceDelegationExists(guardian: PlanGuardian): Boolean =

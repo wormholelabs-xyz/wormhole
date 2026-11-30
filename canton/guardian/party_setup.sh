@@ -42,7 +42,7 @@ load_config
 
 readonly PARTY_SETUP_SCRIPTS=("$GUARDIAN_CONSOLE_DIR/party_setup_lib.canton" "$GUARDIAN_CONSOLE_DIR/party_setup.canton")
 # A signer with a person in the loop can need the whole signer time limit for each of the five hashes.
-readonly SIGN_TIMEOUT_SECONDS=$(( ${OWNER_SIGNER_MAX_SECONDS:-30} * 5 + 600 ))
+readonly SIGN_TIMEOUT_SECONDS=$(( OWNER_SIGNER_MAX_SECONDS * 5 + 600 ))
 
 # comma_separated_files <file>...: the absolute paths, joined with commas.
 comma_separated_files() {
@@ -80,9 +80,20 @@ case "$step" in
     require_vars OWNER_PUBLIC_KEY_FILE
     [[ -n "${OWNER_SIGNATURES_FILE:-}" || -n "${OWNER_SIGNER_ARGV:-}" ]] || die "set OWNER_SIGNER_ARGV or OWNER_SIGNATURES_FILE"
     REQUEST_FILE="$(request_file "$@")"
-    export PARTY_SETUP_STEP=sign GUARDIAN_NAME OWNER_PUBLIC_KEY_FILE REQUEST_FILE RESPONSE_FILE="$WORK_DIR/party-setup-response.json"
-    export OWNER_SIGNER_ARGV="${OWNER_SIGNER_ARGV:-}" OWNER_SIGNATURES_FILE="${OWNER_SIGNATURES_FILE:-}" OWNER_SIGNER_MAX_SECONDS="${OWNER_SIGNER_MAX_SECONDS:-30}"
-    run_console "$SIGN_TIMEOUT_SECONDS" party-setup-sign "${PARTY_SETUP_SCRIPTS[@]}"
+    RESPONSE_FILE="$WORK_DIR/party-setup-response.json"
+    # Before the signer runs: a signature that the script cannot write is lost.
+    [[ ! -e "$RESPONSE_FILE" ]] || die "$RESPONSE_FILE exists. Move it away to sign again."
+    export GUARDIAN_NAME OWNER_PUBLIC_KEY_FILE REQUEST_FILE RESPONSE_FILE
+    export OWNER_SIGNER_ARGV="${OWNER_SIGNER_ARGV:-}" OWNER_SIGNATURES_FILE="${OWNER_SIGNATURES_FILE:-}" OWNER_SIGNER_MAX_SECONDS
+    if [[ -z "$OWNER_SIGNATURES_FILE" ]]; then
+      # The signer can run for longer than the admin token of a console session lives, and the consent of your
+      # participant comes after your owner signatures. Thus the signer has a session of its own. The next session
+      # has a new token and reads the signatures from a file.
+      export OWNER_SIGNATURES_OUTPUT_FILE="$SESSION_DIR/owner-signatures.json"
+      PARTY_SETUP_STEP=owner-sign run_console "$SIGN_TIMEOUT_SECONDS" party-setup-owner-sign "${PARTY_SETUP_SCRIPTS[@]}"
+      OWNER_SIGNATURES_FILE="$OWNER_SIGNATURES_OUTPUT_FILE"
+    fi
+    PARTY_SETUP_STEP=sign run_console 600 party-setup-sign "${PARTY_SETUP_SCRIPTS[@]}"
     log "send $RESPONSE_FILE to the coordinator"
     ;;
   verify)

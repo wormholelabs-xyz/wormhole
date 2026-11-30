@@ -3,6 +3,9 @@
 //   info     Guardian. Writes your participant id and your owner public key to GUARDIAN_INFO_FILE.
 //   request  Coordinator. Builds the plan from the info files and writes the unsigned transactions to REQUEST_FILE.
 //   review   Guardian. Checks REQUEST_FILE. Writes the hashes for your owner key to HASHES_FILE. Signs nothing.
+//   owner-sign  Guardian. Checks REQUEST_FILE again, runs your signer for each hash and writes the signatures to
+//            OWNER_SIGNATURES_OUTPUT_FILE. party_setup.sh runs it before sign when OWNER_SIGNATURES_FILE is not set,
+//            so that the signer time does not use up the token of the sign session.
 //   sign     Guardian. Checks REQUEST_FILE again, signs with your owner key, adds the consent of your participant to
 //            host each party, and writes RESPONSE_FILE.
 //   load     Coordinator. Joins the signatures of the RESPONSE_FILES and loads the transactions.
@@ -45,7 +48,7 @@ def stepInfo(): Unit = {
   check(guardianNamePattern.matches(guardianName), s"GUARDIAN_NAME '$guardianName' has characters outside [A-Za-z0-9._-] or is longer than 64")
   val (ownerKey, ownerKeyDer) = loadOwnerPublicKeyFile(requiredEnvironmentVariable("OWNER_PUBLIC_KEY_FILE"))
   check(participant.health.initialized(), "your participant is not initialized")
-  val synchronizerText = physicalSynchronizerId.toProtoPrimitive
+  val synchronizerText = logicalSynchronizerIdText
   check(ownerKey.fingerprint != participant.id.uid.namespace.fingerprint, "your owner key is the namespace key of your participant")
   say(s"participant ${participant.id.toProtoPrimitive}")
   say(s"owner key fingerprint ${ownerKey.fingerprint.toProtoPrimitive}")
@@ -64,13 +67,13 @@ def stepRequest(): Unit = {
   val guardians = infoFiles.map { infoFile =>
     val infoJson = readJsonFile(infoFile, "guardian info")
     checkJsonKeys(infoJson, Set("name", "participantId", "ownerPublicKey", "ownerFingerprint", "synchronizerId"), s"guardian info $infoFile")
-    check(jsonField[String](infoJson, "synchronizerId", infoFile) == physicalSynchronizerId.toProtoPrimitive,
-      s"$infoFile is for the synchronizer ${jsonField[String](infoJson, "synchronizerId", infoFile)}, expected ${physicalSynchronizerId.toProtoPrimitive}")
+    check(jsonField[String](infoJson, "synchronizerId", infoFile) == logicalSynchronizerIdText,
+      s"$infoFile is for the synchronizer ${jsonField[String](infoJson, "synchronizerId", infoFile)}, expected $logicalSynchronizerIdText")
     Json.obj("name" -> jsonField[Json](infoJson, "name", infoFile), "participantId" -> jsonField[Json](infoJson, "participantId", infoFile),
       "ownerPublicKey" -> jsonField[Json](infoJson, "ownerPublicKey", infoFile))
   }
   val plan = parsePlan(Json.obj(
-    "synchronizerId" -> Json.fromString(physicalSynchronizerId.toProtoPrimitive),
+    "synchronizerId" -> Json.fromString(logicalSynchronizerIdText),
     "namespaceThreshold" -> Json.fromInt(requiredEnvironmentVariable("NAMESPACE_THRESHOLD").toIntOption.getOrElse(stop("NAMESPACE_THRESHOLD is not an integer"))),
     "confirmationThreshold" -> Json.fromInt(requiredEnvironmentVariable("CONFIRMATION_THRESHOLD").toIntOption.getOrElse(stop("CONFIRMATION_THRESHOLD is not an integer"))),
     "parties" -> Json.fromValues(optionalEnvironmentVariable("PARTY_SETUP_PARTY_NAMES").map(_.split(",").toSeq.map(_.trim)).getOrElse(standardPartyNames).map(Json.fromString)),
@@ -114,7 +117,22 @@ def stepReview(): Unit = {
   say("PASS: the request follows the plan. Nothing is signed yet.")
 }
 
+// stepOwnerSign: runs your signer for each hash and writes the signatures in the form of OWNER_SIGNATURES_FILE.
+// It needs your participant only for the checks of the request, before the first signature.
+def stepOwnerSign(): Unit = {
+  checkFileIsNew(requiredEnvironmentVariable("RESPONSE_FILE"), "ceremony response")
+  val (_, ownEntry, transactions) = checkedRequest()
+  val signatures = ownTransactions(ownEntry, transactions).map { case (planned, requested) =>
+    val hash = requested.transaction.hash.hash
+    val signature = signWithOwnerKey(hash, ownEntry.ownerKey, ownEntry.ownerKeyDer, planned.id)
+    say(s"owner signature of ${planned.id}")
+    hashToSignHex(hash) -> Json.fromString(bytesToHex(rawSignatureBytes(signature)))
+  }
+  writeNewTextFile(requiredEnvironmentVariable("OWNER_SIGNATURES_OUTPUT_FILE"), Json.obj(signatures: _*).noSpaces + "\n", "owner signatures")
+}
+
 def stepSign(): Unit = {
+  checkFileIsNew(requiredEnvironmentVariable("RESPONSE_FILE"), "ceremony response")
   val (request, ownEntry, transactions) = checkedRequest()
   val signed = ownTransactions(ownEntry, transactions).map { case (planned, requested) =>
     val ownerSigned: GenericSignedTopologyTransaction = SignedTopologyTransaction.withSignature(
@@ -257,10 +275,10 @@ step match {
   case "info" => stepInfo()
   case "request" => stepRequest()
   case "review" => stepReview()
+  case "owner-sign" => stepOwnerSign()
   case "sign" => stepSign()
   case "load" => stepLoad()
   case "verify" => stepVerify()
   case other => stop(s"unknown PARTY_SETUP_STEP '$other'")
 }
-// The shell wrapper requires this line: the console exits with status 0 after some script errors.
-say(s"DONE party_setup $step")
+finished(s"party_setup $step")

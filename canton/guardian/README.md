@@ -134,7 +134,13 @@ and each guardian signs again.
 `OWNER_SIGNER_ARGV` is your signer program and its arguments as a JSON array. The scripts add the bytes to sign as
 lowercase hex and read the 64-byte Ed25519 signature as lowercase hex from stdout. The signer signs the bytes that
 the hex encodes: 34 bytes for a topology transaction, 32 bytes for the genesis transaction. The scripts check each
-signature against `OWNER_PUBLIC_KEY_FILE` before they use it.
+signature against `OWNER_PUBLIC_KEY_FILE` before they use it. The signer does not run in your current directory:
+give the program and each file argument as an absolute path.
+
+`party_setup.sh sign` runs the signer in one console session and adds the consent of your participant in a second
+one, with a new token. A signer with a person in the loop can thus take longer than a token lives
+(`OWNER_SIGNER_MAX_SECONDS` for each hash, at most 3600). A sign step stops before it runs the signer when its
+response file exists.
 
 For a signer that no script can run, `review` writes the hashes. Sign them by hand, write a JSON object
 `{"<hash hex>": "<signature hex>"}`, and run the sign step with `OWNER_SIGNATURES_FILE=<file>`.
@@ -161,7 +167,7 @@ For a signer that no script can run, `review` writes the hashes. Sign them by ha
 
 | Case | Result |
 | - | - |
-| Complete flow, 2 guardian participants and a separate coordinator participant, 2 of 2, on LocalNet (Splice 0.10.2, Canton 3.7.3) | Passes, with 14 refusals: bad thresholds, a plan with another participant for the guardian, a swapped transaction, a wrong hash, a missing response, a DAR that is not on the allowlist, a wrong governance emitter, changed genesis parameters, too few genesis signatures. |
+| Complete flow, 2 guardian participants and a separate coordinator participant, 2 of 2, on LocalNet (Splice 0.10.2, Canton 3.7.3) | Passes, with 16 refusals: bad thresholds, a plan with another participant for the guardian, a swapped transaction, a wrong hash, a guardian name with line ends, a second sign run, a missing response, a DAR that is not on the allowlist, a wrong governance emitter, changed genesis parameters, too few genesis signatures. |
 | Request for 7 guardians, 5 of 7, reviewed from two separate guardian consoles | Both consoles accept the request and calculate the same hashes. Not signed or loaded: LocalNet has three participants. |
 | A ceremony with more than 2 real participants; DevNet, TestNet or MainNet; a Kubernetes validator with OIDC | Not run yet. `connect.sh`, `fetch_console_jar.sh` and the OIDC token request are untested. |
 

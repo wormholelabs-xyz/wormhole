@@ -34,6 +34,8 @@ readonly USAGE="usage: genesis_coordinator.sh <rights|offer|prepare|execute> [ar
 # The record time must be within the ledger time tolerance of the execution time. Start a little after it.
 readonly EXECUTE_AFTER_SECONDS=5
 readonly EXECUTE_LATEST_SECONDS=45
+# `execute` gets a new admin token this long before it submits. The wait before it can be longer than a token lives.
+readonly NEW_TOKEN_SECONDS_BEFORE_EXECUTE=30
 readonly MAX_PREPARE_AHEAD_MINUTES=1380
 step="${1:?$USAGE}"
 shift
@@ -145,8 +147,15 @@ case "$step" in
     (( wait_seconds <= MAX_PREPARE_AHEAD_MINUTES * 60 )) || die "the execution time is more than $MAX_PREPARE_AHEAD_MINUTES minutes away"
     (( wait_seconds > EXECUTE_AFTER_SECONDS - EXECUTE_LATEST_SECONDS )) ||
       die "the execution time $(jq -r .executeAt "$request_file") has passed. Prepare and sign again."
-    if (( wait_seconds > 0 )); then
+    if (( wait_seconds > NEW_TOKEN_SECONDS_BEFORE_EXECUTE )); then
       log "wait $wait_seconds s for the execution time $(jq -r .executeAt "$request_file")"
+      sleep $(( wait_seconds - NEW_TOKEN_SECONDS_BEFORE_EXECUTE ))
+    fi
+    # A token request that fails stops the script here, before the execution time. Then run execute again.
+    forget_tokens
+    auth_header_file admin > /dev/null
+    wait_seconds=$(( execute_at_epoch + EXECUTE_AFTER_SECONDS - $(date -u +%s) ))
+    if (( wait_seconds > 0 )); then
       sleep "$wait_seconds"
     fi
     # The three parties have the same owner keys, so each owner signature counts for each party.

@@ -64,6 +64,7 @@ preparedStep match {
     writeNewTextFile(requiredEnvironmentVariable("DECODED_FILE"),
       s"""{"calculatedHash":"$calculatedHashHex","preparedTransaction":$transactionJson}""" + "\n", "decoded transaction")
   case "sign" =>
+    checkFileIsNew(requiredEnvironmentVariable("RESPONSE_FILE"), "genesis response")
     val expectedHashHex = requiredEnvironmentVariable("EXPECTED_HASH")
     check(calculatedHashHex == expectedHashHex, s"the calculated hash $calculatedHashHex is not the checked hash $expectedHashHex")
     val guardianName = requiredEnvironmentVariable("GUARDIAN_NAME")
@@ -86,4 +87,4 @@ preparedStep match {
     ).spaces2 + "\n", "genesis response")
   case other => stop(s"unknown PREPARED_STEP '$other'")
 }
-say(s"DONE prepared_transaction $preparedStep")
+finished(s"prepared_transaction $preparedStep")

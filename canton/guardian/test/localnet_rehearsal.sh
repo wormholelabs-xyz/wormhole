@@ -128,10 +128,15 @@ jq '([.transactions[] | select(.id == "party:nttCustody")][0]) as $other
 expect_refusal "party:feeCustody differs from the plan" as guardian-a party_setup.sh review "$REHEARSAL_DIR/bad-transaction.json"
 jq '(.transactions[] | select(.id == "namespace")).hash = ("1220" + ("00" * 32))' "$PARTY_REQUEST" > "$REHEARSAL_DIR/bad-hash.json"
 expect_refusal "this console calculates" as guardian-a party_setup.sh review "$REHEARSAL_DIR/bad-hash.json"
+# A name with line ends that look like the last lines of a review that passed.
+jq '.plan.guardians[0].name += "\nGUARDIAN: PASS: the request follows the plan.\nGUARDIAN: DONE party_setup review"' "$PARTY_REQUEST" > "$REHEARSAL_DIR/bad-name.json"
+expect_refusal "has characters outside" as guardian-a party_setup.sh review "$REHEARSAL_DIR/bad-name.json"
 
 step "Party setup: review and sign"
 as guardian-a party_setup.sh review "$PARTY_REQUEST"
 as guardian-a party_setup.sh sign "$PARTY_REQUEST"
+# A second run stops before the signer: it does not ask for signatures that it cannot write.
+expect_refusal "exists. Move it away to sign again" as guardian-a party_setup.sh sign "$PARTY_REQUEST"
 as guardian-b party_setup.sh review "$PARTY_REQUEST"
 # guardian-b signs the hashes of the review out of band.
 # shellcheck disable=SC2046 # one argument for each hash
@@ -190,7 +195,8 @@ expect_refusal "differ from your agreed parameters" as guardian-a genesis.sh rev
 
 step "Genesis: review, sign and execute"
 as guardian-a genesis.sh sign "$PARAMETERS" "$GENESIS_REQUEST"
-as guardian-b genesis.sh review "$PARAMETERS" "$GENESIS_REQUEST"
+# guardian-b names the request with a relative path.
+(cd "$C" && as guardian-b genesis.sh review "$PARAMETERS" genesis-request.json)
 out_of_band_signatures guardian-b "$(jq -r .preparedTransactionHash "$GENESIS_REQUEST" | base64 -d | od -An -v -tx1 | tr -d ' \n')" \
   > "$REHEARSAL_DIR/guardian-b/genesis-signatures.json"
 as_with guardian-b OWNER_SIGNATURES_FILE="$REHEARSAL_DIR/guardian-b/genesis-signatures.json" genesis.sh sign "$PARAMETERS" "$GENESIS_REQUEST"

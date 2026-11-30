@@ -124,7 +124,7 @@ run_review() {
   # SECURITY: these are the checks of runbook 7.2, "Check the prepared transaction". Each failure is one line.
   failures="$(jq -r --argjson parameters "$parameters" --argjson allowlist "$ALLOWLIST" --arg offer "$(jq -r .contractId <<<"$OFFER")" \
     --arg operator "$(jq -r .createArgument.operator <<<"$OFFER")" --arg gg "$GG_PARTY" --arg fee "$FEE_CUSTODY_PARTY" --arg ntt "$NTT_CUSTODY_PARTY" \
-    --arg synchronizer "$(jq -r .synchronizerId "$PARTIES_FILE")" --arg executeAt "$(jq -r .executeAt "$request_file")" '
+    --arg synchronizer "$LOGICAL_SYNCHRONIZER_ID" --arg executeAt "$(jq -r .executeAt "$request_file")" '
     def expect(condition; text): if condition then empty else text end;
     # ledger_value: a Ledger API value of the prepared transaction in the form of the JSON Ledger API.
     def ledger_value:
@@ -142,6 +142,9 @@ run_review() {
       else error("unknown value kind \(keys)") end;
     def template: "\(.templateId.moduleName):\(.templateId.entityName)";
     def rfc3339_micros: (. | tonumber / 1000000 | floor | todate);
+    # The transaction names the physical synchronizer, <logical id>::<protocolVersion>-<serial>. The party record has
+    # the logical id, which stays the same through a synchronizer upgrade.
+    def logical_synchronizer: split("::")[0:2] | join("::");
     ([$gg, $fee, $ntt] | sort) as $parties
     | .preparedTransaction as $prepared
     | ($prepared.transaction.nodes | map({key: .nodeId, value: (.v1 | to_entries[0])}) | from_entries) as $nodes
@@ -149,7 +152,7 @@ run_review() {
     | ($nodes[$roots[0] // ""] // {key: "none", value: {}}) as $root
     | [$nodes[] | select(.key == "create") | .value] as $creates
     | expect(($prepared.metadata.submitterInfo.actAs | sort) == $parties; "the transaction acts as \($prepared.metadata.submitterInfo.actAs | join(",")), expected exactly the three parties"),
-      expect($prepared.metadata.synchronizerId == $synchronizer; "the transaction is for the synchronizer \($prepared.metadata.synchronizerId)"),
+      expect(($prepared.metadata.synchronizerId | logical_synchronizer) == $synchronizer; "the transaction is for the synchronizer \($prepared.metadata.synchronizerId)"),
       expect(($roots | length) == 1; "the transaction has \($roots | length) root actions, expected 1"),
       expect($root.key == "exercise"; "the root action is \($root.key), expected an exercise"),
       expect($root.value.contractId == $offer; "the root action is on the contract \($root.value.contractId), expected the offer \($offer)"),
@@ -190,27 +193,35 @@ run_review() {
 case "$step" in
   check)
     [[ $# -eq 1 ]] || die "$USAGE"
-    run_check "$(read_genesis_parameters "$1")"
+    # An assignment stops the script when the file cannot be read. A command substitution in an argument does not.
+    parameters="$(read_genesis_parameters "$1")"
+    run_check "$parameters"
     ;;
   review)
     [[ $# -eq 2 ]] || die "$USAGE"
-    run_review "$(read_genesis_parameters "$1")" "$2"
+    parameters="$(read_genesis_parameters "$1")"
+    run_review "$parameters" "$(absolute_path "$2")"
     echo "Nothing is signed. To sign: genesis.sh sign <parameters.json> <request.json>"
     ;;
   sign)
     [[ $# -eq 2 ]] || die "$USAGE"
     require_vars OWNER_PUBLIC_KEY_FILE
     [[ -n "${OWNER_SIGNATURES_FILE:-}" || -n "${OWNER_SIGNER_ARGV:-}" ]] || die "set OWNER_SIGNER_ARGV or OWNER_SIGNATURES_FILE"
-    run_review "$(read_genesis_parameters "$1")" "$2"
+    parameters="$(read_genesis_parameters "$1")"
+    request_file="$(absolute_path "$2")"
+    response_file="$WORK_DIR/genesis-response.json"
+    # Before the review and the signer run: a signature that the script cannot write is lost.
+    [[ ! -e "$response_file" ]] || die "$response_file exists. Move it away to sign again."
+    run_review "$parameters" "$request_file"
     # One owner signature covers guardianGovernance, feeCustody and nttCustody: they have the same owner keys.
-    PREPARED_STEP=sign REQUEST_FILE="$2" EXPECTED_HASH="$REQUEST_HASH" RESPONSE_FILE="$WORK_DIR/genesis-response.json" \
+    PREPARED_STEP=sign REQUEST_FILE="$request_file" EXPECTED_HASH="$REQUEST_HASH" RESPONSE_FILE="$response_file" \
       GUARDIAN_NAME="$GUARDIAN_NAME" OWNER_PUBLIC_KEY_FILE="$OWNER_PUBLIC_KEY_FILE" OWNER_SIGNER_ARGV="${OWNER_SIGNER_ARGV:-}" \
-      OWNER_SIGNATURES_FILE="${OWNER_SIGNATURES_FILE:-}" OWNER_SIGNER_MAX_SECONDS="${OWNER_SIGNER_MAX_SECONDS:-30}" \
-      run_console $(( ${OWNER_SIGNER_MAX_SECONDS:-30} + 600 )) genesis-sign "$GUARDIAN_CONSOLE_DIR/prepared_transaction.canton"
+      OWNER_SIGNATURES_FILE="${OWNER_SIGNATURES_FILE:-}" OWNER_SIGNER_MAX_SECONDS="$OWNER_SIGNER_MAX_SECONDS" \
+      run_console $(( OWNER_SIGNER_MAX_SECONDS + 600 )) genesis-sign "$GUARDIAN_CONSOLE_DIR/prepared_transaction.canton"
     (umask 077 && jq -n --arg operator "$(jq -r .createArgument.operator <<<"$OFFER")" --arg offer "$(jq -r .contractId <<<"$OFFER")" \
       --arg hash "$REQUEST_HASH" --arg signedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       '{operator: $operator, offerContractId: $offer, hash: $hash, signedAt: $signedAt}' > "$WORK_DIR/genesis-signed.json")
-    log "send $WORK_DIR/genesis-response.json to the coordinator before $(jq -r .executeAt "$2")"
+    log "send $response_file to the coordinator before $(jq -r .executeAt "$request_file")"
     ;;
   verify)
     [[ $# -eq 1 ]] || die "$USAGE"
