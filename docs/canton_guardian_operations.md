@@ -1127,8 +1127,7 @@ LocalNet rehearsal: [`gg_rotate_owner_key.sh`](../canton/localnet/gg_rotate_owne
 [`gg_rotation_safety_stop_check.sh`](../canton/localnet/gg_rotation_safety_stop_check.sh).
 The LocalNet script follows the three phases of this section.
 It keeps the signed changes in a file for `--resume`.
-On 2026-11-17, a live run of the earlier script passed. That script loaded each change in a separate load call.
-On 2026-11-18, `gg_rotation_fault_check.sh` and `gg_rotation_safety_stop_check.sh` passed on LocalNet with Canton 3.7.3.
+`gg_rotation_fault_check.sh` and `gg_rotation_safety_stop_check.sh` pass on LocalNet with Canton 3.7.3.
 
 ### 7.5 Rehearsal evidence
 
@@ -1561,10 +1560,9 @@ Keep updates longer than the agreed reobservation period.
 
 **Open item:** the reobservation period.
 
-Earlier `guardiand` versions used a 32-byte participant offset as the `TxID`.
-A guardian on one encoding rejects the reobservation requests of a guardian on the other encoding.
-
-WARNING: Upgrade all guardians that observe Canton together, because the old and new `TxID` formats reject each other's reobservation requests.
+WARNING: A guardian rejects a reobservation request whose `TxID` is not exactly 34 bytes with the header `0x12 0x20`.
+When a `guardiand` release changes the `TxID` format, upgrade all guardians that observe Canton together.
+Otherwise the guardians do not agree on message identity.
 
 ### 8.2 Failure behavior
 
