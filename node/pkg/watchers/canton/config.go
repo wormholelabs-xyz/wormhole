@@ -21,8 +21,8 @@ type WatcherConfig struct {
 	// PackageID is the package-id of the deployed wormhole-core Daml package.
 	// It pins observations to the canonical core bridge; an empty PackageID
 	// matches any package declaring Wormhole.Core.State.Emitter and is a
-	// spoofing risk, so Create REQUIRES it outside unsafe dev mode. (Daml
-	// package upgrades change the package-id, so it must be updated on upgrade.)
+	// spoofing risk, so Create REQUIRES it outside unsafe dev mode.
+	// Update it on each package upgrade.
 	PackageID string
 	// RetiringPackageID is the previous wormhole-core package id during an
 	// upgrade window (canton/README.md section 7.5). Empty outside the window.
@@ -83,11 +83,8 @@ func (wc *WatcherConfig) buildWatcher(
 ) (*Watcher, error) {
 	devMode := (env == common.UnsafeDevNet)
 
-	// Outside unsafe dev mode the package id MUST be pinned. With an empty
-	// PackageID the watcher matches PublishMessage on ANY package that declares
-	// Wormhole.Core.State.Emitter — a party could upload a look-alike package
-	// and have forged messages observed and signed. Pinning the core bridge's
-	// package id closes that spoofing surface.
+	// SECURITY: an empty PackageID matches ANY package declaring
+	// Wormhole.Core.State.Emitter; a look-alike package could forge signed messages.
 	if !devMode && wc.PackageID == "" {
 		return nil, fmt.Errorf("canton: PackageID must be set outside unsafe dev mode (an empty package id matches any package and is a message-spoofing risk)")
 	}
@@ -122,8 +119,7 @@ func (wc *WatcherConfig) buildWatcher(
 		return nil, fmt.Errorf("canton: ReadAsParty: %w", err)
 	}
 
-	// OAuth is all-or-nothing: a partial config would silently dial without
-	// credentials (or with an unusable token source) and fail at runtime.
+	// All-or-nothing: a partial config would dial without credentials and fail at runtime.
 	if _, err := wc.Auth.parseOAuthClientCredentials(); err != nil {
 		return nil, err
 	}

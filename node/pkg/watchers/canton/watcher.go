@@ -3,8 +3,7 @@
 // the result of the Daml `PublishMessage` choice on the core bridge's `Emitter`
 // template and turns each into a common.MessagePublication.
 //
-// See canton/README.md for the full design. The watcher mirrors the structure
-// of node/pkg/watchers/sui.
+// See canton/README.md for the design.
 package canton
 
 import (
@@ -35,9 +34,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-// The Daml template/choice the watcher observes. PublishMessage is a choice on
-// the Emitter template in module Wormhole.Core.State; its exercise_result is the
-// WormholeMessage. (See canton/core/daml/Wormhole/Core/State.daml.)
+// Daml template and choice the watcher observes; the choice result is the WormholeMessage.
 const (
 	publishMessageModule = "Wormhole.Core.State"
 	publishMessageEntity = "Emitter"
@@ -51,10 +48,8 @@ const (
 )
 
 // emitterAddressTag is the domain-separation tag for emitter addresses. It MUST
-// match Wormhole.Core.State.emitterAddressTag; the encoding is pinned across
-// both languages by the shared vector in
-// node/pkg/cantonclient/vectorgen_test.go (TestCantonDamlFixtures),
-// Test.TestCore:testAddressVector, and TestDeriveEmitterAddressMatchesVector.
+// match Wormhole.Core.State.emitterAddressTag. The shared vector in
+// node/pkg/cantonclient/vectorgen_test.go pins the encoding in Go and Daml.
 const emitterAddressTag = "wormhole:emitter:v1"
 
 // DeriveEmitterAddress computes the canonical 32-byte Wormhole emitter address
@@ -62,27 +57,25 @@ const emitterAddressTag = "wormhole:emitter:v1"
 //
 //	keccak256( utf8(tag) ‖ lp(registrar) ‖ lp(owner) ‖ uint64be(emitterId) )
 //
-// where lp is a uint32 big-endian byte-length prefix. The two length prefixes
-// make the preimage injective across the two variable-length party ids. The
-// registrar is the guardianGovernance party that signs the emitter registry;
-// owner is part of the preimage so guardianGovernance alone cannot forge an
-// existing emitter's address (see Wormhole.Core.State).
+// where lp is a uint32 big-endian byte-length prefix; the prefixes make the
+// preimage injective across the two party ids. The owner is in the preimage so
+// guardianGovernance (the registrar) alone cannot forge an existing emitter's address.
 func DeriveEmitterAddress(registrar string, owner string, emitterID uint64) vaa.Address {
-	buf := make([]byte, 0, len(emitterAddressTag)+8+len(registrar)+len(owner)+8)
-	buf = append(buf, emitterAddressTag...)
-	var l [4]byte
-	binary.BigEndian.PutUint32(l[:], uint32(len(registrar))) //nolint:gosec // party ids are short
-	buf = append(buf, l[:]...)
-	buf = append(buf, registrar...)
-	binary.BigEndian.PutUint32(l[:], uint32(len(owner))) //nolint:gosec // party ids are short
-	buf = append(buf, l[:]...)
-	buf = append(buf, owner...)
-	var idb [8]byte
-	binary.BigEndian.PutUint64(idb[:], emitterID)
-	buf = append(buf, idb[:]...)
-	var a vaa.Address
-	copy(a[:], ethcrypto.Keccak256(buf))
-	return a
+	preimage := make([]byte, 0, len(emitterAddressTag)+8+len(registrar)+len(owner)+8)
+	preimage = append(preimage, emitterAddressTag...)
+	var lengthPrefix [4]byte
+	binary.BigEndian.PutUint32(lengthPrefix[:], uint32(len(registrar))) //nolint:gosec // party ids are short
+	preimage = append(preimage, lengthPrefix[:]...)
+	preimage = append(preimage, registrar...)
+	binary.BigEndian.PutUint32(lengthPrefix[:], uint32(len(owner))) //nolint:gosec // party ids are short
+	preimage = append(preimage, lengthPrefix[:]...)
+	preimage = append(preimage, owner...)
+	var emitterIDBytes [8]byte
+	binary.BigEndian.PutUint64(emitterIDBytes[:], emitterID)
+	preimage = append(preimage, emitterIDBytes[:]...)
+	var emitterAddress vaa.Address
+	copy(emitterAddress[:], ethcrypto.Keccak256(preimage))
+	return emitterAddress
 }
 
 // AuthConfig carries OAuth2 client-credentials parameters for a
@@ -191,8 +184,7 @@ type Watcher struct {
 	// unsafe dev mode every pinned core package must match.
 	approvedCorePackages cantonclient.ApprovedCorePackages
 
-	// cantonClient is an interface; a nil check is fine for "not injected".
-	// Tests inject a fake; in production Run creates a gRPC client.
+	// cantonClient nil means not injected; Run then creates a gRPC client.
 	cantonClient cantonclient.CantonClient
 
 	// extraLedgerDialOpts are passed to the gRPC client Run creates. Integration
@@ -235,7 +227,7 @@ var (
 		})
 )
 
-// Warning texts for an open upgrade window and a retiring id past its deadline.
+// Warnings for an open upgrade window and a retiring id past its deadline.
 const (
 	upgradeWindowOpenMessage      = "canton core upgrade window is open: the retiring core package id is accepted before its record-time deadline; remove it at a later restart"
 	retiringDeadlinePassedMessage = "canton retiring core package deadline has passed: only pre-deadline messages of the retiring id are accepted; remove it at a later restart"
@@ -397,17 +389,10 @@ func (e *Watcher) templateID() cantonclient.TemplateID {
 // processMessage turns a decoded Canton message event into a
 // common.MessagePublication and publishes it to the message channel.
 //
-// The 32-byte emitter address is derived from the emitter's contract-key
-// components (registrar, owner, emitterId) via DeriveEmitterAddress: the guardian
-// is the sole source of truth for the address (it is not stored on-ledger), and
-// because the owner is part of the preimage guardianGovernance alone cannot forge
-// an existing emitter's address. See canton/README.md §4.2.
-//
-// The VAA timestamp is taken from the transaction's ledger effective time
-// (whitepaper 0001/0004: the timestamp is block-derived). The TxID is the
-// hex-decoded update id (cantonclient.UpdateIDTxIDLen bytes), identical on
-// every participant, so guardians agree on it and reobservation can look it up
-// on any participant.
+// The emitter address is derived by DeriveEmitterAddress (canton/README.md §4.2).
+// Timestamp is the ledger effective time (block-derived, so identical across
+// guardians). TxID is the update id, identical on every participant, so guardians
+// agree on it and reobservation can query any participant.
 func (e *Watcher) processMessage(logger *zap.Logger, ev cantonclient.CantonMessageEvent, isReobservation bool) {
 	if !ev.Message.AcceptedPackageRole.IsKnown() {
 		logger.Error("dropping Canton message with an unknown accepted package role",
@@ -416,8 +401,7 @@ func (e *Watcher) processMessage(logger *zap.Logger, ev cantonclient.CantonMessa
 		return
 	}
 
-	// Both key parties must be present to derive the address; a missing one means
-	// a malformed record we must not turn into an observation.
+	// Both key parties are needed to derive the address.
 	if ev.Message.Registrar == "" || ev.Message.Owner == "" {
 		logger.Error("dropping Canton message with missing emitter key party",
 			zap.String("registrar", ev.Message.Registrar),
@@ -442,8 +426,7 @@ func (e *Watcher) processMessage(logger *zap.Logger, ev cantonclient.CantonMessa
 
 	timestamp := ev.EffectiveAt
 	if timestamp.IsZero() {
-		// Should not happen for a committed transaction, but never publish a
-		// zero timestamp.
+		// Defensive: a committed transaction always has an effective time.
 		logger.Error("dropping Canton message with zero effective time",
 			zap.Stringer("updateId", ev.UpdateID))
 		p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
@@ -476,7 +459,7 @@ func (e *Watcher) processMessage(logger *zap.Logger, ev cantonclient.CantonMessa
 
 	// Record the resume point before publishing so a restart can never skip an
 	// offset the processor already saw. Reobservations replay old offsets and
-	// must not move the stream's resume point backward.
+	// must not move it backward.
 	if !isReobservation && (!e.hasResumeOffset.Load() || ev.ParticipantOffset > e.lastOffset.Load()) {
 		e.lastOffset.Store(ev.ParticipantOffset)
 		e.hasResumeOffset.Store(true)
@@ -498,16 +481,15 @@ func (e *Watcher) processMessage(logger *zap.Logger, ev cantonclient.CantonMessa
 }
 
 // handleReobservation fetches the transaction whose update id the
-// re-observation request's TxID encodes and re-processes each Wormhole message
-// it produced.
-func (e *Watcher) handleReobservation(ctx context.Context, logger *zap.Logger, client cantonclient.CantonClient, r *gossipv1.ObservationRequest) {
-	// node/pkg/node/reobserve.go enforces a valid uint16 chain id and only
-	// writes to this chain's channel; anything else is a programming error.
-	if r.ChainId > math.MaxUint16 || vaa.ChainID(r.ChainId) != vaa.ChainIDCanton {
+// reobservation request's TxID encodes and reprocesses each message it produced.
+func (e *Watcher) handleReobservation(ctx context.Context, logger *zap.Logger, client cantonclient.CantonClient, request *gossipv1.ObservationRequest) {
+	// node/pkg/node/reobserve.go enforces a valid uint16 chain id and routes only
+	// this chain's requests here; anything else is a programming error.
+	if request.ChainId > math.MaxUint16 || vaa.ChainID(request.ChainId) != vaa.ChainIDCanton {
 		panic("invalid chain ID")
 	}
 
-	updateID, err := cantonclient.UpdateIDFromTxID(r.TxHash)
+	updateID, err := cantonclient.UpdateIDFromTxID(request.TxHash)
 	if err != nil {
 		logger.Error("canton_fetch_obvs_req invalid txID", zap.Error(err))
 		p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
@@ -571,10 +553,8 @@ func (e *Watcher) Run(ctx context.Context) error {
 	)
 	reportAcceptedPackageIDs(logger, e.acceptedPackageIDs, time.Now())
 
-	// Use an injected client (e.g. from tests) if present, otherwise create one
-	// for the lifetime of this Run. The client is kept local rather than stored
-	// on the Watcher so each supervisor restart establishes a fresh connection
-	// and the goroutines below cannot observe a closed/nil client at shutdown.
+	// Local client: each supervisor restart dials a fresh connection and the
+	// goroutines below cannot see a closed client at shutdown.
 	client := e.cantonClient
 	if client == nil {
 		grpcClient, err := cantonclient.NewCantonGrpcClient(e.cantonRPC, e.readScope, logger, e.cantonTransportCreds(), e.cantonDialOpts(ctx)...)
@@ -589,8 +569,7 @@ func (e *Watcher) Run(ctx context.Context) error {
 		}()
 	}
 
-	// Confirm connectivity and establish the stream start offset before
-	// reporting healthy.
+	// Confirms connectivity and fixes the stream start offset before reporting healthy.
 	ledgerEnd, err := client.GetLedgerEnd(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to get ledger end: %w", err)
@@ -601,23 +580,21 @@ func (e *Watcher) Run(ctx context.Context) error {
 		return err
 	}
 
-	// First run streams from the current ledger end. Restarted runs resume from
-	// the last processed offset: Canton ends streams whose access token expired
-	// (~minutes with Keycloak), and resuming from ledger end would silently
-	// drop anything published during the reconnect window.
+	// A restarted Run resumes from the last processed offset: resuming from ledger
+	// end would drop messages published while an expired-token stream reconnects.
 	beginExclusive := ledgerEnd
 	if e.hasResumeOffset.Load() {
-		last := e.lastOffset.Load()
-		if last < 0 {
+		lastProcessedOffset := e.lastOffset.Load()
+		if lastProcessedOffset < 0 {
 			panic("canton: negative resume offset")
 		}
-		beginExclusive = last
+		beginExclusive = lastProcessedOffset
 		logger.Info("resuming update stream from last processed offset",
-			zap.Int64("lastOffset", last), zap.Int64("ledgerEnd", ledgerEnd))
+			zap.Int64("lastOffset", lastProcessedOffset), zap.Int64("ledgerEnd", ledgerEnd))
 	}
 
-	timer := time.NewTicker(time.Second * 5)
-	defer timer.Stop()
+	ledgerEndPollTicker := time.NewTicker(time.Second * 5)
+	defer ledgerEndPollTicker.Stop()
 	packageMetadataRecheckTicker := time.NewTicker(e.packageMetadataRecheckInterval)
 	defer packageMetadataRecheckTicker.Stop()
 
@@ -626,7 +603,6 @@ func (e *Watcher) Run(ctx context.Context) error {
 	supervisor.Signal(ctx, supervisor.SignalHealthy)
 	readiness.SetReady(e.readinessSync)
 
-	// Data pump: stream updates from the chosen resume point onward.
 	common.RunWithScissors(ctx, errC, "canton_data_pump", func(ctx context.Context) error {
 		eventChan := make(chan cantonclient.CantonMessageEvent, 64)
 
@@ -671,7 +647,7 @@ func (e *Watcher) Run(ctx context.Context) error {
 			case <-ctx.Done():
 				logger.Error("canton_block_height context done")
 				return ctx.Err()
-			case <-timer.C:
+			case <-ledgerEndPollTicker.C:
 				offset, err := client.GetLedgerEnd(ctx)
 				if err != nil {
 					logger.Error("Failed to get ledger end", zap.Error(err))
@@ -702,8 +678,8 @@ func (e *Watcher) Run(ctx context.Context) error {
 			case <-ctx.Done():
 				logger.Error("canton_fetch_obvs_req context done")
 				return ctx.Err()
-			case r := <-e.obsvReqC:
-				e.handleReobservation(ctx, logger, client, r)
+			case request := <-e.obsvReqC:
+				e.handleReobservation(ctx, logger, client, request)
 			}
 		}
 	})
