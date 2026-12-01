@@ -1408,16 +1408,17 @@ The service also has its own limits:
 | `index_inconsistent` | The index refused an update. The service builds a new index. |
 | `index_resnapshot_difference` | A periodic snapshot found a stale or missing contract. The service builds a new index. |
 
-The status `ready_byte_cap_reached` gives 200. In this state, the service serves the singletons only.
-`/v1/replay-node` and `/v1/claimed-roots-node` give 503.
+The status `ready_byte_cap_reached` gives 200. In this state, the index skipped a `ReplayNode` create.
+The nodes that the index holds continue to serve.
+A lookup that finds no covering node gives 503, not 404.
 At each `--resnapshotInterval`, the service builds a new index and tries again.
-To serve the nodes again, increase `--indexByteCapBytes`.
+To serve all nodes again, increase `--indexByteCapBytes`.
 
 The service builds a new index in the background after these causes (the `reason` label of `wormhole_canton_disclosure_index_rebuilds_total`):
 
 - `byte_cap_retry`: a byte cap retry.
 - `resnapshot_difference`: a snapshot difference.
-- `snapshot_replay_node_limit`: a periodic snapshot with more `ReplayNode` contracts than the byte cap holds.
+- `snapshot_replay_node_limit`: a periodic snapshot with more `ReplayNode` contracts than the replay node budget holds.
 - `pruned_offset`: a periodic snapshot at a pruned offset.
 - `read_party_rehosted`: a new hosting of `gg`.
 
@@ -1438,11 +1439,12 @@ A `ReplayNode` blob has about 66 bytes for each digest, plus the fixed bytes of 
 From 8.4 M to 134 M digests in one trie, the trie has about 1.05 M live nodes (`canton/README.md` §4.6).
 Thus the index uses about 1.05 M x (1536 + F) bytes plus 66 bytes for each digest. F is the fixed blob bytes of a node.
 Each live node uses 1536 + F bytes, also if it covers few digests. Thus many small tries increase the bytes for each digest.
-With F = 1 KiB, the default cap of 4 GiB holds about 24 M digests.
+The index holds only the tries whose consumer is `gg`.
+With F = 1 KiB, the replay node budget of the default cap (90 % of 4 GiB) holds about 17 M digests.
 Measure F on your participant, and set `--indexByteCapBytes` from the result.
 
 During a rebuild, the old index, the snapshot and the new index are in memory together.
-The snapshot keeps `ReplayNode` blobs plus 1536 bytes for each node up to `--indexByteCapBytes`.
+The snapshot keeps `ReplayNode` blobs plus 1536 bytes for each node up to 90 % of `--indexByteCapBytes`.
 Thus the live data can be 3 times `--indexByteCapBytes`. For the default cap, this is 12 GiB.
 The Go garbage collector needs more memory than the live data. With the default `GOGC` of 100, the heap can grow to 2 times the live data.
 Thus plan for a peak memory of 6 times `--indexByteCapBytes`, or set `GOMEMLIMIT` below the memory limit of the container.
@@ -1467,6 +1469,7 @@ After one second without a 503 of that cause, the next request writes the last s
 | `wormhole_canton_disclosure_index_rebuilds_total` | The value increases. The `reason` label shows the cause. |
 | `wormhole_canton_disclosure_resnapshot_differences_total` | The value increases. The `kind` label shows the difference. |
 | `wormhole_canton_disclosure_index_ignored_unknown_archives` | The value increases. |
+| `wormhole_canton_disclosure_index_skipped_replay_node_creates` | The value increases. |
 
 The service calculates the gauges when Prometheus reads `/metrics`. Thus the ledger lag increases also while the index writer waits.
 The service reads its state one time for each read of `/metrics`. Thus the gauges of one read agree.

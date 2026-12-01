@@ -60,6 +60,8 @@ const (
 	// unavailableCauseServiceBusy and unavailableCauseOther are the causes without a readiness.
 	unavailableCauseServiceBusy = "service_busy"
 	unavailableCauseOther       = "other"
+	// unavailableCauseReplayNodeSkippedAtByteCap: a covering lookup missed after the index skipped a ReplayNode create.
+	unavailableCauseReplayNodeSkippedAtByteCap = "replay_node_skipped_at_byte_cap"
 )
 
 // Fixed public messages of the error bodies.
@@ -344,6 +346,12 @@ func (handler *DisclosureHTTPHandler) writeLookupResult(writer http.ResponseWrit
 		return
 	case errors.Is(lookupErr, ErrNoCoveringReplayNode):
 		handler.writeClientError(writer, http.StatusNotFound, publicMessageNoCoveringNode)
+		return
+	case errors.Is(lookupErr, ErrReplayConsumerNotServed):
+		handler.writeClientError(writer, http.StatusNotFound, publicMessageReplayConsumerNotServed)
+		return
+	case errors.Is(lookupErr, ErrReplayNodeMissAfterByteCapSkip):
+		handler.writeUnavailable(writer, request, publicMessageReplayNodeSkippedAtByteCap, unavailableCauseReplayNodeSkippedAtByteCap, lookupErr)
 		return
 	case errors.Is(lookupErr, ErrReservedReplayNamespace):
 		handler.writeClientError(writer, http.StatusBadRequest, publicMessageReservedNamespace)

@@ -57,7 +57,7 @@ replayNamespaceMaxLength : Int
 replayNamespaceMaxLength = 128
 
 -- | One trie node: the consumed digest suffixes under @prefix@ (partition invariant in the module header).
--- Not observed by the guardian observer: replay state is integrator-private.
+-- guardianGovernance co-signs every node, so every guardian participant sees it; a node holds digests of public VAAs.
 template ReplayNode
   with
     consumer           : Party  -- integrator scope party; bears the replay risk

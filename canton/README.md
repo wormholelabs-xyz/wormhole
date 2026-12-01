@@ -761,9 +761,11 @@ Properties:
   nodes at depth 5, with about 10 digests each. The ACS bytes are about 66 B
   per digest plus the fixed bytes of each node. Larger thresholds thin the
   ACS but amplify every write.
-- **Privacy.** Nodes are integrator-private safety state, outside the guardian
-  view (§4.1): target-chain consumption is the integrator's concern, and the
-  attestation surface is `CoreState` and `Emitter`.
+- **Visibility.** `guardianGovernance` co-signs each node, thus each guardian
+  participant sees each node. A node holds digests of public VAAs. The core
+  disclosure service serves only the nodes whose consumer is
+  `guardianGovernance` (§4.7). A different consumer reads its nodes from its
+  own ACS.
 
 **The claimed-roots tree.** Genesis creates one more replay tree, the claimed-roots tree.
 Its consumer is `guardianGovernance` and its namespace is `claimedRootsNamespace` (`wormhole-core:replay-roots`).
@@ -804,8 +806,12 @@ The other first-genesis contracts use the same procedure.
 `Test.TestClaimedReplayRoots` runs a same-party re-genesis and shows that a repeated claim of an earlier pair fails.
 
 **The disclosure service.** Submitters locate the covering node off-ledger.
-A service indexes the active nodes by (consumer, namespace, prefix). It follows
-the `CreatedEvent`s of each consume and each split. For a digest, it serves
+A service indexes the active nodes by (consumer, namespace, prefix). The core
+service indexes only the tries whose consumer is `guardianGovernance`: the
+claimed-roots tree, and the tries of code that consumes as that party (NTT).
+A different consumer is a signatory of its nodes and reads them from its own
+ACS. Parties cost nothing, thus the core service does not hold their nodes.
+The service follows the `CreatedEvent`s of each consume and each split. For a digest, it serves
 the covering node's cid plus its explicit disclosure, alongside the
 `CoreState` disclosure it already serves (§4.3). Its answers need **no trust for
 safety**: the worst it can do is serve a wrong or stale node, which fails the
@@ -885,10 +891,11 @@ Two properties make this safe to outsource:
 
 **Implementation: `guardiand canton-disclosure-service`.** The command reads the
 Ledger API of a guardian participant as `guardianGovernance`. It keeps an
-in-memory index of the live `CoreState`, `EmitterRegistry`,
-`ReplayRootRegistry` and `ReplayNode` contracts, with their created event
-blobs. The Daml tests simulate the service with `Test.TestReplay.coveringNode`
-and `queryDisclosure`.
+in-memory index of the live `CoreState`, `EmitterRegistry` and
+`ReplayRootRegistry` contracts, and of the live `ReplayNode` contracts whose
+consumer is `guardianGovernance`, with their created event blobs. The Daml
+tests simulate the service with `Test.TestReplay.coveringNode` and
+`queryDisclosure`.
 
 The index operates as follows:
 
@@ -904,7 +911,7 @@ The index operates as follows:
 5. A periodic event starts a background build: a byte cap retry, a snapshot difference, or a periodic snapshot that the participant pruned. The service continues to update the old index. It replaces the old index when the new index reaches the same offset.
 6. A snapshot difference stops all lookups of the old index until the replacement.
 7. If the ledger lag stays above `--ledgerLagBound` and the index offset does not move, the service connects the stream again.
-8. If a snapshot has more `ReplayNode` contracts than the byte cap admits, the service stops that read. Then it reads the three singletons alone.
+8. If a snapshot has more `ReplayNode` contracts than the replay node budget admits, the index keeps the nodes that fit. If a snapshot read has more than 2^25 entries, the service stops that read. Then it reads the three singletons alone.
 9. The index accepts only the package IDs of the approved list in `guardiand`.
 
 All routes accept `GET` only:
@@ -914,7 +921,7 @@ All routes accept `GET` only:
 | `GET /v1/core-state` | The one live `CoreState` |
 | `GET /v1/emitter-registry` | The one live `EmitterRegistry` |
 | `GET /v1/replay-root-registry` | The one live `ReplayRootRegistry` |
-| `GET /v1/replay-node?consumer=&namespace=&digest=` | The live `ReplayNode` of the (consumer, namespace) trie that covers the digest |
+| `GET /v1/replay-node?consumer=&namespace=&digest=` | The live `ReplayNode` of the (consumer, namespace) trie that covers the digest. The consumer must be `guardianGovernance`. |
 | `GET /v1/claimed-roots-node?consumer=&namespace=` | The live node of the claimed-roots tree that covers `claimedRootDigest consumer namespace` |
 | `GET /v1/healthz` | Liveness |
 | `GET /v1/readyz` | Readiness |
@@ -941,6 +948,7 @@ The service parses each parameter strictly:
 An unknown parameter, a repeated parameter or a request body gives 400.
 An error body is `{"error": "<fixed message>", "requestId": "<id>"}`. It contains no internal detail.
 If no live node covers the digest, the answer is 404.
+If the consumer is not `guardianGovernance`, the answer is 404 with a fixed message. Read the node from the ACS of the consumer.
 If the index is not ready, the answer is 503.
 
 `/v1/readyz` gives 200 only when all of these conditions are true:
@@ -951,10 +959,12 @@ If the index is not ready, the answer is 503.
 - The index is consistent, and it has exactly one live instance of each singleton.
 
 The index has a byte cap (`--indexByteCapBytes`, default 4 GiB). The cap applies to the blob bytes plus 1536 bytes for each contract.
-When a create reaches the cap, the index removes each `ReplayNode`. It continues to serve the three singletons.
-`/v1/replay-node` and `/v1/claimed-roots-node` then give 503.
+The `ReplayNode` contracts can use 90 % of the cap. The remaining 10 % is a reserve for the singletons.
+If a `ReplayNode` create does not fit, the index skips it. The nodes that the index holds continue to serve.
+After a skip, a lookup that finds no covering node gives 503, because the skipped node can cover the digest.
 `/v1/readyz` gives 200 with the status `ready_byte_cap_reached`.
-At each `--resnapshotInterval`, the service builds a new index, and serves the nodes again if they fit.
+At each `--resnapshotInterval`, the service builds a new index, and serves all nodes again if they fit.
+A singleton that does not fit makes the index inconsistent.
 The flags and the operation behind an edge proxy are in [`docs/canton_guardian_operations.md`](../docs/canton_guardian_operations.md) §7.12.
 
 ---

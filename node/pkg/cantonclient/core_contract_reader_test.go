@@ -77,7 +77,7 @@ func activeContractResponse(event *apiv2.CreatedEvent) *apiv2.GetActiveContracts
 func testCoreContractReaderWithSnapshot(t *testing.T, responses ...*apiv2.GetActiveContractsResponse) (*grpcCoreContractReader, *fakeActiveContractsService) {
 	t.Helper()
 	service := &fakeActiveContractsService{stream: &scriptedCoreContractStream[apiv2.GetActiveContractsResponse]{responses: responses}}
-	return &grpcCoreContractReader{state: service, decoder: testCoreContractDecoder(t)}, service
+	return &grpcCoreContractReader{state: service, decoder: testCoreContractDecoder(t), maxFullReadEntryCount: maxReceivedEntriesPerFullRead}, service
 }
 
 // checkFiltersTheDisclosedCoreTemplates requires the guardianGovernance party filter with blobs for the four core templates.
@@ -109,7 +109,7 @@ func checkFiltersTheDisclosedCoreTemplates(t *testing.T, eventFormat *apiv2.Even
 func TestReadActiveCoreContractsReturnsEveryEntry(t *testing.T) {
 	reader, service := testCoreContractReaderWithSnapshot(t,
 		activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 3, testCoreContractIDHex, nil)),
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 10, testOtherContractIDHex, nil)),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 10, testOtherContractIDHex, guardianGovernanceConsumerOverride())),
 	)
 	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 10, replayNodeCountLimit(t, 2))
 	require.NoError(t, err)
@@ -137,8 +137,8 @@ func TestReadActiveCoreContractsEmptySnapshot(t *testing.T) {
 
 func TestReadActiveCoreContractsReplayNodeLimit(t *testing.T) {
 	snapshotResponses := []*apiv2.GetActiveContractsResponse{
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, testCoreContractIDHex, nil)),
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 2, testOtherContractIDHex, nil)),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, testCoreContractIDHex, guardianGovernanceConsumerOverride())),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 2, testOtherContractIDHex, guardianGovernanceConsumerOverride())),
 		activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 3, testThirdContractIDHex, nil)),
 	}
 	cases := []struct {
@@ -149,14 +149,14 @@ func TestReadActiveCoreContractsReplayNodeLimit(t *testing.T) {
 	}{
 		{name: "limit above the replay node count", maxReplayNodes: 3, wantContractIDs: []string{testCoreContractIDHex, testOtherContractIDHex, testThirdContractIDHex}},
 		{name: "limit equal to the replay node count", maxReplayNodes: 2, wantContractIDs: []string{testCoreContractIDHex, testOtherContractIDHex, testThirdContractIDHex}},
-		{name: "limit one below the replay node count keeps the singletons", maxReplayNodes: 1, wantContractIDs: []string{testThirdContractIDHex}, wantReplayTruncate: true},
+		{name: "limit one below the replay node count keeps the nodes within the limit", maxReplayNodes: 1, wantContractIDs: []string{testCoreContractIDHex, testThirdContractIDHex}, wantReplayTruncate: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reader, service := testCoreContractReaderWithSnapshot(t, snapshotResponses...)
-			service.singletonStream = &scriptedCoreContractStream[apiv2.GetActiveContractsResponse]{responses: snapshotResponses[2:]}
 			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, tc.maxReplayNodes))
 			require.NoError(t, err)
+			assert.Len(t, service.requests, 1)
 			assert.Equal(t, tc.wantReplayTruncate, snapshot.ReplayNodesTruncated())
 			contractIDs := []string{}
 			for _, contract := range snapshot.Contracts() {
@@ -206,14 +206,16 @@ func TestNewReplayNodeSnapshotLimit(t *testing.T) {
 			assert.Equal(t, tc.maxChargedBytes, limit.MaxChargedBytes())
 		})
 	}
-	_, err := newActiveCoreContractCollector(ReplayNodeSnapshotLimit{})
+	_, err := newActiveCoreContractCollector(testCoreContractDecoder(t).guardianGovernance, ReplayNodeSnapshotLimit{}, maxReceivedEntriesPerFullRead)
 	require.ErrorContains(t, err, "not from NewReplayNodeSnapshotLimit")
+	_, err = newActiveCoreContractCollector(PartyID{}, replayNodeCountLimit(t, 1), maxReceivedEntriesPerFullRead)
+	require.ErrorContains(t, err, "needs the guardianGovernance party")
 }
 
 func TestReadActiveCoreContractsReplayNodeByteLimit(t *testing.T) {
 	snapshotResponses := []*apiv2.GetActiveContractsResponse{
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, testCoreContractIDHex, nil)),
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 2, testOtherContractIDHex, nil)),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, testCoreContractIDHex, guardianGovernanceConsumerOverride())),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 2, testOtherContractIDHex, guardianGovernanceConsumerOverride())),
 		activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 3, testThirdContractIDHex, nil)),
 	}
 	const overheadBytesPerNode = 100
@@ -225,17 +227,17 @@ func TestReadActiveCoreContractsReplayNodeByteLimit(t *testing.T) {
 		wantReplayTruncate bool
 	}{
 		{name: "bytes of both nodes", maxChargedBytes: 2 * nodeChargedBytes, wantContractIDs: []string{testCoreContractIDHex, testOtherContractIDHex, testThirdContractIDHex}},
-		{name: "one byte below both nodes keeps the singletons", maxChargedBytes: 2*nodeChargedBytes - 1, wantContractIDs: []string{testThirdContractIDHex}, wantReplayTruncate: true},
+		{name: "one byte below both nodes keeps the first node", maxChargedBytes: 2*nodeChargedBytes - 1, wantContractIDs: []string{testCoreContractIDHex, testThirdContractIDHex}, wantReplayTruncate: true},
 		{name: "one byte below one node keeps the singletons", maxChargedBytes: nodeChargedBytes - 1, wantContractIDs: []string{testThirdContractIDHex}, wantReplayTruncate: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reader, service := testCoreContractReaderWithSnapshot(t, snapshotResponses...)
-			service.singletonStream = &scriptedCoreContractStream[apiv2.GetActiveContractsResponse]{responses: snapshotResponses[2:]}
 			limit, err := NewReplayNodeSnapshotLimit(MaxActiveCoreContractsPerSnapshot, tc.maxChargedBytes, overheadBytesPerNode)
 			require.NoError(t, err)
 			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, limit)
 			require.NoError(t, err)
+			assert.Len(t, service.requests, 1)
 			assert.Equal(t, tc.wantReplayTruncate, snapshot.ReplayNodesTruncated())
 			contractIDs := []string{}
 			for _, contract := range snapshot.Contracts() {
@@ -252,7 +254,7 @@ func snapshotContractIDHex(serial int) string {
 
 func decodedSnapshotContract(t *testing.T, template CoreContractTemplate, serial int) CreatedCoreContract {
 	t.Helper()
-	contract, err := testCoreContractDecoder(t).decodeCreatedCoreContract(createdCoreEvent(template, 1, snapshotContractIDHex(serial), nil), testSynchronizerID)
+	contract, err := testCoreContractDecoder(t).decodeCreatedCoreContract(createdCoreEvent(template, 1, snapshotContractIDHex(serial), guardianGovernanceConsumerOverride()), testSynchronizerID)
 	require.NoError(t, err)
 	return contract
 }
@@ -273,13 +275,13 @@ func checkFiltersTemplates(t *testing.T, eventFormat *apiv2.EventFormat, wantTem
 	assert.Equal(t, wantTemplates, gotTemplates)
 }
 
-func TestReadActiveCoreContractsStopsAtTheReplayNodeLimitAndReadsTheSingletonsAlone(t *testing.T) {
-	const maxReplayNodes = 2
+func TestReadActiveCoreContractsStopsAtTheEntryCeilingAndReadsTheSingletonsAlone(t *testing.T) {
+	const maxFullReadEntryCount = 3
 	fullResponses := []*apiv2.GetActiveContractsResponse{
 		activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 1, snapshotContractIDHex(100), nil)),
 	}
 	for serial := 1; serial <= 50; serial++ {
-		fullResponses = append(fullResponses, activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, snapshotContractIDHex(serial), nil)))
+		fullResponses = append(fullResponses, thirdPartyReplayNodeResponse(serial))
 	}
 	singletonResponses := []*apiv2.GetActiveContractsResponse{
 		activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 1, snapshotContractIDHex(100), nil)),
@@ -287,9 +289,10 @@ func TestReadActiveCoreContractsStopsAtTheReplayNodeLimitAndReadsTheSingletonsAl
 		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayRootRegistry, 1, snapshotContractIDHex(102), nil)),
 	}
 	reader, service := testCoreContractReaderWithSnapshot(t, fullResponses...)
+	reader.maxFullReadEntryCount = maxFullReadEntryCount
 	service.singletonStream = &scriptedCoreContractStream[apiv2.GetActiveContractsResponse]{responses: singletonResponses}
 
-	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 7, replayNodeCountLimit(t, maxReplayNodes))
+	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 7, replayNodeCountLimit(t, 2))
 	require.NoError(t, err)
 	require.True(t, snapshot.ReplayNodesTruncated())
 	gotTemplates := []CoreContractTemplate{}
@@ -299,7 +302,7 @@ func TestReadActiveCoreContractsStopsAtTheReplayNodeLimitAndReadsTheSingletonsAl
 	assert.Equal(t, []CoreContractTemplate{CoreContractTemplateCoreState, CoreContractTemplateEmitterRegistry, CoreContractTemplateReplayRootRegistry}, gotTemplates)
 
 	receivedFullEntryCount := len(fullResponses) - len(service.stream.responses)
-	assert.Equal(t, 1+maxReplayNodes+1, receivedFullEntryCount, "the full read stops at the first replay node above the limit")
+	assert.Equal(t, maxFullReadEntryCount+1, receivedFullEntryCount, "the full read stops at the first entry above the ceiling")
 	assert.Empty(t, service.singletonStream.responses)
 	require.Len(t, service.requests, 2)
 	for _, request := range service.requests {
@@ -335,6 +338,7 @@ func TestReadActiveCoreContractsSingletonReadRejects(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reader, service := testCoreContractReaderWithSnapshot(t, overLimit...)
+			reader.maxFullReadEntryCount = 1
 			service.singletonStream = &scriptedCoreContractStream[apiv2.GetActiveContractsResponse]{responses: tc.singletonResponses, finalErr: tc.singletonFinalErr}
 			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 5, replayNodeCountLimit(t, 1))
 			require.ErrorContains(t, err, tc.wantErr)
@@ -344,17 +348,48 @@ func TestReadActiveCoreContractsSingletonReadRejects(t *testing.T) {
 }
 
 func TestActiveCoreContractCollectorEntryBound(t *testing.T) {
-	collector, err := newActiveCoreContractCollector(replayNodeCountLimit(t, 4))
+	guardianGovernance := testCoreContractDecoder(t).guardianGovernance
+	collector, err := newActiveCoreContractCollector(guardianGovernance, replayNodeCountLimit(t, 4), 14)
 	require.NoError(t, err)
-	require.Equal(t, 4+1+9, collector.maxReceivedEntryCount())
+	require.Equal(t, 14, collector.maxReceivedEntryCount())
 	for entryIndex := 0; entryIndex < collector.maxReceivedEntryCount(); entryIndex++ {
-		require.NoError(t, collector.countReceivedEntry())
+		entryCeilingReached, err := collector.admitReceivedEntry()
+		require.NoError(t, err)
+		require.False(t, entryCeilingReached)
 	}
-	require.ErrorContains(t, collector.countReceivedEntry(), "more than 14 entries")
-	require.Equal(t, 0+1+9, newSingletonContractCollector().maxReceivedEntryCount())
-	largest, err := newActiveCoreContractCollector(replayNodeCountLimit(t, MaxActiveCoreContractsPerSnapshot))
+	entryCeilingReached, err := collector.admitReceivedEntry()
 	require.NoError(t, err)
-	require.Equal(t, MaxActiveCoreContractsPerSnapshot+10, largest.maxReceivedEntryCount())
+	require.True(t, entryCeilingReached)
+
+	singletonCollector := newSingletonContractCollector(guardianGovernance)
+	require.Equal(t, 9, singletonCollector.maxReceivedEntryCount())
+	for entryIndex := 0; entryIndex < singletonCollector.maxReceivedEntryCount(); entryIndex++ {
+		_, err := singletonCollector.admitReceivedEntry()
+		require.NoError(t, err)
+	}
+	_, err = singletonCollector.admitReceivedEntry()
+	require.ErrorContains(t, err, "more than 9 entries")
+
+	cases := []struct {
+		name                  string
+		maxFullReadEntryCount int
+		wantErr               string
+	}{
+		{name: "largest", maxFullReadEntryCount: maxReceivedEntriesPerFullRead},
+		{name: "smallest", maxFullReadEntryCount: 1},
+		{name: "zero", maxFullReadEntryCount: 0, wantErr: "full read entry count 0 is outside"},
+		{name: "above the largest", maxFullReadEntryCount: maxReceivedEntriesPerFullRead + 1, wantErr: "is outside [1, 33554432]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := newActiveCoreContractCollector(guardianGovernance, replayNodeCountLimit(t, 1), tc.maxFullReadEntryCount)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestCollectActiveCoreContracts(t *testing.T) {
@@ -369,7 +404,7 @@ func TestCollectActiveCoreContracts(t *testing.T) {
 		{
 			name:           "singletons after the truncation are kept",
 			templates:      []CoreContractTemplate{CoreContractTemplateReplayNode, CoreContractTemplateReplayNode, CoreContractTemplateReplayNode, CoreContractTemplateEmitterRegistry, CoreContractTemplateReplayNode, CoreContractTemplateCoreState},
-			maxReplayNodes: 2, wantTemplates: []CoreContractTemplate{CoreContractTemplateEmitterRegistry, CoreContractTemplateCoreState}, wantReplayTruncate: true,
+			maxReplayNodes: 2, wantTemplates: []CoreContractTemplate{CoreContractTemplateReplayNode, CoreContractTemplateReplayNode, CoreContractTemplateEmitterRegistry, CoreContractTemplateCoreState}, wantReplayTruncate: true,
 		},
 		{
 			name:           "three instances of one singleton",
@@ -393,7 +428,7 @@ func TestCollectActiveCoreContracts(t *testing.T) {
 			for serial, template := range tc.templates {
 				contracts = append(contracts, decodedSnapshotContract(t, template, serial+1))
 			}
-			snapshot, err := CollectActiveCoreContractsForTest(contracts, replayNodeCountLimit(t, tc.maxReplayNodes))
+			snapshot, err := CollectActiveCoreContractsForTest(contracts, testCoreContractDecoder(t).guardianGovernance, replayNodeCountLimit(t, tc.maxReplayNodes))
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				assert.Equal(t, ActiveCoreContracts{}, snapshot)
@@ -412,7 +447,7 @@ func TestCollectActiveCoreContracts(t *testing.T) {
 
 func TestCollectActiveCoreContractsRejectsARepeatedKeptContractID(t *testing.T) {
 	coreState := decodedSnapshotContract(t, CoreContractTemplateCoreState, 1)
-	_, err := CollectActiveCoreContractsForTest([]CreatedCoreContract{coreState, coreState}, replayNodeCountLimit(t, 1))
+	_, err := CollectActiveCoreContractsForTest([]CreatedCoreContract{coreState, coreState}, testCoreContractDecoder(t).guardianGovernance, replayNodeCountLimit(t, 1))
 	require.ErrorContains(t, err, "repeats contract id")
 }
 
@@ -781,8 +816,13 @@ func TestSubscribeCoreContractUpdatesBoundsTheUpdatesOfOneTransaction(t *testing
 	}
 }
 
+// guardianGovernanceConsumerOverride makes a ReplayNode event a node of the guardianGovernance consumer; other templates ignore it.
+func guardianGovernanceConsumerOverride() map[string]*apiv2.Value {
+	return map[string]*apiv2.Value{"consumer": partyValue(governanceParty)}
+}
+
 func guardianGovernanceReplayNodeResponse(serial int) *apiv2.GetActiveContractsResponse {
-	return activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, snapshotContractIDHex(serial), map[string]*apiv2.Value{"consumer": partyValue(governanceParty)}))
+	return activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, snapshotContractIDHex(serial), guardianGovernanceConsumerOverride()))
 }
 
 func thirdPartyReplayNodeResponse(serial int) *apiv2.GetActiveContractsResponse {

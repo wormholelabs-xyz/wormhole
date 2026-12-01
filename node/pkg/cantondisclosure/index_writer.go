@@ -148,7 +148,7 @@ type CoreContractIndexWriter struct {
 	served             *ServedIndex
 	guardianGovernance cantonclient.PartyID
 	byteCapBytes       int64
-	// snapshotReplayNodeLimit charges each ReplayNode as the index does, so a snapshot holds at most byteCapBytes of nodes.
+	// snapshotReplayNodeLimit charges each ReplayNode as the index does, so a snapshot holds at most the replay node byte budget.
 	snapshotReplayNodeLimit cantonclient.ReplayNodeSnapshotLimit
 	timing                  IndexWriterTiming
 	logger                  *zap.Logger
@@ -172,7 +172,7 @@ func NewCoreContractIndexWriter(reader CoreContractLedgerReader, served *ServedI
 		return nil, fmt.Errorf("cantondisclosure: ledger end poll interval %s is above half the ledger lag bound %s", timing.LedgerEndPollInterval, served.ledgerLagBound)
 	}
 	maxSnapshotReplayNodeCount := int(min(byteCapBytes/indexEntryOverheadBytes, int64(cantonclient.MaxActiveCoreContractsPerSnapshot)))
-	snapshotReplayNodeLimit, err := cantonclient.NewReplayNodeSnapshotLimit(maxSnapshotReplayNodeCount, byteCapBytes, indexEntryOverheadBytes)
+	snapshotReplayNodeLimit, err := cantonclient.NewReplayNodeSnapshotLimit(maxSnapshotReplayNodeCount, replayNodeByteBudgetBytesOf(byteCapBytes), indexEntryOverheadBytes)
 	if err != nil {
 		return nil, fmt.Errorf("cantondisclosure: snapshot replay node limit: %w", err)
 	}
@@ -354,8 +354,8 @@ func (writer *CoreContractIndexWriter) readBootstrappedIndex(ctx context.Context
 		return followedIndex{}, err
 	}
 	if snapshot.ReplayNodesTruncated() {
-		writer.logger.Warn("snapshot has more ReplayNodes than the byte cap admits; serving singletons only", zap.Int64("offset", ledgerEnd), zap.Int("maxReplayNodeCount", writer.snapshotReplayNodeLimit.MaxReplayNodeCount()), zap.Int64("maxReplayNodeBytes", writer.snapshotReplayNodeLimit.MaxChargedBytes()))
-		err = index.ApplyBootstrapSnapshotWithoutReplayNodes(ledgerEnd, snapshot.Contracts())
+		writer.logger.Warn("snapshot has more guardianGovernance ReplayNodes than the replay node byte budget admits; a miss of a left-out node answers 503", zap.Int64("offset", ledgerEnd), zap.Int("maxReplayNodeCount", writer.snapshotReplayNodeLimit.MaxReplayNodeCount()), zap.Int64("maxReplayNodeBytes", writer.snapshotReplayNodeLimit.MaxChargedBytes()))
+		err = index.ApplyTruncatedBootstrapSnapshot(ledgerEnd, snapshot.Contracts())
 	} else {
 		err = index.ApplyBootstrapSnapshot(ledgerEnd, snapshot.Contracts())
 	}
@@ -563,7 +563,7 @@ func (session *ledgerFollowSession) consumeSubscription(
 			indexBuildFailuresCounter.Inc()
 			writer.logger.Error("replacement core disclosure index build failed", zap.String("reason", string(reason)), zap.Error(result.err))
 			// A re-hosting replacement stays due, so Run retries it with its backoff and attempt limit.
-			if reason == IndexRebuildReasonReadPartyRehosted || !session.followed.index.Status().Readiness.ServesSingletonLookups() {
+			if reason == IndexRebuildReasonReadPartyRehosted || !session.followed.index.Status().Readiness.ServesLookups() {
 				return subscriptionOutcome{rebuildReason: reason, err: result.err, appliedAdvanceCount: outcome.appliedAdvanceCount}
 			}
 		}
@@ -782,7 +782,7 @@ func (writer *CoreContractIndexWriter) logReadPartyHostingTransition(transition 
 // suspends every lookup of index until the replacement serves.
 func (writer *CoreContractIndexWriter) resnapshotAndCompare(ctx context.Context, index *CoreContractIndex) (IndexRebuildReason, error) {
 	indexStatus := index.Status()
-	if indexStatus.ReplayNodesDroppedAtByteCap {
+	if indexStatus.ReplayNodeCreateSkippedAtByteCap {
 		return IndexRebuildReasonByteCapRetry, nil
 	}
 	snapshotCtx, cancel := context.WithTimeout(ctx, writer.timing.SnapshotReadTimeout)

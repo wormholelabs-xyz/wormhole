@@ -276,7 +276,7 @@ func TestCoveringReplayNodeLookupResults(t *testing.T) {
 			for _, specification := range testCase.nodes {
 				nodes = append(nodes, newTestReplayNodeContract(t, specification.serial, specification.consumerText, specification.namespaceText, specification.prefixNibbles, testReplayNodeBlobBytes))
 			}
-			index := newBootstrappedTestIndex(t, testLargeIndexByteCap, nodes...)
+			index := newTestIndexWithReplayNodes(t, testLargeIndexByteCap, nodes)
 			result, err := index.LookupCoveringReplayNode(consumer, namespace, digest)
 			if testCase.expectedError != nil {
 				require.ErrorIs(t, err, testCase.expectedError)
@@ -295,6 +295,18 @@ func TestCoveringReplayNodeLookupResults(t *testing.T) {
 	}
 }
 
+func TestArchiveOfAnUnknownSingletonIsCountedApartFromReplayNodes(t *testing.T) {
+	index := newBootstrappedTestIndex(t, testLargeIndexByteCap)
+	unknownCoreState := newTestSingletonContract(t, 2, cantonclient.CoreContractTemplateCoreState, testSingletonBlobBytes)
+	thirdPartyNode := newTestReplayNodeContract(t, 3, testConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	require.NoError(t, index.applyTransactionUpdates(11, []coreContractIndexUpdate{createdIndexUpdate(thirdPartyNode), archivedIndexUpdate(thirdPartyNode), archivedIndexUpdate(unknownCoreState)}))
+	status := index.Status()
+	require.Equal(t, uint64(1), status.IgnoredUnknownArchiveCount)
+	require.Equal(t, uint64(1), status.IgnoredUnheldReplayNodeArchiveCount)
+	require.Equal(t, uint64(1), status.IgnoredThirdPartyReplayNodeCreateCount)
+	require.Equal(t, IndexReadinessReady, status.Readiness)
+}
+
 func TestArchiveOfUnknownContractIsCountedAndIgnored(t *testing.T) {
 	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap, node)
@@ -303,7 +315,8 @@ func TestArchiveOfUnknownContractIsCountedAndIgnored(t *testing.T) {
 
 	require.NoError(t, index.applyTransactionUpdates(11, []coreContractIndexUpdate{archivedIndexUpdate(unknownNode)}))
 	status := index.Status()
-	require.Equal(t, uint64(1), status.IgnoredUnknownArchiveCount)
+	require.Equal(t, uint64(1), status.IgnoredUnheldReplayNodeArchiveCount)
+	require.Equal(t, uint64(0), status.IgnoredUnknownArchiveCount)
 	require.Equal(t, IndexReadinessReady, status.Readiness)
 	require.Equal(t, int64(11), status.Offset)
 	require.Equal(t, statusBefore.UsedBytes, status.UsedBytes)
@@ -461,6 +474,8 @@ func TestByteCapBoundaries(t *testing.T) {
 	const byteCapBytes = int64(100_000)
 	warningThresholdBytes := (byteCapBytes*byteCapWarningPercent + 99) / 100
 	require.Equal(t, int64(80_000), warningThresholdBytes)
+	replayNodeByteBudgetBytes := replayNodeByteBudgetBytesOf(byteCapBytes)
+	require.Equal(t, int64(90_000), replayNodeByteBudgetBytes)
 	testCases := []struct {
 		name               string
 		totalBytesAfter    int64
@@ -471,8 +486,9 @@ func TestByteCapBoundaries(t *testing.T) {
 	}{
 		{name: "warning threshold minus 1", totalBytesAfter: warningThresholdBytes - 1, expectedReadiness: IndexReadinessReady, expectLookupServed: true},
 		{name: "warning threshold", totalBytesAfter: warningThresholdBytes, expectedReadiness: IndexReadinessReadyNearByteCap, expectLookupServed: true},
-		{name: "cap minus 1", totalBytesAfter: byteCapBytes - 1, expectedReadiness: IndexReadinessReadyNearByteCap, expectLookupServed: true},
-		{name: "exactly the cap", totalBytesAfter: byteCapBytes, expectedReadiness: IndexReadinessReadyNearByteCap, expectLookupServed: true},
+		{name: "replay node budget minus 1", totalBytesAfter: replayNodeByteBudgetBytes - 1, expectedReadiness: IndexReadinessReadyNearByteCap, expectLookupServed: true},
+		{name: "exactly the replay node budget", totalBytesAfter: replayNodeByteBudgetBytes, expectedReadiness: IndexReadinessReadyNearByteCap, expectLookupServed: true},
+		{name: "replay node budget plus 1", totalBytesAfter: replayNodeByteBudgetBytes + 1, expectRefused: true, expectedReadiness: IndexReadinessByteCapReached},
 		{name: "cap plus 1", totalBytesAfter: byteCapBytes + 1, expectRefused: true, expectedReadiness: IndexReadinessByteCapReached},
 	}
 	for _, testCase := range testCases {
@@ -490,14 +506,14 @@ func TestByteCapBoundaries(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, genesisUsedBytes, status.UsedBytes)
 				require.Equal(t, 0, status.LiveReplayNodeCount)
-				require.True(t, status.ReplayNodesDroppedAtByteCap)
-				require.Equal(t, uint64(1), status.DroppedReplayNodeUpdateCount)
-				requireIndexNotReady(t, lookupErr, IndexReadinessByteCapReached)
+				require.True(t, status.ReplayNodeCreateSkippedAtByteCap)
+				require.Equal(t, uint64(1), status.SkippedReplayNodeCreateCount)
+				require.ErrorIs(t, lookupErr, ErrReplayNodeMissAfterByteCapSkip)
 				_, singletonErr := index.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 				require.NoError(t, singletonErr)
 				require.NoError(t, index.applyTransactionUpdates(12, []coreContractIndexUpdate{archivedIndexUpdate(node)}))
-				require.Equal(t, uint64(2), index.Status().DroppedReplayNodeUpdateCount)
-				require.Equal(t, uint64(0), index.Status().IgnoredUnknownArchiveCount)
+				require.Equal(t, uint64(1), index.Status().SkippedReplayNodeCreateCount)
+				require.Equal(t, uint64(1), index.Status().IgnoredUnheldReplayNodeArchiveCount)
 				return
 			}
 			require.NoError(t, err)
@@ -613,7 +629,7 @@ func TestClaimedRootsNodeLookup(t *testing.T) {
 			for _, specification := range testCase.nodes {
 				nodes = append(nodes, newTestReplayNodeContract(t, specification.serial, specification.consumerText, specification.namespaceText, specification.prefixNibbles, testReplayNodeBlobBytes))
 			}
-			index := newBootstrappedTestIndex(t, testLargeIndexByteCap, nodes...)
+			index := newTestIndexWithReplayNodes(t, testLargeIndexByteCap, nodes)
 			result, err := index.LookupClaimedRootsNode(consumer, testReplayNamespace(t, testCase.lookupNamespace))
 			if testCase.expectedError != nil {
 				require.ErrorIs(t, err, testCase.expectedError)
@@ -738,8 +754,8 @@ func TestSuspendLookupsUntilReplaced(t *testing.T) {
 
 	index.SuspendLookupsUntilReplaced()
 	require.Equal(t, IndexReadinessResnapshotDifference, index.Status().Readiness)
-	require.False(t, IndexReadinessResnapshotDifference.ServesSingletonLookups())
-	require.False(t, IndexReadinessResnapshotDifference.ServesReplayNodeLookups())
+	require.False(t, IndexReadinessResnapshotDifference.ServesLookups())
+	require.False(t, IndexReadinessResnapshotDifference.ServesLookups())
 	_, err = index.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 	requireIndexNotReady(t, err, IndexReadinessResnapshotDifference)
 	_, err = index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))

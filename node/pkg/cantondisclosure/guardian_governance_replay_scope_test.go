@@ -48,6 +48,8 @@ func TestIndexHoldsOnlyGuardianGovernanceReplayNodes(t *testing.T) {
 			require.Equal(t, IndexReadinessReady, status.Readiness)
 			require.Equal(t, 1, status.LiveReplayNodeCount)
 			require.Equal(t, statusBefore.UsedBytes, status.UsedBytes)
+			require.Equal(t, uint64(testCase.sybilNodeCount), status.IgnoredThirdPartyReplayNodeCreateCount)
+			require.False(t, status.ReplayNodeCreateSkippedAtByteCap)
 			result, err := index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testHeldDigestHexText))
 			require.NoError(t, err)
 			require.Equal(t, heldNode.ContractID(), result.Contract().ContractID())
@@ -112,6 +114,8 @@ func TestReplayNodeCreateAtTheByteCapIsSkipped(t *testing.T) {
 	require.Equal(t, IndexReadinessByteCapReached, status.Readiness)
 	require.Equal(t, 1, status.LiveReplayNodeCount)
 	require.Equal(t, genesisUsedBytes+testReplayNodeBlobBytes+indexEntryOverheadBytes, status.UsedBytes)
+	require.True(t, status.ReplayNodeCreateSkippedAtByteCap)
+	require.Equal(t, uint64(1), status.SkippedReplayNodeCreateCount)
 
 	testCases := []struct {
 		name               string
@@ -150,6 +154,7 @@ func TestReplayNodeCreateAtTheByteCapIsSkipped(t *testing.T) {
 
 func TestSingletonGrowsIntoTheReserveAboveTheReplayNodeBudget(t *testing.T) {
 	const replayNodeByteBudgetBytes = int64(18_000)
+	require.Equal(t, replayNodeByteBudgetBytes, replayNodeByteBudgetBytesOf(testScopeByteCapBytes))
 	heldNodeBlobBytes := int(replayNodeByteBudgetBytes - genesisUsedBytes - indexEntryOverheadBytes)
 	heldNode := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", heldNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testScopeByteCapBytes, heldNode)
