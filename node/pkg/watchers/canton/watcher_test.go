@@ -82,7 +82,7 @@ type fakeClient struct {
 	subBegin   int64                   // beginExclusive of the latest SubscribeUpdates
 	subTmpl    cantonclient.TemplateID // template filter of the latest SubscribeUpdates
 	subChoice  string                  // choice name of the latest SubscribeUpdates
-	out        chan<- cantonclient.CantonMessageEvent
+	out        chan<- cantonclient.CantonTransactionEvent
 	sub        *cantonclient.Subscription
 	subscribed chan struct{} // signaled on each SubscribeUpdates
 }
@@ -104,7 +104,7 @@ func (f *fakeClient) GetLedgerEnd(_ context.Context) (int64, error) {
 	return f.ledgerEnd, nil
 }
 
-func (f *fakeClient) SubscribeUpdates(_ context.Context, begin int64, tmpl cantonclient.TemplateID, choice string, out chan<- cantonclient.CantonMessageEvent) (*cantonclient.Subscription, error) {
+func (f *fakeClient) SubscribeUpdates(_ context.Context, begin int64, tmpl cantonclient.TemplateID, choice string, out chan<- cantonclient.CantonTransactionEvent) (*cantonclient.Subscription, error) {
 	f.mu.Lock()
 	f.subCalls++
 	f.subBegin = begin
@@ -159,7 +159,7 @@ func (f *fakeClient) ListVettedPackageMetadata(_ context.Context, packageIDs []c
 	return f.vettedPackageMetadataResponses[responseIndex], nil
 }
 
-func (f *fakeClient) ReadPublishesInRange(context.Context, int64, int64, cantonclient.TemplateID, string) ([]cantonclient.CantonMessageEvent, error) {
+func (f *fakeClient) ReadPublishesInRange(context.Context, int64, int64, cantonclient.TemplateID, string) ([]cantonclient.CantonTransactionEvent, error) {
 	return nil, fmt.Errorf("ReadPublishesInRange: not used by the watcher")
 }
 
@@ -193,11 +193,40 @@ func (f *fakeClient) waitSubscribed(t *testing.T) {
 	}
 }
 
+// pushEvent streams a transaction that holds only ev.
 func (f *fakeClient) pushEvent(ev cantonclient.CantonMessageEvent) {
+	f.pushTransaction(transactionOf(ev))
+}
+
+func (f *fakeClient) pushTransaction(transactionEvent cantonclient.CantonTransactionEvent) {
 	f.mu.Lock()
 	out := f.out
 	f.mu.Unlock()
-	out <- ev
+	out <- transactionEvent
+}
+
+// transactionOf is one transaction of messageEvents, which must share the offset, update id and times of the first.
+func transactionOf(messageEvents ...cantonclient.CantonMessageEvent) cantonclient.CantonTransactionEvent {
+	first := messageEvents[0]
+	transactionEvent := cantonclient.CantonTransactionEvent{
+		ParticipantOffset: first.ParticipantOffset,
+		UpdateID:          first.UpdateID,
+		EffectiveAt:       first.EffectiveAt,
+		RecordTime:        first.RecordTime,
+	}
+	for _, messageEvent := range messageEvents {
+		if messageEvent.ParticipantOffset != first.ParticipantOffset || messageEvent.UpdateID != first.UpdateID {
+			panic("transactionOf: messages of different transactions")
+		}
+		transactionEvent.Messages = append(transactionEvent.Messages, messageEvent.Message)
+	}
+	return transactionEvent
+}
+
+// processMessageForTest publishes ev with a live context.
+func processMessageForTest(t *testing.T, w *Watcher, ev cantonclient.CantonMessageEvent, isReobservation bool) {
+	t.Helper()
+	require.NoError(t, w.processMessage(context.Background(), zap.NewNop(), ev, isReobservation))
 }
 
 func (f *fakeClient) failSubscription(err error) {
@@ -238,7 +267,7 @@ func TestProcessMessageBuildsObservation(t *testing.T) {
 	w := testWatcher(t, msgC)
 
 	ts := time.Unix(1_700_000_000, 0).UTC()
-	w.processMessage(zap.NewNop(), cantonclient.CantonMessageEvent{
+	processMessageForTest(t, w, cantonclient.CantonMessageEvent{
 		ParticipantOffset: 42,
 		UpdateID:          mustParseUpdateID(sampleUpdateIDHex),
 		EffectiveAt:       ts,
@@ -274,7 +303,7 @@ func TestProcessMessageDropsMissingKeyParty(t *testing.T) {
 			msgC := make(chan *common.MessagePublication, 1)
 			w := testWatcher(t, msgC)
 
-			w.processMessage(zap.NewNop(), cantonclient.CantonMessageEvent{
+			processMessageForTest(t, w, cantonclient.CantonMessageEvent{
 				ParticipantOffset: 1,
 				UpdateID:          mustParseUpdateID(sampleUpdateIDHex),
 				EffectiveAt:       time.Unix(1, 0),
@@ -319,7 +348,7 @@ func TestProcessMessageRequiresRegistrarToBeReadAsParty(t *testing.T) {
 			foreignRegistrarBefore := testutil.ToFloat64(cantonForeignRegistrarMessagesDropped)
 			errorCountBefore := p2p.DefaultRegistry.GetErrorCount(vaa.ChainIDCanton)
 
-			w.processMessage(zap.NewNop(), cantonclient.CantonMessageEvent{
+			processMessageForTest(t, w, cantonclient.CantonMessageEvent{
 				ParticipantOffset: participantOffset,
 				UpdateID:          mustParseUpdateID(sampleUpdateIDHex),
 				EffectiveAt:       time.Unix(1_700_000_000, 0).UTC(),
@@ -334,13 +363,8 @@ func TestProcessMessageRequiresRegistrarToBeReadAsParty(t *testing.T) {
 			}
 			assert.Equal(t, tc.wantForeignRegistrarIncrease, testutil.ToFloat64(cantonForeignRegistrarMessagesDropped)-foreignRegistrarBefore)
 			assert.Equal(t, tc.wantErrorCountIncrease, p2p.DefaultRegistry.GetErrorCount(vaa.ChainIDCanton)-errorCountBefore)
-			wantResumeOffset := tc.wantEmitted && !tc.isReobservation
-			assert.Equal(t, wantResumeOffset, w.hasResumeOffset.Load())
-			if wantResumeOffset {
-				assert.Equal(t, int64(participantOffset), w.lastOffset.Load())
-			} else {
-				assert.Zero(t, w.lastOffset.Load())
-			}
+			_, isResumeOffsetSet := w.resumeCursor.storedOffset()
+			assert.False(t, isResumeOffsetSet, "only the data pump moves the resume cursor")
 		})
 	}
 }
@@ -367,7 +391,7 @@ func TestProcessMessageTxIDIsIndependentOfParticipantOffset(t *testing.T) {
 	msgC := make(chan *common.MessagePublication, 3)
 	w := testWatcher(t, msgC)
 	for _, participantOffset := range []int64{590, 762, 1381} {
-		w.processMessage(zap.NewNop(), cantonclient.CantonMessageEvent{
+		processMessageForTest(t, w, cantonclient.CantonMessageEvent{
 			ParticipantOffset: participantOffset,
 			UpdateID:          mustParseUpdateID(sampleUpdateIDHex),
 			EffectiveAt:       time.Unix(1_700_000_000, 0).UTC(),
@@ -384,7 +408,7 @@ func TestProcessMessageTxIDIsIndependentOfParticipantOffset(t *testing.T) {
 func TestProcessMessageDropsZeroUpdateID(t *testing.T) {
 	msgC := make(chan *common.MessagePublication, 1)
 	w := testWatcher(t, msgC)
-	w.processMessage(zap.NewNop(), cantonclient.CantonMessageEvent{
+	processMessageForTest(t, w, cantonclient.CantonMessageEvent{
 		ParticipantOffset: 1,
 		EffectiveAt:       time.Unix(1, 0),
 		Message:           cantonclient.CantonMessage{AcceptedPackageRole: cantonclient.AcceptedPackageRoleCurrent, Registrar: sampleRegistrar, Owner: sampleOwner},
@@ -880,7 +904,7 @@ func TestProcessMessageCountsAcceptedPublishByRole(t *testing.T) {
 				Message:           cantonclient.CantonMessage{AcceptedPackageRole: tc.role, Registrar: sampleRegistrar, Owner: sampleOwner, EmitterID: sampleEmitterID},
 			}
 
-			w.processMessage(zap.NewNop(), event, tc.isReobservation)
+			processMessageForTest(t, w, event, tc.isReobservation)
 
 			assert.Equal(t, tc.wantCurrentIncrement, acceptedPublishCount(t, "current")-currentBefore)
 			assert.Equal(t, tc.wantRetiringIncrement, acceptedPublishCount(t, "retiring")-retiringBefore)

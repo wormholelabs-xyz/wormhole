@@ -158,21 +158,14 @@ func TestSubscribeUpdatesOnTransientEmitters(t *testing.T) {
 				return nil, context.Canceled
 			}}
 			client := &grpcClient{update: &fakeUpdateService{stream: stream}, readScope: governanceReadScope, logger: zap.NewNop()}
-			eventSink := make(chan CantonMessageEvent, len(tc.events))
+			eventSink := make(chan CantonTransactionEvent, 1)
 			subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", eventSink)
 			require.NoError(t, err)
 			defer subscription.Unsubscribe()
 
-			var sequences []uint64
-			for range tc.wantSequences {
-				select {
-				case event := <-eventSink:
-					sequences = append(sequences, event.Message.Sequence)
-				case <-time.After(2 * time.Second):
-					t.Fatalf("received %d of %d messages", len(sequences), len(tc.wantSequences))
-				}
-			}
-			assert.Equal(t, tc.wantSequences, sequences)
+			event := receiveTransactionEvent(t, eventSink)
+			assert.Equal(t, int64(590), event.ParticipantOffset)
+			assert.Equal(t, tc.wantSequences, sequencesOf(event.Messages))
 			require.Eventually(t, func() bool {
 				return publishWithoutReadPartyStakeholderCount(t)-countBefore == tc.wantDropped
 			}, 2*time.Second, 10*time.Millisecond)

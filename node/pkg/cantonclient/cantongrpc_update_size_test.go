@@ -91,7 +91,7 @@ func TestSubscribeUpdatesUpdateSizeLimit(t *testing.T) {
 	for _, testCase := range updateSizeCases() {
 		t.Run(testCase.name, func(t *testing.T) {
 			client := dialLargeUpdateServer(t, strings.Repeat("ab", testCase.payloadHexCharCount/2))
-			eventSink := make(chan CantonMessageEvent, 1)
+			eventSink := make(chan CantonTransactionEvent, 1)
 			subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", eventSink)
 			require.NoError(t, err)
 			defer subscription.Unsubscribe()
@@ -99,7 +99,8 @@ func TestSubscribeUpdatesUpdateSizeLimit(t *testing.T) {
 			select {
 			case event := <-eventSink:
 				require.True(t, testCase.isReceived, "update above the limit was received")
-				assert.Len(t, event.Message.Payload, testCase.payloadHexCharCount/2)
+				require.Len(t, event.Messages, 1)
+				assert.Len(t, event.Messages[0].Payload, testCase.payloadHexCharCount/2)
 			case subscriptionErr := <-subscription.Err():
 				require.False(t, testCase.isReceived, "update was not received: %v", subscriptionErr)
 				assert.Equal(t, codes.ResourceExhausted, status.Code(subscriptionErr))

@@ -205,7 +205,7 @@ func TestRunFailsFastOnStartupError(t *testing.T) {
 func TestProcessMessageDropsZeroTimestamp(t *testing.T) {
 	msgC := make(chan *common.MessagePublication, 1)
 	w := testWatcher(t, msgC)
-	w.processMessage(zap.NewNop(), cantonclient.CantonMessageEvent{
+	processMessageForTest(t, w, cantonclient.CantonMessageEvent{
 		ParticipantOffset: 1,
 		UpdateID:          mustParseUpdateID(sampleUpdateIDHex),
 		EffectiveAt:       time.Time{},
@@ -404,7 +404,7 @@ func TestRunResumesBeforeOffsetOne(t *testing.T) {
 	fake.ledgerEnd = 77
 	w, err := newWatcherWithApprovedList(*testApprovedCorePackages(t), "canton:0", testUpgradeWindowPackageIDs(t), anyPartyReadScope(t), AuthConfig{}, true, make(chan *common.MessagePublication, 1), nil)
 	require.NoError(t, err)
-	w.rewindResumeOffsetBefore(1)
+	w.resumeCursor.claimForRun(0)
 	runWatcherUnderSupervisor(t, w, fake)
 	fake.waitSubscribed(t)
 
@@ -412,32 +412,32 @@ func TestRunResumesBeforeOffsetOne(t *testing.T) {
 	assert.Equal(t, int64(0), begin)
 }
 
-// A refusal in the pump stops Run and rewinds to before the offset, so the restart redelivers the full transaction.
-func TestRunRewindsBeforeOffsetOnPumpRefusal(t *testing.T) {
+// A refusal in the pump publishes no message of the transaction and keeps the cursor, so the restart reads it again.
+func TestRunRereadsRefusedTransactionAfterRestart(t *testing.T) {
 	bothVerified := []cantonclient.VettedPackageMetadata{testCurrentVerifiedMetadata, testRetiringVerifiedMetadata}
 	cases := []struct {
-		name              string
-		responses         [][]cantonclient.VettedPackageMetadata
-		errByCall         map[int]error
-		emittedBeforeStop []cantonclient.CantonMessageEvent
-		refusedEvent      cantonclient.CantonMessageEvent
+		name               string
+		responses          [][]cantonclient.VettedPackageMetadata
+		errByCall          map[int]error
+		refusedTransaction cantonclient.CantonTransactionEvent
 	}{
 		{
-			name:         "mismatch found on demand",
-			responses:    [][]cantonclient.VettedPackageMetadata{{}, {testCurrentMismatchedMetadata}, bothVerified},
-			refusedEvent: eventWithRole(100, cantonclient.AcceptedPackageRoleCurrent),
+			name:               "mismatch found on demand",
+			responses:          [][]cantonclient.VettedPackageMetadata{{}, {testCurrentMismatchedMetadata}, bothVerified},
+			refusedTransaction: transactionOf(eventWithRole(100, cantonclient.AcceptedPackageRoleCurrent)),
 		},
 		{
-			name:         "metadata rpc error on demand",
-			responses:    [][]cantonclient.VettedPackageMetadata{{}, {}, bothVerified},
-			errByCall:    map[int]error{2: errors.New("unavailable")},
-			refusedEvent: eventWithRole(100, cantonclient.AcceptedPackageRoleCurrent),
+			name:               "metadata rpc error on demand",
+			responses:          [][]cantonclient.VettedPackageMetadata{{}, {}, bothVerified},
+			errByCall:          map[int]error{2: errors.New("unavailable")},
+			refusedTransaction: transactionOf(eventWithRole(100, cantonclient.AcceptedPackageRoleCurrent)),
 		},
 		{
-			name:              "second message of one offset mismatched after the first emitted",
-			responses:         [][]cantonclient.VettedPackageMetadata{{testCurrentVerifiedMetadata}, {testCurrentVerifiedMetadata, testRetiringMismatchedMetadata}, bothVerified},
-			emittedBeforeStop: []cantonclient.CantonMessageEvent{eventWithRole(100, cantonclient.AcceptedPackageRoleCurrent)},
-			refusedEvent:      eventWithRole(100, cantonclient.AcceptedPackageRoleRetiring),
+			name:      "second message of one transaction mismatched after the first admitted",
+			responses: [][]cantonclient.VettedPackageMetadata{{testCurrentVerifiedMetadata}, {testCurrentVerifiedMetadata, testRetiringMismatchedMetadata}, bothVerified},
+			refusedTransaction: transactionOf(
+				eventWithRole(100, cantonclient.AcceptedPackageRoleCurrent),
+				eventWithRole(100, cantonclient.AcceptedPackageRoleRetiring)),
 		},
 	}
 	for _, tc := range cases {
@@ -451,20 +451,19 @@ func TestRunRewindsBeforeOffsetOnPumpRefusal(t *testing.T) {
 			begin, _, _ := fake.subscribeArgs()
 			require.Equal(t, int64(50), begin)
 
-			for _, event := range tc.emittedBeforeStop {
-				fake.pushEvent(event)
-				requireEmittedSequence(t, msgC, 5, false)
-			}
-			fake.pushEvent(tc.refusedEvent)
+			fake.pushTransaction(tc.refusedTransaction)
 			fake.waitSubscribed(t)
 			requireNothingEmitted(t, msgC)
 
 			begin, _, _ = fake.subscribeArgs()
-			assert.Equal(t, tc.refusedEvent.ParticipantOffset-1, begin, "the restart must resubscribe before the refused offset")
+			assert.Equal(t, int64(50), begin, "the restart must resubscribe before the refused transaction")
 			assert.Equal(t, 2, fake.subscribeCount())
 			assert.Equal(t, 3, fake.vettedPackageMetadataCallCount())
-			fake.pushEvent(tc.refusedEvent)
-			requireEmittedSequence(t, msgC, 5, false)
+			fake.pushTransaction(tc.refusedTransaction)
+			for range tc.refusedTransaction.Messages {
+				requireEmittedSequence(t, msgC, 5, false)
+			}
+			requireNothingEmitted(t, msgC)
 		})
 	}
 }

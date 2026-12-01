@@ -53,7 +53,7 @@ func TestSubscribeUpdatesTerminalErrorFailsSubscription(t *testing.T) {
 			client := newTestGrpcClient(&fakeStream{recv: func() (*apiv2.GetUpdatesResponse, error) {
 				return nil, recvErr
 			}})
-			eventSink := make(chan CantonMessageEvent, 1)
+			eventSink := make(chan CantonTransactionEvent, 1)
 			subscription, err := client.SubscribeUpdates(context.Background(), 0, testTemplate, "PublishMessage", eventSink)
 			require.NoError(t, err)
 			defer subscription.Unsubscribe()
@@ -77,7 +77,7 @@ func TestSubscribeUpdatesCancellationIsSilent(t *testing.T) {
 		return nil, context.Canceled
 	}})
 	ctx, cancel := context.WithCancel(context.Background())
-	eventSink := make(chan CantonMessageEvent, 1)
+	eventSink := make(chan CantonTransactionEvent, 1)
 	subscription, err := client.SubscribeUpdates(ctx, 0, testTemplate, "PublishMessage", eventSink)
 	require.NoError(t, err)
 
