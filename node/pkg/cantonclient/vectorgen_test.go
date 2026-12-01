@@ -1,7 +1,7 @@
 package cantonclient
 
 // Generates the hex fixtures in canton/test/daml and asserts the Daml literals
-// match (TestCore.daml, TestRedTeamCore.daml and TestTransferFees.daml). Rewrite them after a deliberate change with:
+// match (TestCore.daml, TestRedTeamCore.daml, TestTransferFees.daml and TestVaaSequence.daml). Rewrite them after a deliberate change with:
 //
 //	CANTON_VECTORGEN=write go test -count=1 ./pkg/cantonclient/ -run TestCantonDamlFixtures
 //
@@ -224,6 +224,7 @@ func TestCantonDamlFixtures(t *testing.T) {
 		{damlPath: damlTestCorePath, fixtures: damlHexFixtures()},
 		{damlPath: damlRedTeamCorePath, fixtures: redTeamDamlHexFixtures()},
 		{damlPath: damlTransferFeesPath, fixtures: transferFeesDamlHexFixtures()},
+		{damlPath: damlVaaSequencePath, fixtures: vaaSequenceDamlHexFixtures()},
 	}
 	for _, fixtureFile := range fixtureFiles {
 		t.Run(filepath.Base(fixtureFile.damlPath), func(t *testing.T) {
