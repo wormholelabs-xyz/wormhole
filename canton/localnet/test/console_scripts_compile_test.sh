@@ -10,6 +10,7 @@ require_console_jar
 
 readonly CONSOLE_DIR="$LOCALNET_SCRIPT_DIR/console"
 readonly PRELUDE="$CONSOLE_DIR/owner_signing_prelude.canton"
+readonly GUARDIAN_CONSOLE_DIR="$LOCALNET_SCRIPT_DIR/../guardian/console"
 readonly CASE_SEPARATOR=$'\x1f'
 # Row: <name> <scripts, space-separated> <expected runtime stop text>
 compile_cases=(
@@ -25,6 +26,8 @@ compile_cases=(
   "participant-hold-disconnected${CASE_SEPARATOR}$CONSOLE_DIR/participant_hold_disconnected.canton${CASE_SEPARATOR}failed with an exception (HOLD_PARTICIPANT)"
   "repair-contracts${CASE_SEPARATOR}$CONSOLE_DIR/repair_contracts.canton${CASE_SEPARATOR}failed with an exception (REPAIR_PARTICIPANT)"
   "devnet-guardian-governance${CASE_SEPARATOR}$LOCALNET_SCRIPT_DIR/../devnet/guardian_governance.canton${CASE_SEPARATOR}missing required environment variable: GG_OWNER_PUBKEY_1"
+  "guardian-party-setup${CASE_SEPARATOR}$GUARDIAN_CONSOLE_DIR/prelude.canton $GUARDIAN_CONSOLE_DIR/party_setup_lib.canton $GUARDIAN_CONSOLE_DIR/party_setup.canton${CASE_SEPARATOR}missing required environment variable: PARTY_SETUP_STEP"
+  "guardian-prepared-transaction${CASE_SEPARATOR}$GUARDIAN_CONSOLE_DIR/prelude.canton $GUARDIAN_CONSOLE_DIR/prepared_transaction.canton${CASE_SEPARATOR}missing required environment variable: PREPARED_STEP"
 )
 
 work_dir="$(mktemp -d)"

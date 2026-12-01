@@ -1,0 +1,214 @@
+// Shared definitions of the guardian console scripts. console.sh puts this file before each script.
+// The console session binds exactly one remote participant: your own.
+import com.digitalasset.canton.topology._
+import com.digitalasset.canton.topology.transaction._
+import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.GenericSignedTopologyTransaction
+import com.digitalasset.canton.config.RequireTypes.PositiveInt
+import com.digitalasset.canton.crypto._
+import com.digitalasset.canton.topology.admin.grpc.TopologyStoreId
+import com.google.protobuf.ByteString
+import com.digitalasset.nonempty.NonEmpty
+import io.circe.Json
+import scala.collection.immutable.Set
+import java.nio.file.{Files, Paths, StandardOpenOption}
+import java.nio.file.attribute.PosixFilePermissions
+
+// The shell wrapper shows the lines with these two prefixes. Every other console line goes to the log file.
+// SECURITY: a name or an id of a request or a response can hold a line end. Each message is one line, so that such a
+// value cannot add a line that looks like a result of the script.
+def oneLine(text: String): String = text.map(character => if (character.isControl) ' ' else character)
+def say(text: String): Unit = println(s"GUARDIAN: ${oneLine(text)}")
+def stop(text: String): Nothing = {
+  println(s"GUARDIAN-ERROR: ${oneLine(text)}")
+  throw new RuntimeException(oneLine(text))
+}
+def check(condition: Boolean, text: => String): Unit = if (!condition) stop(text)
+// finished: the last statement of each script. The shell wrapper requires the line with the marker of this run: the
+// console exits with status 0 after some script errors.
+def finished(stepName: String): Unit = {
+  say(s"DONE $stepName")
+  println(s"GUARDIAN-DONE: ${requiredEnvironmentVariable("GUARDIAN_RUN_MARKER")}")
+}
+
+def requiredEnvironmentVariable(name: String): String =
+  sys.env.get(name).map(_.trim).filter(_.nonEmpty).getOrElse(stop(s"missing required environment variable: $name"))
+def optionalEnvironmentVariable(name: String): Option[String] = sys.env.get(name).map(_.trim).filter(_.nonEmpty)
+
+def bytesToHex(bytes: Array[Byte]): String = bytes.map("%02x".format(_)).mkString
+val lowercaseHexPattern = "^([0-9a-f]{2})+$".r
+def hexToBytes(hexText: String, description: String): Array[Byte] = {
+  check(lowercaseHexPattern.matches(hexText), s"$description is not lowercase hex of whole bytes")
+  hexText.grouped(2).map(Integer.parseInt(_, 16).toByte).toArray
+}
+def base64ToBytes(base64Text: String, description: String): Array[Byte] =
+  try java.util.Base64.getDecoder.decode(base64Text)
+  catch { case _: IllegalArgumentException => stop(s"$description is not base64") }
+def bytesToBase64(bytes: Array[Byte]): String = java.util.Base64.getEncoder.encodeToString(bytes)
+
+val maxInputFileBytes = 16L * 1024 * 1024
+def readTextFile(fileName: String, description: String): String = {
+  val path = Paths.get(fileName)
+  check(Files.isRegularFile(path), s"$description: $fileName is not a file")
+  check(Files.size(path) <= maxInputFileBytes, s"$description: $fileName is larger than $maxInputFileBytes bytes")
+  new String(Files.readAllBytes(path), "UTF-8")
+}
+def readJsonFile(fileName: String, description: String): Json =
+  io.circe.parser.parse(readTextFile(fileName, description)).fold(
+    parseError => stop(s"$description: $fileName is not JSON: ${parseError.getMessage}"), identity)
+// checkFileIsNew: an existing file stays as it is and the script stops. A sign step calls it before the signer runs,
+// so that no signature is made that the script cannot write.
+def checkFileIsNew(fileName: String, description: String): Unit =
+  check(!Files.exists(Paths.get(fileName)), s"$description: $fileName exists. Move it away to write it again.")
+// writeNewTextFile: writes a new file with mode 0600.
+def writeNewTextFile(fileName: String, text: String, description: String): Unit = {
+  val path = Paths.get(fileName)
+  checkFileIsNew(fileName, description)
+  Files.createFile(path, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+  Files.write(path, text.getBytes("UTF-8"), StandardOpenOption.WRITE)
+  say(s"wrote $description: $fileName")
+}
+
+def jsonField[A: io.circe.Decoder](json: Json, fieldName: String, description: String): A =
+  json.hcursor.downField(fieldName).as[A].fold(
+    decodeError => stop(s"$description has no valid field '$fieldName': ${decodeError.getMessage}"), identity)
+def checkJsonKeys(json: Json, expectedKeys: Set[String], description: String): Unit = {
+  val actualKeys = json.asObject.map(_.keys.toSet).getOrElse(stop(s"$description is not a JSON object"))
+  check(actualKeys == expectedKeys,
+    s"$description has the keys ${actualKeys.toSeq.sorted.mkString(",")}, expected ${expectedKeys.toSeq.sorted.mkString(",")}")
+}
+
+// --- Your participant ---
+val participant = participants.remote match {
+  case Seq(single) => single
+  case other => stop(s"expected exactly one remote participant in the console configuration, found ${other.size}")
+}
+// The synchronizer is looked up on first use, so a script can do offline checks before it needs the participant.
+lazy val connectedSynchronizer = {
+  val alias = requiredEnvironmentVariable("SYNCHRONIZER_ALIAS")
+  participant.synchronizers.list_connected().find(_.synchronizerAlias.unwrap == alias)
+    .getOrElse(stop(s"your participant is not connected to the synchronizer alias '$alias'"))
+}
+lazy val physicalSynchronizerId = connectedSynchronizer.physicalSynchronizerId
+// The ceremony files name the logical id. A synchronizer upgrade changes the physical id (protocol version and
+// serial) and keeps the logical id.
+lazy val logicalSynchronizerIdText: String = physicalSynchronizerId.logical.toProtoPrimitive
+lazy val synchronizerTopologyStore: TopologyStoreId.Synchronizer = TopologyStoreId.Synchronizer(physicalSynchronizerId)
+lazy val protocolVersion = physicalSynchronizerId.protocolVersion
+
+// --- Owner keys ---
+val ed25519SignatureLengthBytes = 64
+def parseOwnerPublicKey(publicKeyDer: Array[Byte], description: String): SigningPublicKey =
+  SigningPublicKey
+    .create(CryptoKeyFormat.DerX509Spki, ByteString.copyFrom(publicKeyDer), SigningKeySpec.EcCurve25519, SigningKeyUsage.All)
+    .getOrElse(stop(s"$description is not an Ed25519 public key in DER X.509 SubjectPublicKeyInfo format"))
+def loadOwnerPublicKeyFile(fileName: String): (SigningPublicKey, Array[Byte]) = {
+  val path = Paths.get(fileName)
+  check(Files.isRegularFile(path), s"owner public key file $fileName is not a file")
+  check(Files.size(path) <= 1024, s"owner public key file $fileName is larger than 1024 bytes")
+  val publicKeyDer = Files.readAllBytes(path)
+  (parseOwnerPublicKey(publicKeyDer, s"owner public key file $fileName"), publicKeyDer)
+}
+// hashToSign: the bytes that an owner key signs for a Canton hash, as lowercase hex (34 bytes: multihash prefix and SHA-256).
+def hashToSignHex(hash: Hash): String = bytesToHex(hash.getCryptographicEvidence.toByteArray)
+// ownerSignatureIsValid: checks an Ed25519 signature with the JDK, without the participant.
+def ownerSignatureIsValid(publicKeyDer: Array[Byte], signedBytes: Array[Byte], signatureBytes: Array[Byte]): Boolean = {
+  val publicKey = java.security.KeyFactory.getInstance("Ed25519")
+    .generatePublic(new java.security.spec.X509EncodedKeySpec(publicKeyDer))
+  val verifier = java.security.Signature.getInstance("Ed25519")
+  verifier.initVerify(publicKey)
+  verifier.update(signedBytes)
+  try verifier.verify(signatureBytes)
+  catch { case _: java.security.SignatureException => false }
+}
+def ownerSignature(signatureBytes: Array[Byte], ownerFingerprint: Fingerprint): Signature =
+  Signature.fromExternalSigning(
+    SignatureFormat.fromSigningAlgoSpec(SigningAlgorithmSpec.Ed25519),
+    ByteString.copyFrom(signatureBytes),
+    ownerFingerprint,
+    SigningAlgorithmSpec.Ed25519,
+  )
+
+// --- Owner signer ---
+// Two sources, in this order:
+//   OWNER_SIGNATURES_FILE  JSON object {"<hash hex>": "<signature hex>"}: signatures that you made out of band.
+//   OWNER_SIGNER_ARGV      JSON array: the signer program, then its arguments. The script appends the hash hex as the
+//                          last argument, runs the program without a shell and reads the signature hex from stdout.
+// OWNER_SIGNER_MAX_SECONDS (default 30, at most 3600) stops a signer that does not finish.
+val ownerSignerMaxSecondsLimit = 3600
+val ownerSignerMaxOutputCharacters = 1024
+lazy val ownerSignerMaxSeconds: Int = {
+  val text = optionalEnvironmentVariable("OWNER_SIGNER_MAX_SECONDS").getOrElse("30")
+  val seconds = text.toIntOption.getOrElse(stop(s"OWNER_SIGNER_MAX_SECONDS is not an integer: $text"))
+  check(seconds > 0 && seconds <= ownerSignerMaxSecondsLimit, s"OWNER_SIGNER_MAX_SECONDS is outside 1..$ownerSignerMaxSecondsLimit")
+  seconds
+}
+lazy val ownerSignaturesFromFile: Option[Map[String, String]] = optionalEnvironmentVariable("OWNER_SIGNATURES_FILE").map { fileName =>
+  readJsonFile(fileName, "owner signatures file").as[Map[String, String]].fold(
+    decodeError => stop(s"owner signatures file $fileName is not a JSON object of strings: ${decodeError.getMessage}"), identity)
+}
+lazy val ownerSignerArgv: Seq[String] = {
+  val argv = io.circe.parser.decode[Vector[String]](requiredEnvironmentVariable("OWNER_SIGNER_ARGV")).fold(
+    decodeError => stop(s"OWNER_SIGNER_ARGV must be a JSON array of strings: ${decodeError.getMessage}"), identity)
+  check(argv.nonEmpty && argv.forall(_.nonEmpty), "OWNER_SIGNER_ARGV is empty or holds an empty argument")
+  argv
+}
+// runOwnerSigner: stdout of the signer is the signature; its stderr goes to the console stderr.
+def runOwnerSigner(hashHex: String): String = {
+  val signerOutputFile = Files.createTempFile("owner-signer-", ".out")
+  try {
+    val signerProcess =
+      try new java.lang.ProcessBuilder(java.util.Arrays.asList((ownerSignerArgv :+ hashHex): _*))
+        .redirectInput(java.lang.ProcessBuilder.Redirect.from(new java.io.File("/dev/null")))
+        .redirectOutput(signerOutputFile.toFile)
+        .redirectError(java.lang.ProcessBuilder.Redirect.INHERIT)
+        .start()
+      catch { case startError: java.io.IOException => stop(s"the owner signer could not start: ${startError.getMessage}") }
+    if (!signerProcess.waitFor(ownerSignerMaxSeconds.toLong, java.util.concurrent.TimeUnit.SECONDS)) {
+      signerProcess.destroyForcibly()
+      signerProcess.waitFor(5L, java.util.concurrent.TimeUnit.SECONDS)
+      stop(s"the owner signer did not finish in $ownerSignerMaxSeconds s and was stopped")
+    }
+    check(signerProcess.exitValue == 0, s"the owner signer exited with ${signerProcess.exitValue}")
+    check(Files.size(signerOutputFile) <= ownerSignerMaxOutputCharacters,
+      s"the owner signer printed more than $ownerSignerMaxOutputCharacters characters")
+    new String(Files.readAllBytes(signerOutputFile), "US-ASCII").trim
+  } finally Files.deleteIfExists(signerOutputFile)
+}
+// signWithOwnerKey: the owner signature of one hash. The script checks the signature against your public key
+// before it uses it, so a wrong key or a wrong signature format stops here.
+def signWithOwnerKey(hash: Hash, ownerKey: SigningPublicKey, ownerKeyDer: Array[Byte], description: String): Signature = {
+  val hashHex = hashToSignHex(hash)
+  val signatureHex = ownerSignaturesFromFile match {
+    case Some(signatures) =>
+      signatures.getOrElse(hashHex, stop(s"the owner signatures file has no signature of $hashHex ($description)"))
+    case None => runOwnerSigner(hashHex)
+  }
+  check(signatureHex.matches(s"^[0-9a-f]{${ed25519SignatureLengthBytes * 2}}$$"),
+    s"the signature of $description has ${signatureHex.length} characters, expected ${ed25519SignatureLengthBytes * 2} lowercase hex")
+  val signatureBytes = hexToBytes(signatureHex, s"signature of $description")
+  check(ownerSignatureIsValid(ownerKeyDer, hash.getCryptographicEvidence.toByteArray, signatureBytes),
+    s"the signature of $description is not a valid Ed25519 signature of $hashHex by your owner key ${ownerKey.fingerprint.toProtoPrimitive}")
+  ownerSignature(signatureBytes, ownerKey.fingerprint)
+}
+
+// --- Waits ---
+val topologyEffectiveMaxAttempts = 240
+val topologyEffectivePollMillis = 500
+def awaitTopology(description: String)(isEffective: => Boolean): Unit = {
+  var attempt = 0
+  while (!isEffective) {
+    attempt += 1
+    if (attempt >= topologyEffectiveMaxAttempts) stop(s"topology not effective after ${topologyEffectiveMaxAttempts * topologyEffectivePollMillis / 1000} s: $description")
+    Thread.sleep(topologyEffectivePollMillis)
+  }
+}
+
+// --- Topology transaction files ---
+val topologyDeserializationContext = TopologyTransactionDeserializationContext(com.digitalasset.canton.protocol.SynchronizerLimits.default)
+def decodeTopologyTransaction(transactionBytes: Array[Byte], description: String): TopologyTransaction[TopologyChangeOp, TopologyMapping] =
+  TopologyTransaction.fromTrustedByteString(topologyDeserializationContext)(ByteString.copyFrom(transactionBytes))
+    .fold(error => stop(s"$description does not decode: $error"), transaction => transaction)
+def decodeSignedTopologyTransaction(transactionBytes: Array[Byte], description: String): GenericSignedTopologyTransaction =
+  SignedTopologyTransaction.fromTrustedByteString(topologyDeserializationContext)(ByteString.copyFrom(transactionBytes))
+    .fold(error => stop(s"$description does not decode: $error"), transaction => transaction)
+def rawSignatureBytes(signature: Signature): Array[Byte] = signature.toProtoV30.signature.toByteArray
