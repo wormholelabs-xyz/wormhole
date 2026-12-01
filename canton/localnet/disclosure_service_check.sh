@@ -4,7 +4,7 @@
 # Usage: disclosure_service_check.sh check [<current-set-key-indices>]
 #        disclosure_service_check.sh hosting-change [<owner-name> <owner-name>]
 #        disclosure_service_check.sh down
-#   check           D1 to D5, D7 to D9 against a service that reads sv as guardianGovernance. The default key indices
+#   check           D1 to D5, D7 to D10 against a service that reads sv as guardianGovernance. The default key indices
 #                   are 1 (the guardian set after gg_operator_independence.sh 0 1).
 #   hosting-change  D6: replicates the guardian namespace parties to guardian4, removes app-user as a host, and compares
 #                   service instances on sv, app-user and guardian4 with the ledger. Run it after check. It changes
@@ -13,13 +13,16 @@
 #
 # Checks:
 #   D1 bootstrap and /v1/readyz 200          D2 singletons equal the ACS of sv (contract id, blob, template)
-#   D3 covering ReplayNode and claimed-roots node equal the ledger through a split (more than 128 digests)
-#   D4 each served ReplayNode is active once the index offset is past the archive offset
-#   D5 submissions with only served blobs: VerifyAndConsumeVAA, and ClaimReplayRoot by a party on app-user that is not a
-#      stakeholder; stale blobs fail with LOCAL_VERDICT_INACTIVE_CONTRACTS
+#   D3 the claimed-roots node of each claimed (consumer, namespace) pair equals the ledger
+#   D4 the claimed-roots node served after a claim is active, not the node that the claim archived
+#   D5 submissions with served blobs: VerifyAndConsumeVAA until the integrator trie splits (more than 128 digests; the
+#      integrator takes its node from its own ACS), and ClaimReplayRoot by a party on app-user that is not a
+#      stakeholder; a stale claimed-roots blob fails with LOCAL_VERDICT_INACTIVE_CONTRACTS
 #   D6 hosting change (hosting-change): sv and guardian4 are consistent; app-user reports read_party_not_hosted
 #   D7 idle ledger lag, resnapshot metrics and the core package count
-#   D8 restart rebuilds the same answers     D9 a small byte cap serves the singletons only
+#   D8 restart rebuilds the same answers
+#   D9 a small byte cap serves the singletons; a claimed-roots lookup that misses after a skip gives 503
+#   D10 /v1/replay-node for a consumer other than guardianGovernance gives 404 with the fixed message
 #
 # The service binary is built from this checkout. The LocalNet Ledger API needs a JWT, and the service supports only
 # OAuth2 over TLS or no authentication. An nginx container per participant (the pinned image of images.lock) therefore
@@ -385,11 +388,6 @@ check_json_matches() {
   jq -e "$1" <<<"$2" > /dev/null
 }
 
-# ledger_replay_nodes: the ReplayNode created events that guardianGovernance sees on sv.
-ledger_replay_nodes() {
-  active_contracts "$SUBMITTING_VALIDATOR" "$GG_PARTY" "$REPLAY_NODE_SUFFIX"
-}
-
 # ledger_singleton_with_blob <qualified-template-suffix>: {contractId, templateId, createdEventBlob, synchronizerId} of
 # the one active contract of guardianGovernance on sv.
 ledger_singleton_with_blob() {
@@ -463,11 +461,24 @@ verify_and_consume_command() {
     '{encodedVAA: {tag: "EncodedVaa", value: $vaa}, consumer: $consumer, namespace: $namespace, replayNodeCid: $node}')"
 }
 
-# submit_consume_response <command-id> <vaa-hex> <served-core-state-json> <served-replay-node-json>
+# submit_consume_response <command-id> <vaa-hex> <served-core-state-json> <replay-node-cid>: the integrator signs its
+# ReplayNode, thus only the CoreState needs a disclosure.
 submit_consume_response() {
   submit_local_response "$SUBMITTING_VALIDATOR" "$1" "$(json_array "\"$integrator_party\"")" \
-    "$(verify_and_consume_command "$(jq -r .contractId <<<"$3")" "$2" "$(jq -r .contractId <<<"$4")")" \
-    "$(json_array "$(lookup_response_disclosure "$3")" "$(lookup_response_disclosure "$4")")"
+    "$(verify_and_consume_command "$(jq -r .contractId <<<"$3")" "$2" "$4")" \
+    "$(json_array "$(lookup_response_disclosure "$3")")"
+}
+
+# integrator_covering_node <digest>: the contract id of the integrator ReplayNode that covers the digest, from the ACS of
+# the integrator. The core service does not serve the nodes of a consumer other than guardianGovernance.
+integrator_covering_node() {
+  covering_replay_node_in_acs "$(active_contracts "$SUBMITTING_VALIDATOR" "$integrator_party" "$REPLAY_NODE_SUFFIX")" \
+    "$integrator_party" "$replay_namespace" "$1"
+}
+
+# record_claimed_pair <consumer> <namespace>: a pair that ClaimReplayRoot recorded in the claimed-roots tree.
+record_claimed_pair() {
+  printf '%s\t%s\n' "$1" "$2" >> "$claimed_pairs_file"
 }
 
 # message_vaa <sequence>: a message VAA of the current guardian set.
@@ -504,35 +515,53 @@ claim_integrator_replay_root() {
   else
     record_check D3 FAIL "ClaimReplayRoot archived '$archived_claimed_roots_node', served $(jq -r .claimedRootsNode.contractId <<<"$served")"
   fi
+  archived_replay_node_ids "$transaction" >> "$archived_node_ids_file"
+  record_claimed_pair "$integrator_party" "$replay_namespace"
   last_core_offset="$(jq -r .offset <<<"$transaction")"
+  check_claimed_roots_node_after_claim "$archived_claimed_roots_node"
 }
 
-# consume_until_split: VerifyAndConsumeVAA MAX_CONSUMES times with served blobs. Before each consume, the served covering
-# node equals the ledger covering node and is active.
+# check_claimed_roots_node_after_claim <archived-node-id>: D4 once the index offset is at the claim offset, the served
+# claimed-roots node of the claimed pair is the ledger covering node, not the node that the claim archived.
+check_claimed_roots_node_after_claim() {
+  local archived_node_id="$1" served served_node_id ledger_node_id
+  served="$(service_lookup_at_offset sv-main "$(claimed_roots_node_query_path "$integrator_party" "$replay_namespace")" "$last_core_offset")" \
+    || { record_check D4 FAIL "no served claimed-roots node at or past the claim offset $last_core_offset"; return 1; }
+  served_node_id="$(jq -r .contractId <<<"$served")"
+  ledger_node_id="$(claimed_roots_node_covering "$integrator_party" "$replay_namespace")"
+  check_or_record D4 "claimed-roots node served at or past the claim offset $last_core_offset is not the archived node ${archived_node_id:0:16}" \
+    test "$served_node_id" != "$archived_node_id"
+  check_or_record D4 "claimed-roots node served at or past the claim offset equals the ledger covering node" \
+    test "$served_node_id" == "$ledger_node_id"
+}
+
+# check_third_party_replay_node_is_not_served <check-id> <name> <digest>: /v1/replay-node for the integrator gives 404 with
+# REPLAY_CONSUMER_NOT_SERVED_MESSAGE.
+check_third_party_replay_node_is_not_served() {
+  local check_id="$1" name="$2" response
+  response="$(service_get "$name" "$(replay_node_query_path "$integrator_party" "$replay_namespace" "$3")")"
+  write_evidence_json "third-party-replay-node-$name.json" "$(jq -cn --arg status "$(tail -n 1 <<<"$response")" --arg body "$(sed '$d' <<<"$response")" \
+    '{httpStatus: $status, body: ($body | fromjson? // $body)}')"
+  check_or_record "$check_id" "$name: /v1/replay-node for the integrator gives 404 \"$REPLAY_CONSUMER_NOT_SERVED_MESSAGE\"" \
+    check_replay_consumer_not_served_response "$response"
+}
+
+# consume_until_split: VerifyAndConsumeVAA MAX_CONSUMES times with the served CoreState and the covering node from the ACS
+# of the integrator.
 consume_until_split() {
-  local consume_number vaa digest served_node served_core_state ledger_node response transaction created_count
-  local lookup_mismatches=0 archived_served=0 rejected_consumes=0
+  local consume_number vaa digest replay_node_id served_core_state response transaction created_count rejected_consumes=0
   for ((consume_number = 1; consume_number <= MAX_CONSUMES; consume_number++)); do
     vaa="$(message_vaa "$((run_label * 1000 + consume_number))")"
     digest="$(jq -er .digestHex <<<"$vaa")"
-    served_node="$(service_lookup_at_offset sv-main "$(replay_node_query_path "$integrator_party" "$replay_namespace" "$digest")" "$last_core_offset")" \
-      || { record_check D3 FAIL "consume $consume_number: no served covering node"; return 1; }
+    if (( consume_number == 1 )); then
+      check_third_party_replay_node_is_not_served D10 sv-main "$digest"
+    fi
     served_core_state="$(service_lookup_at_offset sv-main /v1/core-state "$last_core_offset")" \
       || { record_check D5 FAIL "consume $consume_number: no served CoreState"; return 1; }
-    ledger_node="$(covering_replay_node_in_acs "$(ledger_replay_nodes)" "$integrator_party" "$replay_namespace" "$digest")" \
-      || { record_check D3 FAIL "consume $consume_number: the ledger has no single covering node"; return 1; }
-    if [[ "$(jq -r .contractId <<<"$served_node")" != "$ledger_node" ]]; then
-      lookup_mismatches=$((lookup_mismatches + 1))
-      echo "consume $consume_number: served $(jq -r .contractId <<<"$served_node"), ledger $ledger_node" >&2
-    fi
-    if grep -qxF "$(jq -r .contractId <<<"$served_node")" "$archived_node_ids_file"; then
-      archived_served=$((archived_served + 1))
-    fi
-    if (( consume_number == REPLAY_SPLIT_THRESHOLD + 1 )); then
-      pre_split_parent_node="$served_node"
-    fi
+    replay_node_id="$(integrator_covering_node "$digest")" \
+      || { record_check D5 FAIL "consume $consume_number: the integrator ACS has no single covering node"; return 1; }
     response="$(submit_consume_response "disclosure-consume-$run_label-$consume_number" "$(jq -r .vaaHex <<<"$vaa")" \
-      "$served_core_state" "$served_node")"
+      "$served_core_state" "$replay_node_id")"
     if [[ "$(tail -n 1 <<<"$response")" != 200 ]]; then
       rejected_consumes=$((rejected_consumes + 1))
       echo "consume $consume_number rejected: $(sed '$d' <<<"$response" | head -c 400)" >&2
@@ -540,98 +569,44 @@ consume_until_split() {
     fi
     transaction="$(sed '$d' <<<"$response" | jq -c .transaction)"
     last_core_offset="$(jq -r .offset <<<"$transaction")"
-    archived_replay_node_ids "$transaction" >> "$archived_node_ids_file"
     printf '%s\n' "$digest" >> "$consumed_digests_file"
     created_count="$(created_replay_node_count_in "$transaction" "$replay_namespace")"
     if (( created_count == 16 )); then
       split_offset="$last_core_offset"
-      split_parent_node_id="$(archived_replay_node_ids "$transaction" | head -n 1)"
-      echo "consume $consume_number split ${split_parent_node_id:0:16} into 16 nodes at offset $split_offset"
+      echo "consume $consume_number split the integrator root into 16 nodes at offset $split_offset"
     fi
     (( consume_number % 16 == 0 )) && echo "consumed $consume_number digests; last offset $last_core_offset"
   done
   write_evidence_json consume-flood.json "$(jq -cn --argjson consumes "$(wc -l < "$consumed_digests_file" | tr -d ' ')" \
-    --argjson mismatches "$lookup_mismatches" --argjson archivedServed "$archived_served" --argjson rejected "$rejected_consumes" \
-    --arg splitOffset "${split_offset:-}" --arg splitParent "${split_parent_node_id:-}" --argjson threshold "$REPLAY_SPLIT_THRESHOLD" \
-    '{consumedDigests: $consumes, splitThreshold: $threshold, servedLedgerMismatches: $mismatches, archivedNodesServed: $archivedServed,
-      rejectedConsumes: $rejected, splitOffset: $splitOffset, splitParentNode: $splitParent}')"
-  check_or_record D5 "each of $MAX_CONSUMES VerifyAndConsumeVAA submissions with the served CoreState and covering node commits" \
+    --argjson rejected "$rejected_consumes" --arg splitOffset "${split_offset:-}" --argjson threshold "$REPLAY_SPLIT_THRESHOLD" \
+    '{consumedDigests: $consumes, splitThreshold: $threshold, rejectedConsumes: $rejected, splitOffset: $splitOffset}')"
+  check_or_record D5 "each of $MAX_CONSUMES VerifyAndConsumeVAA submissions with the served CoreState commits" \
     test "$rejected_consumes" -eq 0
-  check_or_record D3 "before each consume the served covering node equals the ledger covering node ($lookup_mismatches mismatches)" \
-    test "$lookup_mismatches" -eq 0
-  check_or_record D3 "a split happened: more than $REPLAY_SPLIT_THRESHOLD digests in one namespace" test -n "${split_offset:-}"
-  check_or_record D4 "no lookup served an archived node once the index reached the last consume ($archived_served)" \
-    test "$archived_served" -eq 0
+  check_or_record D5 "the integrator trie split: more than $REPLAY_SPLIT_THRESHOLD digests in one namespace" test -n "${split_offset:-}"
 }
 
-# compare_covering_nodes_after_split <check-id> <name>: for every consumed digest and one synthetic digest per first nibble,
-# the served covering node equals the ledger covering node and is active. Writes covering-nodes-<name>.json.
-compare_covering_nodes_after_split() {
-  local check_id="$1" name="$2" ledger_offset replay_nodes digest nibble served ledger_node rows_file mismatches archived_rows
-  rows_file="$gg_work_dir/covering-rows-$name.jsonl"
+# compare_claimed_roots_nodes <check-id> <name>: for each claimed pair, the served claimed-roots node equals the ledger
+# covering node and is active. Writes claimed-roots-nodes-<name>.json.
+compare_claimed_roots_nodes() {
+  local check_id="$1" name="$2" ledger_offset consumer namespace served ledger_node rows_file mismatches archived_rows
+  rows_file="$gg_work_dir/claimed-roots-rows-$name.jsonl"
   : > "$rows_file"
   ledger_offset="$(instance_ledger_end_of "$name")"
-  replay_nodes="$(ledger_replay_nodes)"
-  for digest in $(cat "$consumed_digests_file"; for nibble in 0 1 2 3 4 5 6 7 8 9 a b c d e f; do synthetic_digest_with_first_nibble "$nibble"; done); do
-    served="$(service_lookup_at_offset "$name" "$(replay_node_query_path "$integrator_party" "$replay_namespace" "$digest")" "$ledger_offset")" \
+  while IFS=$'\t' read -r consumer namespace; do
+    served="$(service_lookup_at_offset "$name" "$(claimed_roots_node_query_path "$consumer" "$namespace")" "$ledger_offset")" \
       || served='{"contractId": "none"}'
-    ledger_node="$(covering_replay_node_in_acs "$replay_nodes" "$integrator_party" "$replay_namespace" "$digest" 2>&1)" || true
-    jq -cn --arg digest "$digest" --arg served "$(jq -r .contractId <<<"$served")" --arg ledger "$ledger_node" \
+    ledger_node="$(claimed_roots_node_covering "$consumer" "$namespace" 2>&1)" || true
+    jq -cn --arg consumer "$consumer" --arg namespace "$namespace" --arg served "$(jq -r .contractId <<<"$served")" --arg ledger "$ledger_node" \
       --argjson archived "$(grep -qxF "$(jq -r .contractId <<<"$served")" "$archived_node_ids_file" && echo true || echo false)" \
-      '{digest: $digest, servedNode: $served, ledgerNode: $ledger, equal: ($served == $ledger), servedNodeIsArchived: $archived}' >> "$rows_file"
-  done
+      '{consumer: $consumer, namespace: $namespace, servedNode: $served, ledgerNode: $ledger, equal: ($served == $ledger),
+        servedNodeIsArchived: $archived}' >> "$rows_file"
+  done < "$claimed_pairs_file"
   mismatches="$(jq -s '[.[] | select(.equal | not)] | length' "$rows_file")"
   archived_rows="$(jq -s '[.[] | select(.servedNodeIsArchived)] | length' "$rows_file")"
-  write_evidence_json "covering-nodes-$name.json" "$(jq -sc --argjson offset "$ledger_offset" \
-    '{ledgerOffset: $offset, rows: ., distinctServedNodes: ([.[].servedNode] | unique | length)}' "$rows_file")"
-  check_or_record "$check_id" "$name: $(wc -l < "$rows_file" | tr -d ' ') digests on all 16 sides of the split, served covering node equals the ledger ($mismatches mismatches)" \
+  write_evidence_json "claimed-roots-nodes-$name.json" "$(jq -sc --argjson offset "$ledger_offset" '{ledgerOffset: $offset, rows: .}' "$rows_file")"
+  check_or_record "$check_id" "$name: $(wc -l < "$rows_file" | tr -d ' ') claimed pairs, served claimed-roots node equals the ledger ($mismatches mismatches)" \
     test "$mismatches" -eq 0
-  check_or_record D4 "$name: no served node is archived ($archived_rows rows), index offset past the split offset ${split_offset:-?}" \
-    test "$archived_rows" -eq 0
-}
-
-# check_split_parent_is_not_served: D4 at or past the split offset, a digest of each first nibble gets a node other than
-# the split parent. The parent was the root node, so it covered each of these digests before the split.
-check_split_parent_is_not_served() {
-  local nibble served served_node_id lookup_count=0 parent_answer_count=0
-  [[ -n "${split_offset:-}" && -n "${split_parent_node_id:-}" ]] || { record_check D4 FAIL "no split recorded"; return 1; }
-  for nibble in 0 1 2 3 4 5 6 7 8 9 a b c d e f; do
-    served="$(service_lookup_at_offset sv-main "$(replay_node_query_path "$integrator_party" "$replay_namespace" \
-      "$(synthetic_digest_with_first_nibble "$nibble")")" "$split_offset")" \
-      || { record_check D4 FAIL "no covering node for first nibble $nibble at or past the split offset $split_offset"; return 1; }
-    served_node_id="$(jq -r .contractId <<<"$served")"
-    lookup_count=$((lookup_count + 1))
-    [[ "$served_node_id" != "$split_parent_node_id" ]] || parent_answer_count=$((parent_answer_count + 1))
-  done
-  check_or_record D4 "$lookup_count lookups at or past the split offset $split_offset, one for each first nibble: $parent_answer_count give the split parent ${split_parent_node_id:0:16}" \
-    test "$parent_answer_count" -eq 0
-}
-
-# check_stale_replay_node_fails: the parent node served before the split, then the fresh node.
-check_stale_replay_node_fails() {
-  local vaa served_core_state fresh_node response
-  [[ -n "${pre_split_parent_node:-}" ]] || { record_check D5 FAIL "no node captured before the split"; return 1; }
-  vaa="$(message_vaa "$((run_label * 1000 + 999))")"
-  served_core_state="$(service_lookup_at_offset sv-main /v1/core-state "$last_core_offset")" || { record_check D5 FAIL "no served CoreState"; return 1; }
-  response="$(submit_consume_response "disclosure-consume-stale-$run_label" "$(jq -r .vaaHex <<<"$vaa")" "$served_core_state" "$pre_split_parent_node")"
-  write_evidence_json stale-replay-node-response.json "$(jq -cn --arg status "$(tail -n 1 <<<"$response")" --arg body "$(sed '$d' <<<"$response")" \
-    --arg node "$(jq -r .contractId <<<"$pre_split_parent_node")" '{httpStatus: $status, staleNode: $node, body: ($body | fromjson? // $body)}')"
-  if classify_submit_response "$response" "$INACTIVE_CONTRACT_ERROR"; then
-    record_check D5 PASS "VerifyAndConsumeVAA with the node blob served before the split: $INACTIVE_CONTRACT_ERROR"
-  else
-    record_check D5 FAIL "VerifyAndConsumeVAA with the node blob served before the split: HTTP $(tail -n 1 <<<"$response") $(sed '$d' <<<"$response" | jq -c '{code, cause: (.cause // "" | .[0:200])}' 2> /dev/null || true)"
-  fi
-  fresh_node="$(service_lookup_at_offset sv-main "$(replay_node_query_path "$integrator_party" "$replay_namespace" "$(jq -r .digestHex <<<"$vaa")")" "$last_core_offset")" \
-    || { record_check D5 FAIL "no fresh covering node"; return 1; }
-  response="$(submit_consume_response "disclosure-consume-fresh-$run_label" "$(jq -r .vaaHex <<<"$vaa")" "$served_core_state" "$fresh_node")"
-  if [[ "$(tail -n 1 <<<"$response")" == 200 ]]; then
-    record_check D5 PASS "control: the same VAA with a fresh served node commits"
-    last_core_offset="$(sed '$d' <<<"$response" | jq -r .transaction.offset)"
-    archived_replay_node_ids "$(sed '$d' <<<"$response" | jq -c .transaction)" >> "$archived_node_ids_file"
-    jq -r .digestHex <<<"$vaa" >> "$consumed_digests_file"
-  else
-    record_check D5 FAIL "control: fresh served node: HTTP $(tail -n 1 <<<"$response") $(sed '$d' <<<"$response" | head -c 300)"
-  fi
+  check_or_record D4 "$name: no served claimed-roots node is archived ($archived_rows rows)" test "$archived_rows" -eq 0
 }
 
 # check_claim_from_app_user: a party on app-user that only reads served blobs claims a root, and a
@@ -654,6 +629,8 @@ check_claim_from_app_user() {
   response="$(submit_claim_response app-user "disclosure-claim-app-user-$run_label" "$claimant_party" "$replay_namespace" "$served")"
   if [[ "$(tail -n 1 <<<"$response")" == 200 ]]; then
     record_check D5 PASS "ClaimReplayRoot on app-user by $claimant_party, no stakeholder of the registry or the claimed-roots node, with served blobs only"
+    archived_replay_node_ids "$(sed '$d' <<<"$response" | jq -c .transaction)" >> "$archived_node_ids_file"
+    record_claimed_pair "$claimant_party" "$replay_namespace"
   else
     record_check D5 FAIL "ClaimReplayRoot on app-user with served blobs: HTTP $(tail -n 1 <<<"$response") $(sed '$d' <<<"$response" | head -c 300)"
   fi
@@ -771,17 +748,18 @@ measure_replay_node_blob_sizes() {
 
 # --- D8, D9 ---
 
-# capture_answers <name>: the contract ids of each singleton route and of the covering node of each consumed digest.
+# capture_answers <name>: the contract ids of each singleton route and of the claimed-roots node of each claimed pair.
 capture_answers() {
-  local name="$1" route_entry digest minimum_offset
+  local name="$1" route_entry consumer namespace minimum_offset path
   minimum_offset="$(instance_ledger_end_of "$name")"
   {
     for route_entry in "${SINGLETON_ROUTES[@]}"; do
       printf '%s %s\n' "${route_entry%%|*}" "$(service_lookup_at_offset "$name" "${route_entry%%|*}" "$minimum_offset" | jq -r .contractId)"
     done
-    while IFS= read -r digest; do
-      printf '%s %s\n' "$digest" "$(service_lookup_at_offset "$name" "$(replay_node_query_path "$integrator_party" "$replay_namespace" "$digest")" "$minimum_offset" | jq -r .contractId)"
-    done < "$consumed_digests_file"
+    while IFS=$'\t' read -r consumer namespace; do
+      path="$(claimed_roots_node_query_path "$consumer" "$namespace")"
+      printf '%s %s\n' "$path" "$(service_lookup_at_offset "$name" "$path" "$minimum_offset" | jq -r .contractId)"
+    done < "$claimed_pairs_file"
   }
 }
 
@@ -800,7 +778,8 @@ check_restart_serves_same_answers() {
     test "$answers_before" == "$answers_after"
 }
 
-# check_small_byte_cap: a cap that holds exactly the three singletons plus one entry overhead.
+# check_small_byte_cap: a cap that holds exactly the three singletons plus one entry overhead. The replay node budget is
+# 90 % of the cap, thus the index skips each claimed-roots node.
 check_small_byte_cap() {
   local singleton_bytes=0 route_entry blob_bytes byte_cap readiness response
   for route_entry in "${SINGLETON_ROUTES[@]}"; do
@@ -815,10 +794,10 @@ check_small_byte_cap() {
     check_json_matches '.httpStatus == 200 and .status == "ready_byte_cap_reached"' "$readiness"
   response="$(service_get byte-cap /v1/core-state)"
   check_or_record D9 "byte cap: /v1/core-state HTTP $(tail -n 1 <<<"$response")" test "$(tail -n 1 <<<"$response")" == 200
-  response="$(service_get byte-cap "$(replay_node_query_path "$integrator_party" "$replay_namespace" "$(head -n 1 "$consumed_digests_file")")")"
-  check_or_record D9 "byte cap: /v1/replay-node HTTP $(tail -n 1 <<<"$response"), expected 503" test "$(tail -n 1 <<<"$response")" == 503
   response="$(service_get byte-cap "$(claimed_roots_node_query_path "$integrator_party" "$replay_namespace")")"
-  check_or_record D9 "byte cap: /v1/claimed-roots-node HTTP $(tail -n 1 <<<"$response"), expected 503" test "$(tail -n 1 <<<"$response")" == 503
+  check_or_record D9 "byte cap: /v1/claimed-roots-node HTTP $(tail -n 1 <<<"$response"), expected 503 after the skip of the claimed-roots nodes" \
+    test "$(tail -n 1 <<<"$response")" == 503
+  check_third_party_replay_node_is_not_served D10 byte-cap "$(head -n 1 "$consumed_digests_file")"
   stop_service_instance byte-cap
 }
 
@@ -827,10 +806,11 @@ check_small_byte_cap() {
 write_check_context() {
   jq -cn --arg integrator "$integrator_party" --arg namespace "$replay_namespace" --arg setIndex "$guardian_set_index" \
     --arg keyIndices "$guardian_key_indices" --arg runLabel "$run_label" \
-    --rawfile digests "$consumed_digests_file" --rawfile archived "$archived_node_ids_file" \
+    --rawfile digests "$consumed_digests_file" --rawfile archived "$archived_node_ids_file" --rawfile claimedPairs "$claimed_pairs_file" \
     '{integratorParty: $integrator, replayNamespace: $namespace, guardianSetIndex: $setIndex, guardianKeyIndices: $keyIndices,
       runLabel: $runLabel, consumedDigests: ($digests | split("\n") | map(select(length > 0))),
-      archivedNodeIds: ($archived | split("\n") | map(select(length > 0)))}' > "$SUITE_CONTEXT_FILE"
+      archivedNodeIds: ($archived | split("\n") | map(select(length > 0))),
+      claimedPairs: ($claimedPairs | split("\n") | map(select(length > 0)))}' > "$SUITE_CONTEXT_FILE"
 }
 
 read_check_context() {
@@ -841,6 +821,7 @@ read_check_context() {
   guardian_key_indices="$(jq -er .guardianKeyIndices "$SUITE_CONTEXT_FILE")"
   jq -r '.consumedDigests[]' "$SUITE_CONTEXT_FILE" > "$consumed_digests_file"
   jq -r '.archivedNodeIds[]' "$SUITE_CONTEXT_FILE" > "$archived_node_ids_file"
+  jq -r '.claimedPairs[]' "$SUITE_CONTEXT_FILE" > "$claimed_pairs_file"
 }
 
 report_summary() {
@@ -864,8 +845,10 @@ prepare_run() {
   stop_leftover_service_instances
   consumed_digests_file="$gg_work_dir/consumed-digests.txt"
   archived_node_ids_file="$gg_work_dir/archived-node-ids.txt"
+  claimed_pairs_file="$gg_work_dir/claimed-pairs.tsv"
   : > "$consumed_digests_file"
   : > "$archived_node_ids_file"
+  : > "$claimed_pairs_file"
   run_label="$(date +%s)"
   last_core_offset=0
   echo "evidence $SUITE_EVIDENCE_DIR"
@@ -892,14 +875,12 @@ run_check() {
   echo "== D2. Singletons equal the ledger"
   compare_singletons_with_ledger D2 sv-main
 
-  echo "== D3, D4, D5. Claim, consume until a split, compare covering nodes"
+  echo "== D3, D4, D5, D10. Claim, consume until a split, compare claimed-roots nodes"
   claim_integrator_replay_root || report_summary check
   consume_until_split || true
   write_check_context
-  check_split_parent_is_not_served || true
-  compare_covering_nodes_after_split D3 sv-main
-  check_stale_replay_node_fails || true
   check_claim_from_app_user || true
+  compare_claimed_roots_nodes D3 sv-main
   write_check_context
 
   echo "== D7. Idle ledger lag for ${IDLE_LAG_SECONDS}s, resnapshots, core packages"
@@ -918,25 +899,24 @@ run_check() {
   start_service_instance app-user-main 2 app-user
   await_service_ready app-user-main D1 || true
   compare_singletons_with_ledger D2 app-user-main
-  compare_covering_nodes_after_split D3 app-user-main
+  compare_claimed_roots_nodes D3 app-user-main
   report_summary check
 }
 
-# hosting_answers_match_ledger <name>: singletons and covering nodes of the context digests equal the ledger of sv.
+# hosting_answers_match_ledger <name>: singletons and claimed-roots nodes of the context pairs equal the ledger of sv.
 hosting_answers_match_ledger() {
-  local name="$1" route_entry served ledger digest replay_nodes ledger_offset mismatches=0
+  local name="$1" route_entry served ledger consumer namespace ledger_offset mismatches=0
   ledger_offset="$(ledger_end_of "$SUBMITTING_VALIDATOR")"
   for route_entry in "${SINGLETON_ROUTES[@]}"; do
     served="$(service_get "$name" "${route_entry%%|*}" | sed '$d' | jq -r '.contractId // "none"' 2> /dev/null || echo none)"
     ledger="$(ledger_singleton_with_blob "${route_entry##*|}" | jq -r .contractId)"
     [[ "$served" == "$ledger" ]] || { mismatches=$((mismatches + 1)); echo "$name ${route_entry%%|*}: served $served, ledger $ledger" >&2; }
   done
-  replay_nodes="$(ledger_replay_nodes)"
-  while IFS= read -r digest; do
-    served="$(service_get "$name" "$(replay_node_query_path "$integrator_party" "$replay_namespace" "$digest")" | sed '$d' | jq -r '.contractId // "none"' 2> /dev/null || echo none)"
-    ledger="$(covering_replay_node_in_acs "$replay_nodes" "$integrator_party" "$replay_namespace" "$digest")"
+  while IFS=$'\t' read -r consumer namespace; do
+    served="$(service_get "$name" "$(claimed_roots_node_query_path "$consumer" "$namespace")" | sed '$d' | jq -r '.contractId // "none"' 2> /dev/null || echo none)"
+    ledger="$(claimed_roots_node_covering "$consumer" "$namespace")"
     [[ "$served" == "$ledger" ]] || mismatches=$((mismatches + 1))
-  done < "$consumed_digests_file"
+  done < "$claimed_pairs_file"
   echo "$name: $mismatches answers differ from the ledger of sv at offset $ledger_offset" >&2
   [[ "$mismatches" -eq 0 ]]
 }
@@ -960,15 +940,15 @@ record_hosting_outcome() {
   fi
 }
 
-# consume_after_hosting_change: core traffic after the change, with blobs from the sv instance.
+# consume_after_hosting_change: core traffic after the change, with the CoreState blob from the sv instance.
 consume_after_hosting_change() {
-  local consume_number vaa served_node served_core_state response
+  local consume_number vaa replay_node_id served_core_state response
   last_core_offset="$(ledger_end_of "$SUBMITTING_VALIDATOR")"
   for ((consume_number = 1; consume_number <= HOSTING_CONSUMES_AFTER_CHANGE; consume_number++)); do
     vaa="$(message_vaa "$((run_label * 1000 + consume_number))")"
-    served_node="$(service_lookup_at_offset hosting-sv "$(replay_node_query_path "$integrator_party" "$replay_namespace" "$(jq -r .digestHex <<<"$vaa")")" "$last_core_offset")" || return 1
+    replay_node_id="$(integrator_covering_node "$(jq -r .digestHex <<<"$vaa")")" || return 1
     served_core_state="$(service_lookup_at_offset hosting-sv /v1/core-state "$last_core_offset")" || return 1
-    response="$(submit_consume_response "disclosure-hosting-consume-$run_label-$consume_number" "$(jq -r .vaaHex <<<"$vaa")" "$served_core_state" "$served_node")"
+    response="$(submit_consume_response "disclosure-hosting-consume-$run_label-$consume_number" "$(jq -r .vaaHex <<<"$vaa")" "$served_core_state" "$replay_node_id")"
     [[ "$(tail -n 1 <<<"$response")" == 200 ]] || { echo "hosting consume $consume_number: $(sed '$d' <<<"$response" | head -c 300)" >&2; return 1; }
     last_core_offset="$(sed '$d' <<<"$response" | jq -r .transaction.offset)"
     jq -r .digestHex <<<"$vaa" >> "$consumed_digests_file"

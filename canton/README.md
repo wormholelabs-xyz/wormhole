@@ -810,7 +810,7 @@ A service indexes the active nodes by (consumer, namespace, prefix). The core
 service indexes only the tries whose consumer is `guardianGovernance`: the
 claimed-roots tree, and the tries of code that consumes as that party (NTT).
 A different consumer is a signatory of its nodes and reads them from its own
-ACS. Parties cost nothing, thus the core service does not hold their nodes.
+ACS. Parties are cheap to allocate, thus the core service does not hold their nodes.
 The service follows the `CreatedEvent`s of each consume and each split. For a digest, it serves
 the covering node's cid plus its explicit disclosure, alongside the
 `CoreState` disclosure it already serves (§4.3). Its answers need **no trust for

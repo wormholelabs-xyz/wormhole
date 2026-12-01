@@ -200,15 +200,30 @@ EOF_TABLE
 check_case "check_answers_have_contract_ids: empty second line" 1 - "line 2 has no contract id" check_answers_have_contract_ids "/v1/core-state $CONTRACT_ID_A
 $DIGEST_A1 "
 
+check_case "replay consumer 404 with the message" 0 - - check_replay_consumer_not_served_response \
+  "$(jq -cn --arg message "$REPLAY_CONSUMER_NOT_SERVED_MESSAGE" '{error: $message, requestId: "r"}')
+404"
+check_case "replay consumer 404 with another message" 1 - "not the replay consumer message" check_replay_consumer_not_served_response \
+  '{"error":"no live replay node covers the digest","requestId":"r"}
+404'
+check_case "replay consumer answer 503" 1 - "HTTP status 503, expected 404" check_replay_consumer_not_served_response \
+  "$(jq -cn --arg message "$REPLAY_CONSUMER_NOT_SERVED_MESSAGE" '{error: $message, requestId: "r"}')
+503"
+check_case "replay consumer 404 without a JSON body" 1 - "not the replay consumer message" check_replay_consumer_not_served_response 'not found
+404'
+
 GO_CONSTANTS_FILE="$work_dir/constants.go"
 printf '%s\n' 'const lagBound = 3 * time.Minute' 'const pollInterval = 5 * time.Second' 'const retention = 2 * time.Hour' \
-  'const overheadBytes = 1536' 'const derivedBytes = overheadBytes * 2' > "$GO_CONSTANTS_FILE"
+  'const overheadBytes = 1536' 'const derivedBytes = overheadBytes * 2' '	publicMessageGreeting  = "hello; world"' \
+  '	publicMessageComputed = prefix + "x"' > "$GO_CONSTANTS_FILE"
 check_case "go_duration_constant_seconds of minutes" 0 180 - go_duration_constant_seconds "$GO_CONSTANTS_FILE" lagBound
 check_case "go_duration_constant_seconds of seconds" 0 5 - go_duration_constant_seconds "$GO_CONSTANTS_FILE" pollInterval
 check_case "go_duration_constant_seconds of hours" 0 7200 - go_duration_constant_seconds "$GO_CONSTANTS_FILE" retention
 check_case "go_duration_constant_seconds of a missing name" 1 - "no duration constant" go_duration_constant_seconds "$GO_CONSTANTS_FILE" lag
 check_case "go_integer_constant" 0 1536 - go_integer_constant "$GO_CONSTANTS_FILE" overheadBytes
 check_case "go_integer_constant of an expression" 1 - "no integer constant" go_integer_constant "$GO_CONSTANTS_FILE" derivedBytes
+check_case "go_string_constant" 0 "hello; world" - go_string_constant "$GO_CONSTANTS_FILE" publicMessageGreeting
+check_case "go_string_constant of an expression" 1 - "no string constant" go_string_constant "$GO_CONSTANTS_FILE" publicMessageComputed
 
 # The suite constants equal the Go constants of the service.
 readonly SUITE_SCRIPT="$LOCALNET_TEST_DIR/../disclosure_service_check.sh"
@@ -219,6 +234,8 @@ check_case "LEDGER_LAG_BOUND_SECONDS equals DefaultLedgerLagBound" 0 \
 check_case "INDEX_ENTRY_OVERHEAD_BYTES equals indexEntryOverheadBytes" 0 \
   "$(go_integer_constant "$CANTONDISCLOSURE_DIR/indexed_core_contract.go" indexEntryOverheadBytes)" - \
   shell_readonly_integer "$SUITE_SCRIPT" INDEX_ENTRY_OVERHEAD_BYTES
+check_case "REPLAY_CONSUMER_NOT_SERVED_MESSAGE equals publicMessageReplayConsumerNotServed" 0 \
+  "$REPLAY_CONSUMER_NOT_SERVED_MESSAGE" - go_string_constant "$CANTONDISCLOSURE_DIR/http_handler.go" publicMessageReplayConsumerNotServed
 check_case "shell_readonly_integer of a missing name" 1 - "no readonly integer" shell_readonly_integer "$SUITE_SCRIPT" NO_SUCH_CONSTANT
 
 if ((failure_count > 0)); then

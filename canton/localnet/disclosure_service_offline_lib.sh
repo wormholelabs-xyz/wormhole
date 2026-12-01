@@ -41,6 +41,26 @@ replay_node_query_path() {
     '"/v1/replay-node?consumer=\($consumer | @uri)&namespace=\($namespace | @uri)&digest=\($digest)"'
 }
 
+# REPLAY_CONSUMER_NOT_SERVED_MESSAGE is publicMessageReplayConsumerNotServed of node/pkg/cantondisclosure: the 404 body of
+# /v1/replay-node for a consumer other than guardianGovernance.
+readonly REPLAY_CONSUMER_NOT_SERVED_MESSAGE="the service serves only guardianGovernance replay nodes; read your replay nodes from your own participant"
+
+# check_replay_consumer_not_served_response <service-get-output>: the body, then the HTTP status on the last line, is a
+# 404 with REPLAY_CONSUMER_NOT_SERVED_MESSAGE.
+check_replay_consumer_not_served_response() {
+  local http_status body
+  http_status="$(tail -n 1 <<<"$1")"
+  body="$(sed '$d' <<<"$1")"
+  if [[ "$http_status" != 404 ]]; then
+    echo "HTTP status $http_status, expected 404" >&2
+    return 1
+  fi
+  jq -e --arg message "$REPLAY_CONSUMER_NOT_SERVED_MESSAGE" '.error == $message' <<<"$body" > /dev/null 2>&1 || {
+    echo "404 body is not the replay consumer message: $(head -c 300 <<<"$body")" >&2
+    return 1
+  }
+}
+
 # claimed_roots_node_query_path <consumer> <namespace>: the /v1/claimed-roots-node path with URI-encoded parameters.
 claimed_roots_node_query_path() {
   jq -rn --arg consumer "$1" --arg namespace "$2" \
@@ -192,6 +212,14 @@ go_integer_constant() {
   local definition
   definition="$(grep -E "^const $2 = [0-9]+$" "$1")" || { echo "no integer constant $2 in $1" >&2; return 1; }
   awk '{ print $4 }' <<<"$definition"
+}
+
+# go_string_constant <go-file> <name>: the text of "<name> = "<text>"" in a const block.
+go_string_constant() {
+  local definition
+  definition="$(grep -E "^[[:space:]]*$2[[:space:]]+= \".*\"$" "$1")" || { echo "no string constant $2 in $1" >&2; return 1; }
+  definition="${definition#*\"}"
+  echo "${definition%\"}"
 }
 
 # shell_readonly_integer <script> <name>: the value of "readonly <name>=<digits>".

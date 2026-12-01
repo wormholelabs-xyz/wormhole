@@ -1469,7 +1469,7 @@ After one second without a 503 of that cause, the next request writes the last s
 | `wormhole_canton_disclosure_index_rebuilds_total` | The value increases. The `reason` label shows the cause. |
 | `wormhole_canton_disclosure_resnapshot_differences_total` | The value increases. The `kind` label shows the difference. |
 | `wormhole_canton_disclosure_index_ignored_unknown_archives` | The value increases. |
-| `wormhole_canton_disclosure_index_skipped_replay_node_creates` | The value increases. |
+| `wormhole_canton_disclosure_index_skipped_replay_node_creates` | The value increases. The index is at its replay node budget. A miss of a skipped node gives 503 until a rebuild. Increase `--indexByteCapBytes`. |
 
 The service calculates the gauges when Prometheus reads `/metrics`. Thus the ledger lag increases also while the index writer waits.
 The service reads its state one time for each read of `/metrics`. Thus the gauges of one read agree.
