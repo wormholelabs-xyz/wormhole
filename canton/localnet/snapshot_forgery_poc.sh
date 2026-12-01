@@ -115,10 +115,11 @@ attack_with_coin() {
     "$(exercise_command "$(jq -er .templateId <<<"$manager_disclosure")" "$manager_cid" Transfer "$(jq -n --arg user "$attacker_party" \
       --arg emitter "$emitter_cid" --arg coreState "$core_state_cid" --arg chain "$PEER_CHAIN_ID" \
       --arg recipient "$ATTACKER_RECIPIENT_ADDRESS" --arg rawAmount "$raw_amount" --arg coin "$coin_cid" \
-      --argjson extraArgs "$EMPTY_EXTRA_ARGS" '{
+      --argjson extraArgs "$EMPTY_EXTRA_ARGS" \
+      --argjson expectedManager "$(byte_variant_json NttManagerAddress "$(jq -er .burnMint.managerAddress "$NTT_CONTRACTS")")" '{
         user: $user, transceiverEmitterCid: $emitter, coreStateCid: $coreState, ledgerCid: null,
         recipientChain: $chain, recipientAddress: $recipient, rawAmount: $rawAmount, nonce: "4242", consistencyLevel: "0",
-        inputHoldingCids: [$coin], feeAllocation: null, extraArgs: $extraArgs}')")" \
+        inputHoldingCids: [$coin], feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager}')")" \
     "$(json_array \
       "$manager_disclosure" \
       "$(gg_contract_with_blob :Wormhole.Core.State:Emitter ".contractId == \"$emitter_cid\"")" \

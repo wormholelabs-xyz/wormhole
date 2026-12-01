@@ -10,16 +10,17 @@ source "$(dirname "${BASH_SOURCE[0]}")/ntt_offline_lib.sh"
 readonly WORMHOLE_CORE_VERSION="0.12.4"
 readonly WORMHOLE_CORE_PACKAGE_ID="c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467"
 # NTT_PIN_VERSION selects one entry of ntt_pinned_package_id.
-readonly NTT_VERSION="${NTT_PIN_VERSION:-0.6.2}"
+readonly NTT_VERSION="${NTT_PIN_VERSION:-0.7.1}"
 NTT_PACKAGE_ID="$(ntt_pinned_package_id "$NTT_VERSION")" || exit 1
 readonly NTT_PACKAGE_ID
 # token-cip0056 0.2.0: its CoinFactory template is the canonical burn/mint factory.
 readonly TOKEN_CIP0056_PACKAGE_ID="0a624d6a07264860159e881ca7ff6b349f58e95f393c8861529089f9cd8ba474"
 readonly NTT_CANTON_DIR="${NTT_REPO_DIR:-$(cd "$REPO_ROOT/.." && pwd)/ntt}/canton"
 readonly NTT_DAR="$NTT_CANTON_DIR/ntt/.daml/dist/ntt-$NTT_VERSION.dar"
-# wormhole-genesis 0.2.2 on ntt 0.6.2 and core 0.12.3: NTT branch canton/migrate-ntt-layer, commit b4d944e.
-readonly WORMHOLE_GENESIS_VERSION="0.2.2"
-readonly WORMHOLE_GENESIS_PACKAGE_ID="4a69c9c01de4f71eecc442d3aa48f197fec850e49115f91f8ace3340cf99c510"
+# wormhole-genesis 0.3.1 on ntt 0.7.1 and core 0.12.4: NTT branch canton/migrate-ntt-layer, commit 15fb7f8.
+# ntt_upload_dars.sh checks that this DAR carries exactly the pinned ntt package.
+readonly WORMHOLE_GENESIS_VERSION="0.3.1"
+readonly WORMHOLE_GENESIS_PACKAGE_ID="48c33d2e4c2d6395e87352ded4681fda8d4e63def2e209378933ccc87b7d1709"
 readonly WORMHOLE_GENESIS_DAR="$NTT_CANTON_DIR/genesis/.daml/dist/wormhole-genesis-$WORMHOLE_GENESIS_VERSION.dar"
 
 NTT_CUSTODY_ARTIFACTS="$LOCALNET_STATE_DIR/custody-artifacts.json"

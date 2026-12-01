@@ -733,11 +733,13 @@ after the `nttCustody` change.
 ## NTT end-to-end run
 
 These scripts run the Wormhole NTT layer on LocalNet.
-The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `b4d944e`.
+The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `15fb7f8`.
 Set `NTT_REPO_DIR` to the root of that checkout.
 The default is `../ntt`, next to this repository.
-`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.12.4, `ntt` 0.6.2, `wormhole-genesis` 0.2.2 and `token-cip0056` 0.2.0.
-The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.12.3.
+`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.12.4, `ntt` 0.7.1, `wormhole-genesis` 0.3.1 and `token-cip0056` 0.2.0.
+`ntt` 0.7.x is not upgrade-compatible with 0.6.x. Use participants that have no earlier `ntt` package.
+The party address tag of 0.7.x is `wormhole:v1`, and `Transfer` takes `expectedManagerAddress`.
+The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.12.4.
 `ntt_upload_dars.sh` stops if a DAR has a different package ID.
 `ntt_pinned_package_id` in `ntt_offline_lib.sh` holds the package ID of each `ntt` version.
 `nttCustody` is a signatory of `NttGovernance` and `NttManager`.
