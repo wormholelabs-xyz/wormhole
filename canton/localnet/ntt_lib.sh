@@ -92,6 +92,57 @@ wallet_create_transfer_preapproval() {
     | jq -er .transfer_preapproval_contract_id
 }
 
+# request_amulet_transfer_preapproval <validator> <receiver> <submit-mode> <command-id>: print the contract id of the
+# receiver's Amulet TransferPreapproval. If there is none, the receiver proposes one; the validator's wallet user
+# (named as the validator, as on LocalNet) accepts it and pays the fee. The wait is bounded at
+# PREAPPROVAL_WAIT_MAX_POLLS * PREAPPROVAL_WAIT_POLL_SECONDS.
+#   submit-mode local:       the receiver is a local party of <validator>.
+#   submit-mode ntt-custody: the receiver is nttCustody; the guardianGovernance owner keys sign (submit_guardian_ceremony).
+request_amulet_transfer_preapproval() {
+  local validator_name="$1" receiver="$2" submit_mode="$3" command_id="$4" receiver_only provider_party proposal poll preapprovals
+  case "$submit_mode" in
+    local | ntt-custody) ;;
+    *) fail "request_amulet_transfer_preapproval: submit mode is local or ntt-custody, not '$submit_mode'" ;;
+  esac
+  check_party_id receiver "$receiver" || fail "request_amulet_transfer_preapproval: bad receiver"
+  receiver_only="$(jq -n --arg party "$receiver" '[$party]')"
+  preapprovals="$(active_contracts "$validator_name" "$receiver" ":Splice.AmuletRules:TransferPreapproval" | amulet_preapprovals_of_receiver "$receiver")"
+  if [[ "$(jq length <<<"$preapprovals")" -eq 0 ]]; then
+    provider_party="$(curl_bounded -sSf "$(validator_api_url "$validator_name")/validator-user" \
+      -H "@$(subject_auth_header_file "$validator_name")" | jq -er .party_id)"
+    wallet_tap "$validator_name" "$validator_name" "10.0"
+    proposal="$(create_command "$TRANSFER_PREAPPROVAL_PROPOSAL_TEMPLATE" \
+      "$(transfer_preapproval_proposal_arguments "$receiver" "$provider_party" "$(dso_party)")")" \
+      || fail "request_amulet_transfer_preapproval: bad proposal arguments"
+    if [[ "$submit_mode" == local ]]; then
+      submit_local "$validator_name" "$command_id" "$receiver_only" "$proposal" > /dev/null
+    else
+      submit_guardian_ceremony "$command_id" "$receiver_only" "$proposal" "$(ntt_custody_signers_json)" > /dev/null
+    fi
+    echo "TransferPreapprovalProposal for $receiver, provider $provider_party" >&2
+    for (( poll = 1; poll <= PREAPPROVAL_WAIT_MAX_POLLS; poll++ )); do
+      preapprovals="$(active_contracts "$validator_name" "$receiver" ":Splice.AmuletRules:TransferPreapproval" | amulet_preapprovals_of_receiver "$receiver")"
+      [[ "$(jq length <<<"$preapprovals")" -eq 0 ]] || break
+      sleep "$PREAPPROVAL_WAIT_POLL_SECONDS"
+    done
+  fi
+  [[ "$(jq length <<<"$preapprovals")" -eq 1 ]] \
+    || fail "expected one Amulet TransferPreapproval of $receiver, found $(jq length <<<"$preapprovals")"
+  jq -er '.[0].contractId' <<<"$preapprovals"
+}
+
+# check_party_is_not_a_wallet_user <validator> <party>: fails if a WalletAppInstall of that end user exists there.
+check_party_is_not_a_wallet_user() {
+  local installs
+  installs="$(active_contracts "$1" "$2" ":Splice.Wallet.Install:WalletAppInstall" | wallet_installs_of_party "$2")"
+  [[ "$(jq length <<<"$installs")" -eq 0 ]] || fail "$2 is a wallet user on $1 ($(jq length <<<"$installs") WalletAppInstall)"
+}
+
+# wallet_install_count_of_party <validator> <party>: the number of WalletAppInstall contracts of that end user there.
+wallet_install_count_of_party() {
+  active_contracts "$1" "$2" ":Splice.Wallet.Install:WalletAppInstall" | wallet_installs_of_party "$2" | jq length
+}
+
 dso_party() {
   curl --max-time 120 -sSf -H "$SCAN_HOST_HEADER" "$SCAN_URL/api/scan/v0/dso-party-id" | jq -er .dso_party_id
 }

@@ -30,6 +30,15 @@ if ! check_release_after_rounds "${NTT_RELEASE_AFTER_ROUNDS:-0}"; then
 fi
 readonly RELEASE_AFTER_ROUNDS=$((10#${NTT_RELEASE_AFTER_ROUNDS:-0}))
 readonly RELEASE_WAIT_POLL_SECONDS=30
+# NTT_CUSTODY_MERGE_WAIT_SECONDS > 0 waits that long after the lock, before the release. A wait longer than one
+# validator wallet automation interval (about 3 minutes) shows that the custody pot outlives the wallet merges.
+readonly MAX_CUSTODY_MERGE_WAIT_SECONDS=900
+if [[ ! "${NTT_CUSTODY_MERGE_WAIT_SECONDS:-0}" =~ ^[0-9]{1,3}$ ]] \
+  || (( 10#${NTT_CUSTODY_MERGE_WAIT_SECONDS:-0} > MAX_CUSTODY_MERGE_WAIT_SECONDS )); then
+  echo "NTT_CUSTODY_MERGE_WAIT_SECONDS must be a decimal integer from 0 to $MAX_CUSTODY_MERGE_WAIT_SECONDS, got '${NTT_CUSTODY_MERGE_WAIT_SECONDS:-}'" >&2
+  exit 1
+fi
+readonly CUSTODY_MERGE_WAIT_SECONDS=$((10#${NTT_CUSTODY_MERGE_WAIT_SECONDS:-0}))
 readonly RELEASE_WAIT_MAX_POLLS=$(( (RELEASE_AFTER_ROUNDS + 2) * 24 ))
 
 run_label="$(date +%s)"
@@ -50,18 +59,22 @@ ledger_balance_units() {
   decimal_to_units "$(jq -er .balance <<<"$1")" "$AMULET_DECIMALS"
 }
 
-echo "== 1. Wallet users, Canton Coin and TransferPreapprovals"
-custodian_user="ntt-custodian-$run_label"
+echo "== 1. Custodian party, wallet users, Canton Coin and TransferPreapprovals"
+# The custodian is a plain local party: the validator wallet automation merges a wallet user's Amulets, which
+# archives the custody pot that the LockedLedger names.
 locker_user="ntt-locker-$run_label"
 recipient_user="ntt-recipient-$run_label"
-custodian_party="$(wallet_onboard app-provider "$custodian_user")"
+custodian_party="$(allocate_local_party app-provider "NttCustodian-$run_label")"
 locker_party="$(wallet_onboard app-user "$locker_user")"
 recipient_party="$(wallet_onboard app-user "$recipient_user")"
-wallet_tap app-provider "$custodian_user" "$TAP_AMOUNT_USD"
 wallet_tap app-user "$locker_user" "$TAP_AMOUNT_USD"
 wallet_tap app-user "$recipient_user" "$TAP_AMOUNT_USD"
-custodian_preapproval_cid="$(wallet_create_transfer_preapproval app-provider "$custodian_user")"
+custodian_preapproval_cid="$(request_amulet_transfer_preapproval app-provider "$custodian_party" local \
+  "ntt-custodian-preapproval-proposal-$run_label")"
 recipient_preapproval_cid="$(wallet_create_transfer_preapproval app-user "$recipient_user")"
+check_party_is_not_a_wallet_user app-provider "$custodian_party"
+[[ "$(wallet_install_count_of_party app-user "$locker_party")" -eq 1 ]] \
+  || fail "control: the locker $locker_party has no WalletAppInstall; the wallet-user check cannot see installs"
 echo "custodian $custodian_party (TransferPreapproval ${custodian_preapproval_cid:0:16})"
 echo "locker    $locker_party"
 echo "recipient $recipient_party (TransferPreapproval ${recipient_preapproval_cid:0:16})"
@@ -178,6 +191,12 @@ if (( RELEASE_AFTER_ROUNDS > 0 )); then
     exit 1
   fi
   echo "latest open round $open_round"
+fi
+
+if (( CUSTODY_MERGE_WAIT_SECONDS > 0 )); then
+  echo "== 4b. Wait $CUSTODY_MERGE_WAIT_SECONDS s for the validator wallet automation"
+  sleep "$CUSTODY_MERGE_WAIT_SECONDS"
+  check_party_is_not_a_wallet_user app-provider "$custodian_party"
 fi
 
 echo "== 5. Relayer on sv delivers the inbound transfer with Release"
