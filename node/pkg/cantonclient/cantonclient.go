@@ -42,7 +42,7 @@ type CantonMessage struct {
 
 // CantonMessageEvent pairs a decoded message with the metadata of its transaction.
 type CantonMessageEvent struct {
-	// ParticipantOffset is local to the reading participant: the stream resume point.
+	// ParticipantOffset is local to the reading participant.
 	ParticipantOffset int64
 	// UpdateID is identical on every participant: the source of the TxID.
 	UpdateID UpdateID
@@ -60,6 +60,37 @@ type CantonTransaction struct {
 	EffectiveAt       time.Time
 	RecordTime        time.Time
 	Messages          []CantonMessage
+}
+
+// CantonTransactionEvent is one position of the update stream: a transaction with its Wormhole messages in ledger
+// order, or an offset checkpoint. A checkpoint, and a transaction without a message, carry only ParticipantOffset.
+type CantonTransactionEvent struct {
+	// ParticipantOffset is local to the reading participant: the stream resume point.
+	ParticipantOffset int64
+	UpdateID          UpdateID
+	EffectiveAt       time.Time
+	RecordTime        time.Time
+	Messages          []CantonMessage
+}
+
+// IsOffsetOnly is true for an offset checkpoint and for a transaction without a Wormhole message.
+func (event CantonTransactionEvent) IsOffsetOnly() bool {
+	return len(event.Messages) == 0
+}
+
+// MessageEvents pairs each message with the transaction metadata, in ledger order.
+func (event CantonTransactionEvent) MessageEvents() []CantonMessageEvent {
+	messageEvents := make([]CantonMessageEvent, 0, len(event.Messages))
+	for _, message := range event.Messages {
+		messageEvents = append(messageEvents, CantonMessageEvent{
+			ParticipantOffset: event.ParticipantOffset,
+			UpdateID:          event.UpdateID,
+			EffectiveAt:       event.EffectiveAt,
+			RecordTime:        event.RecordTime,
+			Message:           message,
+		})
+	}
+	return messageEvents
 }
 
 // Subscription is the handle returned by SubscribeUpdates.
@@ -110,17 +141,17 @@ type CantonClient interface {
 	// GetLedgerEnd returns the current participant offset (StateService.GetLedgerEnd).
 	GetLedgerEnd(ctx context.Context) (int64, error)
 
-	// SubscribeUpdates streams events of the named choice with offset greater than beginExclusive
-	// (UpdateService.GetUpdates).
-	SubscribeUpdates(ctx context.Context, beginExclusive int64, template TemplateID, choiceName string, eventSink chan<- CantonMessageEvent) (*Subscription, error)
+	// SubscribeUpdates streams one event per transaction and per offset checkpoint with offset greater than
+	// beginExclusive (UpdateService.GetUpdates). Messages are the named choice's, filtered like GetTransactionByUpdateID.
+	SubscribeUpdates(ctx context.Context, beginExclusive int64, template TemplateID, choiceName string, eventSink chan<- CantonTransactionEvent) (*Subscription, error)
 
 	// GetTransactionByUpdateID returns every message of one transaction, filtered like
 	// SubscribeUpdates (UpdateService.GetUpdateById).
 	GetTransactionByUpdateID(ctx context.Context, updateID UpdateID, template TemplateID, choiceName string) (CantonTransaction, error)
 
-	// ReadPublishesInRange returns every message event in (beginExclusive, endInclusive], filtered
-	// like SubscribeUpdates; bounded by maxPublishesPerRange.
-	ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string) ([]CantonMessageEvent, error)
+	// ReadPublishesInRange returns every transaction with a message in (beginExclusive, endInclusive], filtered
+	// like SubscribeUpdates; bounded by maxPublishesPerRange messages.
+	ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string) ([]CantonTransactionEvent, error)
 
 	// ListVettedPackageMetadata returns the vetting entries of packageIDs on every synchronizer
 	// of the participant (PackageService.ListVettedPackages).

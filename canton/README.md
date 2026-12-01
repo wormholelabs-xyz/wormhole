@@ -1132,9 +1132,9 @@ type CantonClient interface {
     // GetLedgerEnd returns the current participant offset (the "height").
     GetLedgerEnd(ctx context.Context) (int64, error)
 
-    // SubscribeUpdates streams transactions from beginExclusive onward,
-    // delivering each Wormhole message-publish event found in them.
-    SubscribeUpdates(ctx context.Context, beginExclusive int64, templateID TemplateID, choiceName string, out chan<- CantonMessageEvent) (Subscription, error)
+    // SubscribeUpdates streams one event per transaction and per offset checkpoint after beginExclusive.
+    // An event holds all Wormhole messages of its transaction, in ledger order.
+    SubscribeUpdates(ctx context.Context, beginExclusive int64, templateID TemplateID, choiceName string, out chan<- CantonTransactionEvent) (Subscription, error)
 
     // GetTransactionByUpdateID fetches a single transaction by update id
     // (reobservation), with the same party filter and template filter as SubscribeUpdates.
@@ -1217,9 +1217,31 @@ Reobservation:
    choice, and `--cantonPackageID` filter.
 4. The watcher rejects a response with a different update id.
 
-The participant offset stays in use for one purpose: the stream resume point
-after a restart (`lastOffset`). It is local to the participant, so it does not
-leave the guardian.
+The participant offset stays in use for one purpose: the stream resume cursor
+after a restart. It is local to the participant, so it does not leave the
+guardian.
+
+Resume cursor rules:
+
+1. `Run` stores the first ledger end as the cursor before any later startup step.
+   A `Run` that fails before its first transaction resumes at that offset.
+2. Only the data pump of the newest `Run` moves the cursor. A reobservation does
+   not move it.
+3. The pump admits every message of a transaction before it publishes one. A
+   refused message stops the pump, and the cursor stays before the transaction.
+4. The pump stores the transaction offset after the processor accepts the last
+   message. After a cancel, the pump does not store the offset.
+5. A transaction without a Wormhole message and an offset checkpoint also move
+   the cursor.
+6. If the participant pruned the cursor offset, the next `Run` starts at the
+   ledger end. The watcher logs an error and increments
+   `wormhole_canton_pruned_resume_offset_resets_total`. Reobservation must
+   recover the messages in the gap.
+
+The processor drops a second copy of an observation by its digest, so a
+transaction that the pump reads two times is harmless. The cursor is in memory
+only. After a process restart, the watcher starts at the ledger end, and
+reobservation must recover the messages in the gap.
 
 A guardian rejects a reobservation request with another `TxID` format.
 The operations guide (`docs/canton_guardian_operations.md` §8.1) gives the upgrade rule.
@@ -1230,7 +1252,7 @@ The operations guide (`docs/canton_guardian_operations.md` §8.1) gives the upgr
 flowchart TD
     run(["Run(ctx)"]) --> init["client = cantonclient.New(rpc)<br/>end = client.GetLedgerEnd(ctx)<br/>(connectivity check; set height; readiness)"]
     init --> ready["supervisor.Signal(healthy); readiness.SetReady"]
-    ready --> pump["RunWithScissors: canton_data_pump<br/>SubscribeUpdates(from end) → decode → msgC"]
+    ready --> pump["RunWithScissors: canton_data_pump<br/>SubscribeUpdates(from cursor) → admit → msgC → store cursor"]
     ready --> height["RunWithScissors: canton_block_height<br/>every 5s: GetLedgerEnd → SetNetworkStats + readiness"]
     ready --> reobs["RunWithScissors: canton_fetch_obvs_req<br/>obsvReqC → GetUpdateById → re-emit (IsReobservation=true)"]
     pump --> sel{"select: ctx.Done / errC"}

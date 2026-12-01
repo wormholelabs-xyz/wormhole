@@ -104,9 +104,13 @@ func listCantonPublishes(ctx context.Context, client cantonclient.CantonClient, 
 	if fromOffset > ledgerEnd {
 		return cantonPublishListing{}, fmt.Errorf("--fromOffset %d is after the ledger end %d", fromOffset, ledgerEnd)
 	}
-	events, err := client.ReadPublishesInRange(ctx, fromOffset, ledgerEnd, canton.PublishMessageTemplateID(executingPackageIDs), canton.PublishMessageChoice)
+	transactions, err := client.ReadPublishesInRange(ctx, fromOffset, ledgerEnd, canton.PublishMessageTemplateID(executingPackageIDs), canton.PublishMessageChoice)
 	if err != nil {
 		return cantonPublishListing{}, err
+	}
+	var events []cantonclient.CantonMessageEvent
+	for _, transaction := range transactions {
+		events = append(events, transaction.MessageEvents()...)
 	}
 	listing := cantonPublishListing{Records: make([]cantonPublishRecord, 0, len(events))}
 	for _, event := range events {
