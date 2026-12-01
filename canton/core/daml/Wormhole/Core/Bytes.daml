@@ -17,6 +17,7 @@ module Wormhole.Core.Bytes
   , EncodedVaa
   , MessagePayload
   , VaaDigest
+  , VaaSequence
   , EmitterAddress
   , UniversalAddress
   , GuardianAddress
@@ -167,6 +168,14 @@ instance HexEncodedValue VaaDigest where
   hexTextOf (VaaDigest hexText) = hexText
   parseHexText = fmap VaaDigest . parseExactByteWidthHex "VaaDigest" 32
 instance HexEncodedBytes VaaDigest
+
+-- | The uint64 sequence of a VAA as 8 big-endian bytes (@structs.go@ @Sequence@).
+-- Governance sequences are random, so values of 2^63 or more are common.
+data VaaSequence = VaaSequence Text deriving (Eq, Ord, Show)
+instance HexEncodedValue VaaSequence where
+  hexTextOf (VaaSequence hexText) = hexText
+  parseHexText = fmap VaaSequence . parseExactByteWidthHex "VaaSequence" 8
+instance HexEncodedBytes VaaSequence
 
 -- | The 32-byte emitter address of a VAA (@structs.go@ @Address@).
 data EmitterAddress = EmitterAddress Text deriving (Eq, Ord, Show)

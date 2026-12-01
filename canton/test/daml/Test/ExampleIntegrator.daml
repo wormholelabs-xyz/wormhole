@@ -31,10 +31,11 @@ template RedeemReceipt
   with
     manager  : Party
     redeemer : Party
-    sequence : Int
+    sequence : VaaSequence
     payload  : MessagePayload
   where
     signatory manager, redeemer
+    ensure checkHexValueIsWellFormed sequence
 
 template ExampleIntegrator
   with
@@ -125,7 +126,7 @@ testIntegratorRedeem = do
       replayNodeCid = nodeCid
       encodedVAA = govSetFeeVAA
   Some receipt <- queryContractId alice receiptCid
-  receipt.sequence === 1
+  receipt.sequence === parseHexTextOrAbort "0000000000000001"
   receipt.redeemer === alice
 
   -- Replay with the STALE node disclosure: rejected on activeness — the

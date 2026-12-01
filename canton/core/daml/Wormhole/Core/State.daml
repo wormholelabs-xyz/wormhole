@@ -113,6 +113,9 @@ template CoreState
     guardianSets       : Map Int GuardianSet
     messageFee         : Int                -- per-publish fee, 10^-10 feeInstrument
                                             -- units; governance-set via SetMessageFee
+    messageFeeGovernanceTimestampSeconds : Optional Int
+                                            -- VAA timestamp of the last applied SetMessageFee;
+                                            -- a SetMessageFee at or below it fails
     feeInstrument      : InstrumentId       -- CIP-0056 instrument fees are paid in (CC on
                                             -- mainnet). Genesis-fixed: no governance action
                                             -- covers it. Its admin is neither
@@ -139,6 +142,7 @@ template CoreState
       , feeInstrument.admin /= guardianGovernance
       , feeInstrument.admin /= feeRecipient
       , messageFee >= 0
+      , all checkTimestampFitsUint32 (optionalToList messageFeeGovernanceTimestampSeconds)
       , checkGuardianSetsAreConsistent guardianSetIndex guardianSets
       , checkHexValueIsWellFormed governanceContract
       , all checkHexValueIsWellFormed (Map.keys consumedGovernance)
@@ -279,9 +283,9 @@ checkAttachChangesOnlyTargetSetKeys before after targetGuardianSetIndex keyCount
 -- Governance application (pure helpers in the Either Text monad)
 ----------------------------------------------------------------------
 
--- | Dispatch a parsed governance action, recreating 'CoreState'.
-applyGovernance : CoreState -> Time -> GovernanceAction -> Either Text CoreState
-applyGovernance coreState now action = case action of
+-- | Dispatch a parsed governance action, recreating 'CoreState'. @vaaTimestampSeconds@ is the VAA body timestamp.
+applyGovernance : CoreState -> Time -> Int -> GovernanceAction -> Either Text CoreState
+applyGovernance coreState now vaaTimestampSeconds action = case action of
   GuardianSetUpgrade chain newIndex newKeys -> do
     assertMsg "guardianSetUpgrade: wrong target chain" (chain == coreState.chainId || chain == 0)
     assertMsg "guardianSetUpgrade: index must be current + 1" (newIndex == coreState.guardianSetIndex + 1)
@@ -302,7 +306,12 @@ applyGovernance coreState now action = case action of
 
   SetMessageFee chain fee -> do
     assertMsg "setMessageFee: wrong target chain" (chain == coreState.chainId)
-    pure coreState with messageFee = fee
+    -- SECURITY: governance sequences are random; the VAA timestamp orders fee changes.
+    assertMsg "setMessageFee: VAA timestamp is not after the last applied message fee change"
+      (checkTimestampIsAfterLastMessageFeeChange coreState.messageFeeGovernanceTimestampSeconds vaaTimestampSeconds)
+    pure coreState with
+      messageFee = fee
+      messageFeeGovernanceTimestampSeconds = Some vaaTimestampSeconds
 
   TransferFees chain _amount _recipient -> do
     -- chain 0 as on EVM, Solana and CosmWasm cores
@@ -358,7 +367,7 @@ governanceOutcomeFor before now encodedVAA = do
   -- index only rises). Otherwise it could never apply once other chains run set N + 1.
   assertMsg "governance: VAA timestamp at or below the evicted governance timestamp floor"
     (isAboveFloor || isGuardianSetUpgrade action)
-  applied <- applyGovernance before now action
+  applied <- applyGovernance before now vaa.timestamp action
   let replayRecord =
         if isAboveFloor
           then recordGovernanceDigest
@@ -371,6 +380,7 @@ governanceOutcomeFor before now encodedVAA = do
         evictedGovernanceMaxTimestampSeconds = replayRecord.evictedGovernanceMaxTimestampSeconds
         guardianSets = pruneStoredGuardianSets now applied.guardianSets
   checkGovernanceKeepsGenesisFields before successor
+  checkOnlySetMessageFeeChangesTheMessageFee before successor action vaa.timestamp
   checkGovernanceRecordsDigest before successor vaa.hash vaa.timestamp
   checkGovernanceBoundsGuardianSets applied successor now
   pure GovernanceOutcome with
@@ -399,6 +409,20 @@ checkGovernanceKeepsGenesisFields before after = do
   assertMsg "governance: governanceContract changed" (after.governanceContract == before.governanceContract)
   assertMsg "governance: feeInstrument changed" (after.feeInstrument == before.feeInstrument)
   assertMsg "governance: feeRecipient changed" (after.feeRecipient == before.feeRecipient)
+
+-- | Only 'SetMessageFee' changes the message fee and its governance timestamp, and that timestamp only rises.
+checkOnlySetMessageFeeChangesTheMessageFee : CoreState -> CoreState -> GovernanceAction -> Int -> Either Text ()
+checkOnlySetMessageFeeChangesTheMessageFee before after action vaaTimestampSeconds = case action of
+  SetMessageFee _ fee -> do
+    assertMsg "governance: SetMessageFee did not set the fee" (after.messageFee == fee)
+    assertMsg "governance: SetMessageFee did not record the VAA timestamp"
+      (after.messageFeeGovernanceTimestampSeconds == Some vaaTimestampSeconds)
+    assertMsg "governance: message fee governance timestamp did not rise"
+      (after.messageFeeGovernanceTimestampSeconds > before.messageFeeGovernanceTimestampSeconds)
+  _ -> do
+    assertMsg "governance: message fee changed outside SetMessageFee" (after.messageFee == before.messageFee)
+    assertMsg "governance: message fee governance timestamp changed outside SetMessageFee"
+      (after.messageFeeGovernanceTimestampSeconds == before.messageFeeGovernanceTimestampSeconds)
 
 -- | The digest map stays within capacity, the floor only rises, each earlier entry
 -- stays or falls to the floor, and the consumed VAA is retained or at or below the
@@ -461,6 +485,12 @@ maxVAATimestampUint32Seconds = 4294967295
 
 checkTimestampFitsUint32 : Int -> Bool
 checkTimestampFitsUint32 timestampSeconds = timestampSeconds >= 0 && timestampSeconds <= maxVAATimestampUint32Seconds
+
+checkTimestampIsAfterLastMessageFeeChange : Optional Int -> Int -> Bool
+checkTimestampIsAfterLastMessageFeeChange lastChangeTimestampSeconds timestampSeconds =
+  case lastChangeTimestampSeconds of
+    None -> True
+    Some lastSeconds -> timestampSeconds > lastSeconds
 
 checkTimestampIsAboveEvictedGovernanceFloor : Optional Int -> Int -> Bool
 checkTimestampIsAboveEvictedGovernanceFloor evictedMaxTimestampSeconds timestampSeconds =
@@ -555,6 +585,21 @@ governanceReplayRecordOf root = GovernanceReplayRecord with
 governanceReplayRecordForRegenesis : [CoreState] -> GovernanceReplayRecord
 governanceReplayRecordForRegenesis earlierRoots =
   either error identity (tryGovernanceReplayRecordForRegenesis earlierRoots)
+
+-- | 'messageFeeGovernanceTimestampSeconds' of a re-genesis: the highest of the earlier roots.
+-- Fails on an empty list.
+tryMessageFeeGovernanceTimestampForRegenesis : [CoreState] -> Either Text (Optional Int)
+tryMessageFeeGovernanceTimestampForRegenesis earlierRoots = do
+  assertMsg "regenesis: no earlier CoreState" (not (null earlierRoots))
+  let carriedTimestampSeconds = maximum (map (.messageFeeGovernanceTimestampSeconds) earlierRoots)
+  forA_ earlierRoots \root ->
+    assertMsg "regenesis: message fee governance timestamp below an earlier root"
+      (carriedTimestampSeconds >= root.messageFeeGovernanceTimestampSeconds)
+  pure carriedTimestampSeconds
+
+messageFeeGovernanceTimestampForRegenesis : [CoreState] -> Optional Int
+messageFeeGovernanceTimestampForRegenesis earlierRoots =
+  either error identity (tryMessageFeeGovernanceTimestampForRegenesis earlierRoots)
 
 -- | Guardian set state of a re-genesis 'CoreState'.
 data RegenesisGuardianSets = RegenesisGuardianSets with

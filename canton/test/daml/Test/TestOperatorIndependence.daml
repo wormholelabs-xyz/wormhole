@@ -212,7 +212,7 @@ testEachCoreFunctionNeedsOnlyCallerAuthority = do
   -- ParseAndVerifyVAA: verifier only.
   verifiedVAA <- submit (actAs verifier <> disclose coreStateDisclosure) do
     exerciseCmd bridge.coreStateCid ParseAndVerifyVAA with verifier, encodedVAA = govSetFeeVAA
-  verifiedVAA.sequence === 1
+  verifiedVAA.sequence === parseHexTextOrAbort "0000000000000001"
 
   -- SubmitGovernanceVAA: relayer only, for each core governance action.
   feeCoreStateCid <- relayGovernance bridge relayer bridge.coreStateCid govSetFeeVAA
@@ -765,7 +765,7 @@ testGovernanceTargetChainRules = do
         , ("ContractUpgrade chain 2", contractUpgradeTo 2, Some "contractUpgrade: wrong target chain")
         ]
   forA_ cases \(caseName, action, expectedError) ->
-    case (expectedError, applyGovernance before now action) of
+    case (expectedError, applyGovernance before now fixtureVaaTimestampSeconds action) of
       (None, Right _) -> pure ()
       (Some expectedText, Left message) | message == expectedText -> pure ()
       (_, outcome) -> abort (caseName <> ": unexpected outcome " <> show (fmap (const ()) outcome))

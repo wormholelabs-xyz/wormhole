@@ -175,6 +175,7 @@ template CoreState
     guardianSetIndex   : Int            -- current set index
     guardianSets       : Map Int GuardianSet   -- index -> set (with expiry)
     messageFee         : Int            -- fee required to publish, 10^-10 feeInstrument units
+    messageFeeGovernanceTimestampSeconds : Optional Int  -- VAA timestamp of the last applied SetMessageFee (§4.4)
     feeInstrument      : InstrumentId   -- CIP-0056 instrument; genesis-fixed
     feeRecipient       : Party          -- feeCustody; genesis-fixed
     consumedGovernance : Map VaaDigest Int  -- digest -> VAA timestamp, seconds; at most 32 (§4.4)
@@ -560,15 +561,18 @@ disclosure (§4.7). The module identifier is **`"Core"`**
 3. `module == "Core"` and `action` matches the choice;
 4. `chain == chainId` (or `0` for chain-independent actions);
 5. `digest ∉ consumedGovernance`, then the digest and the VAA timestamp go into the map (replay protection);
-6. the VAA timestamp is above `evictedGovernanceMaxTimestampSeconds`, if that floor has a value.
+6. the VAA timestamp is above `evictedGovernanceMaxTimestampSeconds`, if that floor has a value;
+7. for `SetMessageFee`, the VAA timestamp is above `messageFeeGovernanceTimestampSeconds`, if it has a value.
 
 The top-level functions `governanceOutcomeFor` (pure) and
-`createGovernanceOutcome` hold the choice body. Three postcondition checks run on
+`createGovernanceOutcome` hold the choice body. Four postcondition checks run on
 each successor:
 
 - `checkGovernanceKeepsGenesisFields`: `guardianGovernance`, `chainId`,
   `governanceChainId`, `governanceContract`, `feeInstrument` and `feeRecipient`
   stay the same.
+- `checkOnlySetMessageFeeChangesTheMessageFee`: only `SetMessageFee` changes `messageFee` and
+  `messageFeeGovernanceTimestampSeconds`, and that timestamp only rises.
 - `checkGovernanceRecordsDigest`: the map has at most 32 entries, the floor does not decrease,
   and the VAA digest is in the map or its timestamp is at or below the floor.
   Without an eviction, the map grows by exactly one entry.
@@ -613,11 +617,22 @@ ContractUpgrade and SetMessageFee accept chain 75 only.
 | ---------------------- | --- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **ContractUpgrade**    | 1   | `chain(2) ‖ newContract(32)`                     | Records intent + emits an event. On Canton, "upgrade" = a [Daml package upgrade](https://docs.daml.com/upgrade/); `newContract` holds the new package-id (32 bytes). See note. |
 | **GuardianSetUpgrade** | 2   | `chain(2) ‖ newIndex(4) ‖ len(1) ‖ keys(20·len)` | Validates `newIndex == current+1`; sets old set's `expirationTime = effectiveTime + 86400`; stores new set. Each new member keeps a known key of its address (§5).                         |
-| **SetMessageFee**      | 3   | `chain(2) ‖ fee(32)`                             | Updates `messageFee`. A fee of 2^63 or more aborts.                                                                                                                                        |
+| **SetMessageFee**      | 3   | `chain(2) ‖ fee(32)`                             | Updates `messageFee` and `messageFeeGovernanceTimestampSeconds`. The VAA timestamp must be above the stored timestamp. A fee of 2^63 or more aborts. See note.                         |
 | **TransferFees**       | 4   | `chain(2) ‖ amount(32) ‖ recipient(32)`          | Creates one `FeeWithdrawalAuthorization` (amount, recipient, VAA digest). Chain 75 or 0. An amount of 2^63 or more aborts. A chain 0 VAA is also valid on the EVM, Solana and CosmWasm cores. These cores use different units. They also use different recipient formats. |
 
 `RecoverChainId` (EVM action 5) is **EVM-specific** (it repairs `block.chainid`
 after a fork) and has no analog on Canton; it is intentionally omitted.
+
+**SetMessageFee note:** governance sequences are random `uint64` values, so they do not order two fee changes.
+The VAA timestamp orders them. `CoreState.messageFeeGovernanceTimestampSeconds` holds the timestamp of the last applied fee change.
+A `SetMessageFee` VAA with a timestamp at or below it fails with `setMessageFee: VAA timestamp is not after the last applied message fee change`.
+Thus an older fee VAA cannot overwrite a newer fee.
+Two fee VAAs with the same timestamp: the first applies and the second fails. The guardians sign the second fee again with a new timestamp.
+The EVM and Solana cores have no such order check. This is a deliberate deviation.
+A re-genesis carries the highest timestamp of the earlier roots (`messageFeeGovernanceTimestampForRegenesis`).
+
+The VAA `sequence` is a `VaaSequence`: exactly 8 bytes, as 16 lowercase hex digits. It has no conversion to `Int`.
+A sequence of 2^63 or more is valid. About half of all governance VAAs have one.
 
 **ContractUpgrade note:** EVM upgrades swap a proxy implementation. Daml has no
 in-place code mutation. To upgrade the bridge logic, each guardian participant

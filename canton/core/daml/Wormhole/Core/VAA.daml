@@ -25,7 +25,7 @@ data VAA = VAA with
     nonce            : Int
     emitterChain     : Int
     emitterAddress   : EmitterAddress
-    sequence         : Int
+    sequence         : VaaSequence
     consistencyLevel : Int
     payload          : MessagePayload
     body             : HexBytes
@@ -52,7 +52,7 @@ parseVAA encodedVaa
         nonce = bytesToInt (sliceBytes 4 4 body)
         emitterChain = bytesToInt (sliceBytes 8 2 body)
         emitterAddress = parseHexBytesAsOrAbort (sliceBytes 10 32 body)
-        sequence = bytesToInt (sliceBytes 42 8 body)
+        sequence = parseHexBytesAsOrAbort (sliceBytes 42 8 body)
         consistencyLevel = bytesToInt (sliceBytes 50 1 body)
         payload = parseHexBytesAsOrAbort (sliceFrom 51 body)
         hash = vaaDigestOfBody body

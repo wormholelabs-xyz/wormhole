@@ -22,7 +22,7 @@ import Test.TestRedTeamCore
   , rtGuardianSetUpgradeToSet1 )
 import Test.TestCore
   ( claimedRootsNodeCovering, devnetGenesisGuardian, devnetGuardian, devnetGuardianMember, devnetGuardianPubKey, devnetGuardianSet1Key
-  , devnetGuardianSet1PubKey
+  , devnetGuardianSet1PubKey, fixtureVaaTimestampSeconds
   , govGuardianSetUpgradeVAA, govSetFeeVAA, numberCases, set1MessageVAA, setup )
 
 -- | Set 1 member of 'govGuardianSetUpgradeVAA' with its key attached.
@@ -231,7 +231,7 @@ testGuardianSetUpgradeCarriesKnownKeys = do
         GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]
         feeInstrument feeCustody) with guardianSets = Map.fromList [(0, GuardianSet with members, expirationTime = None)]
       upgradedSet1 genesisState newKeys = do
-        upgraded <- applyGovernance genesisState now (GuardianSetUpgrade with chain = 0, newIndex = 1, newKeys)
+        upgraded <- applyGovernance genesisState now fixtureVaaTimestampSeconds (GuardianSetUpgrade with chain = 0, newIndex = 1, newKeys)
         pure ((fromSome (Map.lookup 1 upgraded.guardianSets)).members)
       unkeyedSet1Member = GuardianSetMember with address = devnetGuardianSet1Key, publicKey = None
       cases =
@@ -344,7 +344,7 @@ testGuardianReaddedAfterPruneHasNoKey = do
         (InstrumentId with admin = placeholderFeeInstrumentAdmin, id = "UNUSED") feeCustody) with
           guardianSetIndex = 1
           guardianSets = Map.fromList [(1, set1AfterSet0Pruned)]
-  case applyGovernance stateAtSet1 now (GuardianSetUpgrade with chain = 0, newIndex = 2, newKeys = [devnetGuardian, devnetGuardianSet1Key]) of
+  case applyGovernance stateAtSet1 now fixtureVaaTimestampSeconds (GuardianSetUpgrade with chain = 0, newIndex = 2, newKeys = [devnetGuardian, devnetGuardianSet1Key]) of
     Left message -> abort ("upgrade rejected: " <> message)
     Right upgraded -> (fromSome (Map.lookup 2 upgraded.guardianSets)).members
       === [(devnetGuardianMember with publicKey = None), devnetGuardianSet1Member]

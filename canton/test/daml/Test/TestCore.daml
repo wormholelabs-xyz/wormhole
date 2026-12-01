@@ -43,6 +43,10 @@ unkeyedMembersOf = map (\address -> GuardianSetMember with address, publicKey = 
 govSetFeeVAA : EncodedVaa
 govSetFeeVAA = parseHexTextOrAbort "01000000000100797d5065f8fef799fdfb8e1042eccc143a77b35a4d9d2689474cdbf8500bffe46678c27b114d015c45f175fb5bd687cff92c4238d31035bacb65ddf8ae99b6f8006553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000010000000000000000000000000000000000000000000000000000000000436f726503004b00000000000000000000000000000000000000000000000000000000000003e8"
 
+-- | Body timestamp of the vectorgen_test.go governance fixtures.
+fixtureVaaTimestampSeconds : Int
+fixtureVaaTimestampSeconds = 1700000000
+
 -- | Ethereum mainnet getCurrentGuardianSetIndex() on 2026-11-18.
 nonZeroGenesisGuardianSetIndex : Int
 nonZeroGenesisGuardianSetIndex = 7
@@ -421,7 +425,7 @@ testGuardianSetUpgradeIndexFromNonZeroGenesis = do
                          guardianSetIndex = nonZeroGenesisGuardianSetIndex
                          guardians = [devnetGenesisGuardian]
                        feeInstrument feeCustody
-      upgradeTo newIndex = applyGovernance genesisState now
+      upgradeTo newIndex = applyGovernance genesisState now fixtureVaaTimestampSeconds
         (GuardianSetUpgrade with chain = 0, newIndex, newKeys = [devnetGuardianSet1Key])
   forA_ [(0, False), (6, False), (7, False), (8, True), (9, False), (maxGuardianSetIndex, False)]
     \(newIndex, isAccepted) -> isRight (upgradeTo newIndex) === isAccepted
@@ -532,7 +536,7 @@ testGuardianSetUpgradeRejectsMalformedAddresses = do
                        defaultGovernanceContract
                        GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]
                        feeInstrument feeCustody
-      upgradeTo newKeys = applyGovernance genesisState now (GuardianSetUpgrade with chain = 0, newIndex = 1, newKeys)
+      upgradeTo newKeys = applyGovernance genesisState now fixtureVaaTimestampSeconds (GuardianSetUpgrade with chain = 0, newIndex = 1, newKeys)
   forA_
     [ ([zeroGuardianAddress], "zero address at position 0")
     , ([devnetGuardianSet1Key, zeroGuardianAddress], "zero address at position 1")
@@ -583,7 +587,7 @@ testParseAndVerifyVAA = do
       encodedVAA = govSetFeeVAA
   vaa.guardianSetIndex === 0
   vaa.emitterChain === 1
-  vaa.sequence === 1
+  vaa.sequence === parseHexTextOrAbort "0000000000000001"
 
 -- | 'ParseAndVerifyVAA' is permissionless: a party that is not a 'CoreState' stakeholder verifies
 -- as itself with only 'CoreState' disclosed (a data attachment, not an approval).
@@ -598,7 +602,7 @@ testParseAndVerifyVAAByExternalVerifier = do
       encodedVAA = govSetFeeVAA
   vaa.guardianSetIndex === 0
   vaa.emitterChain === 1
-  vaa.sequence === 1
+  vaa.sequence === parseHexTextOrAbort "0000000000000001"
 
 -- | Integration entrypoint run by the Go test via `dpm script`; same scenario as
 -- 'testParseAndVerifyVAAByExternalVerifier'. Returns the verifier party id.
@@ -613,7 +617,7 @@ integrationParseAndVerifyVAAByExternalVerifier = do
       encodedVAA = govSetFeeVAA
   vaa.guardianSetIndex === 0
   vaa.emitterChain === 1
-  vaa.sequence === 1
+  vaa.sequence === parseHexTextOrAbort "0000000000000001"
   pure tokenBridge
 
 -- | A SetMessageFee VAA updates the message fee; a relayer submits alone with 'CoreState' disclosed.
