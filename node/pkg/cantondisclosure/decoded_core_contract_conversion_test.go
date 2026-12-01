@@ -42,7 +42,7 @@ func decodedReplayNodeEvent(serial int, prefixNibbles string) cantonclienttest.C
 		Template:               cantonclient.CoreContractTemplateReplayNode,
 		ContractIDHex:          testContractIDHex(serial),
 		GuardianGovernanceText: testGuardianGovernance,
-		ConsumerText:           testConsumer,
+		ConsumerText:           testServedReplayConsumer,
 		NamespaceText:          testNamespace,
 		PrefixNibbles:          prefixNibbles,
 		CreatedEventBlob:       testBlob(serial, testReplayNodeBlobBytes),
@@ -111,7 +111,7 @@ func TestIndexUpdateFromDecodedCoreContractUpdate(t *testing.T) {
 			require.Equal(t, testBlob(1, testReplayNodeBlobBytes), contract.CreatedEventBlob())
 			location, isReplayNode := contract.replayNodeLocationOf()
 			require.True(t, isReplayNode)
-			require.Equal(t, testConsumer, location.consumer.String())
+			require.Equal(t, testServedReplayConsumer, location.consumer.String())
 			require.Equal(t, testNamespace, location.namespace.String())
 			require.Equal(t, "a7", location.prefix.String())
 		})
@@ -135,7 +135,7 @@ func TestPublicIndexAPIWithDecodedValues(t *testing.T) {
 	require.NoError(t, index.ApplyTransaction(split.Offset(), split.Updates()))
 	require.NoError(t, index.AdvanceOffset(ledger.DecodeOffsetCheckpoint(t, 11, 14).Offset()))
 
-	result, err := index.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	result, err := index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.NoError(t, err)
 	require.Equal(t, testContractIDHex(110), result.Contract().ContractID().String())
 	require.Equal(t, int64(14), result.LiveAtIndexOffset())

@@ -15,6 +15,7 @@ const (
 	testGuardianGovernance   = "guardianGovernance::" + testFingerprint
 	testConsumer             = "consumer::" + testFingerprint
 	testOtherConsumer        = "otherConsumer::" + testFingerprint
+	testServedReplayConsumer = testGuardianGovernance
 	testNamespace            = "ntt-manager"
 	testOtherNamespace       = "ntt-manager-2"
 	testSynchronizer         = "global-synchronizer::" + testFingerprint

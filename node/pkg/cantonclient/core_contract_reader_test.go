@@ -780,3 +780,56 @@ func TestSubscribeCoreContractUpdatesBoundsTheUpdatesOfOneTransaction(t *testing
 		})
 	}
 }
+
+func guardianGovernanceReplayNodeResponse(serial int) *apiv2.GetActiveContractsResponse {
+	return activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, snapshotContractIDHex(serial), map[string]*apiv2.Value{"consumer": partyValue(governanceParty)}))
+}
+
+func thirdPartyReplayNodeResponse(serial int) *apiv2.GetActiveContractsResponse {
+	return activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, snapshotContractIDHex(serial), nil))
+}
+
+func TestReadActiveCoreContractsCountsOnlyGuardianGovernanceReplayNodes(t *testing.T) {
+	coreState := activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 1, snapshotContractIDHex(100), nil))
+	cases := []struct {
+		name               string
+		responses          []*apiv2.GetActiveContractsResponse
+		maxReplayNodes     int
+		wantContractIDs    []string
+		wantReplayTruncate bool
+	}{
+		{
+			name:            "third-party nodes above the limit are left out and do not count",
+			responses:       []*apiv2.GetActiveContractsResponse{thirdPartyReplayNodeResponse(1), thirdPartyReplayNodeResponse(2), thirdPartyReplayNodeResponse(3), guardianGovernanceReplayNodeResponse(4), coreState},
+			maxReplayNodes:  1,
+			wantContractIDs: []string{snapshotContractIDHex(4), snapshotContractIDHex(100)},
+		},
+		{
+			name:               "guardianGovernance nodes above the limit keep the nodes within the limit",
+			responses:          []*apiv2.GetActiveContractsResponse{guardianGovernanceReplayNodeResponse(1), thirdPartyReplayNodeResponse(2), guardianGovernanceReplayNodeResponse(3), coreState},
+			maxReplayNodes:     1,
+			wantContractIDs:    []string{snapshotContractIDHex(1), snapshotContractIDHex(100)},
+			wantReplayTruncate: true,
+		},
+		{
+			name:            "guardianGovernance nodes at the limit",
+			responses:       []*apiv2.GetActiveContractsResponse{guardianGovernanceReplayNodeResponse(1), guardianGovernanceReplayNodeResponse(2), coreState},
+			maxReplayNodes:  2,
+			wantContractIDs: []string{snapshotContractIDHex(1), snapshotContractIDHex(2), snapshotContractIDHex(100)},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reader, service := testCoreContractReaderWithSnapshot(t, tc.responses...)
+			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, tc.maxReplayNodes))
+			require.NoError(t, err)
+			assert.Len(t, service.requests, 1)
+			assert.Equal(t, tc.wantReplayTruncate, snapshot.ReplayNodesTruncated())
+			contractIDs := []string{}
+			for _, contract := range snapshot.Contracts() {
+				contractIDs = append(contractIDs, contract.ContractID().String())
+			}
+			assert.Equal(t, tc.wantContractIDs, contractIDs)
+		})
+	}
+}

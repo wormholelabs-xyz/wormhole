@@ -64,20 +64,22 @@ const (
 
 // Fixed public messages of the error bodies.
 const (
-	publicMessageNotFound          = "not found"
-	publicMessageMethodNotAllowed  = "method not allowed"
-	publicMessageRequestURITooLong = "request URI too long"
-	publicMessageBodyNotAllowed    = "request body not allowed"
-	publicMessageServiceBusy       = "service busy, retry"
-	publicMessageIndexNotReady     = "index not ready, retry"
-	publicMessageNoCoveringNode    = "no live replay node covers the digest"
-	publicMessageReservedNamespace = "namespace is reserved for the claimed-roots tree"
-	publicMessageInternalError     = "internal error"
-	healthzStatusOK                = "ok"
-	responseContentTypeJSON        = "application/json"
-	requestIDHeaderName            = "X-Request-Id"
-	requestIDRandomByteCount       = 16
-	requestIDHexCharacterCount     = 2 * requestIDRandomByteCount
+	publicMessageNotFound                   = "not found"
+	publicMessageMethodNotAllowed           = "method not allowed"
+	publicMessageRequestURITooLong          = "request URI too long"
+	publicMessageBodyNotAllowed             = "request body not allowed"
+	publicMessageServiceBusy                = "service busy, retry"
+	publicMessageIndexNotReady              = "index not ready, retry"
+	publicMessageNoCoveringNode             = "no live replay node covers the digest"
+	publicMessageReservedNamespace          = "namespace is reserved for the claimed-roots tree"
+	publicMessageReplayConsumerNotServed    = "the service serves only guardianGovernance replay nodes; read your replay nodes from your own participant"
+	publicMessageReplayNodeSkippedAtByteCap = "replay node not held at the byte cap, retry"
+	publicMessageInternalError              = "internal error"
+	healthzStatusOK                         = "ok"
+	responseContentTypeJSON                 = "application/json"
+	requestIDHeaderName                     = "X-Request-Id"
+	requestIDRandomByteCount                = 16
+	requestIDHexCharacterCount              = 2 * requestIDRandomByteCount
 )
 
 // coreContractDisclosureResponse is the body of each lookup route. The field names follow the NTT disclosure service.
