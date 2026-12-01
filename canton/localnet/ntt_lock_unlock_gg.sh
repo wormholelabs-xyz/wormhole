@@ -13,43 +13,16 @@ readonly PEER_MANAGER_ADDRESS="000000000000000000000000e8e8e8e8e8e8e8e8e8e8e8e8e
 readonly PEER_TRANSCEIVER_ADDRESS="000000000000000000000000d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9"
 readonly AMULET_DECIMALS=10
 readonly PROVIDER_VALIDATOR="app-provider"
-readonly PROVIDER_WALLET_USER="app-provider"
-readonly PROVIDER_TAP_AMOUNT_USD="10.0"
-readonly TRANSFER_PREAPPROVAL_PROPOSAL_TEMPLATE="#splice-wallet:Splice.Wallet.TransferPreapproval:TransferPreapprovalProposal"
-readonly PREAPPROVAL_WAIT_MAX_POLLS=60
-readonly PREAPPROVAL_WAIT_POLL_SECONDS=2
 
 [[ -n "$NTT_CUSTODY_PARTY" ]] || fail "ntt $NTT_VERSION has no nttCustody"
 run_label="$(date +%s)"
 gg_only="$(jq -n --arg gg "$GG_PARTY" '[$gg]')"
 dso="$(dso_party)"
 
-# custody_amulet_preapprovals: the Amulet TransferPreapproval contracts with receiver nttCustody.
-custody_amulet_preapprovals() {
-  active_contracts "$PROVIDER_VALIDATOR" "$NTT_CUSTODY_PARTY" ":Splice.AmuletRules:TransferPreapproval" \
-    | jq -c --arg custody "$NTT_CUSTODY_PARTY" '[.[] | select(.createArgument.receiver == $custody)]'
-}
-
 echo "== 1. Amulet TransferPreapproval of nttCustody"
-if [[ "$(custody_amulet_preapprovals | jq length)" -eq 0 ]]; then
-  provider_party="$(curl_bounded -sSf "$(validator_api_url "$PROVIDER_VALIDATOR")/validator-user" \
-    -H "@$(subject_auth_header_file "$PROVIDER_WALLET_USER")" | jq -er .party_id)"
-  wallet_tap "$PROVIDER_VALIDATOR" "$PROVIDER_WALLET_USER" "$PROVIDER_TAP_AMOUNT_USD"
-  proposal_transaction="$(submit_guardian_ceremony "ntt-custody-preapproval-proposal-$run_label" \
-    "$(jq -n --arg custody "$NTT_CUSTODY_PARTY" '[$custody]')" \
-    "$(create_command "$TRANSFER_PREAPPROVAL_PROPOSAL_TEMPLATE" "$(jq -n --arg custody "$NTT_CUSTODY_PARTY" \
-      --arg provider "$provider_party" --arg dso "$dso" '{receiver: $custody, provider: $provider, expectedDso: $dso}')")" \
-    "$(ntt_custody_signers_json)")"
-  echo "TransferPreapprovalProposal $(created_contract_id "$proposal_transaction" ":Splice.Wallet.TransferPreapproval:TransferPreapprovalProposal" | cut -c1-16), provider $provider_party"
-  for (( poll = 1; poll <= PREAPPROVAL_WAIT_MAX_POLLS; poll++ )); do
-    [[ "$(custody_amulet_preapprovals | jq length)" -eq 0 ]] || break
-    sleep "$PREAPPROVAL_WAIT_POLL_SECONDS"
-  done
-fi
-custody_preapprovals="$(custody_amulet_preapprovals)"
-[[ "$(jq length <<<"$custody_preapprovals")" -eq 1 ]] \
-  || fail "expected one Amulet TransferPreapproval of nttCustody, found $(jq length <<<"$custody_preapprovals")"
-echo "nttCustody TransferPreapproval $(jq -r '.[0].contractId[0:16]' <<<"$custody_preapprovals")"
+custody_preapproval_cid="$(request_amulet_transfer_preapproval "$PROVIDER_VALIDATOR" "$NTT_CUSTODY_PARTY" ntt-custody \
+  "ntt-custody-preapproval-proposal-$run_label")"
+echo "nttCustody TransferPreapproval ${custody_preapproval_cid:0:16}"
 
 echo "== 2. RegisterManager (LockUnlock, admin guardianGovernance): ${NTT_GG_SIGNING_OWNERS[*]}"
 transfer_factory_cid="$(amulet_transfer_factory "$NTT_CUSTODY_PARTY" "$NTT_CUSTODY_PARTY" "1.0" '[]' | jq -er .factoryId)"

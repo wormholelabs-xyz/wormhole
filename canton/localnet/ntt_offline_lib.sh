@@ -291,3 +291,31 @@ ntt_pinned_package_id() {
 ntt_requires_custody_party() {
   [[ "$1" == "0.6.2" || "$1" == "0.7.1" ]]
 }
+
+# Amulet TransferPreapproval through a provider-accepted proposal (request_amulet_transfer_preapproval in ntt_lib.sh).
+# A custodian that is a wallet user loses its custody pot: the validator wallet automation merges its Amulets.
+# shellcheck disable=SC2034 # used by the scripts that source this file
+readonly TRANSFER_PREAPPROVAL_PROPOSAL_TEMPLATE="#splice-wallet:Splice.Wallet.TransferPreapproval:TransferPreapprovalProposal"
+# shellcheck disable=SC2034 # used by the scripts that source this file
+readonly PREAPPROVAL_WAIT_MAX_POLLS=60
+# shellcheck disable=SC2034 # used by the scripts that source this file
+readonly PREAPPROVAL_WAIT_POLL_SECONDS=2
+
+# transfer_preapproval_proposal_arguments <receiver> <provider> <dso>: the TransferPreapprovalProposal create arguments.
+transfer_preapproval_proposal_arguments() {
+  check_party_id receiver "$1" || return 1
+  check_party_id provider "$2" || return 1
+  check_party_id dso "$3" || return 1
+  check_parties_differ receiver "$1" provider "$2" || return 1
+  jq -cn --arg receiver "$1" --arg provider "$2" --arg dso "$3" '{receiver: $receiver, provider: $provider, expectedDso: $dso}'
+}
+
+# amulet_preapprovals_of_receiver <receiver>: of the active contracts on stdin, the TransferPreapprovals of that receiver.
+amulet_preapprovals_of_receiver() {
+  jq -c --arg receiver "$1" '[.[] | select(.createArgument.receiver == $receiver)]'
+}
+
+# wallet_installs_of_party <party>: of the active WalletAppInstall contracts on stdin, those of that end user.
+wallet_installs_of_party() {
+  jq -c --arg party "$1" '[.[] | select(.createArgument.endUserParty == $party)]'
+}

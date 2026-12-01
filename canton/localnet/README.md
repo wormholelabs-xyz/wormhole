@@ -793,10 +793,13 @@ To run one step only, use the step script. Run the steps in the sequence of the 
 
 ### Lock/unlock deployment of Canton Coin
 
-- The deployment admin is the custodian. It is a wallet user on `app-provider`.
+- The deployment admin is the custodian. It is a local party on `app-provider`, and not a wallet user.
   `guardianGovernance` is not the custodian.
-- The custodian, the locker and the recipient get Canton Coin from the wallet tap.
-- The custodian and the recipient create Amulet `TransferPreapproval` contracts with the wallet API.
+- The custodian creates a `TransferPreapprovalProposal`. The `app-provider` validator wallet accepts it and pays the fee.
+  `request_amulet_transfer_preapproval` in `ntt_lib.sh` does these steps. `ntt_lock_unlock_gg.sh` uses it for `nttCustody`.
+- The script stops if the custodian has a `WalletAppInstall`. As a control, the locker must have one.
+- The locker and the recipient get Canton Coin from the wallet tap.
+- The recipient creates an Amulet `TransferPreapproval` contract with the wallet API.
 - The factory and the choice context come from the Amulet registry API of Scan.
 - The locker submits `Transfer`. The custodian receives the Canton Coin.
 - The relayer on `sv` submits `Release`. The recipient receives Canton Coin through its `TransferPreapproval`.
@@ -848,6 +851,10 @@ The update id is the same on each participant.
   Token-standard transfers use the round of `ExternalPartyConfigState`.
   The DSO updates this round one time each 24 hours.
   Thus the custody pot can be from round 0, and then the option has no effect.
+- The validator wallet automation merges the Amulets of each wallet user. A custodian that is a wallet user loses its
+  custody pot this way, about 3 minutes after the pot exists. Then `Transfer` and `Release` fail until `ConsolidateCustody`.
+  Set `NTT_CUSTODY_MERGE_WAIT_SECONDS` (0 to 900) to wait that long after the lock. A wait of 240 s shows that the pot
+  of a custodian that is not a wallet user stays active.
 - The message fee is 0. The `Transfer` commands do not include a fee allocation.
 - Each run makes new deployments. The `NttGovernance` root and the `CoinFactory` stay the same.
 

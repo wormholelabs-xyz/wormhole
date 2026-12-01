@@ -6,6 +6,8 @@ LOCALNET_TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly LOCALNET_TEST_DIR
 # shellcheck source=SCRIPTDIR/../env.sh
 source "$LOCALNET_TEST_DIR/../env.sh"
+# shellcheck source=SCRIPTDIR/../gg_offline_lib.sh
+source "$LOCALNET_TEST_DIR/../gg_offline_lib.sh"
 # shellcheck source=SCRIPTDIR/../ntt_offline_lib.sh
 source "$LOCALNET_TEST_DIR/../ntt_offline_lib.sh"
 
@@ -450,6 +452,43 @@ if [[ -f "$localnet_core_dar" ]]; then
 else
   echo "skip: $localnet_core_dar is absent; run 'dpm build --all' in canton"
 fi
+
+# Amulet TransferPreapproval of a custodian that is not a wallet user (request_amulet_transfer_preapproval).
+custodian_party_id="NttCustodian-1::1220$(printf 'a%.0s' {1..64})"
+provider_party_id="app_provider_localnet-localparty-1::1220$(printf 'b%.0s' {1..64})"
+dso_party_id="DSO::1220$(printf 'c%.0s' {1..64})"
+check_case "proposal arguments name receiver, provider and expectedDso" 0 \
+  "{\"receiver\":\"$custodian_party_id\",\"provider\":\"$provider_party_id\",\"expectedDso\":\"$dso_party_id\"}" - \
+  transfer_preapproval_proposal_arguments "$custodian_party_id" "$provider_party_id" "$dso_party_id"
+check_case "proposal arguments refuse a malformed receiver" 1 - "receiver is not" \
+  transfer_preapproval_proposal_arguments "NttCustodian-1" "$provider_party_id" "$dso_party_id"
+check_case "proposal arguments refuse a malformed provider" 1 - "provider is not" \
+  transfer_preapproval_proposal_arguments "$custodian_party_id" "" "$dso_party_id"
+check_case "proposal arguments refuse a malformed dso" 1 - "dso is not" \
+  transfer_preapproval_proposal_arguments "$custodian_party_id" "$provider_party_id" "DSO::1220dead"
+check_case "proposal arguments refuse a receiver that is the provider" 1 - "receiver is provider" \
+  transfer_preapproval_proposal_arguments "$provider_party_id" "$provider_party_id" "$dso_party_id"
+
+# contract_ids_of_filter <filter-function> <party> <active-contracts-json>: the contract ids the filter keeps.
+contract_ids_of_filter() {
+  "$1" "$2" <<<"$3" | jq -c 'map(.contractId)'
+}
+receiver_filter_input="$(jq -cn --arg mine "$custodian_party_id" --arg other "$provider_party_id" \
+  '[{contractId: "c1", createArgument: {receiver: $mine}}, {contractId: "c2", createArgument: {receiver: $other}}]')"
+check_case "preapprovals of a receiver keep only that receiver" 0 '["c1"]' - \
+  contract_ids_of_filter amulet_preapprovals_of_receiver "$custodian_party_id" "$receiver_filter_input"
+check_case "preapprovals of a receiver: none of an unknown receiver" 0 '[]' - \
+  contract_ids_of_filter amulet_preapprovals_of_receiver "$dso_party_id" "$receiver_filter_input"
+
+install_filter_input="$(jq -cn --arg wallet "$provider_party_id" \
+  '[{contractId: "i1", createArgument: {endUserParty: $wallet}}]')"
+check_case "wallet installs of a wallet user: one" 0 '["i1"]' - \
+  contract_ids_of_filter wallet_installs_of_party "$provider_party_id" "$install_filter_input"
+check_case "wallet installs of a plain party: none" 0 '[]' - \
+  contract_ids_of_filter wallet_installs_of_party "$custodian_party_id" "$install_filter_input"
+
+check_case "the preapproval wait is bounded at 120 s" 0 - - \
+  test "$((PREAPPROVAL_WAIT_MAX_POLLS * PREAPPROVAL_WAIT_POLL_SECONDS))" -eq 120
 
 if [[ "$failure_count" -ne 0 ]]; then
   echo "ntt_lib_test.sh: $failure_count failures" >&2
