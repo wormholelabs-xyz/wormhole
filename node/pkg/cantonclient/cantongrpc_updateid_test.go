@@ -219,13 +219,13 @@ func TestSubscribeUpdatesCarriesOffsetIndependentUpdateID(t *testing.T) {
 		streamedTransaction(sampleUpdateIDHex, 590, publishMessageEvent(pinnedPackageID, 5)),
 		streamedTransaction(sampleUpdateIDHex, 762, publishMessageEvent(pinnedPackageID, 5)),
 	))
-	events := make(chan CantonMessageEvent, 2)
+	events := make(chan CantonTransactionEvent, 2)
 	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", events)
 	require.NoError(t, err)
 	defer subscription.Unsubscribe()
 
-	first := receiveMessageEvent(t, events)
-	second := receiveMessageEvent(t, events)
+	first := receiveTransactionEvent(t, events)
+	second := receiveTransactionEvent(t, events)
 	assert.Equal(t, int64(590), first.ParticipantOffset)
 	assert.Equal(t, int64(762), second.ParticipantOffset)
 	assert.Equal(t, sampleUpdateIDHex, first.UpdateID.String())
@@ -238,7 +238,7 @@ func TestSubscribeUpdatesFailsOnMalformedUpdateID(t *testing.T) {
 	client := newTestGrpcClient(scriptedStream(release,
 		streamedTransaction("590", 590, publishMessageEvent(pinnedPackageID, 5)),
 	))
-	events := make(chan CantonMessageEvent, 1)
+	events := make(chan CantonTransactionEvent, 1)
 	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", events)
 	require.NoError(t, err)
 	defer subscription.Unsubscribe()
@@ -253,7 +253,7 @@ func TestSubscribeUpdatesFailsOnMalformedUpdateID(t *testing.T) {
 	}
 }
 
-// A transaction without Wormhole messages is skipped whatever its update id.
+// A transaction without Wormhole messages is an offset-only event whatever its update id.
 func TestSubscribeUpdatesIgnoresUpdateIDOfUnrelatedTransaction(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
@@ -261,22 +261,24 @@ func TestSubscribeUpdatesIgnoresUpdateIDOfUnrelatedTransaction(t *testing.T) {
 		streamedTransaction("unrelated-update", 1),
 		streamedTransaction(sampleUpdateIDHex, 2, publishMessageEvent(pinnedPackageID, 5)),
 	))
-	events := make(chan CantonMessageEvent, 1)
+	events := make(chan CantonTransactionEvent, 2)
 	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", events)
 	require.NoError(t, err)
 	defer subscription.Unsubscribe()
 
-	event := receiveMessageEvent(t, events)
+	unrelated := receiveTransactionEvent(t, events)
+	assert.Equal(t, CantonTransactionEvent{ParticipantOffset: 1}, unrelated)
+	event := receiveTransactionEvent(t, events)
 	assert.Equal(t, sampleUpdateIDHex, event.UpdateID.String())
 }
 
-func receiveMessageEvent(t *testing.T, events <-chan CantonMessageEvent) CantonMessageEvent {
+func receiveTransactionEvent(t *testing.T, events <-chan CantonTransactionEvent) CantonTransactionEvent {
 	t.Helper()
 	select {
 	case event := <-events:
 		return event
 	case <-time.After(2 * time.Second):
-		t.Fatal("no message event")
-		return CantonMessageEvent{}
+		t.Fatal("no transaction event")
+		return CantonTransactionEvent{}
 	}
 }

@@ -90,7 +90,8 @@ func TestReadPublishesInRange(t *testing.T) {
 			require.NoError(t, err)
 			sequences := make([]uint64, 0, len(events))
 			for _, event := range events {
-				sequences = append(sequences, event.Message.Sequence)
+				require.NotEmpty(t, event.Messages)
+				sequences = append(sequences, sequencesOf(event.Messages)...)
 				assert.True(t, recordTime.Equal(event.RecordTime))
 			}
 			assert.Equal(t, tc.wantSequences, sequences)

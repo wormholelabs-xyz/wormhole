@@ -201,7 +201,10 @@ func (client *grpcClient) updateFormat() *apiv2.UpdateFormat {
 	}
 }
 
-func (client *grpcClient) SubscribeUpdates(ctx context.Context, beginExclusive int64, template TemplateID, choiceName string, eventSink chan<- CantonMessageEvent) (*Subscription, error) {
+func (client *grpcClient) SubscribeUpdates(ctx context.Context, beginExclusive int64, template TemplateID, choiceName string, eventSink chan<- CantonTransactionEvent) (*Subscription, error) {
+	if beginExclusive < 0 {
+		return nil, fmt.Errorf("GetUpdates: negative begin offset %d", beginExclusive)
+	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	stream, err := client.update.GetUpdates(streamCtx, &apiv2.GetUpdatesRequest{
 		BeginExclusive: beginExclusive,
@@ -215,6 +218,7 @@ func (client *grpcClient) SubscribeUpdates(ctx context.Context, beginExclusive i
 	subscription := NewSubscription(cancel)
 	go func() {
 		defer subscription.Close()
+		previousOffset := beginExclusive
 		for {
 			response, err := stream.Recv()
 			if err != nil {
@@ -225,50 +229,83 @@ func (client *grpcClient) SubscribeUpdates(ctx context.Context, beginExclusive i
 				subscription.Fail(fmt.Errorf("GetUpdates stream ended: %w", err))
 				return
 			}
-			transaction := response.GetTransaction()
-			if transaction == nil {
-				continue
-			}
-			messages := messagesFromTx(transaction, template, choiceName, client.readScope, client.logger)
-			if len(messages) == 0 {
-				continue
-			}
-			updateID, err := ParseUpdateID(transaction.GetUpdateId())
+			event, isStreamPosition, err := client.transactionEventFromUpdate(response, template, choiceName)
 			if err != nil {
-				subscription.Fail(fmt.Errorf("GetUpdates: transaction at offset %d: %w", transaction.GetOffset(), err))
+				subscription.Fail(err)
 				return
 			}
-			for _, message := range messages {
-				select {
-				case <-streamCtx.Done():
-					return
-				case eventSink <- CantonMessageEvent{
-					ParticipantOffset: transaction.GetOffset(),
-					UpdateID:          updateID,
-					EffectiveAt:       protoTime(transaction.GetEffectiveAt()),
-					RecordTime:        protoTime(transaction.GetRecordTime()),
-					Message:           message,
-				}:
-				}
+			if !isStreamPosition {
+				continue
+			}
+			if err := checkStreamOffsetFollows(previousOffset, event); err != nil {
+				subscription.Fail(err)
+				return
+			}
+			previousOffset = event.ParticipantOffset
+			select {
+			case <-streamCtx.Done():
+				return
+			case eventSink <- event: //nolint:channelcheck // A slow consumer blocks the stream; a dropped event would skip a transaction.
 			}
 		}
 	}()
 	return subscription, nil
 }
 
-// maxPublishesPerRange bounds one ReadPublishesInRange call.
+// transactionEventFromUpdate maps a transaction or an offset checkpoint to an event; other updates are not stream positions.
+// It parses the update id only of a transaction with a Wormhole message.
+func (client *grpcClient) transactionEventFromUpdate(response *apiv2.GetUpdatesResponse, template TemplateID, choiceName string) (CantonTransactionEvent, bool, error) {
+	if checkpoint := response.GetOffsetCheckpoint(); checkpoint != nil {
+		return CantonTransactionEvent{ParticipantOffset: checkpoint.GetOffset()}, true, nil
+	}
+	transaction := response.GetTransaction()
+	if transaction == nil {
+		return CantonTransactionEvent{}, false, nil
+	}
+	messages := messagesFromTx(transaction, template, choiceName, client.readScope, client.logger)
+	if len(messages) == 0 {
+		return CantonTransactionEvent{ParticipantOffset: transaction.GetOffset()}, true, nil
+	}
+	updateID, err := ParseUpdateID(transaction.GetUpdateId())
+	if err != nil {
+		return CantonTransactionEvent{}, false, fmt.Errorf("GetUpdates: transaction at offset %d: %w", transaction.GetOffset(), err)
+	}
+	return CantonTransactionEvent{
+		ParticipantOffset: transaction.GetOffset(),
+		UpdateID:          updateID,
+		EffectiveAt:       protoTime(transaction.GetEffectiveAt()),
+		RecordTime:        protoTime(transaction.GetRecordTime()),
+		Messages:          messages,
+	}, true, nil
+}
+
+// checkStreamOffsetFollows requires a positive offset above previousOffset; an offset-only event may repeat it.
+func checkStreamOffsetFollows(previousOffset int64, event CantonTransactionEvent) error {
+	if event.ParticipantOffset <= 0 {
+		return fmt.Errorf("GetUpdates: stream offset %d is not positive", event.ParticipantOffset)
+	}
+	if event.ParticipantOffset < previousOffset {
+		return fmt.Errorf("GetUpdates: stream offset %d precedes the previous offset %d", event.ParticipantOffset, previousOffset)
+	}
+	if event.ParticipantOffset == previousOffset && !event.IsOffsetOnly() {
+		return fmt.Errorf("GetUpdates: transaction with messages repeats the previous offset %d", previousOffset)
+	}
+	return nil
+}
+
+// maxPublishesPerRange bounds the messages of one ReadPublishesInRange call.
 const maxPublishesPerRange = 100_000
 
-func (client *grpcClient) ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string) ([]CantonMessageEvent, error) {
+func (client *grpcClient) ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string) ([]CantonTransactionEvent, error) {
 	if beginExclusive < 0 {
 		return nil, fmt.Errorf("GetUpdates: negative begin offset %d", beginExclusive)
 	}
 	if beginExclusive > endInclusive {
 		return nil, fmt.Errorf("GetUpdates: begin offset %d is after end offset %d", beginExclusive, endInclusive)
 	}
-	events := []CantonMessageEvent{}
+	transactions := []CantonTransactionEvent{}
 	if beginExclusive == endInclusive {
-		return events, nil
+		return transactions, nil
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -280,11 +317,12 @@ func (client *grpcClient) ReadPublishesInRange(ctx context.Context, beginExclusi
 	if err != nil {
 		return nil, fmt.Errorf("GetUpdates: %w", err)
 	}
+	messageCount := 0
 	// The participant ends the stream after endInclusive.
 	for {
 		response, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
-			return events, nil
+			return transactions, nil
 		}
 		if err != nil {
 			return nil, fmt.Errorf("GetUpdates(%d, %d]: %w", beginExclusive, endInclusive, err)
@@ -296,26 +334,18 @@ func (client *grpcClient) ReadPublishesInRange(ctx context.Context, beginExclusi
 		if transaction.GetOffset() <= beginExclusive || transaction.GetOffset() > endInclusive {
 			return nil, fmt.Errorf("GetUpdates(%d, %d]: transaction at offset %d is beyond the requested range", beginExclusive, endInclusive, transaction.GetOffset())
 		}
-		messages := messagesFromTx(transaction, template, choiceName, client.readScope, client.logger)
-		if len(messages) == 0 {
+		event, _, err := client.transactionEventFromUpdate(response, template, choiceName)
+		if err != nil {
+			return nil, err
+		}
+		if event.IsOffsetOnly() {
 			continue
 		}
-		updateID, err := ParseUpdateID(transaction.GetUpdateId())
-		if err != nil {
-			return nil, fmt.Errorf("GetUpdates: transaction at offset %d: %w", transaction.GetOffset(), err)
-		}
-		if len(events)+len(messages) > maxPublishesPerRange {
+		messageCount += len(event.Messages)
+		if messageCount > maxPublishesPerRange {
 			return nil, fmt.Errorf("GetUpdates(%d, %d]: more than %d publishes", beginExclusive, endInclusive, maxPublishesPerRange)
 		}
-		for _, message := range messages {
-			events = append(events, CantonMessageEvent{
-				ParticipantOffset: transaction.GetOffset(),
-				UpdateID:          updateID,
-				EffectiveAt:       protoTime(transaction.GetEffectiveAt()),
-				RecordTime:        protoTime(transaction.GetRecordTime()),
-				Message:           message,
-			})
-		}
+		transactions = append(transactions, event)
 	}
 }
 

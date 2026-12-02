@@ -1558,6 +1558,12 @@ It applies the same party, template and `--cantonPackageID` filters as the strea
 Participant pruning removes old updates. A reobservation of a pruned update fails.
 Keep updates longer than the agreed reobservation period.
 
+The watcher keeps its stream resume cursor in memory only.
+After a `guardiand` restart, the watcher starts at the ledger end.
+If the participant pruned the resume cursor, the watcher also starts at the ledger end.
+It then increments `wormhole_canton_pruned_resume_offset_resets_total` and logs an error.
+In both cases, request reobservation of the messages in the gap.
+
 **Open item:** the reobservation period.
 
 WARNING: A guardian rejects a reobservation request whose `TxID` is not exactly 34 bytes with the header `0x12 0x20`.

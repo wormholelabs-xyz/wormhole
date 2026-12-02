@@ -144,14 +144,3 @@ func (e *Watcher) checkPublishPackageAdmitted(ctx context.Context, logger *zap.L
 	}
 	return nil
 }
-
-// rewindResumeOffsetBefore makes the next Run resubscribe at or before participantOffset.
-func (e *Watcher) rewindResumeOffsetBefore(participantOffset int64) {
-	if participantOffset <= 0 {
-		panic("canton: participant offset of a streamed event must be positive")
-	}
-	if !e.hasResumeOffset.Load() || e.lastOffset.Load() >= participantOffset {
-		e.lastOffset.Store(participantOffset - 1)
-		e.hasResumeOffset.Store(true)
-	}
-}
