@@ -189,3 +189,20 @@ testHexBytesHelpers = do
   hexTextOf (keccak256Bytes (parseHexTextOrAbort "00")) === "bc36789e7a1e281436464229828f817d6612f7b477d66591ff96a9e064bcc98a"
   hexTextOf (hexBytesOf (parseHexTextOrAbort @GuardianAddress sampleGuardianAddressHex)) === sampleGuardianAddressHex
   isLeft (parseHexBytesAs @VaaDigest (parseHexTextOrAbort "00")) === True
+
+-- | 'bytesToInt' reads at most 8 bytes, and an 8-byte input must fit in 63 bits.
+testBytesToIntWidthBounds : Script ()
+testBytesToIntWidthBounds =
+  forA_
+    [ ("empty", "", Some 0)
+    , ("1 byte", "ff", Some 255)
+    , ("4 bytes", "ffffffff", Some 4294967295)
+    , ("7 bytes", "ffffffffffffff", Some 72057594037927935)
+    , ("8 bytes, top bit clear", "7fffffffffffffff", Some 9223372036854775807)
+    , ("8 bytes, top bit set", "8000000000000000", None)
+    , ("9 bytes", "000000000000000001", None)
+    ] \(caseName, bytesHex, expectedValue) ->
+      case (tryBytesToInt (parseHexTextOrAbort bytesHex), expectedValue) of
+        (Right value, Some expected) -> assertMsg (caseName <> ": got " <> show value) (value == expected)
+        (Left _, None) -> pure ()
+        (outcome, _) -> abort (caseName <> ": unexpected outcome " <> show outcome)
