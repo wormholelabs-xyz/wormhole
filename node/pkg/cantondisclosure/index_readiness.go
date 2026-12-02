@@ -20,8 +20,8 @@ const (
 	IndexReadinessSingletonMissing
 	// IndexReadinessSingletonConflict: a singleton template has two or more live instances.
 	IndexReadinessSingletonConflict
-	// IndexReadinessByteCapReached: a create reached the byte cap, and the index dropped every ReplayNode.
-	// Singleton lookups serve; ReplayNode lookups fail until a rebuild.
+	// IndexReadinessByteCapReached: the index skipped a ReplayNode create at the replay node byte budget.
+	// Every lookup serves; a covering lookup miss is ErrReplayNodeMissAfterByteCapSkip until a rebuild.
 	IndexReadinessByteCapReached
 	// IndexReadinessInconsistent: an update contradicts the index. Terminal: rebuild the index.
 	IndexReadinessInconsistent
@@ -53,31 +53,28 @@ func (readiness IndexReadiness) String() string {
 	}
 }
 
-// ServesSingletonLookups is true for the ready states and IndexReadinessByteCapReached.
-func (readiness IndexReadiness) ServesSingletonLookups() bool {
-	return readiness.ServesReplayNodeLookups() || readiness == IndexReadinessByteCapReached
-}
-
-// ServesReplayNodeLookups is true only for the ready states.
-func (readiness IndexReadiness) ServesReplayNodeLookups() bool {
-	return readiness == IndexReadinessReady || readiness == IndexReadinessReadyNearByteCap
+// ServesLookups is true for the ready states and IndexReadinessByteCapReached.
+func (readiness IndexReadiness) ServesLookups() bool {
+	return readiness == IndexReadinessReady || readiness == IndexReadinessReadyNearByteCap || readiness == IndexReadinessByteCapReached
 }
 
 var (
-	ErrIndexNotReady               = errors.New("cantondisclosure: core contract index is not ready")
-	ErrIndexNotBootstrapped        = errors.New("cantondisclosure: core contract index has no bootstrap snapshot")
-	ErrIndexAlreadyBootstrapped    = errors.New("cantondisclosure: core contract index already has a bootstrap snapshot")
-	ErrIndexInconsistent           = errors.New("cantondisclosure: update contradicts the core contract index")
-	ErrOffsetNotIncreasing         = errors.New("cantondisclosure: transaction offset does not increase")
-	ErrTransactionUpdateCount      = errors.New("cantondisclosure: transaction update count is out of range")
-	ErrDuplicateCreate             = errors.New("cantondisclosure: contract id is already live")
-	ErrByteCapExceeded             = errors.New("cantondisclosure: core contract index byte cap exceeded")
-	ErrNoCoveringReplayNode        = errors.New("cantondisclosure: no live replay node covers the digest")
-	ErrMultipleCoveringReplayNodes = errors.New("cantondisclosure: more than one live replay node covers the digest")
-	ErrReservedReplayNamespace     = errors.New("cantondisclosure: replay namespace is reserved for the claimed-roots tree")
-	ErrSnapshotOffsetMismatch      = errors.New("cantondisclosure: snapshot offset is not the index offset")
-	ErrSnapshotRepeatsContractID   = errors.New("cantondisclosure: snapshot repeats a contract id")
-	ErrReplayNodesDroppedAtByteCap = errors.New("cantondisclosure: index dropped its replay nodes at the byte cap")
+	ErrIndexNotReady                    = errors.New("cantondisclosure: core contract index is not ready")
+	ErrIndexNotBootstrapped             = errors.New("cantondisclosure: core contract index has no bootstrap snapshot")
+	ErrIndexAlreadyBootstrapped         = errors.New("cantondisclosure: core contract index already has a bootstrap snapshot")
+	ErrIndexInconsistent                = errors.New("cantondisclosure: update contradicts the core contract index")
+	ErrOffsetNotIncreasing              = errors.New("cantondisclosure: transaction offset does not increase")
+	ErrTransactionUpdateCount           = errors.New("cantondisclosure: transaction update count is out of range")
+	ErrDuplicateCreate                  = errors.New("cantondisclosure: contract id is already live")
+	ErrByteCapExceeded                  = errors.New("cantondisclosure: core contract index byte cap exceeded")
+	ErrNoCoveringReplayNode             = errors.New("cantondisclosure: no live replay node covers the digest")
+	ErrMultipleCoveringReplayNodes      = errors.New("cantondisclosure: more than one live replay node covers the digest")
+	ErrReservedReplayNamespace          = errors.New("cantondisclosure: replay namespace is reserved for the claimed-roots tree")
+	ErrSnapshotOffsetMismatch           = errors.New("cantondisclosure: snapshot offset is not the index offset")
+	ErrSnapshotRepeatsContractID        = errors.New("cantondisclosure: snapshot repeats a contract id")
+	ErrReplayNodeCreateSkippedAtByteCap = errors.New("cantondisclosure: index skipped a replay node create at the byte cap")
+	ErrReplayConsumerNotServed          = errors.New("cantondisclosure: the index holds only the replay nodes of guardianGovernance")
+	ErrReplayNodeMissAfterByteCapSkip   = errors.New("cantondisclosure: no held replay node covers the digest, and the index skipped a replay node at the byte cap")
 )
 
 // IndexNotReadyError is returned by every lookup while the readiness does not serve lookups.

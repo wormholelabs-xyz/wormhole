@@ -15,6 +15,7 @@ const (
 	testGuardianGovernance   = "guardianGovernance::" + testFingerprint
 	testConsumer             = "consumer::" + testFingerprint
 	testOtherConsumer        = "otherConsumer::" + testFingerprint
+	testServedReplayConsumer = testGuardianGovernance
 	testNamespace            = "ntt-manager"
 	testOtherNamespace       = "ntt-manager-2"
 	testSynchronizer         = "global-synchronizer::" + testFingerprint
@@ -121,6 +122,27 @@ func newBootstrappedTestIndex(t *testing.T, byteCapBytes int64, contracts ...Ind
 	index := newTestIndex(t, byteCapBytes)
 	snapshot := append(testGenesisSingletons(t), contracts...)
 	require.NoError(t, index.applyBootstrapSnapshot(testBootstrapOffset, snapshot, false))
+	return index
+}
+
+// newTestIndexWithReplayNodes bootstraps the guardianGovernance-consumer nodes and creates the other nodes in one
+// transaction after the bootstrap offset, as the ledger stream delivers them.
+func newTestIndexWithReplayNodes(t *testing.T, byteCapBytes int64, nodes []IndexedCoreContract) *CoreContractIndex {
+	t.Helper()
+	guardianGovernance := testPartyID(t, testGuardianGovernance)
+	bootstrapNodes := []IndexedCoreContract{}
+	thirdPartyNodeCreates := []coreContractIndexUpdate{}
+	for _, node := range nodes {
+		if node.replayNodeLocation.consumer == guardianGovernance {
+			bootstrapNodes = append(bootstrapNodes, node)
+		} else {
+			thirdPartyNodeCreates = append(thirdPartyNodeCreates, createdIndexUpdate(node))
+		}
+	}
+	index := newBootstrappedTestIndex(t, byteCapBytes, bootstrapNodes...)
+	if len(thirdPartyNodeCreates) > 0 {
+		require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+1, thirdPartyNodeCreates))
+	}
 	return index
 }
 

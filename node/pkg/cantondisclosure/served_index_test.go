@@ -187,7 +187,7 @@ func TestServiceReadinessStates(t *testing.T) {
 			name: "read party not hosted at the byte cap",
 			prepare: func(t *testing.T, served *ServedIndex, clock *testClock) {
 				const byteCapBytes = int64(20_000)
-				swapTestIndex(served, newBootstrappedTestIndex(t, byteCapBytes, newTestReplayNodeContract(t, 1, testConsumer, testNamespace, "", int(byteCapBytes))), clock)
+				swapTestIndex(served, newBootstrappedTestIndex(t, byteCapBytes, newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", int(byteCapBytes))), clock)
 				served.setStreamConnected(true)
 				served.recordLedgerEnd(testBootstrapOffset, clock.current)
 				served.setReadPartyHosted(false)
@@ -281,7 +281,7 @@ func TestServiceReadinessStates(t *testing.T) {
 		{
 			name: "inconsistent index",
 			prepare: func(t *testing.T, served *ServedIndex, clock *testClock) {
-				node := newTestReplayNodeContract(t, 1, testConsumer, testNamespace, "", testReplayNodeBlobBytes)
+				node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
 				index := newBootstrappedTestIndex(t, testLargeIndexByteCap, node)
 				require.Error(t, index.applyTransactionUpdates(testBootstrapOffset+1, []coreContractIndexUpdate{createdIndexUpdate(node)}))
 				swapTestIndex(served, index, clock)
@@ -294,7 +294,7 @@ func TestServiceReadinessStates(t *testing.T) {
 			name: "byte cap reached",
 			prepare: func(t *testing.T, served *ServedIndex, clock *testClock) {
 				const byteCapBytes = int64(20_000)
-				swapTestIndex(served, newBootstrappedTestIndex(t, byteCapBytes, newTestReplayNodeContract(t, 1, testConsumer, testNamespace, "", int(byteCapBytes))), clock)
+				swapTestIndex(served, newBootstrappedTestIndex(t, byteCapBytes, newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", int(byteCapBytes))), clock)
 				served.setStreamConnected(true)
 				served.recordLedgerEnd(testBootstrapOffset, clock.current)
 			},
@@ -332,7 +332,7 @@ func TestServedIndexLookupsFailWhileTheHostingRefusesThem(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			served, clock := newTestServedIndex(t)
-			node := newTestReplayNodeContract(t, 1, testConsumer, testNamespace, "", testReplayNodeBlobBytes)
+			node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
 			swapTestIndex(served, newBootstrappedTestIndex(t, testLargeIndexByteCap, node), clock)
 			_, err := served.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 			require.NoError(t, err)
@@ -342,9 +342,9 @@ func TestServedIndexLookupsFailWhileTheHostingRefusesThem(t *testing.T) {
 			_, err = served.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 			require.Equal(t, expectedErr, err)
 			require.ErrorIs(t, err, ErrIndexNotReady)
-			_, err = served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+			_, err = served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 			require.Equal(t, expectedErr, err)
-			_, err = served.LookupClaimedRootsNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace))
+			_, err = served.LookupClaimedRootsNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace))
 			require.Equal(t, expectedErr, err)
 			require.Equal(t, testCase.expectedStatus, served.ServiceReadiness().Status())
 		})
@@ -387,9 +387,9 @@ func TestServedIndexLookupsBeforeTheBootstrap(t *testing.T) {
 	served, _ := newTestServedIndex(t)
 	_, err := served.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 	requireIndexNotReady(t, err, IndexReadinessBootstrapping)
-	_, err = served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	_, err = served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	requireIndexNotReady(t, err, IndexReadinessBootstrapping)
-	_, err = served.LookupClaimedRootsNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace))
+	_, err = served.LookupClaimedRootsNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace))
 	requireIndexNotReady(t, err, IndexReadinessBootstrapping)
 	_, hasIndex := served.IndexStatus()
 	require.False(t, hasIndex)
@@ -404,10 +404,10 @@ func TestServedIndexSwapServesTheNewIndex(t *testing.T) {
 	require.Equal(t, int64(7), served.LedgerOffsetsBehind())
 
 	replacement := newTestIndex(t, testLargeIndexByteCap)
-	node := newTestReplayNodeContract(t, 1, testConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
 	require.NoError(t, replacement.applyBootstrapSnapshot(testBootstrapOffset+7, append(testGenesisSingletons(t), node), false))
 	swapTestIndex(served, replacement, clock)
-	result, err := served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.NoError(t, err)
 	require.Equal(t, node.ContractID(), result.Contract().ContractID())
 	require.Equal(t, int64(0), served.LedgerOffsetsBehind())

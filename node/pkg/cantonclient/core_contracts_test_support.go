@@ -22,32 +22,35 @@ func DecodeCoreContractUpdatesResponseForTest(readScope ReadScope, approved Appr
 	return decoder.decodeUpdatesResponse(response, previousOffset)
 }
 
-// CollectActiveCoreContractsForTest applies the ReadActiveCoreContracts limits to contracts in order.
+// CollectActiveCoreContractsForTest applies the ReadActiveCoreContracts filter and limits to contracts in order.
 // Do not call it outside tests.
-func CollectActiveCoreContractsForTest(contracts []CreatedCoreContract, replayNodeLimit ReplayNodeSnapshotLimit) (ActiveCoreContracts, error) {
-	collector, err := newActiveCoreContractCollector(replayNodeLimit)
+func CollectActiveCoreContractsForTest(contracts []CreatedCoreContract, guardianGovernance PartyID, replayNodeLimit ReplayNodeSnapshotLimit) (ActiveCoreContracts, error) {
+	collector, err := newActiveCoreContractCollector(guardianGovernance, replayNodeLimit, maxReceivedEntriesPerFullRead)
 	if err != nil {
 		return ActiveCoreContracts{}, err
 	}
 	for _, contract := range contracts {
-		replayNodeLimitExceeded, err := collector.keepActiveContract(contract)
+		entryCeilingReached, err := collector.admitReceivedEntry()
 		if err != nil {
 			return ActiveCoreContracts{}, err
 		}
-		if replayNodeLimitExceeded {
-			return collectSingletonContracts(contracts)
+		if entryCeilingReached {
+			return collectSingletonContracts(contracts, guardianGovernance)
+		}
+		if err := collector.keepActiveContract(contract); err != nil {
+			return ActiveCoreContracts{}, err
 		}
 	}
 	return collector.collectedActiveCoreContracts(), nil
 }
 
-func collectSingletonContracts(contracts []CreatedCoreContract) (ActiveCoreContracts, error) {
-	singletonCollector := newSingletonContractCollector()
+func collectSingletonContracts(contracts []CreatedCoreContract, guardianGovernance PartyID) (ActiveCoreContracts, error) {
+	singletonCollector := newSingletonContractCollector(guardianGovernance)
 	for _, contract := range contracts {
 		if contract.TemplateID().Template() == CoreContractTemplateReplayNode {
 			continue
 		}
-		if _, err := singletonCollector.keepActiveContract(contract); err != nil {
+		if err := singletonCollector.keepActiveContract(contract); err != nil {
 			return ActiveCoreContracts{}, err
 		}
 	}

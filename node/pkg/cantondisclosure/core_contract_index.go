@@ -18,6 +18,15 @@ const maxIndexByteCapBytes int64 = 1 << 40
 // byteCapWarningPercent is the used-byte percentage of the cap at which readiness is IndexReadinessReadyNearByteCap.
 const byteCapWarningPercent = 80
 
+// replayNodeByteBudgetPercent is the used-byte percentage of the cap above which a ReplayNode create is skipped.
+// The rest of the cap is the singleton reserve.
+const replayNodeByteBudgetPercent = 90
+
+// replayNodeByteBudgetBytesOf is the used bytes, singletons included, up to which the index holds ReplayNodes.
+func replayNodeByteBudgetBytesOf(byteCapBytes int64) int64 {
+	return byteCapBytes * replayNodeByteBudgetPercent / 100
+}
+
 // maxCoreContractUpdatesPerTransaction bounds one ApplyTransaction call.
 const maxCoreContractUpdatesPerTransaction = 1 << 16
 
@@ -29,25 +38,30 @@ const (
 	indexLifecycleInconsistent
 )
 
-// CoreContractIndex holds the live disclosed core contracts of one
-// guardianGovernance party with their created event blobs.
+// CoreContractIndex holds the live disclosed core contracts of one guardianGovernance party with their
+// created event blobs. It holds only the ReplayNodes whose consumer is guardianGovernance: the claimed-roots
+// trie and the tries that guardianGovernance consumes in. A third-party consumer reads its own ReplayNodes.
 // One goroutine applies the snapshot and the transactions; any goroutine can look up.
 type CoreContractIndex struct {
-	guardianGovernance cantonclient.PartyID
-	byteCapBytes       int64
+	guardianGovernance        cantonclient.PartyID
+	byteCapBytes              int64
+	replayNodeByteBudgetBytes int64
 
-	mutex                           sync.RWMutex
-	lifecycle                       indexLifecycle
-	offset                          int64
-	usedBytes                       int64
-	contractsByID                   map[cantonclient.ContractID]IndexedCoreContract
-	singletonContractIDsByTemplate  map[cantonclient.CoreContractTemplate]map[cantonclient.ContractID]struct{}
-	replayNodeContractIDsByLocation map[replayNodeLocation][]cantonclient.ContractID
-	liveReplayNodeCount             int
-	ignoredUnknownArchiveCount      uint64
-	// replayNodesDroppedAtByteCap: a create reached the byte cap. The index holds singletons only from then on.
-	replayNodesDroppedAtByteCap  bool
-	droppedReplayNodeUpdateCount uint64
+	mutex                               sync.RWMutex
+	lifecycle                           indexLifecycle
+	offset                              int64
+	usedBytes                           int64
+	contractsByID                       map[cantonclient.ContractID]IndexedCoreContract
+	singletonContractIDsByTemplate      map[cantonclient.CoreContractTemplate]map[cantonclient.ContractID]struct{}
+	replayNodeContractIDsByLocation     map[replayNodeLocation][]cantonclient.ContractID
+	liveReplayNodeCount                 int
+	ignoredUnknownArchiveCount          uint64
+	ignoredUnheldReplayNodeArchiveCount uint64
+	// replayNodeCreateSkippedAtByteCap: a ReplayNode create did not fit the replay node byte budget. Held
+	// ReplayNodes keep serving; a covering lookup miss is ErrReplayNodeMissAfterByteCapSkip until a rebuild.
+	replayNodeCreateSkippedAtByteCap       bool
+	skippedReplayNodeCreateCount           uint64
+	ignoredThirdPartyReplayNodeCreateCount uint64
 	// lookupsSuspended: a resnapshot found a stale or missing contract. The index keeps applying updates.
 	lookupsSuspended bool
 }
@@ -60,11 +74,25 @@ type IndexStatus struct {
 	ByteCapBytes        int64
 	LiveContractCount   int
 	LiveReplayNodeCount int
-	// IgnoredUnknownArchiveCount counts archives of unknown contract ids.
-	IgnoredUnknownArchiveCount  uint64
-	ReplayNodesDroppedAtByteCap bool
-	// DroppedReplayNodeUpdateCount counts the ReplayNode creates and archives skipped at the byte cap.
-	DroppedReplayNodeUpdateCount uint64
+	// IgnoredUnknownArchiveCount counts archives of unknown singleton contract ids.
+	IgnoredUnknownArchiveCount uint64
+	// IgnoredUnheldReplayNodeArchiveCount counts archives of ReplayNodes that the index does not hold: third-party or skipped.
+	IgnoredUnheldReplayNodeArchiveCount uint64
+	ReplayNodeCreateSkippedAtByteCap    bool
+	// SkippedReplayNodeCreateCount counts the guardianGovernance-consumer ReplayNode creates skipped at the byte budget.
+	SkippedReplayNodeCreateCount uint64
+	// IgnoredThirdPartyReplayNodeCreateCount counts the ReplayNode creates of other consumers.
+	IgnoredThirdPartyReplayNodeCreateCount uint64
+	// SingletonUsedBytes is the share of UsedBytes that the singletons use.
+	SingletonUsedBytes int64
+	// SingletonReserveBytes is the share of the byte cap above the replay node byte budget.
+	SingletonReserveBytes int64
+}
+
+// SingletonsExceedReserve is true when the singletons use more than their reserved share of the byte cap. ReplayNodes
+// then get less than the replay node byte budget, and a singleton create can reach the cap.
+func (status IndexStatus) SingletonsExceedReserve() bool {
+	return status.SingletonUsedBytes > status.SingletonReserveBytes
 }
 
 // CoreContractLookupResult is a live contract and the index offset at which it is live.
@@ -96,6 +124,7 @@ func NewCoreContractIndex(guardianGovernance cantonclient.PartyID, byteCapBytes 
 	return &CoreContractIndex{
 		guardianGovernance:              guardianGovernance,
 		byteCapBytes:                    byteCapBytes,
+		replayNodeByteBudgetBytes:       replayNodeByteBudgetBytesOf(byteCapBytes),
 		lifecycle:                       indexLifecycleAwaitingBootstrap,
 		contractsByID:                   map[cantonclient.ContractID]IndexedCoreContract{},
 		singletonContractIDsByTemplate:  singletonContractIDsByTemplate,
@@ -115,20 +144,16 @@ func (index *CoreContractIndex) ApplyBootstrapSnapshot(offset int64, snapshot []
 	return index.applyBootstrapSnapshot(offset, contracts, false)
 }
 
-// ApplyBootstrapSnapshotWithoutReplayNodes applies the singletons of a snapshot that has more
-// ReplayNodes than the byte cap admits. The index starts with its ReplayNodes dropped (IndexReadinessByteCapReached).
-func (index *CoreContractIndex) ApplyBootstrapSnapshotWithoutReplayNodes(offset int64, singletons []cantonclient.CreatedCoreContract) error {
-	if len(singletons) > cantonclient.MaxActiveCoreContractsPerSnapshot {
-		return fmt.Errorf("cantondisclosure: bootstrap snapshot of %d contracts exceeds %d", len(singletons), cantonclient.MaxActiveCoreContractsPerSnapshot)
+// ApplyTruncatedBootstrapSnapshot applies a snapshot that lacks some guardianGovernance-consumer ReplayNodes.
+// The index starts at IndexReadinessByteCapReached: its ReplayNodes serve, and a covering lookup miss is
+// ErrReplayNodeMissAfterByteCapSkip.
+func (index *CoreContractIndex) ApplyTruncatedBootstrapSnapshot(offset int64, snapshot []cantonclient.CreatedCoreContract) error {
+	if len(snapshot) > cantonclient.MaxActiveCoreContractsPerSnapshot {
+		return fmt.Errorf("cantondisclosure: bootstrap snapshot of %d contracts exceeds %d", len(snapshot), cantonclient.MaxActiveCoreContractsPerSnapshot)
 	}
-	contracts, err := index.indexedContractsFromSnapshot(singletons)
+	contracts, err := index.indexedContractsFromSnapshot(snapshot)
 	if err != nil {
 		return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: %w", offset, err)
-	}
-	for contractIndex, contract := range contracts {
-		if !isSingletonTemplate(contract.template) {
-			return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: contract %d: %s in a snapshot without replay nodes", offset, contractIndex, contract.template.EntityName())
-		}
 	}
 	return index.applyBootstrapSnapshot(offset, contracts, true)
 }
@@ -138,8 +163,8 @@ func (index *CoreContractIndex) ApplyBootstrapSnapshotWithoutReplayNodes(offset 
 //
 // SECURITY: a duplicate create, an archive whose template differs from the live
 // entry, or a singleton above the byte cap makes the index terminal (inconsistent),
-// and every lookup then fails. A create at the byte cap drops every ReplayNode;
-// singleton lookups continue.
+// and every lookup then fails. A ReplayNode create above the replay node byte budget
+// is skipped; the held contracts keep serving.
 func (index *CoreContractIndex) ApplyTransaction(offset int64, updates []cantonclient.CoreContractUpdate) error {
 	if len(updates) < 1 || len(updates) > maxCoreContractUpdatesPerTransaction {
 		return fmt.Errorf("%w: %d updates at offset %d, expected [1, %d]", ErrTransactionUpdateCount, len(updates), offset, maxCoreContractUpdatesPerTransaction)
@@ -179,7 +204,7 @@ func (index *CoreContractIndex) SuspendLookupsUntilReplaced() {
 		panic("cantondisclosure: suspend the lookups of an index without a bootstrap snapshot")
 	}
 	index.lookupsSuspended = true
-	if index.readinessLocked().ServesSingletonLookups() {
+	if index.readinessLocked().ServesLookups() {
 		panic("cantondisclosure: suspended index serves lookups")
 	}
 }
@@ -196,11 +221,15 @@ func (index *CoreContractIndex) CompareWithSnapshot(snapshotOffset int64, snapsh
 	return index.compareWithIndexedSnapshot(snapshotOffset, contracts)
 }
 
+// indexedContractsFromSnapshot refuses a ReplayNode of another consumer: the snapshot reader leaves them out.
 func (index *CoreContractIndex) indexedContractsFromSnapshot(snapshot []cantonclient.CreatedCoreContract) ([]IndexedCoreContract, error) {
 	contracts := make([]IndexedCoreContract, 0, len(snapshot))
 	for contractIndex, created := range snapshot {
 		contract, err := indexedCoreContractFromCreated(created, index.guardianGovernance)
 		if err != nil {
+			return nil, fmt.Errorf("contract %d: %w", contractIndex, err)
+		}
+		if err := index.checkReplayNodeConsumerIsGuardianGovernance(contract); err != nil {
 			return nil, fmt.Errorf("contract %d: %w", contractIndex, err)
 		}
 		contracts = append(contracts, contract)
@@ -211,7 +240,15 @@ func (index *CoreContractIndex) indexedContractsFromSnapshot(snapshot []cantoncl
 	return contracts, nil
 }
 
-func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts []IndexedCoreContract, replayNodesDropped bool) error {
+func (index *CoreContractIndex) checkReplayNodeConsumerIsGuardianGovernance(contract IndexedCoreContract) error {
+	location, isReplayNode := contract.replayNodeLocationOf()
+	if isReplayNode && location.consumer != index.guardianGovernance {
+		return fmt.Errorf("%w: snapshot holds replay node %s of consumer %s", ErrReplayConsumerNotServed, contract.contractID, location.consumer)
+	}
+	return nil
+}
+
+func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts []IndexedCoreContract, isTruncatedSnapshot bool) error {
 	index.mutex.Lock()
 	defer index.mutex.Unlock()
 	if index.lifecycle != indexLifecycleAwaitingBootstrap {
@@ -223,10 +260,12 @@ func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts [
 	if len(contracts) > cantonclient.MaxActiveCoreContractsPerSnapshot {
 		return fmt.Errorf("cantondisclosure: bootstrap snapshot of %d contracts exceeds %d", len(contracts), cantonclient.MaxActiveCoreContractsPerSnapshot)
 	}
-	if replayNodesDropped && countSingletonContracts(contracts) != len(contracts) {
-		panic("cantondisclosure: bootstrap without replay nodes received a replay node")
+	for contractIndex, contract := range contracts {
+		if err := index.checkReplayNodeConsumerIsGuardianGovernance(contract); err != nil {
+			return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: contract %d: %w", offset, contractIndex, err)
+		}
 	}
-	index.replayNodesDroppedAtByteCap = replayNodesDropped
+	index.replayNodeCreateSkippedAtByteCap = isTruncatedSnapshot
 	for contractIndex, contract := range contracts {
 		if err := index.insertContractLocked(contract); err != nil {
 			return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: contract %d: %w", offset, contractIndex, err)
@@ -234,25 +273,14 @@ func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts [
 	}
 	index.offset = offset
 	index.lifecycle = indexLifecycleLive
-	expectedLiveContractCount := len(contracts)
-	if index.replayNodesDroppedAtByteCap {
-		expectedLiveContractCount = countSingletonContracts(contracts)
+	if index.ignoredThirdPartyReplayNodeCreateCount != 0 {
+		panic("cantondisclosure: bootstrap ignored a third-party replay node")
 	}
-	if len(index.contractsByID) != expectedLiveContractCount {
-		panic("cantondisclosure: bootstrap live contract count differs from the snapshot")
+	if uint64(len(index.contractsByID))+index.skippedReplayNodeCreateCount != uint64(len(contracts)) {
+		panic("cantondisclosure: bootstrap live and skipped contract counts differ from the snapshot")
 	}
 	index.checkInvariantsLocked()
 	return nil
-}
-
-func countSingletonContracts(contracts []IndexedCoreContract) int {
-	singletonCount := 0
-	for _, contract := range contracts {
-		if isSingletonTemplate(contract.template) {
-			singletonCount++
-		}
-	}
-	return singletonCount
 }
 
 func (index *CoreContractIndex) applyTransactionUpdates(offset int64, updates []coreContractIndexUpdate) error {
@@ -301,30 +329,29 @@ func (index *CoreContractIndex) checkAcceptsTransactionsLocked() error {
 	}
 }
 
-// insertContractLocked refuses a live contract id and makes the index terminal.
-// A ReplayNode create at the byte cap drops every ReplayNode. A singleton create
-// at the byte cap drops every ReplayNode, and makes the index terminal if it still does not fit.
+// insertContractLocked refuses a live contract id and makes the index terminal. It ignores a ReplayNode of
+// another consumer. It skips a ReplayNode above the replay node byte budget and keeps the held contracts.
+// A singleton above the byte cap makes the index terminal.
 func (index *CoreContractIndex) insertContractLocked(contract IndexedCoreContract) error {
 	if _, isLive := index.contractsByID[contract.contractID]; isLive {
 		index.lifecycle = indexLifecycleInconsistent
 		return fmt.Errorf("%w: %s %s", ErrDuplicateCreate, contract.template, contract.contractID)
 	}
-	location, isReplayNode := contract.replayNodeLocationOf()
-	if isReplayNode && index.replayNodesDroppedAtByteCap {
-		index.droppedReplayNodeUpdateCount++
-		return nil
-	}
 	entryBytes := contract.indexEntryByteCount()
-	if entryBytes > index.byteCapBytes-index.usedBytes {
-		index.dropReplayNodesLocked()
-		if isReplayNode {
-			index.droppedReplayNodeUpdateCount++
+	location, isReplayNode := contract.replayNodeLocationOf()
+	if isReplayNode {
+		if location.consumer != index.guardianGovernance {
+			index.ignoredThirdPartyReplayNodeCreateCount++
 			return nil
 		}
-		if entryBytes > index.byteCapBytes-index.usedBytes {
-			index.lifecycle = indexLifecycleInconsistent
-			return ByteCapExceededError{UsedBytes: index.usedBytes, EntryBytes: entryBytes, CapBytes: index.byteCapBytes}
+		if entryBytes > index.replayNodeByteBudgetBytes-index.usedBytes {
+			index.replayNodeCreateSkippedAtByteCap = true
+			index.skippedReplayNodeCreateCount++
+			return nil
 		}
+	} else if entryBytes > index.byteCapBytes-index.usedBytes {
+		index.lifecycle = indexLifecycleInconsistent
+		return ByteCapExceededError{UsedBytes: index.usedBytes, EntryBytes: entryBytes, CapBytes: index.byteCapBytes}
 	}
 	index.contractsByID[contract.contractID] = contract
 	index.usedBytes += entryBytes
@@ -340,35 +367,13 @@ func (index *CoreContractIndex) insertContractLocked(contract IndexedCoreContrac
 	return nil
 }
 
-// dropReplayNodesLocked removes every live ReplayNode and stops ReplayNode tracking until a rebuild.
-func (index *CoreContractIndex) dropReplayNodesLocked() {
-	droppedContractCount := 0
-	for contractID, contract := range index.contractsByID {
-		if _, isReplayNode := contract.replayNodeLocationOf(); !isReplayNode {
-			continue
-		}
-		delete(index.contractsByID, contractID)
-		index.usedBytes -= contract.indexEntryByteCount()
-		droppedContractCount++
-	}
-	if droppedContractCount != index.liveReplayNodeCount {
-		panic(fmt.Sprintf("cantondisclosure: dropped %d replay nodes, but %d were live", droppedContractCount, index.liveReplayNodeCount))
-	}
-	clear(index.replayNodeContractIDsByLocation)
-	index.liveReplayNodeCount = 0
-	index.replayNodesDroppedAtByteCap = true
-	if index.usedBytes < 0 {
-		panic("cantondisclosure: used bytes are negative after dropping the replay nodes")
-	}
-}
-
 // removeArchivedContractLocked matches by contract id. An unknown contract id is counted and ignored:
 // the index serves only the contracts it holds, and the snapshot comparison reports any drift.
 func (index *CoreContractIndex) removeArchivedContractLocked(archived archivedCoreContract) error {
 	contract, isLive := index.contractsByID[archived.contractID]
 	if !isLive {
-		if index.replayNodesDroppedAtByteCap && archived.template == cantonclient.CoreContractTemplateReplayNode {
-			index.droppedReplayNodeUpdateCount++
+		if archived.template == cantonclient.CoreContractTemplateReplayNode {
+			index.ignoredUnheldReplayNodeArchiveCount++
 			return nil
 		}
 		index.ignoredUnknownArchiveCount++
@@ -424,8 +429,8 @@ func (index *CoreContractIndex) checkInvariantsLocked() {
 	if len(index.singletonContractIDsByTemplate) != len(singletonTemplates) {
 		panic("cantondisclosure: singleton template set changed")
 	}
-	if index.replayNodesDroppedAtByteCap && index.liveReplayNodeCount != 0 {
-		panic("cantondisclosure: replay nodes are live after the index dropped them")
+	if index.skippedReplayNodeCreateCount > 0 && !index.replayNodeCreateSkippedAtByteCap {
+		panic("cantondisclosure: the index skipped a replay node create without the skip flag")
 	}
 }
 
@@ -466,7 +471,7 @@ func (index *CoreContractIndex) readinessLocked() IndexReadiness {
 	if hasMissingSingleton {
 		return IndexReadinessSingletonMissing
 	}
-	if index.replayNodesDroppedAtByteCap {
+	if index.replayNodeCreateSkippedAtByteCap {
 		return IndexReadinessByteCapReached
 	}
 	if index.usedBytes*100 >= index.byteCapBytes*byteCapWarningPercent {
@@ -475,20 +480,26 @@ func (index *CoreContractIndex) readinessLocked() IndexReadiness {
 	return IndexReadinessReady
 }
 
-func (index *CoreContractIndex) checkServesSingletonLookupsLocked() error {
+func (index *CoreContractIndex) checkServesLookupsLocked() error {
 	readiness := index.readinessLocked()
-	if !readiness.ServesSingletonLookups() {
+	if !readiness.ServesLookups() {
 		return IndexNotReadyError{Readiness: readiness}
 	}
 	return nil
 }
 
-func (index *CoreContractIndex) checkServesReplayNodeLookupsLocked() error {
-	readiness := index.readinessLocked()
-	if !readiness.ServesReplayNodeLookups() {
-		return IndexNotReadyError{Readiness: readiness}
+// singletonUsedBytesLocked sums the entry bytes of the live singletons.
+func (index *CoreContractIndex) singletonUsedBytesLocked() int64 {
+	singletonUsedBytes := int64(0)
+	for _, contractIDs := range index.singletonContractIDsByTemplate {
+		for contractID := range contractIDs {
+			singletonUsedBytes += index.contractsByID[contractID].indexEntryByteCount()
+		}
 	}
-	return nil
+	if singletonUsedBytes > index.usedBytes {
+		panic("cantondisclosure: singleton bytes exceed the used bytes")
+	}
+	return singletonUsedBytes
 }
 
 // Status is a copy of the index counters.
@@ -496,15 +507,19 @@ func (index *CoreContractIndex) Status() IndexStatus {
 	index.mutex.RLock()
 	defer index.mutex.RUnlock()
 	return IndexStatus{
-		Readiness:                    index.readinessLocked(),
-		Offset:                       index.offset,
-		UsedBytes:                    index.usedBytes,
-		ByteCapBytes:                 index.byteCapBytes,
-		LiveContractCount:            len(index.contractsByID),
-		LiveReplayNodeCount:          index.liveReplayNodeCount,
-		IgnoredUnknownArchiveCount:   index.ignoredUnknownArchiveCount,
-		ReplayNodesDroppedAtByteCap:  index.replayNodesDroppedAtByteCap,
-		DroppedReplayNodeUpdateCount: index.droppedReplayNodeUpdateCount,
+		Readiness:                              index.readinessLocked(),
+		Offset:                                 index.offset,
+		UsedBytes:                              index.usedBytes,
+		ByteCapBytes:                           index.byteCapBytes,
+		LiveContractCount:                      len(index.contractsByID),
+		LiveReplayNodeCount:                    index.liveReplayNodeCount,
+		IgnoredUnknownArchiveCount:             index.ignoredUnknownArchiveCount,
+		IgnoredUnheldReplayNodeArchiveCount:    index.ignoredUnheldReplayNodeArchiveCount,
+		ReplayNodeCreateSkippedAtByteCap:       index.replayNodeCreateSkippedAtByteCap,
+		SkippedReplayNodeCreateCount:           index.skippedReplayNodeCreateCount,
+		IgnoredThirdPartyReplayNodeCreateCount: index.ignoredThirdPartyReplayNodeCreateCount,
+		SingletonUsedBytes:                     index.singletonUsedBytesLocked(),
+		SingletonReserveBytes:                  index.byteCapBytes - index.replayNodeByteBudgetBytes,
 	}
 }
 
@@ -515,7 +530,7 @@ func (index *CoreContractIndex) LookupSingleton(template cantonclient.CoreContra
 	}
 	index.mutex.RLock()
 	defer index.mutex.RUnlock()
-	if err := index.checkServesSingletonLookupsLocked(); err != nil {
+	if err := index.checkServesLookupsLocked(); err != nil {
 		return CoreContractLookupResult{}, err
 	}
 	contractIDs := index.singletonContractIDsByTemplate[template]
@@ -529,13 +544,17 @@ func (index *CoreContractIndex) LookupSingleton(template cantonclient.CoreContra
 }
 
 // LookupCoveringReplayNode returns the one live ReplayNode of the (consumer, namespace) trie that covers digest.
+// A consumer other than guardianGovernance is ErrReplayConsumerNotServed.
 func (index *CoreContractIndex) LookupCoveringReplayNode(consumer cantonclient.PartyID, namespace cantonclient.ReplayNamespace, digest ReplayDigest) (CoreContractLookupResult, error) {
 	if consumer == (cantonclient.PartyID{}) || namespace == (cantonclient.ReplayNamespace{}) || digest == (ReplayDigest{}) {
 		return CoreContractLookupResult{}, errors.New("cantondisclosure: covering replay node lookup needs a consumer, a namespace and a digest")
 	}
+	if consumer != index.guardianGovernance {
+		return CoreContractLookupResult{}, fmt.Errorf("%w: consumer %s", ErrReplayConsumerNotServed, consumer)
+	}
 	index.mutex.RLock()
 	defer index.mutex.RUnlock()
-	if err := index.checkServesReplayNodeLookupsLocked(); err != nil {
+	if err := index.checkServesLookupsLocked(); err != nil {
 		return CoreContractLookupResult{}, err
 	}
 	return index.lookupCoveringReplayNodeLocked(consumer, namespace, digest)
@@ -557,15 +576,19 @@ func (index *CoreContractIndex) LookupClaimedRootsNode(consumer cantonclient.Par
 	pairDigest := ClaimedRootDigest(consumer, namespace)
 	index.mutex.RLock()
 	defer index.mutex.RUnlock()
-	if err := index.checkServesReplayNodeLookupsLocked(); err != nil {
+	if err := index.checkServesLookupsLocked(); err != nil {
 		return CoreContractLookupResult{}, err
 	}
 	return index.lookupCoveringReplayNodeLocked(index.guardianGovernance, claimedRootsReplayNamespace, pairDigest)
 }
 
 // lookupCoveringReplayNodeLocked checks every prefix depth 0 to maxReplayNodePrefixNibbles,
-// so that two covering nodes at different depths are an error.
+// so that two covering nodes at different depths are an error. After a skipped create, a miss is
+// ErrReplayNodeMissAfterByteCapSkip: the skipped node can cover the digest.
 func (index *CoreContractIndex) lookupCoveringReplayNodeLocked(consumer cantonclient.PartyID, namespace cantonclient.ReplayNamespace, digest ReplayDigest) (CoreContractLookupResult, error) {
+	if consumer != index.guardianGovernance {
+		panic("cantondisclosure: covering lookup of a consumer that the index does not hold")
+	}
 	coveringNodeCount := 0
 	var firstCoveringContractID cantonclient.ContractID
 	checkedPrefixCount := 0
@@ -586,6 +609,9 @@ func (index *CoreContractIndex) lookupCoveringReplayNodeLocked(consumer cantoncl
 	}
 	switch coveringNodeCount {
 	case 0:
+		if index.replayNodeCreateSkippedAtByteCap {
+			return CoreContractLookupResult{}, ErrReplayNodeMissAfterByteCapSkip
+		}
 		return CoreContractLookupResult{}, ErrNoCoveringReplayNode
 	case 1:
 	default:
@@ -619,8 +645,8 @@ func (index *CoreContractIndex) compareWithIndexedSnapshot(snapshotOffset int64,
 	if index.lifecycle == indexLifecycleAwaitingBootstrap {
 		return SnapshotComparison{}, ErrIndexNotBootstrapped
 	}
-	if index.replayNodesDroppedAtByteCap {
-		return SnapshotComparison{}, ErrReplayNodesDroppedAtByteCap
+	if index.replayNodeCreateSkippedAtByteCap {
+		return SnapshotComparison{}, ErrReplayNodeCreateSkippedAtByteCap
 	}
 	if snapshotOffset != index.offset {
 		return SnapshotComparison{}, fmt.Errorf("%w: snapshot offset %d, index offset %d", ErrSnapshotOffsetMismatch, snapshotOffset, index.offset)

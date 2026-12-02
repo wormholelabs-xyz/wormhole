@@ -9,11 +9,11 @@ import (
 )
 
 func TestCompareWithSnapshot(t *testing.T) {
-	liveNode := newTestReplayNodeContract(t, 1, testConsumer, testNamespace, "a", testReplayNodeBlobBytes)
-	otherLiveNode := newTestReplayNodeContract(t, 2, testConsumer, testNamespace, "b", testReplayNodeBlobBytes)
-	unindexedNode := newTestReplayNodeContract(t, 3, testConsumer, testNamespace, "c", testReplayNodeBlobBytes)
-	liveNodeWithOtherBlob := newTestReplayNodeContract(t, 1, testConsumer, testNamespace, "a", testReplayNodeBlobBytes+1)
-	liveNodeWithOtherPrefix := newTestReplayNodeContract(t, 1, testConsumer, testNamespace, "d", testReplayNodeBlobBytes)
+	liveNode := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", testReplayNodeBlobBytes)
+	otherLiveNode := newTestReplayNodeContract(t, 2, testServedReplayConsumer, testNamespace, "b", testReplayNodeBlobBytes)
+	unindexedNode := newTestReplayNodeContract(t, 3, testServedReplayConsumer, testNamespace, "c", testReplayNodeBlobBytes)
+	liveNodeWithOtherBlob := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", testReplayNodeBlobBytes+1)
+	liveNodeWithOtherPrefix := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "d", testReplayNodeBlobBytes)
 
 	testCases := []struct {
 		name                  string
@@ -79,7 +79,7 @@ func TestCompareWithSnapshot(t *testing.T) {
 }
 
 func TestCompareWithSnapshotPreconditions(t *testing.T) {
-	node := newTestReplayNodeContract(t, 1, testConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
 	testCases := []struct {
 		name           string
 		bootstrap      bool
@@ -109,7 +109,7 @@ func TestCompareWithSnapshotBoundsReportedDifferences(t *testing.T) {
 	snapshot := testGenesisSingletons(t)
 	unindexedNodeCount := maxReportedSnapshotDifferences + 5
 	for serial := 1; serial <= unindexedNodeCount; serial++ {
-		snapshot = append(snapshot, newTestReplayNodeContract(t, serial, testConsumer, testNamespace, "", 1))
+		snapshot = append(snapshot, newTestReplayNodeContract(t, serial, testServedReplayConsumer, testNamespace, "", 1))
 	}
 	comparison, err := index.compareWithIndexedSnapshot(testBootstrapOffset, snapshot)
 	require.NoError(t, err)

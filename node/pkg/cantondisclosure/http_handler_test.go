@@ -181,7 +181,8 @@ func TestLookupErrorsHaveFixedPublicBodies(t *testing.T) {
 		{name: "inconsistent index", target: RoutePathCoreState, lookupErr: IndexNotReadyError{Readiness: IndexReadinessInconsistent}, expectedStatus: http.StatusServiceUnavailable, expectedMessage: publicMessageIndexNotReady},
 		{name: "bootstrapping", target: RoutePathCoreState, lookupErr: IndexNotReadyError{Readiness: IndexReadinessBootstrapping}, expectedStatus: http.StatusServiceUnavailable, expectedMessage: publicMessageIndexNotReady},
 		{name: "read party not hosted", target: RoutePathCoreState, lookupErr: ReadPartyHostingNotReadyError{Status: ServiceReadinessStatusReadPartyNotHosted}, expectedStatus: http.StatusServiceUnavailable, expectedMessage: publicMessageIndexNotReady},
-		{name: "replay nodes dropped at the byte cap", target: replayNodeTarget(testConsumer, testNamespace, testCoveredDigestHexText), lookupErr: IndexNotReadyError{Readiness: IndexReadinessByteCapReached}, expectedStatus: http.StatusServiceUnavailable, expectedMessage: publicMessageIndexNotReady},
+		{name: "miss after a replay node skip at the byte cap", target: replayNodeTarget(testGuardianGovernance, testNamespace, testCoveredDigestHexText), lookupErr: ErrReplayNodeMissAfterByteCapSkip, expectedStatus: http.StatusServiceUnavailable, expectedMessage: publicMessageReplayNodeSkippedAtByteCap},
+		{name: "third-party replay consumer", target: replayNodeTarget(testConsumer, testNamespace, testCoveredDigestHexText), lookupErr: ErrReplayConsumerNotServed, expectedStatus: http.StatusNotFound, expectedMessage: publicMessageReplayConsumerNotServed},
 		{name: "lookups suspended after a resnapshot difference", target: RoutePathCoreState, lookupErr: IndexNotReadyError{Readiness: IndexReadinessResnapshotDifference}, expectedStatus: http.StatusServiceUnavailable, expectedMessage: publicMessageIndexNotReady},
 		{name: "no covering node", target: replayNodeTarget(testConsumer, testNamespace, testCoveredDigestHexText), lookupErr: ErrNoCoveringReplayNode, expectedStatus: http.StatusNotFound, expectedMessage: publicMessageNoCoveringNode},
 		{name: "two covering nodes", target: replayNodeTarget(testConsumer, testNamespace, testCoveredDigestHexText), lookupErr: MultipleCoveringReplayNodesError{CoveringNodeCount: 2}, expectedStatus: http.StatusInternalServerError, expectedMessage: publicMessageInternalError},
@@ -485,30 +486,31 @@ func TestDisclosureHTTPServerLimits(t *testing.T) {
 func TestHandlerWithAServedIndexAtTheByteCap(t *testing.T) {
 	served, clock := newTestServedIndex(t)
 	const byteCapBytes = int64(20_000)
-	oversizedNode := newTestReplayNodeContract(t, 1, testConsumer, testNamespace, "", int(byteCapBytes))
+	oversizedNode := newTestReplayNodeContract(t, 1, testGuardianGovernance, testNamespace, "", int(byteCapBytes))
 	swapTestIndex(served, newBootstrappedTestIndex(t, byteCapBytes, oversizedNode), clock)
 	served.setStreamConnected(true)
 	handler := newTestHTTPHandler(t, served, 4)
 
 	testCases := []struct {
-		name               string
-		target             string
-		expectedStatus     int
-		expectedRetryAfter string
+		name            string
+		target          string
+		expectedStatus  int
+		expectedMessage string
 	}{
 		{name: "core state", target: RoutePathCoreState, expectedStatus: http.StatusOK},
 		{name: "emitter registry", target: RoutePathEmitterRegistry, expectedStatus: http.StatusOK},
 		{name: "replay root registry", target: RoutePathReplayRootRegistry, expectedStatus: http.StatusOK},
-		{name: "replay node", target: replayNodeTarget(testConsumer, testNamespace, testCoveredDigestHexText), expectedStatus: http.StatusServiceUnavailable},
-		{name: "claimed-roots node", target: claimedRootsNodeTarget(testConsumer, testNamespace), expectedStatus: http.StatusServiceUnavailable},
+		{name: "replay node", target: replayNodeTarget(testGuardianGovernance, testNamespace, testCoveredDigestHexText), expectedStatus: http.StatusServiceUnavailable, expectedMessage: publicMessageReplayNodeSkippedAtByteCap},
+		{name: "claimed-roots node", target: claimedRootsNodeTarget(testConsumer, testNamespace), expectedStatus: http.StatusServiceUnavailable, expectedMessage: publicMessageReplayNodeSkippedAtByteCap},
+		{name: "third-party replay node", target: replayNodeTarget(testConsumer, testNamespace, testCoveredDigestHexText), expectedStatus: http.StatusNotFound, expectedMessage: publicMessageReplayConsumerNotServed},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			recorder := serveTestRequest(handler, http.MethodGet, testCase.target)
 			require.Equal(t, testCase.expectedStatus, recorder.Code)
-			require.Equal(t, testCase.expectedRetryAfter, recorder.Header().Get("Retry-After"))
-			if testCase.expectedStatus == http.StatusServiceUnavailable {
-				require.Equal(t, publicMessageIndexNotReady, decodePublicErrorBody(t, recorder).Error)
+			require.Empty(t, recorder.Header().Get("Retry-After"))
+			if testCase.expectedMessage != "" {
+				require.Equal(t, testCase.expectedMessage, decodePublicErrorBody(t, recorder).Error)
 			}
 		})
 	}

@@ -103,7 +103,7 @@ func (readiness ServiceReadiness) Status() ServiceReadinessStatus {
 		return ServiceReadinessStatusStreamDisconnected
 	case readiness.LedgerLag > readiness.LedgerLagBound:
 		return ServiceReadinessStatusLedgerLagAboveBound
-	case !readiness.IndexReadiness.ServesSingletonLookups():
+	case !readiness.IndexReadiness.ServesLookups():
 		return ServiceReadinessStatus(serviceReadinessStatusIndexPrefix + readiness.IndexReadiness.String())
 	case readiness.IndexReadiness == IndexReadinessByteCapReached:
 		return ServiceReadinessStatusReadyByteCapReached

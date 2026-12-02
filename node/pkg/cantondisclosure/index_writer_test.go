@@ -130,7 +130,11 @@ func (reader *fakeCoreContractLedgerReader) ReadActiveCoreContracts(ctx context.
 	if response.err != nil {
 		return cantonclient.ActiveCoreContracts{}, response.err
 	}
-	return cantonclient.CollectActiveCoreContractsForTest(response.contracts, replayNodeLimit)
+	guardianGovernance, err := cantonclient.ParsePartyID(testGuardianGovernance)
+	if err != nil {
+		panic(fmt.Sprintf("fake reader: guardianGovernance party: %v", err))
+	}
+	return cantonclient.CollectActiveCoreContractsForTest(response.contracts, guardianGovernance, replayNodeLimit)
 }
 
 func (reader *fakeCoreContractLedgerReader) SubscribeCoreContractUpdates(ctx context.Context, beginExclusive int64, out chan<- cantonclient.CoreContractLedgerAdvance) (*cantonclient.Subscription, error) {
@@ -264,7 +268,7 @@ func TestWriterBootstrapsAndAppliesOneTransactionPerAdvance(t *testing.T) {
 	served, stop := runTestWriter(t, reader, testLargeIndexByteCap, testWriterTiming())
 	requireEventuallyIndexOffset(t, served, 15)
 
-	result, err := served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.NoError(t, err)
 	require.Equal(t, testContractIDHex(110), result.Contract().ContractID().String())
 	require.Equal(t, int64(15), result.LiveAtIndexOffset())
@@ -544,7 +548,7 @@ func TestWriterRetriesTheByteCapAtTheResnapshotInterval(t *testing.T) {
 	}, 5*time.Second, time.Millisecond)
 	require.NoError(t, stop())
 	require.Equal(t, rebuildsBefore+1, rebuildCount(IndexRebuildReasonByteCapRetry))
-	result, err := served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.NoError(t, err)
 	require.Equal(t, testContractIDHex(2), result.Contract().ContractID().String())
 }
@@ -617,7 +621,7 @@ func TestNewCoreContractIndexWriterRejects(t *testing.T) {
 	writer, err := NewCoreContractIndexWriter(reader, served, guardianGovernance, ProductionIndexByteCapBytes, ProductionIndexWriterTiming(ProductionResnapshotInterval), zap.NewNop())
 	require.NoError(t, err)
 	require.Equal(t, int(ProductionIndexByteCapBytes/indexEntryOverheadBytes), writer.snapshotReplayNodeLimit.MaxReplayNodeCount())
-	require.Equal(t, ProductionIndexByteCapBytes, writer.snapshotReplayNodeLimit.MaxChargedBytes())
+	require.Equal(t, replayNodeByteBudgetBytesOf(ProductionIndexByteCapBytes), writer.snapshotReplayNodeLimit.MaxChargedBytes())
 }
 
 func TestCheckProductionResnapshotInterval(t *testing.T) {
@@ -697,14 +701,14 @@ func decodedReplayNodesAboveTheSnapshotByteLimit() []cantonclienttest.CoreContra
 	const replayNodeCount = 3
 	replayNodes := make([]cantonclienttest.CoreContractEvent, 0, replayNodeCount)
 	for serial := 1; serial <= replayNodeCount; serial++ {
-		replayNode := decodedReplayNodeEvent(serial, fmt.Sprintf("%x", serial))
+		replayNode := decodedReplayNodeEvent(serial, fmt.Sprintf("%02x", serial))
 		replayNode.CreatedEventBlob = testBlob(serial, int(testReplayNodeLimitByteCapBytes/replayNodeCount))
 		replayNodes = append(replayNodes, replayNode)
 	}
 	return replayNodes
 }
 
-func TestWriterServesSingletonsPastTheSnapshotReplayNodeLimit(t *testing.T) {
+func TestWriterKeepsReplayNodesPastTheSnapshotReplayNodeLimit(t *testing.T) {
 	ledger := testDecodingLedger()
 	require.Equal(t, 13, int(testReplayNodeLimitByteCapBytes/indexEntryOverheadBytes))
 	oversizedNode := decodedReplayNodeEvent(1, "")
@@ -768,21 +772,25 @@ func TestWriterServesSingletonsPastTheSnapshotReplayNodeLimit(t *testing.T) {
 			status, hasIndex := served.IndexStatus()
 			require.True(t, hasIndex)
 			require.Equal(t, IndexReadinessByteCapReached, status.Readiness)
-			require.True(t, status.ReplayNodesDroppedAtByteCap)
-			require.Equal(t, 0, status.LiveReplayNodeCount)
+			require.True(t, status.ReplayNodeCreateSkippedAtByteCap)
+			require.Positive(t, status.LiveReplayNodeCount)
+			require.LessOrEqual(t, status.UsedBytes, replayNodeByteBudgetBytesOf(testReplayNodeLimitByteCapBytes))
 			for _, template := range singletonTemplates {
 				_, err := served.LookupSingleton(template)
 				require.NoError(t, err, template.String())
 			}
-			_, err := served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
-			requireIndexNotReady(t, err, IndexReadinessByteCapReached)
+			heldNode, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, "01"+testCoveredDigestHexText[2:]))
+			require.NoError(t, err)
+			require.Equal(t, testContractIDHex(1), heldNode.Contract().ContractID().String())
+			_, err = served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+			require.ErrorIs(t, err, ErrReplayNodeMissAfterByteCapSkip)
 
 			require.NoError(t, stop())
 			require.Greater(t, rebuildCount(testCase.expectedRebuildReason), rebuildsBefore)
 			reader.mutex.Lock()
 			for _, replayNodeLimit := range reader.snapshotReplayNodeLimits {
 				require.Equal(t, 13, replayNodeLimit.MaxReplayNodeCount())
-				require.Equal(t, testReplayNodeLimitByteCapBytes, replayNodeLimit.MaxChargedBytes())
+				require.Equal(t, replayNodeByteBudgetBytesOf(testReplayNodeLimitByteCapBytes), replayNodeLimit.MaxChargedBytes())
 			}
 			reader.mutex.Unlock()
 		})
@@ -850,7 +858,7 @@ func TestWriterKeepsFollowingTheCappedIndexDuringAByteCapRetry(t *testing.T) {
 
 	close(replacementGate)
 	requireReadinessStaysReadyUntil(t, served, func() bool { return served.ServiceReadiness().Status() == ServiceReadinessStatusReady })
-	result, err := served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.NoError(t, err)
 	require.Equal(t, testContractIDHex(2), result.Contract().ContractID().String())
 	require.NoError(t, stop())
@@ -889,7 +897,7 @@ func TestWriterSuspendsAStaleIndexAndSwapsAfterTheReplacementCatchesUp(t *testin
 	}, 5*time.Second, time.Millisecond)
 	_, err := served.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 	requireIndexNotReady(t, err, IndexReadinessResnapshotDifference)
-	_, err = served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	_, err = served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	requireIndexNotReady(t, err, IndexReadinessResnapshotDifference)
 
 	advanceFeed <- ledger.DecodeOffsetCheckpoint(t, testBootstrapOffset, testBootstrapOffset+2)
@@ -899,7 +907,7 @@ func TestWriterSuspendsAStaleIndexAndSwapsAfterTheReplacementCatchesUp(t *testin
 	status, _ := served.IndexStatus()
 	require.Equal(t, testBootstrapOffset+2, status.Offset)
 	require.Equal(t, 0, status.LiveReplayNodeCount)
-	_, err = served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	_, err = served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.ErrorIs(t, err, ErrNoCoveringReplayNode)
 	require.NoError(t, stop())
 	require.Equal(t, rebuildsBefore+1, rebuildCount(IndexRebuildReasonResnapshotDifference))
@@ -1169,13 +1177,13 @@ func TestWriterLeavesTheCountTruncatedIndexWhenTheLedgerShrinks(t *testing.T) {
 		return served.ServiceReadiness().Status() == ServiceReadinessStatusReadyByteCapReached
 	}, 5*time.Second, time.Millisecond)
 	status, _ := served.IndexStatus()
-	require.True(t, status.ReplayNodesDroppedAtByteCap)
+	require.True(t, status.ReplayNodeCreateSkippedAtByteCap)
 
 	requireReadinessStaysReadyUntil(t, served, func() bool { return served.ServiceReadiness().Status() == ServiceReadinessStatusReady })
 	status, _ = served.IndexStatus()
-	require.False(t, status.ReplayNodesDroppedAtByteCap)
+	require.False(t, status.ReplayNodeCreateSkippedAtByteCap)
 	require.Equal(t, 1, status.LiveReplayNodeCount)
-	result, err := served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.NoError(t, err)
 	require.Equal(t, testContractIDHex(2), result.Contract().ContractID().String())
 	require.NoError(t, stop())
@@ -1215,12 +1223,12 @@ func TestWriterRebuildsWhenTheReadPartyIsHostedAgain(t *testing.T) {
 		return snapshotReads == 2
 	}, 5*time.Second, time.Millisecond, "the hosting regained starts a replacement build")
 	require.Equal(t, ServiceReadinessStatusReadPartyRehosted, served.ServiceReadiness().Status())
-	_, err = served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	_, err = served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.Equal(t, ReadPartyHostingNotReadyError{Status: ServiceReadinessStatusReadPartyRehosted}, err)
 
 	close(replacementGate)
 	requireEventuallyServiceStatus(t, served, ServiceReadinessStatusReady)
-	result, err := served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.NoError(t, err)
 	require.Equal(t, testContractIDHex(2), result.Contract().ContractID().String(), "the replacement serves the snapshot read after the re-hosting")
 	require.NoError(t, stop())
@@ -1331,7 +1339,7 @@ func TestWriterBootstrapDoesNotServeASnapshotReadBeforeARehosting(t *testing.T) 
 
 			close(replacementGate)
 			requireEventuallyServiceStatus(t, served, ServiceReadinessStatusReady)
-			result, err := served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+			result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 			require.NoError(t, err)
 			require.Equal(t, testContractIDHex(2), result.Contract().ContractID().String())
 			require.NoError(t, stop())
@@ -1379,7 +1387,7 @@ func TestWriterRecordsHostingReadsInTheOrderTheyStart(t *testing.T) {
 	require.Equal(t, ServiceReadinessStatusReadPartyRehosted, served.ServiceReadiness().Status())
 	close(replacementGate)
 	requireEventuallyServiceStatus(t, served, ServiceReadinessStatusReady)
-	result, err := served.LookupCoveringReplayNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.NoError(t, err)
 	require.Equal(t, testContractIDHex(2), result.Contract().ContractID().String())
 	require.NoError(t, stop())

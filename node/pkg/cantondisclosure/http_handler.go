@@ -60,24 +60,28 @@ const (
 	// unavailableCauseServiceBusy and unavailableCauseOther are the causes without a readiness.
 	unavailableCauseServiceBusy = "service_busy"
 	unavailableCauseOther       = "other"
+	// unavailableCauseReplayNodeSkippedAtByteCap: a covering lookup missed after the index skipped a ReplayNode create.
+	unavailableCauseReplayNodeSkippedAtByteCap = "replay_node_skipped_at_byte_cap"
 )
 
 // Fixed public messages of the error bodies.
 const (
-	publicMessageNotFound          = "not found"
-	publicMessageMethodNotAllowed  = "method not allowed"
-	publicMessageRequestURITooLong = "request URI too long"
-	publicMessageBodyNotAllowed    = "request body not allowed"
-	publicMessageServiceBusy       = "service busy, retry"
-	publicMessageIndexNotReady     = "index not ready, retry"
-	publicMessageNoCoveringNode    = "no live replay node covers the digest"
-	publicMessageReservedNamespace = "namespace is reserved for the claimed-roots tree"
-	publicMessageInternalError     = "internal error"
-	healthzStatusOK                = "ok"
-	responseContentTypeJSON        = "application/json"
-	requestIDHeaderName            = "X-Request-Id"
-	requestIDRandomByteCount       = 16
-	requestIDHexCharacterCount     = 2 * requestIDRandomByteCount
+	publicMessageNotFound                   = "not found"
+	publicMessageMethodNotAllowed           = "method not allowed"
+	publicMessageRequestURITooLong          = "request URI too long"
+	publicMessageBodyNotAllowed             = "request body not allowed"
+	publicMessageServiceBusy                = "service busy, retry"
+	publicMessageIndexNotReady              = "index not ready, retry"
+	publicMessageNoCoveringNode             = "no live replay node covers the digest"
+	publicMessageReservedNamespace          = "namespace is reserved for the claimed-roots tree"
+	publicMessageReplayConsumerNotServed    = "the service serves only guardianGovernance replay nodes; read your replay nodes from your own participant"
+	publicMessageReplayNodeSkippedAtByteCap = "replay node not held at the byte cap, retry"
+	publicMessageInternalError              = "internal error"
+	healthzStatusOK                         = "ok"
+	responseContentTypeJSON                 = "application/json"
+	requestIDHeaderName                     = "X-Request-Id"
+	requestIDRandomByteCount                = 16
+	requestIDHexCharacterCount              = 2 * requestIDRandomByteCount
 )
 
 // coreContractDisclosureResponse is the body of each lookup route. The field names follow the NTT disclosure service.
@@ -342,6 +346,12 @@ func (handler *DisclosureHTTPHandler) writeLookupResult(writer http.ResponseWrit
 		return
 	case errors.Is(lookupErr, ErrNoCoveringReplayNode):
 		handler.writeClientError(writer, http.StatusNotFound, publicMessageNoCoveringNode)
+		return
+	case errors.Is(lookupErr, ErrReplayConsumerNotServed):
+		handler.writeClientError(writer, http.StatusNotFound, publicMessageReplayConsumerNotServed)
+		return
+	case errors.Is(lookupErr, ErrReplayNodeMissAfterByteCapSkip):
+		handler.writeUnavailable(writer, request, publicMessageReplayNodeSkippedAtByteCap, unavailableCauseReplayNodeSkippedAtByteCap, lookupErr)
 		return
 	case errors.Is(lookupErr, ErrReservedReplayNamespace):
 		handler.writeClientError(writer, http.StatusBadRequest, publicMessageReservedNamespace)

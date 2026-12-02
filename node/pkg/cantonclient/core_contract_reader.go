@@ -25,7 +25,8 @@ type CoreContractReader interface {
 	ReadPartyIsHosted(ctx context.Context) (bool, error)
 
 	// ReadActiveCoreContracts returns the active disclosed core contracts at activeAtOffset with their created event blobs.
-	// Above replayNodeLimit the result keeps the singletons only and reports ReplayNodesTruncated.
+	// It keeps only the ReplayNodes whose consumer is guardianGovernance. Above replayNodeLimit it keeps the
+	// ReplayNodes within the limit and reports ReplayNodesTruncated.
 	ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit ReplayNodeSnapshotLimit) (ActiveCoreContracts, error)
 
 	// SubscribeCoreContractUpdates delivers one CoreContractLedgerAdvance per core contract transaction and per
@@ -37,6 +38,10 @@ type CoreContractReader interface {
 
 // MaxActiveCoreContractsPerSnapshot bounds the ReplayNode count of one ReadActiveCoreContracts call.
 const MaxActiveCoreContractsPerSnapshot = 1 << 23
+
+// maxReceivedEntriesPerFullRead bounds the entries of one GetActiveContracts read of every core template,
+// third-party ReplayNodes included. Above it the read keeps the singletons only.
+const maxReceivedEntriesPerFullRead = 1 << 25
 
 // Byte-term bounds of a ReplayNodeSnapshotLimit; they keep each sum inside int64.
 const (
@@ -79,7 +84,8 @@ const maxActiveSingletonContractsPerTemplate = 3
 // maxActiveSingletonContractsPerSnapshot bounds the singleton entries of one read.
 const maxActiveSingletonContractsPerSnapshot = maxActiveSingletonContractsPerTemplate * len(singletonCoreContractTemplates)
 
-// ActiveCoreContracts is the active core contracts at one offset. With ReplayNodesTruncated, it holds the singletons only.
+// ActiveCoreContracts is the active core contracts at one offset. With ReplayNodesTruncated, it lacks
+// some guardianGovernance-consumer ReplayNodes.
 type ActiveCoreContracts struct {
 	contracts            []CreatedCoreContract
 	replayNodesTruncated bool
@@ -90,38 +96,50 @@ func (snapshot ActiveCoreContracts) Contracts() []CreatedCoreContract {
 	return slices.Clone(snapshot.contracts)
 }
 
-// ReplayNodesTruncated is true when the snapshot had more ReplayNodes than its ReplayNodeSnapshotLimit admits.
+// ReplayNodesTruncated is true when the snapshot had more guardianGovernance-consumer ReplayNodes than it keeps.
 func (snapshot ActiveCoreContracts) ReplayNodesTruncated() bool {
 	return snapshot.replayNodesTruncated
 }
 
-// activeCoreContractCollector keeps the ReplayNodes within replayNodeLimit and at most
+// activeCoreContractCollector keeps the guardianGovernance-consumer ReplayNodes within replayNodeLimit and at most
 // maxActiveSingletonContractsPerTemplate instances of each singleton template.
 // The zero limit makes a singleton-only collector that refuses every ReplayNode.
 type activeCoreContractCollector struct {
+	guardianGovernance        PartyID
 	replayNodeLimit           ReplayNodeSnapshotLimit
+	maxFullReadEntryCount     int
 	contracts                 []CreatedCoreContract
 	keptContractIDs           map[ContractID]bool
 	replayNodeCount           int
 	replayNodeChargedBytes    int64
+	replayNodesTruncated      bool
 	singletonCountsByTemplate map[CoreContractTemplate]int
 	receivedEntryCount        int
 }
 
-func newActiveCoreContractCollector(replayNodeLimit ReplayNodeSnapshotLimit) (*activeCoreContractCollector, error) {
+// newActiveCoreContractCollector requires maxFullReadEntryCount in [1, maxReceivedEntriesPerFullRead].
+func newActiveCoreContractCollector(guardianGovernance PartyID, replayNodeLimit ReplayNodeSnapshotLimit, maxFullReadEntryCount int) (*activeCoreContractCollector, error) {
+	if guardianGovernance == (PartyID{}) {
+		return nil, errors.New("collector needs the guardianGovernance party")
+	}
 	if replayNodeLimit.maxReplayNodeCount < 1 || replayNodeLimit.maxChargedBytes < 1 {
 		return nil, fmt.Errorf("replay node limit %+v is not from NewReplayNodeSnapshotLimit", replayNodeLimit)
 	}
-	return newCollectorWithReplayNodeLimit(replayNodeLimit), nil
+	if maxFullReadEntryCount < 1 || maxFullReadEntryCount > maxReceivedEntriesPerFullRead {
+		return nil, fmt.Errorf("full read entry count %d is outside [1, %d]", maxFullReadEntryCount, maxReceivedEntriesPerFullRead)
+	}
+	return newCollectorWithReplayNodeLimit(guardianGovernance, replayNodeLimit, maxFullReadEntryCount), nil
 }
 
-func newSingletonContractCollector() *activeCoreContractCollector {
-	return newCollectorWithReplayNodeLimit(ReplayNodeSnapshotLimit{})
+func newSingletonContractCollector(guardianGovernance PartyID) *activeCoreContractCollector {
+	return newCollectorWithReplayNodeLimit(guardianGovernance, ReplayNodeSnapshotLimit{}, 0)
 }
 
-func newCollectorWithReplayNodeLimit(replayNodeLimit ReplayNodeSnapshotLimit) *activeCoreContractCollector {
+func newCollectorWithReplayNodeLimit(guardianGovernance PartyID, replayNodeLimit ReplayNodeSnapshotLimit, maxFullReadEntryCount int) *activeCoreContractCollector {
 	return &activeCoreContractCollector{
+		guardianGovernance:        guardianGovernance,
 		replayNodeLimit:           replayNodeLimit,
+		maxFullReadEntryCount:     maxFullReadEntryCount,
 		contracts:                 []CreatedCoreContract{},
 		keptContractIDs:           map[ContractID]bool{},
 		singletonCountsByTemplate: map[CoreContractTemplate]int{},
@@ -132,49 +150,61 @@ func (collector *activeCoreContractCollector) isSingletonOnly() bool {
 	return collector.replayNodeLimit.maxReplayNodeCount == 0
 }
 
-// maxReceivedEntryCount is every kept contract plus the first ReplayNode above the limit.
 func (collector *activeCoreContractCollector) maxReceivedEntryCount() int {
-	return collector.replayNodeLimit.maxReplayNodeCount + 1 + maxActiveSingletonContractsPerSnapshot
+	if collector.isSingletonOnly() {
+		return maxActiveSingletonContractsPerSnapshot
+	}
+	return collector.maxFullReadEntryCount
 }
 
-// countReceivedEntry fails when a read receives more than maxReceivedEntryCount entries.
-func (collector *activeCoreContractCollector) countReceivedEntry() error {
+// admitReceivedEntry reports entryCeilingReached for a full read above maxReceivedEntryCount; a singleton read fails there.
+func (collector *activeCoreContractCollector) admitReceivedEntry() (entryCeilingReached bool, err error) {
 	if collector.receivedEntryCount == collector.maxReceivedEntryCount() {
-		return fmt.Errorf("more than %d entries", collector.maxReceivedEntryCount())
+		if collector.isSingletonOnly() {
+			return false, fmt.Errorf("more than %d entries", collector.maxReceivedEntryCount())
+		}
+		return true, nil
 	}
 	collector.receivedEntryCount++
-	return nil
+	return false, nil
 }
 
-// keepActiveContract returns replayNodeLimitExceeded at the first ReplayNode above the count or byte limit.
-func (collector *activeCoreContractCollector) keepActiveContract(contract CreatedCoreContract) (replayNodeLimitExceeded bool, err error) {
+// keepActiveContract leaves out a ReplayNode of another consumer, and a ReplayNode above the count or byte limit.
+func (collector *activeCoreContractCollector) keepActiveContract(contract CreatedCoreContract) error {
 	template := contract.TemplateID().Template()
 	if template == CoreContractTemplateReplayNode {
 		if collector.isSingletonOnly() {
-			return false, fmt.Errorf("singleton read returned replay node %s", contract.ContractID())
+			return fmt.Errorf("singleton read returned replay node %s", contract.ContractID())
 		}
-		if collector.replayNodeCount == collector.replayNodeLimit.maxReplayNodeCount {
-			return true, nil
+		replayNodeKey, isReplayNode := contract.ReplayNodeKey()
+		if !isReplayNode {
+			panic("cantonclient: decoded ReplayNode without a replay node key")
+		}
+		if replayNodeKey.Consumer() != collector.guardianGovernance {
+			return nil
 		}
 		// Blob size is bounded by the gRPC message size; the sum stays inside int64.
 		nodeChargedBytes := int64(contract.CreatedEventBlobByteCount()) + collector.replayNodeLimit.overheadBytesPerNode
-		if collector.replayNodeChargedBytes+nodeChargedBytes > collector.replayNodeLimit.maxChargedBytes {
-			return true, nil
+		isAboveCountLimit := collector.replayNodeCount == collector.replayNodeLimit.maxReplayNodeCount
+		isAboveByteLimit := collector.replayNodeChargedBytes+nodeChargedBytes > collector.replayNodeLimit.maxChargedBytes
+		if isAboveCountLimit || isAboveByteLimit {
+			collector.replayNodesTruncated = true
+			return nil
 		}
 		collector.replayNodeCount++
 		collector.replayNodeChargedBytes += nodeChargedBytes
 	} else {
 		if collector.singletonCountsByTemplate[template] == maxActiveSingletonContractsPerTemplate {
-			return false, fmt.Errorf("more than %d active %s", maxActiveSingletonContractsPerTemplate, template)
+			return fmt.Errorf("more than %d active %s", maxActiveSingletonContractsPerTemplate, template)
 		}
 		collector.singletonCountsByTemplate[template]++
 	}
 	if collector.keptContractIDs[contract.ContractID()] {
-		return false, fmt.Errorf("repeats contract id %s on synchronizer %s", contract.ContractID(), contract.SynchronizerID())
+		return fmt.Errorf("repeats contract id %s on synchronizer %s", contract.ContractID(), contract.SynchronizerID())
 	}
 	collector.keptContractIDs[contract.ContractID()] = true
 	collector.contracts = append(collector.contracts, contract)
-	return false, nil
+	return nil
 }
 
 // collectedActiveCoreContracts returns the kept contracts; a singleton-only collector reports truncated ReplayNodes.
@@ -196,7 +226,12 @@ func (collector *activeCoreContractCollector) collectedActiveCoreContracts() Act
 	if isSingletonOnly && collector.replayNodeCount != 0 {
 		panic("cantonclient: singleton read kept replay nodes")
 	}
-	return ActiveCoreContracts{contracts: collector.contracts, replayNodesTruncated: isSingletonOnly}
+	for _, contract := range collector.contracts {
+		if replayNodeKey, isReplayNode := contract.ReplayNodeKey(); isReplayNode && replayNodeKey.Consumer() != collector.guardianGovernance {
+			panic("cantonclient: collector kept a replay node of another consumer")
+		}
+	}
+	return ActiveCoreContracts{contracts: collector.contracts, replayNodesTruncated: isSingletonOnly || collector.replayNodesTruncated}
 }
 
 // corePackageNameReference is the package-name reference that template filters require.
@@ -261,6 +296,8 @@ type grpcCoreContractReader struct {
 	state   apiv2.StateServiceClient
 	update  apiv2.UpdateServiceClient
 	decoder coreContractDecoder
+	// maxFullReadEntryCount is maxReceivedEntriesPerFullRead outside tests.
+	maxFullReadEntryCount int
 }
 
 // NewCoreContractReader dials the Ledger API at rpc; readScope must be a guardianGovernance scope.
@@ -275,10 +312,11 @@ func NewCoreContractReader(rpc string, readScope ReadScope, approved ApprovedCor
 		return nil, err
 	}
 	return &grpcCoreContractReader{
-		conn:    conn,
-		state:   apiv2.NewStateServiceClient(conn),
-		update:  apiv2.NewUpdateServiceClient(conn),
-		decoder: decoder,
+		conn:                  conn,
+		state:                 apiv2.NewStateServiceClient(conn),
+		update:                apiv2.NewUpdateServiceClient(conn),
+		decoder:               decoder,
+		maxFullReadEntryCount: maxReceivedEntriesPerFullRead,
 	}, nil
 }
 
@@ -360,23 +398,24 @@ func (decoder coreContractDecoder) eventFormatForTemplates(templates []CoreContr
 	}
 }
 
-// ReadActiveCoreContracts reads every disclosed core contract; above replayNodeLimit it rereads the singletons alone at the same offset.
+// ReadActiveCoreContracts reads every disclosed core contract; above its full read entry ceiling it rereads
+// the singletons alone at the same offset.
 func (reader *grpcCoreContractReader) ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit ReplayNodeSnapshotLimit) (ActiveCoreContracts, error) {
 	if activeAtOffset < 0 {
 		return ActiveCoreContracts{}, fmt.Errorf("GetActiveContracts: negative offset %d", activeAtOffset)
 	}
-	collector, err := newActiveCoreContractCollector(replayNodeLimit)
+	collector, err := newActiveCoreContractCollector(reader.decoder.guardianGovernance, replayNodeLimit, reader.maxFullReadEntryCount)
 	if err != nil {
 		return ActiveCoreContracts{}, fmt.Errorf("GetActiveContracts: %w", err)
 	}
-	replayNodeLimitExceeded, err := reader.receiveActiveCoreContracts(ctx, activeAtOffset, reader.decoder.eventFormat(), collector)
+	entryCeilingReached, err := reader.receiveActiveCoreContracts(ctx, activeAtOffset, reader.decoder.eventFormat(), collector)
 	if err != nil {
 		return ActiveCoreContracts{}, err
 	}
-	if !replayNodeLimitExceeded {
+	if !entryCeilingReached {
 		return collector.collectedActiveCoreContracts(), nil
 	}
-	singletonCollector := newSingletonContractCollector()
+	singletonCollector := newSingletonContractCollector(reader.decoder.guardianGovernance)
 	if _, err := reader.receiveActiveCoreContracts(ctx, activeAtOffset, reader.decoder.singletonEventFormat(), singletonCollector); err != nil {
 		return ActiveCoreContracts{}, fmt.Errorf("singleton read: %w", err)
 	}
@@ -387,8 +426,8 @@ func (reader *grpcCoreContractReader) ReadActiveCoreContracts(ctx context.Contex
 	return snapshot, nil
 }
 
-// receiveActiveCoreContracts feeds one GetActiveContracts stream into collector until io.EOF or the collector limit.
-func (reader *grpcCoreContractReader) receiveActiveCoreContracts(ctx context.Context, activeAtOffset int64, eventFormat *apiv2.EventFormat, collector *activeCoreContractCollector) (replayNodeLimitExceeded bool, err error) {
+// receiveActiveCoreContracts feeds one GetActiveContracts stream into collector until io.EOF or the entry ceiling of a full read.
+func (reader *grpcCoreContractReader) receiveActiveCoreContracts(ctx context.Context, activeAtOffset int64, eventFormat *apiv2.EventFormat, collector *activeCoreContractCollector) (entryCeilingReached bool, err error) {
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := reader.state.GetActiveContracts(streamCtx, &apiv2.GetActiveContractsRequest{
@@ -409,8 +448,12 @@ func (reader *grpcCoreContractReader) receiveActiveCoreContracts(ctx context.Con
 		if err != nil {
 			return false, fmt.Errorf("GetActiveContracts(%d): %w", activeAtOffset, err)
 		}
-		if err := collector.countReceivedEntry(); err != nil {
+		entryCeilingReached, err := collector.admitReceivedEntry()
+		if err != nil {
 			return false, fmt.Errorf("GetActiveContracts(%d): %w", activeAtOffset, err)
+		}
+		if entryCeilingReached {
+			return true, nil
 		}
 		activeContract := response.GetActiveContract()
 		if activeContract == nil {
@@ -424,12 +467,8 @@ func (reader *grpcCoreContractReader) receiveActiveCoreContracts(ctx context.Con
 		if err != nil {
 			return false, fmt.Errorf("GetActiveContracts(%d): %w", activeAtOffset, err)
 		}
-		replayNodeLimitExceeded, err := collector.keepActiveContract(contract)
-		if err != nil {
+		if err := collector.keepActiveContract(contract); err != nil {
 			return false, fmt.Errorf("GetActiveContracts(%d): %w", activeAtOffset, err)
-		}
-		if replayNodeLimitExceeded {
-			return true, nil
 		}
 	}
 }
