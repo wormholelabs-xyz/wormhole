@@ -83,7 +83,13 @@ type IndexStatus struct {
 	SkippedReplayNodeCreateCount uint64
 	// IgnoredThirdPartyReplayNodeCreateCount counts the ReplayNode creates of other consumers.
 	IgnoredThirdPartyReplayNodeCreateCount uint64
+	SingletonUsedBytes                     int64
+	SingletonReserveBytes                  int64
 }
+
+func (status IndexStatus) SingletonsExceedReserve() bool { return false }
+
+const logMessageSingletonsExceedReserve = "singletons exceed reserve"
 
 // CoreContractLookupResult is a live contract and the index offset at which it is live.
 type CoreContractLookupResult struct {
