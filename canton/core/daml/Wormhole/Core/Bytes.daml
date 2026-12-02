@@ -36,6 +36,7 @@ module Wormhole.Core.Bytes
   , sliceBytes
   , sliceFrom
   , bytesToInt
+  , tryBytesToInt
   , intToHexByte
   , intToBytesN
   , leftPadTo
@@ -271,9 +272,22 @@ hexDigitValue codePoint
   where
     [codePoint0, codePoint9, codePointA, codePointF] = T.toCodePoints "09af"
 
--- | Big-endian bytes as an 'Int'; the value must fit in 63 bits (callers bound-check uint256).
+-- | Widest input of 'bytesToInt': 8 bytes, with the top bit clear (Daml 'Int' is signed 64-bit).
+maximumIntBytes : Int
+maximumIntBytes = 8
+
+-- | Big-endian bytes as an 'Int'. Fails on more than 8 bytes, or on 8 bytes with the top bit set.
+tryBytesToInt : HexBytes -> Either Text Int
+tryBytesToInt hexBytes@(HexBytes hexText)
+  | byteLength hexBytes > maximumIntBytes =
+      Left ("bytesToInt: " <> show (byteLength hexBytes) <> " bytes, at most " <> show maximumIntBytes)
+  | byteLength hexBytes == maximumIntBytes && highBitSet hexBytes =
+      Left "bytesToInt: 8 bytes with the top bit set exceed the Int range"
+  | otherwise =
+      Right (foldl (\accumulated codePoint -> accumulated * 16 + hexDigitValue codePoint) 0 (T.toCodePoints hexText))
+
 bytesToInt : HexBytes -> Int
-bytesToInt (HexBytes hexText) = foldl (\accumulated codePoint -> accumulated * 16 + hexDigitValue codePoint) 0 (T.toCodePoints hexText)
+bytesToInt hexBytes = either error identity (tryBytesToInt hexBytes)
 
 hexDigitCharOf : Int -> Text
 hexDigitCharOf nibble

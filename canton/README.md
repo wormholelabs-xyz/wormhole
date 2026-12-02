@@ -629,7 +629,7 @@ A `SetMessageFee` VAA with a timestamp at or below it fails with `setMessageFee:
 Thus an older fee VAA cannot overwrite a newer fee.
 Two fee VAAs with the same timestamp: the first applies and the second fails. The guardians sign the second fee again with a new timestamp.
 The EVM and Solana cores have no such order check. This is a deliberate deviation.
-A re-genesis carries the highest timestamp of the earlier roots (`messageFeeGovernanceTimestampForRegenesis`).
+A re-genesis must carry the highest timestamp of the earlier roots. The `wormhole-genesis` package (NTT repository) builds the re-genesis `CoreState`. It must take the value of `tryMessageFeeGovernanceTimestampForRegenesis`. That change comes with the NTT re-vendor of this core.
 
 The VAA `sequence` is a `VaaSequence`: exactly 8 bytes, as 16 lowercase hex digits. It has no conversion to `Int`.
 A sequence of 2^63 or more is valid. About half of all governance VAAs have one.
