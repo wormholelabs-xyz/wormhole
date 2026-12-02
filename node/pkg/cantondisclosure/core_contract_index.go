@@ -83,13 +83,17 @@ type IndexStatus struct {
 	SkippedReplayNodeCreateCount uint64
 	// IgnoredThirdPartyReplayNodeCreateCount counts the ReplayNode creates of other consumers.
 	IgnoredThirdPartyReplayNodeCreateCount uint64
-	SingletonUsedBytes                     int64
-	SingletonReserveBytes                  int64
+	// SingletonUsedBytes is the share of UsedBytes that the singletons use.
+	SingletonUsedBytes int64
+	// SingletonReserveBytes is the share of the byte cap above the replay node byte budget.
+	SingletonReserveBytes int64
 }
 
-func (status IndexStatus) SingletonsExceedReserve() bool { return false }
-
-const logMessageSingletonsExceedReserve = "singletons exceed reserve"
+// SingletonsExceedReserve is true when the singletons use more than their reserved share of the byte cap. ReplayNodes
+// then get less than the replay node byte budget, and a singleton create can reach the cap.
+func (status IndexStatus) SingletonsExceedReserve() bool {
+	return status.SingletonUsedBytes > status.SingletonReserveBytes
+}
 
 // CoreContractLookupResult is a live contract and the index offset at which it is live.
 type CoreContractLookupResult struct {
@@ -484,6 +488,20 @@ func (index *CoreContractIndex) checkServesLookupsLocked() error {
 	return nil
 }
 
+// singletonUsedBytesLocked sums the entry bytes of the live singletons.
+func (index *CoreContractIndex) singletonUsedBytesLocked() int64 {
+	singletonUsedBytes := int64(0)
+	for _, contractIDs := range index.singletonContractIDsByTemplate {
+		for contractID := range contractIDs {
+			singletonUsedBytes += index.contractsByID[contractID].indexEntryByteCount()
+		}
+	}
+	if singletonUsedBytes > index.usedBytes {
+		panic("cantondisclosure: singleton bytes exceed the used bytes")
+	}
+	return singletonUsedBytes
+}
+
 // Status is a copy of the index counters.
 func (index *CoreContractIndex) Status() IndexStatus {
 	index.mutex.RLock()
@@ -500,6 +518,8 @@ func (index *CoreContractIndex) Status() IndexStatus {
 		ReplayNodeCreateSkippedAtByteCap:       index.replayNodeCreateSkippedAtByteCap,
 		SkippedReplayNodeCreateCount:           index.skippedReplayNodeCreateCount,
 		IgnoredThirdPartyReplayNodeCreateCount: index.ignoredThirdPartyReplayNodeCreateCount,
+		SingletonUsedBytes:                     index.singletonUsedBytesLocked(),
+		SingletonReserveBytes:                  index.byteCapBytes - index.replayNodeByteBudgetBytes,
 	}
 }
 

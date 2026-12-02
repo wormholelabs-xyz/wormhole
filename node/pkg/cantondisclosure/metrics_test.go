@@ -95,7 +95,7 @@ func TestEachMetricsRegistryGathersEveryDisclosureMetric(t *testing.T) {
 	expectedNames := []string{
 		"wormhole_canton_disclosure_index_used_bytes", "wormhole_canton_disclosure_index_byte_cap_bytes", "wormhole_canton_disclosure_index_offset",
 		"wormhole_canton_disclosure_index_live_contracts", "wormhole_canton_disclosure_index_ignored_unknown_archives",
-		"wormhole_canton_disclosure_index_skipped_replay_node_creates", "wormhole_canton_disclosure_index_ignored_unheld_replay_node_archives", "wormhole_canton_disclosure_index_ignored_third_party_replay_node_creates",
+		"wormhole_canton_disclosure_index_skipped_replay_node_creates", "wormhole_canton_disclosure_index_singletons_above_reserve", "wormhole_canton_disclosure_index_ignored_unheld_replay_node_archives", "wormhole_canton_disclosure_index_ignored_third_party_replay_node_creates",
 		"wormhole_canton_disclosure_index_readiness",
 		"wormhole_canton_disclosure_service_readiness", "wormhole_canton_disclosure_ledger_lag_seconds", "wormhole_canton_disclosure_stream_connected",
 		"wormhole_canton_disclosure_ledger_lag_offsets", "wormhole_canton_disclosure_read_party_hosted",

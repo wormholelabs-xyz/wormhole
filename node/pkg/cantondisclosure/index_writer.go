@@ -187,6 +187,9 @@ func NewCoreContractIndexWriter(reader CoreContractLedgerReader, served *ServedI
 	}, nil
 }
 
+// logMessageSingletonsExceedReserve is the warning of each build whose singletons use more than their reserved share of the byte cap.
+const logMessageSingletonsExceedReserve = "singletons use more than their reserved share of the byte cap; increase --indexByteCapBytes"
+
 // ErrRebuildAttemptsExhausted: the writer stopped after MaxConsecutiveRebuildAttempts unstable rebuilds.
 var ErrRebuildAttemptsExhausted = errors.New("cantondisclosure: index rebuild attempts exhausted")
 
@@ -368,6 +371,10 @@ func (writer *CoreContractIndexWriter) readBootstrappedIndex(ctx context.Context
 	}
 	if status.Offset != ledgerEnd {
 		panic("cantondisclosure: bootstrapped index offset is not the snapshot offset")
+	}
+	if status.SingletonsExceedReserve() {
+		writer.logger.Warn(logMessageSingletonsExceedReserve, zap.Int64("offset", ledgerEnd), zap.Int64("singletonUsedBytes", status.SingletonUsedBytes),
+			zap.Int64("singletonReserveBytes", status.SingletonReserveBytes), zap.Int64("byteCapBytes", status.ByteCapBytes))
 	}
 	writer.logger.Info("core disclosure index bootstrapped", zap.Int64("offset", ledgerEnd), zap.Int("liveContracts", status.LiveContractCount), zap.Int64("usedBytes", status.UsedBytes), zap.String("readiness", status.Readiness.String()))
 	return followedIndex{index: index, bootstrapLedgerEnd: bootstrapLedgerEnd, readPartyRehostCount: readPartyRehostCount}, nil
