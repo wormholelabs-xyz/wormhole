@@ -260,6 +260,66 @@ for fee_units_case in "${FEE_UNITS_AMOUNT_CASES[@]}"; do
   fi
 done
 
+# Columns: case | Scan URL | expected status | stderr fragment
+readonly SCAN_URL_LOCALNET_CASES=(
+  "localhost with port|http://localhost:4000|0|-"
+  "loopback address with port|http://127.0.0.1:4000|0|-"
+  "localhost without port|http://localhost|0|-"
+  "DevNet Scan|https://scan.sv-1.dev.global.canton.network.sync.global|1|AmuletRules_DevNet_Tap runs on LocalNet only"
+  "https localhost|https://localhost:4000|1|AmuletRules_DevNet_Tap runs on LocalNet only"
+  "localhost prefix of another host|http://localhost.example.com:4000|1|AmuletRules_DevNet_Tap runs on LocalNet only"
+  "path after the port|http://localhost:4000/api|1|AmuletRules_DevNet_Tap runs on LocalNet only"
+  "empty||1|AmuletRules_DevNet_Tap runs on LocalNet only"
+)
+for scan_url_case in "${SCAN_URL_LOCALNET_CASES[@]}"; do
+  IFS='|' read -r case_name scan_url expected_status stderr_fragment <<<"$scan_url_case"
+  check_case "check_scan_url_is_localnet: $case_name" "$expected_status" - "$stderr_fragment" \
+    check_scan_url_is_localnet "$scan_url"
+done
+
+# Columns: case | Amulet amount | expected status | fee units or stderr fragment
+readonly AMULET_AMOUNT_UNITS_CASES=(
+  "one unit|0.0000000001|0|1"
+  "1 CC|1.0000000000|0|10000000000"
+  "integer|5|0|50000000000"
+  "short fraction|2.5|0|25000000000"
+  "zero|0.0000000000|0|0"
+  "largest integer part|99999999.9999999999|0|999999999999999999"
+  "integer part too long|100000000.0|1|is not a Decimal"
+  "eleven fraction digits|0.00000000001|1|is not a Decimal"
+  "negative|-1.0|1|is not a Decimal"
+  "leading zero|01.0|1|is not a Decimal"
+  "empty||1|is not a Decimal"
+)
+for amount_case in "${AMULET_AMOUNT_UNITS_CASES[@]}"; do
+  IFS='|' read -r case_name amulet_amount expected_status expected_text <<<"$amount_case"
+  if [[ "$expected_status" == 0 ]]; then
+    check_case "amulet_amount_as_fee_units: $case_name" 0 "$expected_text" - amulet_amount_as_fee_units "$amulet_amount"
+  else
+    check_case "amulet_amount_as_fee_units: $case_name" 1 - "$expected_text" amulet_amount_as_fee_units "$amulet_amount"
+  fi
+done
+
+# Columns: case | holdings JSON | fee units | expected status | expected output or stderr fragment
+readonly FEE_PAYER_TAP_CASES=(
+  "no holding|[]|1|0|true"
+  "dust below the fee|[{\"contractId\":\"00a1\",\"amount\":\"0.0000000004\"}]|5|0|true"
+  "dust sums to the fee|[{\"contractId\":\"00a1\",\"amount\":\"0.0000000002\"},{\"contractId\":\"00a2\",\"amount\":\"0.0000000003\"}]|5|0|false"
+  "one unit above the fee|[{\"contractId\":\"00a1\",\"amount\":\"0.0000000006\"}]|5|0|false"
+  "1 CC for fee 1|[{\"contractId\":\"00a1\",\"amount\":\"1.0000000000\"}]|1|0|false"
+  "malformed amount|[{\"contractId\":\"00a1\",\"amount\":\"1e3\"}]|1|1|is not a Decimal"
+  "not an array|{}|1|1|holdings are not an array"
+  "fee units 0|[]|0|1|fee units are not"
+)
+for tap_case in "${FEE_PAYER_TAP_CASES[@]}"; do
+  IFS='|' read -r case_name holdings fee_units expected_status expected_text <<<"$tap_case"
+  if [[ "$expected_status" == 0 ]]; then
+    check_case "fee_payer_needs_tap: $case_name" 0 "$expected_text" - fee_payer_needs_tap "$holdings" "$fee_units"
+  else
+    check_case "fee_payer_needs_tap: $case_name" 1 - "$expected_text" fee_payer_needs_tap "$holdings" "$fee_units"
+  fi
+done
+
 FEE_PAYER="$(party_id CorePublisher ee)"
 readonly FEE_PAYER
 readonly FEE_INSTRUMENT="{\"admin\":\"$DSO\",\"id\":\"Amulet\"}"

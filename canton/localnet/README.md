@@ -868,7 +868,8 @@ LocalNet genesis sets both fees to 1. The fee instrument is Canton Coin (Amulet)
 Each `RegisterEmitter`, `ClaimReplayRoot` and `RegisterManager` gets an Amulet fee allocation of its payer.
 `amulet_fee_allocation` in `fee_allocation_lib.sh` makes the allocation:
 
-1. If the payer has no Amulet, the payer taps 1 CC (`AmuletRules_DevNet_Tap`).
+1. If the Amulets of the payer are less than the fee, the payer taps 1 CC (`AmuletRules_DevNet_Tap`).
+   The tap runs only when `SCAN_URL` is `http://localhost` or `http://127.0.0.1`, with an optional port.
 2. The payer exercises `AllocationFactory_Allocate` of the Scan registry.
    The executor and the sender are the payer. The receiver is the `CoreState` `feeRecipient`.
 3. The script reads the execute-transfer context of the allocation from Scan.

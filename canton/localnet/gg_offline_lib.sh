@@ -260,6 +260,50 @@ fee_units_as_decimal_amount() {
   echo "${padded_units:0:${#padded_units}-FEE_DECIMAL_FRACTION_DIGITS}.${padded_units: -FEE_DECIMAL_FRACTION_DIGITS}"
 }
 
+# check_scan_url_is_localnet <scan-url>: AmuletRules_DevNet_Tap mints Canton Coin. Only a LocalNet Scan may get it.
+check_scan_url_is_localnet() {
+  if [[ ! "$1" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]{1,5})?$ ]]; then
+    echo "AmuletRules_DevNet_Tap runs on LocalNet only: SCAN_URL '$1' is not http://localhost or http://127.0.0.1" >&2
+    return 1
+  fi
+}
+
+# amulet_amount_as_fee_units <decimal>: an Amulet amount below 10^8 CC in 10^-10 CC units.
+amulet_amount_as_fee_units() {
+  local amount="$1" integer_part fraction_part
+  if [[ ! "$amount" =~ ^(0|[1-9][0-9]{0,7})(\.[0-9]{1,10})?$ ]]; then
+    echo "Amulet amount is not a Decimal below 10^8 with at most 10 fraction digits: '$amount'" >&2
+    return 1
+  fi
+  integer_part="${amount%%.*}"
+  fraction_part=""
+  [[ "$amount" != *.* ]] || fraction_part="${amount#*.}"
+  while ((${#fraction_part} < FEE_DECIMAL_FRACTION_DIGITS)); do
+    fraction_part+="0"
+  done
+  echo "$((10#$integer_part * 10 ** FEE_DECIMAL_FRACTION_DIGITS + 10#$fraction_part))"
+}
+
+# fee_payer_needs_tap <holdings-json> <fee-units>: true when the unlocked Amulets of the payer sum to less than the fee.
+fee_payer_needs_tap() {
+  local holdings="$1" fee_units="$2" amount amount_units held_units=0
+  fee_units_as_decimal_amount "$fee_units" > /dev/null || return 1
+  if ! jq -e 'type == "array"' <<<"$holdings" > /dev/null 2>&1; then
+    echo "fee payer holdings are not an array: '$holdings'" >&2
+    return 1
+  fi
+  # Stops at the fee: each amount is below 10^18 units, so the sum stays below 2^63.
+  while read -r amount; do
+    amount_units="$(amulet_amount_as_fee_units "$amount")" || return 1
+    held_units=$((held_units + amount_units))
+    if ((held_units >= fee_units)); then
+      echo false
+      return 0
+    fi
+  done < <(jq -r '.[].amount' <<<"$holdings")
+  echo true
+}
+
 # fee_allocation_factory_choice_arguments <fee-instrument-json> <payer> <fee-recipient> <fee-units>
 # <input-holding-cids-json> <requested-at-epoch-seconds> <settlement-ref-id>: AllocationFactory_Allocate arguments of a
 # core fee allocation. The core charge (Wormhole.Core.Fees.chargeFee) requires executor = sender = payer and
