@@ -15,6 +15,16 @@ readonly GENESIS_OFFER_TEMPLATE="#wormhole-genesis:Wormhole.Genesis:WormholeGene
 readonly GOVERNANCE_CHAIN_ID="1"
 readonly GOVERNANCE_CONTRACT="0000000000000000000000000000000000000000000000000000000000000004"
 readonly MAX_GUARDIAN_SET_INDEX=4294967295
+# Registration and replay root claim fee of a LocalNet genesis, in 10^-10 fee instrument units: the core floor
+# (minimumRegistrationFee, minimumClaimFee).
+readonly LOCALNET_ONBOARDING_FEE_UNITS="1"
+# Core maxOnboardingFee, in 10^-10 fee instrument units.
+readonly MAX_ONBOARDING_FEE_UNITS=10000000000000000
+# Daml Decimal has 10 fraction digits; a fee unit is the last one.
+readonly FEE_DECIMAL_FRACTION_DIGITS=10
+# Fee allocations must settle within these windows after their requestedAt.
+readonly FEE_ALLOCATION_ALLOCATE_WINDOW_SECONDS=3600
+readonly FEE_ALLOCATION_SETTLE_WINDOW_SECONDS=7200
 # Wormhole.Core.Replay.claimedRootsNamespace: the namespace of the gg claimed-roots tree.
 # shellcheck disable=SC2034 # used by the scripts that source this file
 readonly CLAIMED_ROOTS_NAMESPACE="wormhole-core:replay-roots"
@@ -49,8 +59,9 @@ exercise_command() {
 # first_genesis_parameters <guardian-governance> <fee-custody> <ntt-custody> <onboarding-fee-admin>
 # <fee-instrument-admin> <fee-instrument-id> <guardian-set-index> <guardians: address:public-key, comma-separated>
 # Genesis requires each guardian public key. The core checks that each key derives its address.
-# The GenesisParameters JSON (wormhole-genesis 0.2.x) of a first genesis: zero fees, id floors 0, empty governance
-# replay records. No evictedGovernanceMaxTimestampSeconds (None): the JSON API omits None fields in the offer it returns.
+# The GenesisParameters JSON (wormhole-genesis 0.5.x) of a first genesis: message fee 0, onboarding fees at the core
+# floor of 1, id floors 0, empty governance replay records. No evictedGovernanceMaxTimestampSeconds and no
+# messageFeeGovernanceTimestampSeconds (None): the JSON API omits None fields in the offer it returns.
 first_genesis_parameters() {
   if [[ $# -ne 8 ]]; then
     echo "usage: first_genesis_parameters <gg> <fee-custody> <ntt-custody> <onboarding-fee-admin> <fee-instrument-admin> <fee-instrument-id> <guardian-set-index> <guardians>" >&2
@@ -116,14 +127,14 @@ first_genesis_parameters() {
   fi
   jq -cn --arg gg "$gg" --arg feeCustody "$fee_custody" --arg nttCustody "$ntt_custody" --arg feeAdmin "$fee_admin" \
     --arg instrumentAdmin "$instrument_admin" --arg instrumentId "$instrument_id" --arg index "$guardian_set_index" \
-    --arg chain "$GOVERNANCE_CHAIN_ID" --arg contract "$GOVERNANCE_CONTRACT" \
+    --arg chain "$GOVERNANCE_CHAIN_ID" --arg contract "$GOVERNANCE_CONTRACT" --arg onboardingFee "$LOCALNET_ONBOARDING_FEE_UNITS" \
     --argjson guardians "$(paste -d: <(printf '%s\n' "${guardian_addresses[@]}") <(printf '%s\n' "${guardian_public_keys[@]}") \
       | jq -Rsc 'split("\n") | map(select(length > 0) | split(":")
           | {address: {tag: "GuardianAddress", value: .[0]}, publicKey: {tag: "GuardianPublicKey", value: .[1]}})')" '{
       guardianGovernance: $gg, feeCustody: $feeCustody, nttCustody: $nttCustody, onboardingFeeAdmin: $feeAdmin,
       genesisGuardianSet: {guardianSetIndex: $index, guardians: $guardians},
       governanceChainId: $chain, governanceContract: {tag: "EmitterAddress", value: $contract}, initialMessageFee: "0",
-      feeInstrument: {admin: $instrumentAdmin, id: $instrumentId}, registrationFee: "0", replayRootClaimFee: "0",
+      feeInstrument: {admin: $instrumentAdmin, id: $instrumentId}, registrationFee: $onboardingFee, replayRootClaimFee: $onboardingFee,
       firstEmitterId: "0", firstNttManagerId: "0",
       coreGovernanceReplayRecord: {consumedGovernance: []}, nttGovernanceReplayRecord: {consumedGovernance: []},
       genesisKind: {tag: "FirstGenesis", value: {}}}'
@@ -234,4 +245,123 @@ core_state_disclosures() {
     return 1
   fi
   jq -c '[.]' <<<"$disclosure"
+}
+
+# fee_units_as_decimal_amount <fee-units>: the Daml Decimal text of a fee of 1 to MAX_ONBOARDING_FEE_UNITS units.
+fee_units_as_decimal_amount() {
+  local fee_units="$1" padded_units
+  if [[ ! "$fee_units" =~ ^[1-9][0-9]{0,16}$ ]] || (( fee_units > MAX_ONBOARDING_FEE_UNITS )); then
+    echo "fee units are not a decimal integer from 1 to $MAX_ONBOARDING_FEE_UNITS: '$fee_units'" >&2
+    return 1
+  fi
+  padded_units="$(printf "%0$((FEE_DECIMAL_FRACTION_DIGITS + 1))d" "$fee_units")"
+  echo "${padded_units:0:${#padded_units}-FEE_DECIMAL_FRACTION_DIGITS}.${padded_units: -FEE_DECIMAL_FRACTION_DIGITS}"
+}
+
+# fee_allocation_factory_choice_arguments <fee-instrument-json> <payer> <fee-recipient> <fee-units>
+# <input-holding-cids-json> <requested-at-epoch-seconds> <settlement-ref-id>: AllocationFactory_Allocate arguments of a
+# core fee allocation. The core charge (Wormhole.Core.Fees.chargeFee) requires executor = sender = payer and
+# receiver = the CoreState feeRecipient.
+fee_allocation_factory_choice_arguments() {
+  local instrument="$1" payer="$2" fee_recipient="$3" fee_units="$4" input_holding_cids="$5"
+  local requested_at_seconds="$6" settlement_ref_id="$7" amount instrument_admin
+  if ! jq -e 'type == "object" and keys == ["admin", "id"] and (.id | type == "string" and length > 0)' \
+      <<<"$instrument" > /dev/null 2>&1; then
+    echo "fee instrument is not {admin, id}: '$instrument'" >&2
+    return 1
+  fi
+  instrument_admin="$(jq -r .admin <<<"$instrument")"
+  check_party_id "fee instrument admin" "$instrument_admin" 2> /dev/null \
+    || { echo "fee instrument is not {admin, id} with a party admin: '$instrument'" >&2; return 1; }
+  check_party_id "fee payer" "$payer" || return 1
+  check_party_id "fee recipient" "$fee_recipient" || return 1
+  check_parties_differ "fee payer" "$payer" "fee recipient" "$fee_recipient" || return 1
+  check_parties_differ "fee recipient" "$fee_recipient" "fee instrument admin" "$instrument_admin" || return 1
+  amount="$(fee_units_as_decimal_amount "$fee_units")" || return 1
+  if ! jq -e 'type == "array" and length > 0 and length == (unique | length)
+      and all(.[]; type == "string" and test("^00[0-9a-f]+$"))' <<<"$input_holding_cids" > /dev/null 2>&1; then
+    echo "input holdings are not a non-empty array of distinct contract ids: '$input_holding_cids'" >&2
+    return 1
+  fi
+  if [[ ! "$requested_at_seconds" =~ ^[1-9][0-9]{0,10}$ ]]; then
+    echo "requested-at is not epoch seconds: '$requested_at_seconds'" >&2
+    return 1
+  fi
+  if [[ -z "$settlement_ref_id" ]]; then
+    echo "settlement reference id is empty" >&2
+    return 1
+  fi
+  jq -cn --argjson instrument "$instrument" --arg payer "$payer" --arg recipient "$fee_recipient" --arg amount "$amount" \
+    --argjson inputs "$input_holding_cids" --argjson requestedAt "$requested_at_seconds" --arg ref "$settlement_ref_id" \
+    --argjson allocateWindow "$FEE_ALLOCATION_ALLOCATE_WINDOW_SECONDS" --argjson settleWindow "$FEE_ALLOCATION_SETTLE_WINDOW_SECONDS" '{
+      expectedAdmin: $instrument.admin,
+      allocation: {
+        settlement: {executor: $payer, settlementRef: {id: $ref, cid: null}, requestedAt: ($requestedAt | todate),
+          allocateBefore: ($requestedAt + $allocateWindow | todate), settleBefore: ($requestedAt + $settleWindow | todate),
+          meta: {values: {}}},
+        transferLegId: "fee",
+        transferLeg: {sender: $payer, receiver: $recipient, amount: $amount, instrumentId: $instrument, meta: {values: {}}}},
+      requestedAt: ($requestedAt | todate), inputHoldingCids: $inputs,
+      extraArgs: {context: {values: {}}, meta: {values: {}}}}'
+}
+
+# completed_allocation_cid <allocate-result-json>: the allocation of an AllocationFactory_Allocate result. A pending or
+# failed allocation instruction is an error.
+completed_allocation_cid() {
+  local result_tag allocation_cid
+  result_tag="$(jq -er '.output.tag | strings' <<<"$1" 2> /dev/null)" \
+    || { echo "AllocationFactory_Allocate result is not {output: {tag, value}}: '$1'" >&2; return 1; }
+  if [[ "$result_tag" != "AllocationInstructionResult_Completed" ]]; then
+    echo "AllocationFactory_Allocate result is $result_tag, expected AllocationInstructionResult_Completed" >&2
+    return 1
+  fi
+  allocation_cid="$(jq -r '.output.value.allocationCid // empty' <<<"$1")"
+  if [[ ! "$allocation_cid" =~ ^00[0-9a-f]+$ ]]; then
+    echo "allocation contract id is not 00<hex>: '$allocation_cid'" >&2
+    return 1
+  fi
+  echo "$allocation_cid"
+}
+
+# registry_disclosures <choice-context-json>: the registry disclosures in DisclosedContract form.
+registry_disclosures() {
+  jq -c '[.choiceContext.disclosedContracts // .disclosedContracts | .[] | {templateId, contractId, createdEventBlob, synchronizerId}]' <<<"$1"
+}
+
+# registry_extra_args <choice-context-json>: ExtraArgs with the registry choice context.
+registry_extra_args() {
+  jq -c '{context: (.choiceContext.choiceContextData // .choiceContextData), meta: {values: {}}}' <<<"$1"
+}
+
+# fee_allocation_argument <allocation-cid> <execute-transfer-context-json>: the core feeAllocation tuple
+# (ContractId Allocation, ExtraArgs).
+fee_allocation_argument() {
+  if [[ ! "$1" =~ ^00[0-9a-f]+$ ]]; then
+    echo "allocation contract id is not 00<hex>: '$1'" >&2
+    return 1
+  fi
+  if ! jq -e '(.choiceContextData.values | type == "object") and (.disclosedContracts | type == "array")' \
+      <<<"$2" > /dev/null 2>&1; then
+    echo "execute-transfer context is not {choiceContextData: {values}, disclosedContracts}: '$2'" >&2
+    return 1
+  fi
+  jq -cn --arg cid "$1" --argjson extraArgs "$(registry_extra_args "$2")" '{_1: $cid, _2: $extraArgs}'
+}
+
+# merged_disclosures [<disclosures-json-array>...]: one DisclosedContract for each contract id, first occurrence order.
+merged_disclosures() {
+  local disclosures all_disclosures conflicting_cids
+  for disclosures in "$@"; do
+    jq -e 'type == "array"' <<<"$disclosures" > /dev/null 2>&1 \
+      || { echo "disclosures are not a JSON array: '$disclosures'" >&2; return 1; }
+  done
+  all_disclosures="$(printf '%s\n' "$@" | jq -sc 'add // []')"
+  conflicting_cids="$(jq -r 'group_by(.contractId) | map(select((unique | length) > 1) | .[0].contractId) | join(",")' \
+    <<<"$all_disclosures")"
+  if [[ -n "$conflicting_cids" ]]; then
+    echo "two different disclosures of $conflicting_cids" >&2
+    return 1
+  fi
+  jq -c 'reduce .[] as $entry ([]; if any(.[]; .contractId == $entry.contractId) then . else . + [$entry] end)' \
+    <<<"$all_disclosures"
 }

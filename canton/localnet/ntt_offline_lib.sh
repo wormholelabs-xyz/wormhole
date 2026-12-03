@@ -273,15 +273,18 @@ classify_submit_response() {
   fi
 }
 
+# NTT commit of the pinned ntt and wormhole-genesis DARs. Build both DARs from it in NTT_REPO_DIR.
+# Branch canton/migrate-ntt-layer of wormholelabs-xyz/native-token-transfers (PR #116 merge).
+# shellcheck disable=SC2034 # used by the scripts that source this file
+readonly NTT_PINNED_COMMIT="f0caeaf4fef83820e6298413f92a55c8c62e67ff"
+
 # ntt_pinned_package_id <ntt-version>: the package id that ntt_upload_dars.sh requires for that version.
-# 0.6.2 on wormhole-core 0.12.3: NTT branch canton/migrate-ntt-layer, commit b4d944e.
-# 0.7.1 on wormhole-core 0.12.4: NTT branch canton/migrate-ntt-layer, commit 15fb7f8.
+# 0.9.0 on wormhole-core 0.12.5: NTT commit NTT_PINNED_COMMIT.
 ntt_pinned_package_id() {
   case "$1" in
-    0.6.2) echo "3aa43a1c498bd8c13467a8d9438d568c1a325bc948119395195bc2fbcb427093" ;;
-    0.7.1) echo "58d6e1831b727aa0fa9b8c833f93526d3c9f13a826fbc86f63ca5f323708c5ea" ;;
+    0.9.0) echo "e12daaf1e204854bf679d0e07bee989484f0708aa92ce57a2eba79c14d754cca" ;;
     *)
-      echo "no ntt package pin for version '$1'; pinned versions: 0.6.2 0.7.1" >&2
+      echo "no ntt package pin for version '$1'; pinned versions: 0.9.0" >&2
       return 1
       ;;
   esac
@@ -289,7 +292,7 @@ ntt_pinned_package_id() {
 
 # ntt_requires_custody_party <ntt-version>: NttGovernance and NttManager have the signatory nttCustody.
 ntt_requires_custody_party() {
-  [[ "$1" == "0.6.2" || "$1" == "0.7.1" ]]
+  [[ "$1" == "0.9.0" ]]
 }
 
 # Amulet TransferPreapproval through a provider-accepted proposal (request_amulet_transfer_preapproval in ntt_lib.sh).
@@ -318,4 +321,13 @@ amulet_preapprovals_of_receiver() {
 # wallet_installs_of_party <party>: of the active WalletAppInstall contracts on stdin, those of that end user.
 wallet_installs_of_party() {
   jq -c --arg party "$1" '[.[] | select(.createArgument.endUserParty == $party)]'
+}
+
+# only_custody_holding_cid <locked-ledger-create-argument-json>: the one holding of LockedLedger.custodyHoldingCids
+# (ntt 0.8.0 and later).
+only_custody_holding_cid() {
+  jq -er '.custodyHoldingCids
+    | if type == "array" and length == 1 and (.[0] | type == "string" and test("^00[0-9a-f]+$")) then .[0]
+      else error("expected one custody holding, found \(tojson)") end' <<<"$1" 2> /dev/null \
+    || { echo "LockedLedger custodyHoldingCids is not one contract id: $(jq -c .custodyHoldingCids <<<"$1" 2> /dev/null)" >&2; return 1; }
 }

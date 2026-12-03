@@ -100,7 +100,8 @@ The scripts cannot make these checks. Make them before you sign.
   participants`. The script accepts each majority above 1. Make sure that `n`, `k` and `m` are the agreed numbers.
 - **Genesis parameters.** Compare the guardian set index, each guardian address and public key, the onboarding fee
   admin and the fee instrument with your own record. The script checks the governance emitter (chain 1, address
-  `0x04`), the zero fees, the three party ids and the first-genesis fields.
+  `0x04`), the message fee 0, the onboarding fees from 1 to 10^16, the three party ids and the first-genesis fields.
+  A first genesis has no `messageFeeGovernanceTimestampSeconds`.
 - **Package ids.** Build each DAR from the release commit and compare the allowlist with the Wormhole release notes
   (runbook 6.5). `vet_packages.sh check` compares your DAR with the allowlist, not with the release notes.
 - **`rootIdentity`.** After genesis, compare the value of `genesis-record.json` with the other guardians.

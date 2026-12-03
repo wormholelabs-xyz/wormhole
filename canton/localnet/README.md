@@ -735,14 +735,15 @@ after the `nttCustody` change.
 ## NTT end-to-end run
 
 These scripts run the Wormhole NTT layer on LocalNet.
-The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `15fb7f8`.
+The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `f0caeaf4`
+(`NTT_PINNED_COMMIT` in `ntt_offline_lib.sh`).
 Set `NTT_REPO_DIR` to the root of that checkout.
 The default is `../ntt`, next to this repository.
-`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.12.4, `ntt` 0.7.1, `wormhole-genesis` 0.3.1 and `token-cip0056` 0.2.0.
-`ntt` 0.7.x is not upgrade-compatible with 0.6.x. Use participants that have no earlier `ntt` package.
-The party address tag of 0.7.x is `wormhole:v1`, and `Transfer` takes `expectedManagerAddress`.
-The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.12.4.
-LocalNet NTT end to end does not work until the LocalNet re-pin: `upload_dars.sh` uploads core 0.12.5, and the pinned NTT DARs call core 0.12.4.
+`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.12.5, `ntt` 0.9.0, `wormhole-genesis` 0.5.0 and `token-cip0056` 0.2.0.
+`ntt` 0.9.x is not upgrade-compatible with 0.7.x. Use participants that have no earlier `ntt` package.
+The party address tag is `wormhole:v1`. `Transfer` takes `expectedManagerAddress` and `expectedRecipientManagerAddress`.
+`Release` reads the custody holdings that the `LockedLedger` tracks.
+The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.12.5.
 `ntt_upload_dars.sh` stops if a DAR has a different package ID.
 `ntt_pinned_package_id` in `ntt_offline_lib.sh` holds the package ID of each `ntt` version.
 `nttCustody` is a signatory of `NttGovernance` and `NttManager`.
@@ -773,7 +774,7 @@ To run one step only, use the step script. Run the steps in the sequence of the 
 
 | Step | Script | Result |
 | --- | --- | --- |
-| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.12.4. |
+| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.12.5. |
 | 2 | `ntt_governance.sh` | One `NttGovernance` root and one `CoinFactory` exist. The script records the `rootIdentity` of the root. |
 | 3 | `ntt_watcher.sh start` | The watcher harness reads `app-provider`. |
 | 4 | `ntt_burn_mint.sh` | A relayer mints 2.5 tokens to a user. The user burns 1.0 token. |
@@ -859,6 +860,22 @@ The update id is the same on each participant.
   Set `NTT_CUSTODY_MERGE_WAIT_SECONDS` (0 to 900) to wait that long after the lock. A wait of 240 s shows that the pot
   of a custodian that is not a wallet user stays active.
 - The message fee is 0. The `Transfer` commands do not include a fee allocation.
+
+### Onboarding fees
+
+The registration fee and the replay root claim fee are at least 1 (10^-10 CC) (`wormhole-core` 0.12.5).
+LocalNet genesis sets both fees to 1. The fee instrument is Canton Coin (Amulet).
+Each `RegisterEmitter`, `ClaimReplayRoot` and `RegisterManager` gets an Amulet fee allocation of its payer.
+`amulet_fee_allocation` in `fee_allocation_lib.sh` makes the allocation:
+
+1. If the payer has no Amulet, the payer taps 1 CC (`AmuletRules_DevNet_Tap`).
+2. The payer exercises `AllocationFactory_Allocate` of the Scan registry.
+   The executor and the sender are the payer. The receiver is the `CoreState` `feeRecipient`.
+3. The script reads the execute-transfer context of the allocation from Scan.
+
+The core charge executes the allocation. `guardianGovernance` cannot pay a fee.
+Thus `ntt_lock_unlock_gg.sh` registers with an external admin that pays, then moves the admin role to
+`guardianGovernance` with `TransferAdmin`.
 - Each run makes new deployments. The `NttGovernance` root and the `CoinFactory` stay the same.
 
 ## Disclosure service on a separate gateway (T1)

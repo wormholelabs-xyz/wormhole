@@ -601,10 +601,12 @@ check_transfer_through_service() {
         --arg chain "$(ntt_contract lockUnlockGg | jq -er .peerChainId)" --argjson recipient "$(byte_variant_json UniversalAddress "$PEER_RECIPIENT_ADDRESS")" \
         --arg rawAmount "$LOCK_RAW_AMOUNT" --arg nonce "$OUTBOUND_NONCE" --argjson inputs "$locker_inputs" \
         --argjson extraArgs "$(registry_extra_args "$registry")" \
-        --argjson expectedManager "$(byte_variant_json NttManagerAddress "$lock_unlock_manager_address")" '{
+        --argjson expectedManager "$(byte_variant_json NttManagerAddress "$lock_unlock_manager_address")" \
+        --argjson expectedRecipientManager "$(byte_variant_json NttManagerAddress "$(ntt_contract lockUnlockGg | jq -er .peerManagerAddress)")" '{
           user: $user, transceiverEmitterCid: $emitter, coreStateCid: $coreState, ledgerCid: $ledger,
           recipientChain: $chain, recipientAddress: $recipient, rawAmount: $rawAmount, nonce: $nonce, consistencyLevel: "0",
-          inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager}')")" \
+          inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager,
+          expectedRecipientManagerAddress: $expectedRecipientManager}')")" \
       "$(jq -c '. + $registry' --argjson registry "$(registry_disclosures "$registry")" <<<"$(flow_disclosed_contracts "$flow")")")"; then
     balance_after="$(locked_ledger_balance_units)"
     if (( balance_after - balance_before == $(decimal_to_units "$LOCK_AMOUNT" "$DAML_DECIMAL_FRACTION_DIGITS") )); then
@@ -638,7 +640,7 @@ submit_release_response() {
       --arg recipient "$recipient_party" \
       --arg ledger "$(flow_role_cid "$flow" LockedLedger)" --argjson extraArgs "$(registry_extra_args "$registry")" '{
         executor: $relayer, coreStateCid: $coreState, replayNodeCid: $replayNode, vaaBytes: {tag: "EncodedVaa", value: $vaa},
-        recipient: $recipient, ledgerCid: $ledger, inputHoldingCids: [], extraArgs: $extraArgs}')")" \
+        recipient: $recipient, ledgerCid: $ledger, extraArgs: $extraArgs}')")" \
     "$(jq -c '. + $registry' --argjson registry "$(registry_disclosures "$registry")" <<<"$(flow_disclosed_contracts "$flow")")"
 }
 

@@ -38,7 +38,11 @@ instrument_id="$(generate_vaa -kind ntt-instrument-id -admin-party "$admin_party
 instrument_json="$(jq -n --arg gg "$GG_PARTY" --arg id "$instrument_id" '{admin: $gg, id: $id}')"
 echo "instrument $instrument_json"
 
-echo "== 2. RegisterManager (BurnMint): admin + guardianGovernance ${NTT_GG_SIGNING_OWNERS[*]}"
+echo "== 2. RegisterManager (BurnMint): admin + guardianGovernance ${NTT_GG_SIGNING_OWNERS[*]}; the admin pays both onboarding fees"
+emitter_fee="$(amulet_fee_allocation app-provider "$admin_party" "$(admin_only_signers)" "$(registration_fee_units)" \
+  "ntt-burn-mint-emitter-fee-$run_label")"
+claim_fee="$(amulet_fee_allocation app-provider "$admin_party" "$(admin_only_signers)" "$(claim_fee_units)" \
+  "ntt-burn-mint-claim-fee-$run_label")"
 governance_cid="$(current_ntt_governance)"
 emitter_registry_cid="$(current_emitter_registry)"
 replay_root_registry_cid="$(core_contract_id replayRootRegistry)"
@@ -51,18 +55,20 @@ register_transaction="$(submit_guardian_ceremony "ntt-register-burn-mint-$run_la
     --arg admin "$admin_party" --arg emitterRegistry "$emitter_registry_cid" --arg replayRootRegistry "$replay_root_registry_cid" \
     --arg claimedRootsNode "$claimed_roots_node_cid" \
     --argjson instrument "$instrument_json" --arg factory "$coin_factory_cid" --arg coreState "$core_state_cid" \
-    --arg decimals "$TOKEN_DECIMALS" '{
+    --arg decimals "$TOKEN_DECIMALS" --argjson emitterFee "$(jq -c .feeAllocation <<<"$emitter_fee")" \
+    --argjson claimFee "$(jq -c .feeAllocation <<<"$claim_fee")" '{
       admin: $admin, chainId: "75", emitterRegistryCid: $emitterRegistry, replayRootRegistryCid: $replayRootRegistry,
       claimedRootsNodeCid: $claimedRootsNode,
       instrumentId: $instrument, instrumentNonce: "0", tokenConfig: "BurnMint", tokenDecimals: $decimals,
       factory: {tag: "BurnMintFactoryCid", value: $factory}, coreStateCid: $coreState, consistencyLevel: "0",
-      emitterFeeAllocation: null, claimFeeAllocation: null, feeAllocation: null}')")" \
+      emitterFeeAllocation: $emitterFee, claimFeeAllocation: $claimFee, feeAllocation: null}')")" \
   "$(jq -s 'add' <(admin_only_signers) <(gg_ceremony_signers_json))" \
-  "$(json_array \
+  "$(merged_disclosures "$(json_array \
     "$(gg_disclosure :Wormhole.Core.State:EmitterRegistry "$emitter_registry_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:ReplayRootRegistry "$replay_root_registry_cid")" \
     "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$claimed_roots_node_cid")" \
-    "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")")"
+    "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")" \
+    "$(jq -c .disclosures <<<"$emitter_fee")" "$(jq -c .disclosures <<<"$claim_fee")")")"
 register_result="$(exercise_result "$register_transaction" :Wormhole.Ntt.Governance:NttGovernance RegisterManager)"
 manager_cid="$(jq -r ._2 <<<"$register_result")"
 init_message="$(jq -c ._5 <<<"$register_result")"
@@ -179,10 +185,12 @@ burn_transaction="$(submit_local app-user "ntt-burn-$run_label" "$user_only" \
     --arg emitter "$emitter_cid" --arg coreState "$core_state_cid" --arg chain "$PEER_CHAIN_ID" \
     --argjson recipient "$(byte_variant_json UniversalAddress "$PEER_RECIPIENT_ADDRESS")" --arg rawAmount "$BURN_RAW_AMOUNT" --arg nonce "$OUTBOUND_NONCE" \
     --argjson inputs "$(jq -c '[.[].contractId]' <<<"$user_coins")" --argjson extraArgs "$EMPTY_EXTRA_ARGS" \
-    --argjson expectedManager "$(byte_variant_json NttManagerAddress "$manager_address")" '{
+    --argjson expectedManager "$(byte_variant_json NttManagerAddress "$manager_address")" \
+    --argjson expectedRecipientManager "$(byte_variant_json NttManagerAddress "$PEER_MANAGER_ADDRESS")" '{
       user: $user, transceiverEmitterCid: $emitter, coreStateCid: $coreState, ledgerCid: null,
       recipientChain: $chain, recipientAddress: $recipient, rawAmount: $rawAmount, nonce: $nonce, consistencyLevel: "0",
-      inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager}')")" \
+      inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager,
+      expectedRecipientManagerAddress: $expectedRecipientManager}')")" \
   "$(json_array \
     "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$manager_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:Emitter "$emitter_cid")" \
@@ -208,6 +216,7 @@ fi
 record_ntt_json burnMint "$(jq -nc --arg admin "$admin_party" --arg manager "$manager_cid" \
   --arg managerAddress "$manager_address" --arg emitterId "$emitter_id" --arg emitterAddress "$emitter_address" \
   --arg user "$user_party" --arg burnUpdateId "$(jq -r .updateId <<<"$burn_transaction")" \
-  --argjson burnMessage "$burn_message" '{admin: $admin, managerCid: $manager, managerAddress: $managerAddress,
+  --arg peerManager "$PEER_MANAGER_ADDRESS" \
+  --argjson burnMessage "$burn_message" '{admin: $admin, managerCid: $manager, managerAddress: $managerAddress, peerManagerAddress: $peerManager,
     emitterId: $emitterId, emitterAddress: $emitterAddress, user: $user, burnUpdateId: $burnUpdateId, burnMessage: $burnMessage}')"
 echo "burn/mint deployment recorded in $NTT_CONTRACTS"

@@ -308,29 +308,36 @@ compare_singletons_with_ledger() {
 
 # --- D3, D4, D5 ---
 
-# claim_replay_root_command <registry-cid> <claimed-roots-node-cid> <consumer> <namespace>
+# claim_replay_root_command <registry-cid> <claimed-roots-node-cid> <consumer> <namespace> <core-state-cid>
+# <amulet-fee-allocation-json>
 claim_replay_root_command() {
   exercise_command "$REPLAY_ROOT_REGISTRY_TEMPLATE" "$1" ClaimReplayRoot "$(jq -n --arg consumer "$3" --arg gg "$GG_PARTY" \
-    --arg namespace "$4" --arg claimedRootsNode "$2" \
-    '{consumer: $consumer, namespace: $namespace, payer: $consumer, coreStateCid: null,
-      feeAllocation: null, expectedGuardianGovernance: $gg, claimedRootsNodeCid: $claimedRootsNode}')"
+    --arg namespace "$4" --arg claimedRootsNode "$2" --arg coreState "$5" --argjson feeAllocation "$(jq -c .feeAllocation <<<"$6")" \
+    '{consumer: $consumer, namespace: $namespace, payer: $consumer, coreStateCid: $coreState,
+      feeAllocation: $feeAllocation, expectedGuardianGovernance: $gg, claimedRootsNodeCid: $claimedRootsNode}')"
 }
 
-# served_claim_disclosures <name> <consumer> <namespace> <minimum-offset>: prints {registry, claimedRootsNode} bodies.
+# served_claim_disclosures <name> <consumer> <namespace> <minimum-offset>: prints {registry, claimedRootsNode, coreState}
+# bodies.
 served_claim_disclosures() {
-  local registry claimed_roots_node
+  local registry claimed_roots_node core_state
   registry="$(service_lookup_at_offset "$1" /v1/replay-root-registry "$4")" || return 1
   claimed_roots_node="$(service_lookup_at_offset "$1" "$(claimed_roots_node_query_path "$2" "$3")" "$4")" || return 1
-  jq -cn --argjson registry "$registry" --argjson claimedRootsNode "$claimed_roots_node" '{registry: $registry, claimedRootsNode: $claimedRootsNode}'
+  core_state="$(service_lookup_at_offset "$1" /v1/core-state "$4")" || return 1
+  jq -cn --argjson registry "$registry" --argjson claimedRootsNode "$claimed_roots_node" --argjson coreState "$core_state" \
+    '{registry: $registry, claimedRootsNode: $claimedRootsNode, coreState: $coreState}'
 }
 
-# submit_claim_response <validator> <command-id> <consumer> <namespace> <served-claim-json>: response and HTTP status.
+# submit_claim_response <validator> <command-id> <consumer> <namespace> <served-claim-json> <amulet-fee-allocation-json>:
+# response and HTTP status. The gg contracts come from the service; the fee contracts come from Scan.
 submit_claim_response() {
-  local served="$5"
+  local served="$5" claim_fee="$6"
   submit_local_response "$1" "$2" "$(json_array "\"$3\"")" \
-    "$(claim_replay_root_command "$(jq -r .registry.contractId <<<"$served")" "$(jq -r .claimedRootsNode.contractId <<<"$served")" "$3" "$4")" \
-    "$(json_array "$(lookup_response_disclosure "$(jq -c .registry <<<"$served")")" \
-      "$(lookup_response_disclosure "$(jq -c .claimedRootsNode <<<"$served")")")"
+    "$(claim_replay_root_command "$(jq -r .registry.contractId <<<"$served")" "$(jq -r .claimedRootsNode.contractId <<<"$served")" \
+      "$3" "$4" "$(jq -r .coreState.contractId <<<"$served")" "$claim_fee")" \
+    "$(merged_disclosures "$(json_array "$(lookup_response_disclosure "$(jq -c .registry <<<"$served")")" \
+      "$(lookup_response_disclosure "$(jq -c .claimedRootsNode <<<"$served")")" \
+      "$(lookup_response_disclosure "$(jq -c .coreState <<<"$served")")")" "$(jq -c .disclosures <<<"$claim_fee")")"
 }
 
 # verify_and_consume_command <core-state-cid> <vaa-hex> <replay-node-cid>
@@ -368,7 +375,9 @@ message_vaa() {
 # claim_integrator_replay_root: ClaimReplayRoot of (integrator, namespace) with the served registry and claimed-roots
 # node only. D3 claimed-roots rows and the first D5 row.
 claim_integrator_replay_root() {
-  local ledger_offset served ledger_claimed_roots_node response transaction archived_claimed_roots_node
+  local ledger_offset served ledger_claimed_roots_node response transaction archived_claimed_roots_node claim_fee
+  claim_fee="$(amulet_fee_allocation "$SUBMITTING_VALIDATOR" "$integrator_party" "" "$(claim_fee_units)" "disclosure-claim-fee-$run_label")" \
+    || { record_check D5 FAIL "no claim fee allocation of the integrator"; return 1; }
   ledger_offset="$(ledger_end_of "$SUBMITTING_VALIDATOR")"
   served="$(served_claim_disclosures sv-main "$integrator_party" "$replay_namespace" "$ledger_offset")" \
     || { record_check D3 FAIL "no served claim disclosures"; return 1; }
@@ -380,7 +389,7 @@ claim_integrator_replay_root() {
   else
     record_check D3 FAIL "/v1/claimed-roots-node $(jq -r .claimedRootsNode.contractId <<<"$served"), ledger $ledger_claimed_roots_node"
   fi
-  response="$(submit_claim_response "$SUBMITTING_VALIDATOR" "disclosure-claim-$run_label" "$integrator_party" "$replay_namespace" "$served")"
+  response="$(submit_claim_response "$SUBMITTING_VALIDATOR" "disclosure-claim-$run_label" "$integrator_party" "$replay_namespace" "$served" "$claim_fee")"
   if [[ "$(tail -n 1 <<<"$response")" != 200 ]]; then
     record_check D5 FAIL "ClaimReplayRoot with served blobs: HTTP $(tail -n 1 <<<"$response") $(sed '$d' <<<"$response" | head -c 300)"
     return 1
@@ -491,12 +500,15 @@ compare_claimed_roots_nodes() {
 # check_claim_from_app_user: a party on app-user that only reads served blobs claims a root, and a
 # claim with the claimed-roots node served before the integrator claim fails.
 check_claim_from_app_user() {
-  local claimant_party served response stale_served
+  local claimant_party served response stale_served claim_fee
   claimant_party="$(allocate_local_party app-user "DisclosureClaimant-$run_label")"
+  # The stale claim fails, so its allocation stays active for the next claim.
+  claim_fee="$(amulet_fee_allocation app-user "$claimant_party" "" "$(claim_fee_units)" "disclosure-claim-app-user-fee-$run_label")" \
+    || { record_check D5 FAIL "no claim fee allocation of the app-user claimant"; return 1; }
   served="$(served_claim_disclosures sv-main "$claimant_party" "$replay_namespace" "$last_core_offset")" \
     || { record_check D5 FAIL "no served claim disclosures for the app-user claimant"; return 1; }
   stale_served="$(jq -c --argjson stale "$pre_claim_claimed_roots_node" '.claimedRootsNode = $stale' <<<"$served")"
-  response="$(submit_claim_response app-user "disclosure-claim-stale-$run_label" "$claimant_party" "$replay_namespace-stale" "$stale_served")"
+  response="$(submit_claim_response app-user "disclosure-claim-stale-$run_label" "$claimant_party" "$replay_namespace-stale" "$stale_served" "$claim_fee")"
   write_evidence_json stale-claimed-roots-node-response.json "$(jq -cn --arg status "$(tail -n 1 <<<"$response")" --arg body "$(sed '$d' <<<"$response")" \
     '{httpStatus: $status, body: ($body | fromjson? // $body)}')"
   if classify_submit_response "$response" "$INACTIVE_CONTRACT_ERROR"; then
@@ -505,7 +517,7 @@ check_claim_from_app_user() {
     record_check D5 FAIL "stale claimed-roots node on app-user: HTTP $(tail -n 1 <<<"$response") $(sed '$d' <<<"$response" | head -c 300)"
   fi
   served="$(served_claim_disclosures sv-main "$claimant_party" "$replay_namespace" "$last_core_offset")" || return 1
-  response="$(submit_claim_response app-user "disclosure-claim-app-user-$run_label" "$claimant_party" "$replay_namespace" "$served")"
+  response="$(submit_claim_response app-user "disclosure-claim-app-user-$run_label" "$claimant_party" "$replay_namespace" "$served" "$claim_fee")"
   if [[ "$(tail -n 1 <<<"$response")" == 200 ]]; then
     record_check D5 PASS "ClaimReplayRoot on app-user by $claimant_party, no stakeholder of the registry or the claimed-roots node, with served blobs only"
     archived_replay_node_ids "$(sed '$d' <<<"$response" | jq -c .transaction)" >> "$archived_node_ids_file"
