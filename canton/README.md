@@ -477,6 +477,9 @@ with Canton Coin or any standard token, chosen at genesis
   authority). The `CoreState` precondition rejects `feeRecipient` equal to
   `guardianGovernance`. When a fee is due, `chargeFee` rejects
   `guardianGovernance` as payer or receiver. At a message fee of 0, no registry code runs. Onboarding fees are never 0.
+  From 0.12.6, `chargeFee` exercises the allocation inside `FeeChargeAuthorityScope`. The payer and `feeCustody`
+  sign that scope, and `guardianGovernance` does not. Thus an allocation view that names `guardianGovernance` as a
+  controller fails Daml authorization, also without the `chargeFee` checks.
   In 0.8.0 to 0.8.2 (withdrawn) `feeRecipient` was `guardianGovernance`, so a fee
   registry could publish on any gg-owned `Emitter` (`canton/REDTEAM.md`, F1-core).
 - **Custody is governance-controlled**: `feeRecipient` is the `feeCustody`
@@ -1369,7 +1372,11 @@ The `canton-list-publishes` admin command accepts the same `--cantonAuthAudience
 
 In one package line, `core/daml.yaml` sets `upgrades:` to the vendored DAR of the previous release.
 `damlc` then rejects a build that is not a valid smart contract upgrade (SCU) of it.
-The 0.12.5 main package id is `f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16` (Daml SDK 3.7.3).
+The 0.12.6 main package id is `929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee` (Daml SDK 3.7.3).
+0.12.6 adds `FeeChargeAuthorityScope`: the fee allocation executes with the authority of the payer and `feeCustody` only.
+0.12.6 replaces the 0.12.5 build (`f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16`). No participant outside LocalNet vetted 0.12.5.
+
+The 0.12.5 main package id was `f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16` (Daml SDK 3.7.3).
 0.12.5 is not an SCU upgrade of 0.12.4. It changes the VAA sequence to `VaaSequence`, removes `splitThreshold` from `ReplayNode` and makes the registry fee arguments required.
 Release note: the `VAA` results of `ParseAndVerifyVAA` and `VerifyAndConsumeVAA` carry `sequence` as a `VaaSequence` (16 lowercase hex digits), not an `Int`.
 0.12.5 replaces the 0.12.4 build (`c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467`). No participant vetted 0.12.4.
@@ -1433,8 +1440,8 @@ No participant outside LocalNet vetted 0.7.0, 0.8.0, 0.8.1, 0.8.2, 0.8.3 or 0.9.
 0.8.0, 0.8.1 and 0.8.2 are withdrawn: their fee registry code runs with the authority of `guardianGovernance` (`REDTEAM.md`, F1-core).
 0.8.3 (`9d546b11014d1272be6b09a0ff9f6204a3401333829531d360e20fabd1b4163d`, and the first build
 `b5613c61c1aac18db84a87e2eb13cde6d544dd953d10c40de0440747e92a7e69`) is withdrawn: the operator signs its core contracts.
-`node/pkg/cantonclient/approved_core_packages.json` approves only 0.12.5.
-A test rejects the 0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.9.0, 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.12.3 and 0.12.4 package ids.
+`node/pkg/cantonclient/approved_core_packages.json` approves only 0.12.6.
+A test rejects the 0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.9.0, 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.12.3, 0.12.4 and 0.12.5 package ids.
 [A14_EMITTER_ID_UNIQUENESS.md](A14_EMITTER_ID_UNIQUENESS.md) gives the deployment, the scan, and the integrator cutover.
 The procedure below applies only to a non-breaking version: a valid SCU upgrade of the previous release.
 
@@ -2515,7 +2522,8 @@ makes it a `guardianGovernance` host.
 5. **Native fees.** _Mechanism resolved:_ CIP-0056 (Token Standard V1)
    allocations, consumed atomically inside `PublishMessage` / `RegisterEmitter`
    / `ClaimReplayRoot`, with fee custody under the `feeCustody` quorum party
-   (0.8.3; 0.9.0 has no operator; the fee registry runs only as the payer and `feeCustody`)
+   (0.8.3; 0.9.0 has no operator; the fee registry runs only as the payer and `feeCustody`,
+   inside `FeeChargeAuthorityScope` from 0.12.6)
    and `TransferFees` minting on-ledger withdrawal authorizations (§4.2). **Residual:** validate against real amulet on
    DevNet (the test suite uses a mock token implementing the interfaces; the
    real registry adds choice contexts, deadlines, locking, and featured-app

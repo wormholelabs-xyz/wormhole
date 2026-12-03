@@ -198,6 +198,13 @@ In 0.9.0 (no operator):
 - When a fee is due, `chargeFee` also rejects `guardianGovernance` and `feeCustody` as the fee instrument admin.
 - The first 0.9.0 build (`dd75f777`) accepted `guardianGovernance` as the fee instrument admin.
 
+In 0.12.6:
+
+- `chargeFee` exercises the allocation inside `FeeChargeAuthorityScope`. Only the payer and `feeCustody` sign it.
+- The scope precondition rejects `guardianGovernance` as payer or fee recipient.
+- The scope rejects an allocation whose controllers are not exactly the payer and the fee recipient.
+- Thus the registry body cannot get `guardianGovernance` authority, also without the `chargeFee` checks.
+
 Tests:
 
 - `testRedTeamF1FeeRegistryCannotActAsGuardianGovernance`
@@ -211,6 +218,10 @@ Tests:
 - `testFeeRegistryActsOnlyAsFeeCustody`
 - `testFeeCustodyReceivesFeesOnEveryChargePoint`
 - `testGuardianGovernanceIsNeverAFeeAllocationController`
+- `testGgHarnessDirectExecuteLeaksGgAuthority` (control: the leak without the scope)
+- `testFeeChargeScopeRejectsAllocationNamingGuardianGovernance`
+- `testFeeChargeScopeEnsureRejectsGuardianGovernance`
+- `testPaidPublishExecutesAllocationInsideScope`
 
 Residual 1: the registry code runs as `feeCustody`. That registry is the instrument admin of the only holdings of
 `feeCustody`. `testFeeRegistryActsOnlyAsFeeCustody` shows this residual.

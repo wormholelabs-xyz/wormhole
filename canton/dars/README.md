@@ -69,7 +69,10 @@ The 0.8.3 main package id is `9d546b11014d1272be6b09a0ff9f6204a3401333829531d360
 A later 0.8.3 build replaces the first 0.8.3 build, `b5613c61c1aac18db84a87e2eb13cde6d544dd953d10c40de0440747e92a7e69`.
 It accepts `guardianGovernance` as the fee instrument admin. Do not deploy it.
 
-The 0.12.5 main package id is `f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16` (Daml SDK 3.7.3).
+The 0.12.6 main package id is `929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee` (Daml SDK 3.7.3).
+0.12.6 replaces 0.12.5 (`f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16`). It adds `FeeChargeAuthorityScope`.
+
+The 0.12.5 main package id was `f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16` (Daml SDK 3.7.3).
 0.12.5 replaces 0.12.4 (`c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467`). It is not an SCU upgrade of 0.12.4.
 
 The 0.12.4 main package id was `c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467` (Daml SDK 3.7.3).

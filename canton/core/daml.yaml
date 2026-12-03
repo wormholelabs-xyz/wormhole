@@ -7,13 +7,14 @@
 # is registry-enforced (see State.daml and README §4).
 sdk-version: 3.7.3
 name: wormhole-core
-version: 0.12.5
+version: 0.12.6
 source: daml
 # 0.12.0 is not SCU-compatible with 0.11.1 (GuardianSet and choice signatures changed); participants need a fresh wormhole-core line.
 # 0.12.1 replaces 0.12.0 (TransferFees accepts chain 0); no participant vetted 0.12.0.
 # 0.12.3 replaces 0.12.2 (ClaimReplayRoot takes claimedRootsNodeCid); no participant vetted 0.12.2.
 # 0.12.4 replaces 0.12.3 (comments and private names only); no participant vetted 0.12.3.
 # 0.12.5 is not SCU-compatible with 0.12.4 (VaaSequence, ReplayNode, registry fee arguments); no participant vetted 0.12.4.
+# 0.12.6 replaces 0.12.5 (fee allocations execute in FeeChargeAuthorityScope); no participant outside LocalNet vetted 0.12.5.
 dependencies:
   - daml-prim
   - daml-stdlib

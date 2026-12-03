@@ -46,7 +46,7 @@ func (ledger CoreContractLedger) readScope(t *testing.T) cantonclient.ReadScope 
 
 func (ledger CoreContractLedger) approvedCorePackages(t *testing.T) cantonclient.ApprovedCorePackages {
 	t.Helper()
-	approved, err := cantonclient.ParseApprovedCorePackages([]byte(`[{"packageId":"` + ledger.PackageIDHex + `","version":"0.12.5"}]`))
+	approved, err := cantonclient.ParseApprovedCorePackages([]byte(`[{"packageId":"` + ledger.PackageIDHex + `","version":"0.12.6"}]`))
 	require.NoError(t, err)
 	return approved
 }

@@ -7,6 +7,8 @@
 --
 -- SECURITY: the registry's execute body runs with the authority of the
 -- controllers and the allocation signatories (including the instrument admin).
+-- 'chargeFee' exercises it inside 'FeeChargeAuthorityScope', so that body gets the
+-- authority of the payer and the fee recipient only, whatever the view names.
 -- Callers pin 'GetGuardianGovernance' before charging, so a shadow CoreState
 -- cannot redirect fees.
 --
@@ -16,6 +18,7 @@
 -- Fees are 'Int's in 10^-10 token units, the last digit of 'Decimal'.
 module Wormhole.Core.Fees where
 
+import DA.List (dedupSort)
 import DA.Optional (isNone)
 import Splice.Api.Token.MetadataV1
 import Splice.Api.Token.HoldingV1
@@ -83,5 +86,39 @@ chargeFee parties instrument feeUnits maybeFeeAllocation
         -- authenticity pin: views are forgeable, the admin signature is not
         assertMsg "fee allocation not signed by the instrument admin"
           (instrument.admin `elem` signatory allocation)
+        createAndExercise
+          (FeeChargeAuthorityScope with feeChargeParties = parties, allocationCid, extraArgs)
+          ExecuteFeeAllocation
+
+-- | One fee charge. The allocation's execute body gets the authority of the payer and the
+-- fee recipient only.
+template FeeChargeAuthorityScope
+  with
+    feeChargeParties : FeeChargeParties
+    allocationCid    : ContractId Allocation
+    extraArgs        : ExtraArgs
+  where
+    signatory feeChargeParties.payer, feeChargeParties.feeRecipient
+    ensure feeChargeParties.payer /= feeChargeParties.guardianGovernance
+        && feeChargeParties.feeRecipient /= feeChargeParties.guardianGovernance
+
+    choice ExecuteFeeAllocation : ()
+      controller feeChargeParties.payer
+      do
+        allocation <- fetch allocationCid
+        checkFeeAllocationControllersAreExactly feeChargeParties (view allocation).allocation
         _ <- exercise allocationCid Allocation_ExecuteTransfer with extraArgs
         pure ()
+
+-- | The 'Allocation_ExecuteTransfer' controllers (executor, sender, receiver) are exactly
+-- the payer and the fee recipient.
+checkFeeAllocationControllersAreExactly : FeeChargeParties -> AllocationSpecification -> Update ()
+checkFeeAllocationControllersAreExactly parties allocationSpec = do
+  let allocationControllers = dedupSort
+        [ allocationSpec.settlement.executor
+        , allocationSpec.transferLeg.sender
+        , allocationSpec.transferLeg.receiver ]
+  assertMsg "fee allocation controllers include guardianGovernance"
+    (parties.guardianGovernance `notElem` allocationControllers)
+  assertMsg "fee allocation controllers are not exactly the payer and the fee recipient"
+    (allocationControllers == dedupSort [parties.payer, parties.feeRecipient])
