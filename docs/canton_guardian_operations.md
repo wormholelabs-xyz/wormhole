@@ -70,6 +70,7 @@ It also has the authority of the fee instrument admin, which signs each fee allo
 `CoreState` rejects `gg` as the fee recipient.
 `CoreState` also rejects `gg` and `feeCustody` as the fee instrument admin.
 A charge with a fee above 0 rejects `gg` as the payer.
+From 0.12.6, the fee allocation executes inside a scope contract that only the payer and `feeCustody` sign.
 Thus fee registry code never runs with the authority of `gg`.
 
 Two residuals stay. A red-team test on `wormhole-core` 0.8.3 confirmed each of them:
@@ -491,7 +492,7 @@ This rehearsal passed live on 2026-11-17, with the two-of-three case (Section 7.
 ### 6.4 New `wormhole-core` versions
 
 Each new version of `wormhole-core` has a new package ID.
-Example: the change from version 0.12.4 to 0.12.5 gives a new package ID.
+Example: the change from version 0.12.5 to 0.12.6 gives a new package ID.
 A non-breaking version is a valid Daml upgrade (SCU) of the previous release.
 A breaking version is not a valid Daml upgrade of the previous release.
 Example: it changes the signatories or observers of a template, or the type of a field or a choice argument.
@@ -502,10 +503,10 @@ Version 0.8.3 adds `feeCustody` as a signatory of `CoreState`.
 Thus a 0.7.0 `CoreState`, `EmitterRegistry` or `Emitter` cannot run under 0.8.3 or a later version.
 Versions 0.8.0, 0.8.1 and 0.8.2 are withdrawn: their fee registry code runs with the authority of `gg`.
 Version 0.8.3 is withdrawn: the operator signs its core contracts.
-The current version is 0.12.5. It is not a Daml upgrade of an earlier version.
+The current version is 0.12.6.
 No deployment of an earlier version exists outside LocalNet.
-Thus a deployment of 0.12.5 starts from a first genesis (Section 7.2).
-The approved list of `guardiand` contains only 0.12.5.
+Thus a deployment of 0.12.6 starts from a first genesis (Section 7.2).
+The approved list of `guardiand` contains only 0.12.6.
 
 The watcher accepts a `PublishMessage` only from the package ID in `--cantonPackageID`.
 An `ExercisedEvent` carries the package ID of the package that executes the choice.
@@ -833,9 +834,9 @@ Use this procedure for each `gg` signing ceremony.
 ### 7.2 Genesis acceptance
 
 A deployment of `wormhole-core` starts from a first genesis or from a re-genesis.
-The current version is 0.12.5. No deployment of an earlier version exists outside LocalNet.
-Thus a deployment of 0.12.5 starts from a first genesis.
-Contracts of an earlier version do not move to 0.12.5.
+The current version is 0.12.6. No deployment of an earlier version exists outside LocalNet.
+Thus a deployment of 0.12.6 starts from a first genesis.
+Contracts of an earlier version do not move to 0.12.6.
 For the reason, refer to [`A14_EMITTER_ID_UNIQUENESS.md`](../canton/A14_EMITTER_ID_UNIQUENESS.md).
 
 The operator does the deployment work.

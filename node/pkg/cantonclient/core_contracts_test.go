@@ -25,7 +25,7 @@ var testCreatedEventBlob = []byte{0x0a, 0x0b, 0x0c}
 
 func testApprovedCorePackages(t *testing.T) ApprovedCorePackages {
 	t.Helper()
-	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.12.5"}]`))
+	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.12.6"}]`))
 	require.NoError(t, err)
 	return approved
 }
@@ -160,7 +160,7 @@ func TestDecodeCreatedReplayNodeKeyEdges(t *testing.T) {
 
 // After party replication, nested ids can name the representative package instead of the template package.
 func TestDecodeReplayNodePrefixOfAnotherApprovedPackage(t *testing.T) {
-	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.12.5"},{"packageId":"` + retiringPinnedPackageID + `","version":"0.12.2"}]`))
+	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.12.6"},{"packageId":"` + retiringPinnedPackageID + `","version":"0.12.2"}]`))
 	require.NoError(t, err)
 	decoder, err := newCoreContractDecoder(governanceReadScope, approved)
 	require.NoError(t, err)
