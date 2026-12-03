@@ -33,7 +33,7 @@ first_genesis_parameters_with_fees() {
         publicKey: {tag: "GuardianPublicKey", value: $publicKey}}]},
       genesisKind: {tag: "FirstGenesis", value: {}}, governanceChainId: "1",
       governanceContract: {tag: "EmitterAddress", value: $contract}, guardianGovernance: $gg,
-      initialMessageFee: $messageFee, nttCustody: $ntt, nttGovernanceReplayRecord: {consumedGovernance: []},
+      initialMessageFee: $messageFee, messageFeeGovernanceTimestampSeconds: null, nttCustody: $ntt, nttGovernanceReplayRecord: {consumedGovernance: []},
       onboardingFeeAdmin: $admin, registrationFee: $registrationFee, replayRootClaimFee: $claimFee}'
 }
 
@@ -66,12 +66,13 @@ for fee_case in "${FEE_CASES[@]}"; do
     failure_count=$((failure_count + 1))
   fi
 done
-# The JSON API omits a None field from the offer it returns, so a first genesis omits the timestamp.
+# The JSON API returns a None field that is not last in its record as null, so a first genesis has the timestamp null.
 # Columns: case | jq update of valid parameters | expected status | stderr fragment
 readonly MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES=(
-  "timestamp omitted (None)|.|0|-"
-  "timestamp null|.messageFeeGovernanceTimestampSeconds = null|1|omit messageFeeGovernanceTimestampSeconds"
-  "timestamp 1|.messageFeeGovernanceTimestampSeconds = \"1\"|1|omit messageFeeGovernanceTimestampSeconds"
+  "timestamp null (None)|.|0|-"
+  "timestamp omitted|del(.messageFeeGovernanceTimestampSeconds)|1|the parameters have the keys"
+  "timestamp 1|.messageFeeGovernanceTimestampSeconds = \"1\"|1|messageFeeGovernanceTimestampSeconds is \"1\", expected null"
+  "timestamp 0|.messageFeeGovernanceTimestampSeconds = \"0\"|1|messageFeeGovernanceTimestampSeconds is \"0\", expected null"
   "unknown key|.unknownParameter = \"1\"|1|the parameters have the keys"
 )
 for timestamp_case in "${MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]}"; do

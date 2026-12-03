@@ -105,12 +105,13 @@ check_case "first genesis: exact parameters JSON" 0 "$(jq -cn --arg gg "$GG" --a
     governanceContract: {tag: "EmitterAddress", value: "0000000000000000000000000000000000000000000000000000000000000004"},
     initialMessageFee: "0", feeInstrument: {admin: $dso, id: "Amulet"}, registrationFee: "1", replayRootClaimFee: "1",
     firstEmitterId: "0", firstNttManagerId: "0",
-    coreGovernanceReplayRecord: {consumedGovernance: []}, nttGovernanceReplayRecord: {consumedGovernance: []},
+    coreGovernanceReplayRecord: {consumedGovernance: []}, messageFeeGovernanceTimestampSeconds: null,
+    nttGovernanceReplayRecord: {consumedGovernance: []},
     genesisKind: {tag: "FirstGenesis", value: {}}}')" - echo "$PARAMETERS"
 check_case "first genesis: no 0.1.0 consumed digest list" 0 false - \
   jq -c 'has("consumedCoreGovernanceDigests") or has("consumedNttGovernanceDigests")' <<<"$PARAMETERS"
-check_case "first genesis: no message fee governance timestamp (None)" 0 false - \
-  jq -c 'has("messageFeeGovernanceTimestampSeconds")' <<<"$PARAMETERS"
+check_case "first genesis: message fee governance timestamp null (None)" 0 true - \
+  jq -c 'has("messageFeeGovernanceTimestampSeconds") and .messageFeeGovernanceTimestampSeconds == null' <<<"$PARAMETERS"
 
 OFFER="$(genesis_offer_arguments "$OPERATOR" "$PARAMETERS")"
 readonly OFFER
@@ -139,7 +140,7 @@ readonly ACCEPT_GENESIS_CASES=(
   "mismatched first emitter id|$OFFER|$(jq -c '.firstEmitterId = "7"' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
   "mismatched core replay record digests|$OFFER|$(jq -c '.coreGovernanceReplayRecord.consumedGovernance = [[{tag: "VaaDigest", value: "'"$(printf 'ab%.0s' $(seq 1 32))"'"}, "1"]]' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
   "agreed parameters with an explicit null floor|$OFFER|$(jq -c '.coreGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds = null' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
-  "agreed parameters with an explicit null message fee governance timestamp|$OFFER|$(jq -c '.messageFeeGovernanceTimestampSeconds = null' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
+  "agreed parameters without the message fee governance timestamp|$OFFER|$(jq -c 'del(.messageFeeGovernanceTimestampSeconds)' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
   "mismatched NTT replay record floor|$OFFER|$(jq -c '.nttGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds = "1"' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
   "mismatched genesis kind|$OFFER|$(jq -c '.genesisKind.tag = "ReGenesisReplacing"' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
   "agreed parameters with an extra key|$OFFER|$(jq -c '. + {operator: "x"}' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
