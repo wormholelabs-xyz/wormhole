@@ -187,6 +187,50 @@ none existing|||0|0|-
 failing removal|t1-gateway-edge,t1-core-disclosure-proxy|t1-core-disclosure-proxy|1|2|t1-core-disclosure-proxy
 EOF_TABLE
 
+# --- tracked_custody_holding_cids ---
+
+# tracked_holding_disclosure <index> <contract-id>
+tracked_holding_disclosure() {
+  jq -cn --arg role "tracked custody Holding $1" --arg cid "$2" '{role: $role, contractId: $cid}'
+}
+NINE_TRACKED_HOLDINGS_FLOW="$(for holding_index in 0 1 2 3 4 5 6 7 8; do
+  tracked_holding_disclosure "$holding_index" "00a$holding_index"
+done | jq -cs '{disclosures: ., missing: []}')"
+readonly NINE_TRACKED_HOLDINGS_FLOW
+check_case "tracked_custody_holding_cids: nine holdings" 1 "" "at most 8" \
+  tracked_custody_holding_cids "$NINE_TRACKED_HOLDINGS_FLOW"
+EIGHT_TRACKED_HOLDINGS_FLOW="$(jq -c '.disclosures |= .[0:8]' <<<"$NINE_TRACKED_HOLDINGS_FLOW")"
+readonly EIGHT_TRACKED_HOLDINGS_FLOW
+check_case "tracked_custody_holding_cids: eight holdings" 0 \
+  '["00a0","00a1","00a2","00a3","00a4","00a5","00a6","00a7"]' - \
+  tracked_custody_holding_cids "$EIGHT_TRACKED_HOLDINGS_FLOW"
+
+# Columns: case | flow JSON | expected status | expected stdout | stderr fragment
+while IFS='|' read -r case_name flow_json expected_status expected_stdout stderr_fragment; do
+  check_case "tracked_custody_holding_cids: $case_name" "$expected_status" "$expected_stdout" "$stderr_fragment" \
+    tracked_custody_holding_cids "$flow_json"
+done <<'EOF_TABLE'
+one holding|{"disclosures":[{"role":"NttManager","contractId":"00ff"},{"role":"tracked custody Holding 0","contractId":"00ab"}],"missing":[]}|0|["00ab"]|-
+two holdings in reverse order|{"disclosures":[{"role":"tracked custody Holding 1","contractId":"00cd"},{"role":"tracked custody Holding 0","contractId":"00ab"}],"missing":[]}|0|["00ab","00cd"]|-
+no missing key|{"disclosures":[{"role":"tracked custody Holding 0","contractId":"00ab"}]}|0|["00ab"]|-
+old image role|{"disclosures":[{"role":"custody pot Holding","contractId":"00ab"}],"missing":[]}|1||f0caeaf4 or later
+no tracked holding|{"disclosures":[{"role":"NttManager","contractId":"00ff"}],"missing":[]}|1||no tracked custody Holding
+index gap|{"disclosures":[{"role":"tracked custody Holding 0","contractId":"00ab"},{"role":"tracked custody Holding 2","contractId":"00cd"}],"missing":[]}|1||indices
+duplicate index|{"disclosures":[{"role":"tracked custody Holding 0","contractId":"00ab"},{"role":"tracked custody Holding 0","contractId":"00cd"}],"missing":[]}|1||indices
+leading zero|{"disclosures":[{"role":"tracked custody Holding 01","contractId":"00ab"}],"missing":[]}|1||indices
+unreadable holding|{"disclosures":[{"role":"tracked custody Holding 1","contractId":"00cd"}],"missing":[{"role":"tracked custody Holding 0","reason":"not_visible"}]}|1||unreadable
+not a contract id|{"disclosures":[{"role":"tracked custody Holding 0","contractId":"ab"}],"missing":[]}|1||contract id
+upper-case contract id|{"disclosures":[{"role":"tracked custody Holding 0","contractId":"00AB"}],"missing":[]}|1||contract id
+not JSON|disclosures|1||not a flow
+EOF_TABLE
+
+# --- gateway_t1.sh release path ---
+
+check_equal "gateway_t1.sh: no custody pot Holding role" \
+  "$(grep -c '"custody pot Holding"' "$LOCALNET_TEST_DIR/../gateway_t1.sh")" 0
+check_equal "gateway_t1.sh: the release uses tracked_custody_holding_cids" \
+  "$(grep -c 'tracked_custody_holding_cids "[$]flow"' "$LOCALNET_TEST_DIR/../gateway_t1.sh")" 1
+
 if [[ "$failure_count" -ne 0 ]]; then
   echo "gateway_t1_offline_lib_test.sh: $failure_count failures" >&2
   exit 1
