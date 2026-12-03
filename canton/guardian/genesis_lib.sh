@@ -52,10 +52,10 @@ check_first_genesis_parameters() {
     def party: type == "string" and test("^[A-Za-z][A-Za-z0-9_-]*::1220[0-9a-f]{64}$");
     expect(keys == ["coreGovernanceReplayRecord", "feeCustody", "feeInstrument", "firstEmitterId", "firstNttManagerId",
         "genesisGuardianSet", "genesisKind", "governanceChainId", "governanceContract", "guardianGovernance",
-        "initialMessageFee", "nttCustody", "nttGovernanceReplayRecord", "onboardingFeeAdmin", "registrationFee",
+        "initialMessageFee", "messageFeeGovernanceTimestampSeconds", "nttCustody", "nttGovernanceReplayRecord", "onboardingFeeAdmin", "registrationFee",
         "replayRootClaimFee"]; "the parameters have the keys \(keys | join(","))"),
-    expect(has("messageFeeGovernanceTimestampSeconds") | not;
-      "omit messageFeeGovernanceTimestampSeconds: a first genesis has none, and the JSON API omits a None field"),
+    expect(.messageFeeGovernanceTimestampSeconds == null;
+      "messageFeeGovernanceTimestampSeconds is \(.messageFeeGovernanceTimestampSeconds | tojson), expected null"),
     expect(.guardianGovernance == $gg; "guardianGovernance is \(.guardianGovernance), your party record has \($gg)"),
     expect(.feeCustody == $fee; "feeCustody is \(.feeCustody), your party record has \($fee)"),
     expect(.nttCustody == $ntt; "nttCustody is \(.nttCustody), your party record has \($ntt)"),
