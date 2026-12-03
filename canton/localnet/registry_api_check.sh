@@ -274,9 +274,22 @@ pass "TransferFactory_Transfer (offer) update $(jq -r .updateId <<<"$offer_trans
 sleep "$CACHE_SETTLE_SECONDS"
 accept_context="$(registry_ok POST "/registry/transfer-instruction/v1/$instruction_cid/choice-contexts/accept" '{"excludeDebugFields": true}')"
 echo "accept context $accept_context"
-response="$(registry_request POST "/registry/transfer-instruction/v1/$(flow_cid NttManager)/choice-contexts/accept" '{}')"
-[[ "$(tail -n 1 <<<"$response")" == "404" ]] || fail "accept context for an NttManager id: HTTP $(tail -n 1 <<<"$response")"
-pass "accept context for a contract that is not a CoinTransferInstruction: HTTP 404"
+[[ "$accept_context" == '{"choiceContextData":{"values":{}},"disclosedContracts":[]}' ]] \
+  || fail "accept context $accept_context, expected the empty context"
+pass "accept context of the CoinTransferInstruction is the empty context"
+# The service reads no contract for a choice context: each hex contract id gets the same empty context.
+response="$(registry_request POST "/registry/transfer-instruction/v1/$(flow_cid NttManager)/choice-contexts/accept" \
+  '{"excludeDebugFields": true}')"
+[[ "$(tail -n 1 <<<"$response")" == "200" ]] || fail "accept context for an NttManager id: HTTP $(tail -n 1 <<<"$response")"
+[[ "$(sed '$d' <<<"$response" | jq -c .)" == "$accept_context" ]] \
+  || fail "accept context for an NttManager id differs from the context of the CoinTransferInstruction"
+pass "accept context for an NttManager id: HTTP 200, the same empty context (no ledger read)"
+response="$(registry_request POST "/registry/transfer-instruction/v1/not-a-contract-id/choice-contexts/accept" '{}')"
+[[ "$(tail -n 1 <<<"$response")" == "400" ]] || fail "accept context for a malformed contract id: HTTP $(tail -n 1 <<<"$response")"
+pass "accept context for a malformed contract id: HTTP 400"
+response="$(registry_request POST "/registry/transfer-instruction/v1/$instruction_cid/choice-contexts/approve" '{}')"
+[[ "$(tail -n 1 <<<"$response")" == "404" ]] || fail "context of the unknown choice approve: HTTP $(tail -n 1 <<<"$response")"
+pass "context of the unknown choice approve: HTTP 404"
 accept_transaction="$(submit_local app-user "registry-accept-$run_label" "$(jq -cn --arg party_b "$party_b" '[$party_b]')" \
   "$(exercise_command "$TRANSFER_INSTRUCTION_INTERFACE" "$instruction_cid" TransferInstruction_Accept \
     "$(jq -cn --argjson context "$(jq -c .choiceContextData <<<"$accept_context")" '{extraArgs: {context: $context, meta: {values: {}}}}')")" \
