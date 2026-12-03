@@ -16,6 +16,8 @@
 //	go run ./hack/canton_localnet_vaa -kind claimed-root-digest -consumer-party <party id> -namespace <namespace>
 //	go run ./hack/canton_localnet_vaa -kind ntt-namespace -namespace-instrument-admin <party id> -namespace-instrument-id <id> \
 //	  -namespace-admin-party <party id> -namespace-manager-id <NttGovernance nextId>
+//	go run ./hack/canton_localnet_vaa -kind ntt-accept-admin -signing-set-index 1 -signing-key-indices 1 -sequence 8 \
+//	  -manager-address <canton manager> -config-epoch <NttManager configEpoch>
 package main
 
 import (
@@ -51,6 +53,7 @@ const (
 	vaaKindNttInstrumentID    vaaKind = "ntt-instrument-id"
 	vaaKindClaimedRootDigest  vaaKind = "claimed-root-digest"
 	vaaKindNttNamespace       vaaKind = "ntt-namespace"
+	vaaKindNttAcceptAdmin     vaaKind = "ntt-accept-admin"
 )
 
 // Length of the key table in node/pkg/devnet.InsecureDeterministicEcdsaKeyByIndex.
@@ -88,6 +91,8 @@ var kindSpecificFlags = map[string]kindSpecificFlag{
 	"namespace-instrument-id":    {ownerKind: vaaKindNttNamespace, required: true},
 	"namespace-admin-party":      {ownerKind: vaaKindNttNamespace, required: true},
 	"namespace-manager-id":       {ownerKind: vaaKindNttNamespace, required: true},
+	"manager-address":            {ownerKind: vaaKindNttAcceptAdmin, required: true},
+	"config-epoch":               {ownerKind: vaaKindNttAcceptAdmin, required: true},
 }
 
 type vaaRequest struct {
@@ -119,6 +124,9 @@ type vaaRequest struct {
 	nttNamespaceInstrumentID    string
 	nttNamespaceAdminParty      string
 	nttNamespaceManagerID       uint64
+	// ntt-accept-admin only.
+	nttAcceptAdminManagerAddress [32]byte
+	nttAcceptAdminConfigEpoch    uint64
 }
 
 type signedVAAOutput struct {
@@ -132,11 +140,11 @@ func parseVAAKind(kindText string) (vaaKind, error) {
 	switch kind := vaaKind(kindText); kind {
 	case vaaKindGuardianSetUpgrade, vaaKindSetMessageFee, vaaKindTransferFees, vaaKindContractUpgrade,
 		vaaKindMessage, vaaKindNttTransfer, vaaKindNttInstrumentID, vaaKindClaimedRootDigest,
-		vaaKindNttNamespace:
+		vaaKindNttNamespace, vaaKindNttAcceptAdmin:
 		return kind, nil
 	default:
 		return "", fmt.Errorf("unknown kind %q (use guardian-set-upgrade, set-message-fee, transfer-fees, contract-upgrade, "+
-			"message, ntt-transfer, ntt-instrument-id, claimed-root-digest or ntt-namespace)", kindText)
+			"message, ntt-transfer, ntt-instrument-id, claimed-root-digest, ntt-namespace or ntt-accept-admin)", kindText)
 	}
 }
 
@@ -284,7 +292,7 @@ func parseSignerPositions(flagValue string, setSize int) ([]uint8, error) {
 func parseVAARequest(commandLine []string) (vaaRequest, error) {
 	flagSet := flag.NewFlagSet("canton_localnet_vaa", flag.ContinueOnError)
 	flagSet.SetOutput(io.Discard)
-	kindText := flagSet.String("kind", "", "guardian-set-upgrade, set-message-fee, transfer-fees, contract-upgrade, message, ntt-transfer, ntt-instrument-id, claimed-root-digest or ntt-namespace")
+	kindText := flagSet.String("kind", "", "guardian-set-upgrade, set-message-fee, transfer-fees, contract-upgrade, message, ntt-transfer, ntt-instrument-id, claimed-root-digest, ntt-namespace or ntt-accept-admin")
 	messageFee := flagSet.Uint64("fee", 0, "set-message-fee only, required: the new fee in 10^-10 fee-instrument units")
 	signingSetIndexText := flagSet.String("signing-set-index", "0", "guardian set index the VAA names")
 	signingKeyIndicesText := flagSet.String("signing-key-indices", "0", "deterministic key indices of the signing set, in guardian order")
@@ -304,6 +312,8 @@ func parseVAARequest(commandLine []string) (vaaRequest, error) {
 	namespaceInstrumentID := flagSet.String("namespace-instrument-id", "", "ntt-namespace only, required: instrument id")
 	namespaceAdminParty := flagSet.String("namespace-admin-party", "", "ntt-namespace only, required: registering admin party id")
 	namespaceManagerID := flagSet.Uint64("namespace-manager-id", 0, "ntt-namespace only, required: NttGovernance nextId at registration")
+	acceptAdminManagerAddress := flagSet.String("manager-address", "", "ntt-accept-admin only, required: Canton manager address (32 bytes, lowercase hex)")
+	acceptAdminConfigEpoch := flagSet.Uint64("config-epoch", 0, "ntt-accept-admin only, required: the NttManager configEpoch")
 	if err := flagSet.Parse(commandLine); err != nil {
 		return vaaRequest{}, err
 	}
@@ -397,6 +407,12 @@ func parseVAARequest(commandLine []string) (vaaRequest, error) {
 		request.nttNamespaceAdminParty = *namespaceAdminParty
 		request.nttNamespaceManagerID = *namespaceManagerID
 	}
+	if kind == vaaKindNttAcceptAdmin {
+		if request.nttAcceptAdminManagerAddress, err = parseBytes32Hex(*acceptAdminManagerAddress); err != nil {
+			return vaaRequest{}, fmt.Errorf("manager-address: %w", err)
+		}
+		request.nttAcceptAdminConfigEpoch = *acceptAdminConfigEpoch
+	}
 	return request, nil
 }
 
@@ -450,6 +466,9 @@ func buildPayload(request vaaRequest) (vaa.ChainID, vaa.Address, []byte, error) 
 		return vaa.ChainIDEthereum, emitterAddress, []byte("canton localnet rehearsal message"), nil
 	case vaaKindNttTransfer:
 		return request.nttEmitterChain, request.nttEmitterAddress, encodeWormholeTransceiverMessage(request.nttTransfer), nil
+	case vaaKindNttAcceptAdmin:
+		return vaa.GovernanceChain, vaa.GovernanceEmitter, encodeNttAcceptAdminToGovernance(uint16(vaa.ChainIDCanton),
+			request.nttAcceptAdminManagerAddress, request.nttAcceptAdminConfigEpoch), nil
 	case vaaKindNttInstrumentID, vaaKindClaimedRootDigest, vaaKindNttNamespace:
 		return 0, vaa.Address{}, nil, fmt.Errorf("kind %q has no VAA payload", request.kind)
 	default:

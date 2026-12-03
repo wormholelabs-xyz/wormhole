@@ -16,6 +16,15 @@ var (
 	wormholeTransceiverPrefix = []byte{0x99, 0x45, 0xff, 0x10}
 )
 
+// nttGovernanceModule is ASCII "Ntt" left-padded to 32 bytes (Wormhole.Ntt.Payload.nttGovernanceModule).
+var nttGovernanceModule = [32]byte{29: 0x4e, 30: 0x74, 31: 0x74}
+
+const (
+	nttGovernanceAcceptAdminAction = 1
+	// module(32) ‖ action(1) ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8).
+	nttGovernanceAcceptAdminPayloadLength = 75
+)
+
 const (
 	nttRecipientAddressTag = "wormhole:v1"
 	nttInstrumentIDTag     = "wormhole:ntt-instrument:v1"
@@ -105,4 +114,17 @@ func nttInstrumentIDForAdminText(adminPartyText string, instrumentNonce uint64) 
 	preimage := appendUint32LengthPrefixed([]byte(nttInstrumentIDTag), []byte(adminPartyText))
 	preimage = binary.BigEndian.AppendUint64(preimage, instrumentNonce)
 	return nttInstrumentIDPrefix + hex.EncodeToString(ethcrypto.Keccak256(preimage))
+}
+
+// encodeNttAcceptAdminToGovernance is the AcceptAdminToGovernance case of Wormhole.Ntt.Payload.encodeNttGovernance.
+func encodeNttAcceptAdminToGovernance(chain uint16, managerAddress [32]byte, configEpoch uint64) []byte {
+	encoded := append([]byte{}, nttGovernanceModule[:]...)
+	encoded = append(encoded, nttGovernanceAcceptAdminAction)
+	encoded = binary.BigEndian.AppendUint16(encoded, chain)
+	encoded = append(encoded, managerAddress[:]...)
+	encoded = binary.BigEndian.AppendUint64(encoded, configEpoch)
+	if len(encoded) != nttGovernanceAcceptAdminPayloadLength {
+		panic("ntt: accept-admin payload is not 75 bytes")
+	}
+	return encoded
 }
