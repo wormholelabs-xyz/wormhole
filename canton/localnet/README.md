@@ -879,6 +879,24 @@ The core charge executes the allocation. `guardianGovernance` cannot pay a fee.
 Thus `ntt_lock_unlock_gg.sh` registers with an external admin that pays, then moves the admin role to
 `guardianGovernance` with `TransferAdmin`.
 
+### Admin handoff to guardianGovernance by VAA
+
+`NTT_GG_ADMIN_HANDOFF` selects how `ntt_lock_unlock_gg.sh` moves the admin role to `guardianGovernance`:
+
+| Value | Steps | `guardianGovernance` signature |
+| --- | --- | --- |
+| `transfer-admin` (default) | The registering admin and a `guardianGovernance` ceremony sign `TransferAdmin`. | Yes |
+| `vaa` | The registering admin submits `ProposeAdminTransfer`. A relayer on `sv` submits `AcceptAdminTransferByVaa` with an NTT governance VAA (action 1, `AcceptAdminToGovernance`). | No |
+
+With `vaa`, the script first submits a VAA for a different `configEpoch`.
+The ledger rejects it with `ntt governance: wrong config epoch`.
+Then the script submits the VAA for the current `configEpoch` and checks that the relayer is the only acting party.
+The manager `configEpoch` increases by 1. `node/hack/canton_localnet_vaa -kind ntt-accept-admin` makes the VAA.
+
+```bash
+NTT_GG_ADMIN_HANDOFF=vaa canton/localnet/ntt_lock_unlock_gg.sh
+```
+
 ## Disclosure service on a separate gateway (T1)
 
 `gateway_t1.sh` runs the NTT disclosure service in its own container.
