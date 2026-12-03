@@ -6,21 +6,21 @@ source "$(dirname "${BASH_SOURCE[0]}")/gg_lib.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_offline_lib.sh"
 
 # Package pins of the NTT run. ntt_upload_dars.sh checks each DAR against them with ==.
-# wormhole-core 0.12.5 (Daml SDK 3.7.3): the LocalNet core DAR, the core DALF of the NTT DAR and the watcher filter.
-readonly WORMHOLE_CORE_VERSION="0.12.5"
-readonly WORMHOLE_CORE_PACKAGE_ID="f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16"
+# wormhole-core 0.12.6 (Daml SDK 3.7.3): the LocalNet core DAR, the core DALF of the NTT DAR and the watcher filter.
+readonly WORMHOLE_CORE_VERSION="0.12.6"
+readonly WORMHOLE_CORE_PACKAGE_ID="929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee"
 # NTT_PIN_VERSION selects one entry of ntt_pinned_package_id.
-readonly NTT_VERSION="${NTT_PIN_VERSION:-0.9.0}"
+readonly NTT_VERSION="${NTT_PIN_VERSION:-0.9.1}"
 NTT_PACKAGE_ID="$(ntt_pinned_package_id "$NTT_VERSION")" || exit 1
 readonly NTT_PACKAGE_ID
 # token-cip0056 0.2.0: its CoinFactory template is the canonical burn/mint factory.
 readonly TOKEN_CIP0056_PACKAGE_ID="0a624d6a07264860159e881ca7ff6b349f58e95f393c8861529089f9cd8ba474"
 readonly NTT_CANTON_DIR="${NTT_REPO_DIR:-$(cd "$REPO_ROOT/.." && pwd)/ntt}/canton"
 readonly NTT_DAR="$NTT_CANTON_DIR/ntt/.daml/dist/ntt-$NTT_VERSION.dar"
-# wormhole-genesis 0.5.0 on ntt 0.9.0 and core 0.12.5: NTT commit f0caeaf4 (NTT_PINNED_COMMIT).
+# wormhole-genesis 0.5.1 on ntt 0.9.1 and core 0.12.6: NTT commit NTT_PINNED_COMMIT.
 # ntt_upload_dars.sh checks that this DAR carries exactly the pinned ntt package.
-readonly WORMHOLE_GENESIS_VERSION="0.5.0"
-readonly WORMHOLE_GENESIS_PACKAGE_ID="0d18ada624abac23cbaac92d79a49e3c5214f5ba9f07e1e43d91eb252d7bb4db"
+readonly WORMHOLE_GENESIS_VERSION="0.5.1"
+readonly WORMHOLE_GENESIS_PACKAGE_ID="fbab0ef9e3730735191320841cf7db14ad06facdaf0dba131d2b61ae2ae3eee6"
 readonly WORMHOLE_GENESIS_DAR="$NTT_CANTON_DIR/genesis/.daml/dist/wormhole-genesis-$WORMHOLE_GENESIS_VERSION.dar"
 
 NTT_CUSTODY_ARTIFACTS="$LOCALNET_STATE_DIR/custody-artifacts.json"

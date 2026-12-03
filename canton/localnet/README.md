@@ -735,15 +735,15 @@ after the `nttCustody` change.
 ## NTT end-to-end run
 
 These scripts run the Wormhole NTT layer on LocalNet.
-The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `f0caeaf4`
+The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `71631caf`
 (`NTT_PINNED_COMMIT` in `ntt_offline_lib.sh`).
 Set `NTT_REPO_DIR` to the root of that checkout.
 The default is `../ntt`, next to this repository.
-`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.12.5, `ntt` 0.9.0, `wormhole-genesis` 0.5.0 and `token-cip0056` 0.2.0.
+`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.12.6, `ntt` 0.9.1, `wormhole-genesis` 0.5.1 and `token-cip0056` 0.2.0.
 `ntt` 0.9.x is not upgrade-compatible with 0.7.x. Use participants that have no earlier `ntt` package.
 The party address tag is `wormhole:v1`. `Transfer` takes `expectedManagerAddress` and `expectedRecipientManagerAddress`.
 `Release` reads the custody holdings that the `LockedLedger` tracks.
-The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.12.5.
+The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.12.6.
 `ntt_upload_dars.sh` stops if a DAR has a different package ID.
 `ntt_pinned_package_id` in `ntt_offline_lib.sh` holds the package ID of each `ntt` version.
 `nttCustody` is a signatory of `NttGovernance` and `NttManager`.
@@ -774,7 +774,7 @@ To run one step only, use the step script. Run the steps in the sequence of the 
 
 | Step | Script | Result |
 | --- | --- | --- |
-| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.12.5. |
+| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.12.6. |
 | 2 | `ntt_governance.sh` | One `NttGovernance` root and one `CoinFactory` exist. The script records the `rootIdentity` of the root. |
 | 3 | `ntt_watcher.sh start` | The watcher harness reads `app-provider`. |
 | 4 | `ntt_burn_mint.sh` | A relayer mints 2.5 tokens to a user. The user burns 1.0 token. |
@@ -864,7 +864,7 @@ The update id is the same on each participant.
 
 ### Onboarding fees
 
-The registration fee and the replay root claim fee are at least 1 (10^-10 CC) (`wormhole-core` 0.12.5).
+The registration fee and the replay root claim fee are at least 1 (10^-10 CC) (`wormhole-core` 0.12.5 and later).
 LocalNet genesis sets both fees to 1. The fee instrument is Canton Coin (Amulet).
 Each `RegisterEmitter`, `ClaimReplayRoot` and `RegisterManager` gets an Amulet fee allocation of its payer.
 `amulet_fee_allocation` in `fee_allocation_lib.sh` makes the allocation:
