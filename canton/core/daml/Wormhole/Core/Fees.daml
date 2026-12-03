@@ -7,8 +7,8 @@
 --
 -- SECURITY: the registry's execute body runs with the authority of the
 -- controllers and the allocation signatories (including the instrument admin).
--- 'chargeFee' exercises it inside 'FeeChargeAuthorityScope', so that body gets the
--- authority of the payer and the fee recipient only, whatever the view names.
+-- 'chargeFee' exercises it inside 'FeeChargeAuthorityScope', so the controllers it can
+-- satisfy are the payer and the fee recipient, whatever the view names.
 -- Callers pin 'GetGuardianGovernance' before charging, so a shadow CoreState
 -- cannot redirect fees.
 --

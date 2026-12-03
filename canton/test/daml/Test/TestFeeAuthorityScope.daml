@@ -1,5 +1,6 @@
--- | 'FeeChargeAuthorityScope': fee registry code gets the authority of the payer and the fee
--- recipient only, even when an allocation view names guardianGovernance as a controller.
+-- | 'FeeChargeAuthorityScope': the fee registry body gets the controller authority of the payer
+-- and the fee recipient, plus the allocation signatories, even when an allocation view names
+-- guardianGovernance as a controller.
 module Test.TestFeeAuthorityScope where
 
 import Daml.Script
@@ -199,15 +200,15 @@ testPaidPublishExecutesAllocationInsideScope = do
   scopeParentChoices <- parentChoicesOfExercise "ExecuteFeeAllocation" publishTree
   scopeParentChoices === [Some "ChargeMessageFee"]
 
--- | Holds only the authority of the scope signatories, payer and fee recipient, and executes
--- without 'checkFeeAllocationControllersAreExactly'.
+-- | Holds the authority of the scope signatories, payer and fee recipient. Executes an allocation
+-- directly, so a test sees what Daml authorization alone accepts.
 template PayerAndFeeCustodyFeeExecutionHarness
   with
     feeChargeParties : FeeChargeParties
   where
     signatory feeChargeParties.payer, feeChargeParties.feeRecipient
 
-    nonconsuming choice ExecuteFeeAllocationUnchecked : ()
+    nonconsuming choice ExecuteFeeAllocationSkippingControllersCheck : ()
       with
         allocationCid : ContractId Allocation
       controller feeChargeParties.payer
@@ -215,20 +216,27 @@ template PayerAndFeeCustodyFeeExecutionHarness
         _ <- exercise allocationCid Allocation_ExecuteTransfer with extraArgs = emptyExtraArgs
         pure ()
 
--- | The scope authority alone cannot satisfy a guardianGovernance controller: Daml authorization
--- rejects each allocation that names guardianGovernance, without the controllers check.
+-- | The scope authority alone satisfies the payer and fee recipient controllers (control), and
+-- Daml authorization rejects each allocation that names guardianGovernance, naming that party.
 testScopeAuthorityAloneRejectsAllocationNamingGuardianGovernance : Script ()
 testScopeAuthorityAloneRejectsAllocationNamingGuardianGovernance = do
   parties <- allocateFeeScopeParties "Unchecked"
   let feeChargeParties = feeChargePartiesOf parties
   harnessCid <- submit (actAs parties.payer <> actAs parties.feeCustody) do
     createCmd PayerAndFeeCustodyFeeExecutionHarness with feeChargeParties
+  let feeInstrument = InstrumentId with admin = parties.feeInstrumentAdmin, id = "MOCK"
+  (validAllocationCid, _) <- mintAndAllocate parties.feeInstrumentAdmin parties.payer parties.feeCustody feeInstrument 1.0
+  _ <- submit (actAs parties.payer <> actAs parties.feeCustody) do
+    exerciseCmd harnessCid ExecuteFeeAllocationSkippingControllersCheck with allocationCid = validAllocationCid
+  collectedFees <- mockBalance parties.feeInstrumentAdmin parties.feeCustody feeInstrument
+  collectedFees === 1.0
   unexpectedOutcomes <- forA [ExecutorIsGuardianGovernance, ReceiverIsGuardianGovernance] \controllerNamed -> do
     allocationCid <- allocateAllocationNamingGuardianGovernance parties controllerNamed
     executionResult <- trySubmit (actAs parties.payer <> actAs parties.feeCustody) do
-      exerciseCmd harnessCid ExecuteFeeAllocationUnchecked with allocationCid
+      exerciseCmd harnessCid ExecuteFeeAllocationSkippingControllersCheck with allocationCid
     pure $ case executionResult of
-      Left (AuthorizationError _) -> None
+      Left (AuthorizationError authorizationErrorMessage)
+        | partyToText parties.guardianGovernance `T.isInfixOf` authorizationErrorMessage -> None
       _ -> Some (show controllerNamed <> ": " <> either show (const "accepted") executionResult)
   checkNoAttackAccepted "scope authority with a guardianGovernance controller" (catOptionals unexpectedOutcomes)
   probes <- query @RegistryAuthorityProbe parties.guardianGovernance
