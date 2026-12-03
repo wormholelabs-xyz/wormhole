@@ -305,6 +305,12 @@ jobs:
       - name: Run the genesis and governance relay argument table test
         run: bash canton/localnet/test/gg_offline_lib_test.sh
 
+      - name: Run the core disclosure service suite table test
+        run: bash canton/localnet/test/disclosure_service_offline_lib_test.sh
+
+      - name: Run the T1 gateway core disclosure URL table test
+        run: bash canton/localnet/test/gateway_t1_offline_lib_test.sh
+
       # The canton image is pinned by digest in images.lock; the script checks the SHA-256 of the copied jar.
       - name: Copy the Canton console jar from the pinned canton image
         env:
