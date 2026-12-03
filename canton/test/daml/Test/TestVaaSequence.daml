@@ -9,7 +9,7 @@ import DA.Either (isLeft, isRight)
 import DA.Foldable (forA_)
 import DA.Optional (fromSome)
 import Wormhole.Core.Bytes
-import Wormhole.Core.Replay (ReplayNode, defaultSplitThreshold)
+import Wormhole.Core.Replay (ReplayNode, replayNodeSplitThreshold)
 import Wormhole.Core.State
 import Wormhole.Core.VAA
 import Test.TestCore (setupWithPartyLabel)

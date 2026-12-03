@@ -10,7 +10,7 @@
 -- TRIE: a 'ReplayNode' holds a hex @prefix@ and the consumed digest suffixes
 -- under it (a digest is 64 nibbles; a node at depth d stores (64 - d)-nibble
 -- suffixes). A trie starts as one root (empty prefix). When a node holds
--- 'defaultSplitThreshold' entries, the next consume splits it into 16 children, one
+-- 'replayNodeSplitThreshold' entries, the next consume splits it into 16 children, one
 -- per first nibble, empty ones included.
 -- INVARIANT: the active nodes of a consumer partition the digest space; each
 -- digest has exactly one covering node.
@@ -50,8 +50,8 @@ import Wormhole.Core.Bytes
 
 -- | Node capacity of every trie: bounds the node payload (~8.5 KB), the per-consume
 -- write (~4 KB) and the split's 16 creates (~15 KB) below Canton's request caps.
-defaultSplitThreshold : Int
-defaultSplitThreshold = 128
+replayNodeSplitThreshold : Int
+replayNodeSplitThreshold = 128
 
 -- | Namespace length bounds; an empty namespace would let two apps share one trie.
 replayNamespaceMinLength : Int
@@ -73,7 +73,7 @@ template ReplayNode
     signatory consumer, guardianGovernance
     -- Shape invariants only; not a trust boundary (signatories can sign a well-formed shadow node).
     -- The namespace is copied into all 16 children, hence the upper bound.
-    -- @size consumed@ may exceed 'defaultSplitThreshold': a split can yield an over-full child.
+    -- @size consumed@ may exceed 'replayNodeSplitThreshold': a split can yield an over-full child.
     ensure T.length namespace >= replayNamespaceMinLength
         && T.length namespace <= replayNamespaceMaxLength
         && checkHexValueIsWellFormed prefix
@@ -101,7 +101,7 @@ template ReplayNode
         let suffix = parseHexTextOrAbort @DigestNibbleSuffix (T.drop (T.length prefixHex) digestHex)
         -- SECURITY: the replay check precedes the split; a duplicate insert would be a silent no-op.
         assertMsg "digest already consumed" (not (Set.member suffix consumed))
-        if Set.size consumed < defaultSplitThreshold || nibbleCountOfPrefix prefix == maximumPrefixNibbles
+        if Set.size consumed < replayNodeSplitThreshold || nibbleCountOfPrefix prefix == maximumPrefixNibbles
           -- depth-63 nodes hold at most 16 single-nibble suffixes; children would be unrepresentable depth-64 nodes
           then create this with consumed = Set.insert suffix consumed
           else do

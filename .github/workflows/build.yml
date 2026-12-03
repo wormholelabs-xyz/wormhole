@@ -311,6 +311,9 @@ jobs:
       - name: Run the T1 gateway core disclosure URL table test
         run: bash canton/localnet/test/gateway_t1_offline_lib_test.sh
 
+      - name: Run the guardian genesis parameter fee table test
+        run: bash canton/guardian/test/genesis_lib_test.sh
+
       # The canton image is pinned by digest in images.lock; the script checks the SHA-256 of the copied jar.
       - name: Copy the Canton console jar from the pinned canton image
         env:

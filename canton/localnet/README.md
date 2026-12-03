@@ -742,6 +742,7 @@ The default is `../ntt`, next to this repository.
 `ntt` 0.7.x is not upgrade-compatible with 0.6.x. Use participants that have no earlier `ntt` package.
 The party address tag of 0.7.x is `wormhole:v1`, and `Transfer` takes `expectedManagerAddress`.
 The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.12.4.
+LocalNet NTT end to end does not work until the LocalNet re-pin: `upload_dars.sh` uploads core 0.12.5, and the pinned NTT DARs call core 0.12.4.
 `ntt_upload_dars.sh` stops if a DAR has a different package ID.
 `ntt_pinned_package_id` in `ntt_offline_lib.sh` holds the package ID of each `ntt` version.
 `nttCustody` is a signatory of `NttGovernance` and `NttManager`.
