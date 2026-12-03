@@ -7,7 +7,7 @@ SCAN_URL="${SCAN_URL:-http://localhost:4000}"
 SCAN_HOST_HEADER="Host: scan.localhost"
 readonly ALLOCATION_FACTORY_INTERFACE="#splice-api-token-allocation-instruction-v1:Splice.Api.Token.AllocationInstructionV1:AllocationFactory"
 readonly AMULET_RULES_TEMPLATE="#splice-amulet:Splice.AmuletRules:AmuletRules"
-# A fee payer without Amulet taps this amount (AmuletRules_DevNet_Tap; LocalNet is a DevNet).
+# A fee payer whose Amulets sum below the fee taps this amount (AmuletRules_DevNet_Tap; LocalNet is a DevNet).
 readonly FEE_PAYER_TAP_AMOUNT="1.0"
 readonly FEE_PAYER_HOLDINGS_MAX_POLLS=30
 readonly FEE_PAYER_HOLDINGS_POLL_SECONDS=2
@@ -52,12 +52,21 @@ scan_contract_disclosure() {
     | if all(.[]; type == "string" and length > 0) then . else error("incomplete Scan contract \(.contractId)") end' <<<"$1"
 }
 
-# fund_fee_payer <validator> <payer> <payer-signers-json or ""> <command-id>: AmuletRules_DevNet_Tap of
-# FEE_PAYER_TAP_AMOUNT when the payer has no Amulet on <validator>, then waits until <validator> shows the Amulet.
+# fee_payer_needs_tap_on <validator> <payer> <fee-units>: true when the payer's Amulets on <validator> sum below the fee.
+fee_payer_needs_tap_on() {
+  local holdings
+  holdings="$(amulet_holdings "$1" "$2")" || return 1
+  fee_payer_needs_tap "$holdings" "$3"
+}
+
+# fund_fee_payer <validator> <payer> <payer-signers-json or ""> <fee-units> <command-id>: AmuletRules_DevNet_Tap of
+# FEE_PAYER_TAP_AMOUNT when the payer's Amulets on <validator> sum below the fee, then waits until they cover it.
 fund_fee_payer() {
-  local validator_name="$1" payer="$2" payer_signers="$3" command_id="$4"
-  local amulet_rules open_round now_text poll
-  [[ "$(amulet_holdings "$validator_name" "$payer" | jq length)" -eq 0 ]] || return 0
+  local validator_name="$1" payer="$2" payer_signers="$3" fee_units="$4" command_id="$5"
+  local amulet_rules open_round now_text poll needs_tap
+  needs_tap="$(fee_payer_needs_tap_on "$validator_name" "$payer" "$fee_units")" || return 1
+  [[ "$needs_tap" == true ]] || return 0
+  check_scan_url_is_localnet "$SCAN_URL" || return 1
   amulet_rules="$(scan_post /api/scan/v0/amulet-rules '{}' | jq -ec .amulet_rules_update)" || return 1
   now_text="$(date -u +%Y-%m-%dT%H:%M:%S)"
   open_round="$(scan_post /api/scan/v0/open-and-issuing-mining-rounds \
@@ -72,10 +81,11 @@ fund_fee_payer() {
     "$(printf '%s\n' "$(scan_contract_disclosure "$amulet_rules")" "$(scan_contract_disclosure "$open_round")" | jq -sc .)" \
     > /dev/null || return 1
   for ((poll = 1; poll <= FEE_PAYER_HOLDINGS_MAX_POLLS; poll++)); do
-    [[ "$(amulet_holdings "$validator_name" "$payer" | jq length)" -eq 0 ]] || return 0
+    needs_tap="$(fee_payer_needs_tap_on "$validator_name" "$payer" "$fee_units")" || return 1
+    [[ "$needs_tap" == true ]] || return 0
     sleep "$FEE_PAYER_HOLDINGS_POLL_SECONDS"
   done
-  echo "fund_fee_payer: $validator_name shows no Amulet of $payer after the tap" >&2
+  echo "fund_fee_payer: the Amulets of $payer on $validator_name do not cover $fee_units fee units after the tap" >&2
   return 1
 }
 
@@ -129,7 +139,7 @@ amulet_fee_allocation() {
     echo "amulet_fee_allocation: the CoreState fee instrument is $fee_instrument, not the DSO Amulet" >&2
     return 1
   fi
-  fund_fee_payer "$validator_name" "$payer" "$payer_signers" "$command_id" || return 1
+  fund_fee_payer "$validator_name" "$payer" "$payer_signers" "$fee_units" "$command_id" || return 1
   allocation_cid="$(allocate_fee "$validator_name" "$payer" "$payer_signers" "$fee_instrument" "$fee_recipient" \
     "$fee_units" "$command_id")" || return 1
   for ((poll = 1; poll <= EXECUTE_TRANSFER_CONTEXT_MAX_POLLS; poll++)); do
