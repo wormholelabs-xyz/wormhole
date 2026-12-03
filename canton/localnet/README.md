@@ -860,6 +860,7 @@ The update id is the same on each participant.
   Set `NTT_CUSTODY_MERGE_WAIT_SECONDS` (0 to 900) to wait that long after the lock. A wait of 240 s shows that the pot
   of a custodian that is not a wallet user stays active.
 - The message fee is 0. The `Transfer` commands do not include a fee allocation.
+- Each run makes new deployments. The `NttGovernance` root and the `CoinFactory` stay the same.
 
 ### Onboarding fees
 
@@ -877,7 +878,6 @@ Each `RegisterEmitter`, `ClaimReplayRoot` and `RegisterManager` gets an Amulet f
 The core charge executes the allocation. `guardianGovernance` cannot pay a fee.
 Thus `ntt_lock_unlock_gg.sh` registers with an external admin that pays, then moves the admin role to
 `guardianGovernance` with `TransferAdmin`.
-- Each run makes new deployments. The `NttGovernance` root and the `CoinFactory` stay the same.
 
 ## Disclosure service on a separate gateway (T1)
 
