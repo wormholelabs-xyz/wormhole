@@ -80,7 +80,9 @@ Set `DB_PORT` to use a different port.
 | `ntt_burn_mint.sh` | Runs a burn/mint deployment of a `guardianGovernance` token. |
 | `ntt_lock_unlock.sh` | Runs a lock/unlock deployment of Canton Coin. |
 | `ntt_lock_unlock_gg.sh` | Registers a lock/unlock deployment of Canton Coin with `guardianGovernance` as the admin. |
-| `gateway_t1.sh` | Runs the disclosure service on a separate gateway network behind a mutual-TLS proxy, and checks it. |
+| `gateway_t1.sh` | Runs the disclosure service on a separate gateway network behind a mutual-TLS proxy, with the core disclosure service, and checks it. |
+| `gateway_t1_offline_lib.sh` | Functions of `gateway_t1.sh` and `registry_api_check.sh`. `test/gateway_t1_offline_lib_test.sh` tests them. |
+| `core_disclosure_service_lib.sh` | The core disclosure service functions of `gateway_t1.sh` and `disclosure_service_check.sh`. |
 | `disclosure_service_check.sh` | Runs the core disclosure service (`guardiand canton-disclosure-service`) against LocalNet and compares its answers with the ledger. |
 | `disclosure_service_offline_lib.sh` | Functions of `disclosure_service_check.sh` that `test/disclosure_service_offline_lib_test.sh` tests without LocalNet. |
 | `registry_api_check.sh` | Checks the CIP-0056 registry API of the disclosure service with an offer transfer and a direct transfer. |
@@ -862,6 +864,7 @@ The update id is the same on each participant.
 
 `gateway_t1.sh` runs the NTT disclosure service in its own container.
 The service reads the JSON Ledger API of `app-provider` through a mutual-TLS proxy.
+The service gets the core contracts from the core disclosure service (`guardiand canton-disclosure-service`).
 A relayer on `app-user` uses only the sets of the service.
 The relayer is not a stakeholder of `NttManager`, `CoreState` or `LockedLedger`.
 
@@ -870,10 +873,25 @@ The relayer is not a stakeholder of `NttManager`, `CoreState` or `LockedLedger`.
 | `t1-disclosure-gateway` | `gateway-net` | Disclosure service. Reads as `guardianGovernance` and `nttCustody`. |
 | `t1-ledger-proxy` | `localnet`, `gateway-net` | nginx. Requires a client certificate of the T1 CA. Forwards to `canton:3975`. |
 | `t1-gateway-edge` | `gateway-edge-net`, `gateway-net` | nginx. Publishes the service on `127.0.0.1:7599`. |
+| `t1-core-disclosure-proxy` | `localnet`, `gateway-net` | nginx. Ends TLS on port 7444 with a certificate of the T1 CA. Forwards only `GET /v1/` to `host.docker.internal:7660`. |
+| `t1-core-auth-proxy` | `localnet` | nginx. Adds the JWT of `core-disclosure-reader` to each gRPC call. Forwards to `canton:3901`. Publishes `127.0.0.1:7662`. |
+
+The core disclosure service is a process on the host, not a container.
+It listens on `127.0.0.1:7660` and has its status port on `127.0.0.1:7661`.
+It reads `app-provider` as `guardianGovernance` through `t1-core-auth-proxy`.
+`up` builds `guardiand` from this checkout into `$LOCALNET_STATE_DIR/gateway-t1/guardiand`.
+The pid file is `$LOCALNET_STATE_DIR/gateway-t1/core-disclosure-service.pid`.
+The log goes to `$LOCALNET_STATE_DIR/evidence/gateway-t1/`.
+
+The disclosure service gets `--core-disclosure-url https://t1-core-disclosure-proxy:7444`.
+The service reads this URL with the system roots.
+Thus the container sets `SSL_CERT_FILE` to the T1 CA certificate.
 
 `gateway-net` is an internal network.
 On Docker Desktop, a container on a normal bridge network can connect to `host.docker.internal`.
-It then reaches the LocalNet ports that bind to 127.0.0.1.
+It then reaches the LocalNet ports and the core disclosure service that bind to 127.0.0.1.
+The core disclosure path needs Docker Desktop.
+On a different Docker engine, `up` stops with the message `the core proxy does not reach the core disclosure service on the host`.
 
 The ledger user `disclosure-gateway` has only `CanReadAs` for `guardianGovernance` and `nttCustody`.
 The CA, the certificates and the token go to `$LOCALNET_STATE_DIR/gateway-t1`.
@@ -881,6 +899,14 @@ The CA, the certificates and the token go to `$LOCALNET_STATE_DIR/gateway-t1`.
 ### Prerequisites
 
 - `ntt_governance.sh`, `ntt_burn_mint.sh` and `ntt_lock_unlock_gg.sh` ran.
+- `gg_operator_independence.sh 0 1` ran.
+- Go 1.26.10 with the Go module cache of `node`. `up` builds `guardiand` with `GOFLAGS=-mod=readonly` and `GOPROXY=off`.
+- A disclosure service image from commit `b3c67c10` (#98) of the NTT repository or later. From that commit, the service requires `--core-disclosure-url`. Build the image in the NTT repository:
+
+  ```bash
+  docker build -t disclosure-service:ntt-<commit> canton/disclosure/service
+  ```
+
 - A disclosure service image from `canton/disclosure/service/Dockerfile` of the NTT repository, commit `3902ace` or later. From that commit, the service writes `managerId` as a JSON string of the canonical decimal, as the JSON Ledger API writes a Daml `Int`. Check C3 compares the string. An image before `3902ace` fails C3.
   The image must have the role flags (`--guardian-governance-party`, `--ntt-custody-party`) and `--behind-edge-proxy`.
   An image from `3902ace` or later has no `/v1/disclosures` route.
@@ -901,11 +927,21 @@ The CA, the certificates and the token go to `$LOCALNET_STATE_DIR/gateway-t1`.
 
 3. Make sure that the last line of the output is `gateway_t1.sh check: PASS`.
 
-4. Remove the containers and the networks:
+4. Stop the gateway and the core disclosure service:
 
    ```bash
    canton/localnet/gateway_t1.sh down
    ```
+
+`up` stops if a T1 container or the pid file exists. Run `down` first.
+`up` checks the core disclosure service at three points:
+
+1. `/v1/readyz` of the core disclosure service gives HTTP 200.
+2. `/v1/readyz` through `t1-core-disclosure-proxy` gives HTTP 200 with the T1 CA.
+3. The `register` flow of the disclosure service gives HTTP 200.
+
+NOTE: The token of `core-disclosure-reader` in `t1-core-auth-proxy` is valid for 24 hours.
+After this time, run `down`, then `up`.
 
 ### Checks
 
@@ -937,6 +973,8 @@ Prerequisites:
 - `ntt_burn_mint.sh` ran.
 - `gateway_t1.sh up` ran. The service reads the participant through the `t1-ledger-proxy` container with mutual TLS.
   The service sends a token only over HTTPS or to a loopback address.
+  The service gets the core contracts through `t1-core-disclosure-proxy` from the core disclosure service of `gateway_t1.sh up`.
+  Before the start, the script checks that `/v1/readyz` through this proxy gives HTTP 200.
 - `DISCLOSURE_SERVICE_IMAGE` names an image of the disclosure service with the registry API.
 - `NTT_GUARDIAN_SET_INDEX` and `NTT_GUARDIAN_KEY_INDICES` give the current guardian set of `CoreState`.
 

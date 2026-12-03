@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Table-driven test: each curl call of gg_lib.sh, watcher_harness_lib.sh, disclosure_service_check.sh and
+# Table-driven test: each curl call of gg_lib.sh, watcher_harness_lib.sh, the disclosure service scripts and
 # publish_message_scan.sh has a maximum time.
 # A "helper" file calls curl through curl_bounded of gg_lib.sh. Each curl call of a "standalone" file sets its own
 # --connect-timeout and --max-time.
@@ -15,6 +15,9 @@ readonly CHECKED_FILES=(
   "$LOCALNET_DIR/gg_lib.sh standalone"
   "$LOCALNET_DIR/watcher_harness_lib.sh helper"
   "$LOCALNET_DIR/disclosure_service_check.sh helper"
+  "$LOCALNET_DIR/core_disclosure_service_lib.sh helper"
+  "$LOCALNET_DIR/gateway_t1.sh helper"
+  "$LOCALNET_DIR/registry_api_check.sh helper"
   "$CANTON_DIR/tools/publish_message_scan.sh standalone"
 )
 

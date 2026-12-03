@@ -36,22 +36,18 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_lib.sh"
 # shellcheck source=disclosure_service_offline_lib.sh
 source "$LOCALNET_SCRIPT_DIR/disclosure_service_offline_lib.sh"
+# shellcheck source=core_disclosure_service_lib.sh
+source "$LOCALNET_SCRIPT_DIR/core_disclosure_service_lib.sh"
 
 readonly SUITE_STATE_DIR="$LOCALNET_STATE_DIR/disclosure-service"
 readonly SUITE_CONTEXT_FILE="$SUITE_STATE_DIR/check-context.json"
 readonly GUARDIAND_BINARY="$SUITE_STATE_DIR/guardiand"
 readonly SUITE_VAA_TOOL="$SUITE_STATE_DIR/canton_localnet_vaa"
-readonly SUITE_GO_TOOLCHAIN="go1.26.10"
-readonly READER_LEDGER_USER="core-disclosure-reader"
 readonly AUTH_PROXY_CONTAINER_PREFIX="disclosure-auth-proxy"
-readonly LOCALNET_NETWORK="localnet"
 readonly SERVICE_LISTEN_PORT_BASE=7610
 readonly SERVICE_STATUS_PORT_BASE=7630
 readonly AUTH_PROXY_PORT_BASE=7690
 readonly MAX_SERVICE_INSTANCES=8
-readonly SERVICE_READY_SECONDS=180
-readonly SERVICE_STOP_SECONDS=20
-readonly AUTH_PROXY_READY_SECONDS=30
 readonly LOOKUP_CATCH_UP_POLLS=120
 readonly LOOKUP_CATCH_UP_POLL_SECONDS=0.5
 readonly RESNAPSHOT_INTERVAL="1m"
@@ -71,9 +67,6 @@ readonly INDEX_ENTRY_OVERHEAD_BYTES=1536
 readonly INACTIVE_CONTRACT_ERROR="LOCAL_VERDICT_INACTIVE_CONTRACTS"
 readonly REPLAY_NODE_SUFFIX=":Wormhole.Core.Replay:ReplayNode"
 readonly APPROVED_CORE_PACKAGES_FILE="$REPO_ROOT/node/pkg/cantonclient/approved_core_packages.json"
-NGINX_IMAGE="$(awk '$1 == "nginx/nginx-unprivileged" {print $1 ":" $2 "@" $3}' "$LOCALNET_SCRIPT_DIR/images.lock")"
-readonly NGINX_IMAGE
-[[ "$NGINX_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || fail "no digest-pinned nginx image in images.lock"
 (( IDLE_LAG_SECONDS >= IDLE_LAG_MINIMUM_SECONDS && IDLE_LAG_SECONDS <= 3600 )) \
   || fail "DISCLOSURE_IDLE_LAG_SECONDS must be $IDLE_LAG_MINIMUM_SECONDS to 3600"
 
@@ -122,11 +115,10 @@ write_evidence_json() {
 # --- build ---
 
 build_suite_binaries() {
-  (cd "$REPO_ROOT/node" && GOTOOLCHAIN="$SUITE_GO_TOOLCHAIN" GOFLAGS=-mod=readonly GOPROXY=off \
-    go build -o "$GUARDIAND_BINARY" . )
-  (cd "$REPO_ROOT/node" && GOTOOLCHAIN="$SUITE_GO_TOOLCHAIN" GOFLAGS=-mod=readonly GOPROXY=off \
+  build_guardiand_binary "$GUARDIAND_BINARY"
+  (cd "$REPO_ROOT/node" && GOTOOLCHAIN="$CORE_DISCLOSURE_GO_TOOLCHAIN" GOFLAGS=-mod=readonly GOPROXY=off \
     go build -o "$SUITE_VAA_TOOL" ./hack/canton_localnet_vaa)
-  echo "built $GUARDIAND_BINARY and $SUITE_VAA_TOOL at commit $(git -C "$REPO_ROOT" describe --always --dirty)"
+  echo "built $SUITE_VAA_TOOL at commit $(git -C "$REPO_ROOT" describe --always --dirty)"
 }
 
 # suite_vaa <canton_localnet_vaa flags...>: generate_vaa of gg_lib.sh with the prebuilt tool.
@@ -136,86 +128,22 @@ suite_vaa() {
 
 # --- read-only ledger user and auth proxy ---
 
-# ensure_reader_ledger_user <validator>: READER_LEDGER_USER exists there with exactly CanReadAs(guardianGovernance).
-ensure_reader_ledger_user() {
-  local validator_name="$1" http_status actual_rights expected_rights
-  http_status="$(curl_bounded -sS -o "$gg_work_dir/reader-user.out" -w '%{http_code}' -X POST \
-    "$(json_api_url "$validator_name")/v2/users" -H "@$ADMIN_AUTH_HEADER" -H 'Content-Type: application/json' \
-    -d "$(jq -n --arg id "$READER_LEDGER_USER" --arg gg "$GG_PARTY" '{
-      user: {id: $id, primaryParty: "", isDeactivated: false, identityProviderId: ""},
-      rights: [{kind: {CanReadAs: {value: {party: $gg}}}}]}')")"
-  case "$http_status" in
-    200 | 409) ;;
-    *) fail "create user $READER_LEDGER_USER on $validator_name: HTTP $http_status $(cat "$gg_work_dir/reader-user.out")" ;;
-  esac
-  expected_rights="$(jq -cn --arg gg "$GG_PARTY" '[{right: "CanReadAs", party: $gg}]')"
-  actual_rights="$(curl_bounded -sSf "$(json_api_url "$validator_name")/v2/users/$READER_LEDGER_USER/rights" -H "@$ADMIN_AUTH_HEADER" \
-    | jq -c '[.rights[].kind | to_entries[0] | {right: .key, party: (.value.value.party // null)}] | sort_by(.right, .party)')"
-  [[ "$actual_rights" == "$expected_rights" ]] \
-    || fail "user $READER_LEDGER_USER on $validator_name has rights $actual_rights, expected $expected_rights"
-}
-
 auth_proxy_container_of() { echo "$AUTH_PROXY_CONTAINER_PREFIX-$1"; }
 
 auth_proxy_port_of() { echo $((AUTH_PROXY_PORT_BASE + $(validator_port_prefix "$1"))); }
 
-# participant_grpc_target_of <validator>: host:port of the Ledger API on the localnet network.
-participant_grpc_target_of() {
-  case "$1" in
-    guardian4) echo "guardian4:$(grpc_ledger_api_port guardian4)" ;;
-    *) echo "canton:$(grpc_ledger_api_port "$1")" ;;
-  esac
-}
-
-container_exists() { docker container inspect "$1" > /dev/null 2>&1; }
-
-# start_auth_proxy <validator>: nginx that forwards gRPC to the participant with the JWT of READER_LEDGER_USER.
-# The configuration holds the LocalNet JWT of the `unsafe` development secret (token.sh).
+# start_auth_proxy <validator>: the auth proxy of the validator (start_auth_proxy_container).
 start_auth_proxy() {
-  local validator_name="$1" container_name proxy_port config_file reader_token waited_seconds
+  local validator_name="$1" container_name
   container_name="$(auth_proxy_container_of "$validator_name")"
-  proxy_port="$(auth_proxy_port_of "$validator_name")"
   ! container_exists "$container_name" || fail "$container_name exists; run disclosure_service_check.sh down first"
-  ensure_reader_ledger_user "$validator_name"
-  reader_token="$("$LOCALNET_SCRIPT_DIR/token.sh" "$READER_LEDGER_USER")"
-  config_file="$SUITE_STATE_DIR/$container_name.conf"
-  cat > "$config_file" <<EOF
-server {
-  listen $proxy_port;
-  http2 on;
-  client_body_timeout 3600s;
-  location / {
-    grpc_pass grpc://$(participant_grpc_target_of "$validator_name");
-    grpc_set_header Authorization "Bearer $reader_token";
-    grpc_connect_timeout 5s;
-    grpc_read_timeout 3600s;
-    grpc_send_timeout 3600s;
-  }
-}
-EOF
-  # Readable by the nginx container user 101.
-  chmod 644 "$config_file"
-  docker run -d --name "$container_name" --network "$LOCALNET_NETWORK" -p "$HOST_BIND_IP:$proxy_port:$proxy_port" \
-    -v "$config_file:/etc/nginx/conf.d/default.conf:ro" "$NGINX_IMAGE" > /dev/null
   STARTED_AUTH_PROXY_VALIDATORS+=("$validator_name")
-  for ((waited_seconds = 0; waited_seconds < AUTH_PROXY_READY_SECONDS; waited_seconds++)); do
-    if nc -z -w 2 127.0.0.1 "$proxy_port" 2> /dev/null; then
-      echo "auth proxy $container_name: 127.0.0.1:$proxy_port -> $(participant_grpc_target_of "$validator_name") as $READER_LEDGER_USER"
-      return 0
-    fi
-    sleep 1
-  done
-  docker logs --tail 20 "$container_name" >&2 || true
-  fail "auth proxy $container_name does not listen after ${AUTH_PROXY_READY_SECONDS}s"
+  start_auth_proxy_container "$validator_name" "$container_name" "$(auth_proxy_port_of "$validator_name")" \
+    "$SUITE_STATE_DIR/$container_name.conf"
 }
 
 remove_auth_proxy() {
-  local container_name
-  container_name="$(auth_proxy_container_of "$1")"
-  if container_exists "$container_name"; then
-    docker rm -f "$container_name" > /dev/null
-    echo "removed $container_name"
-  fi
+  remove_container_if_present "$(auth_proxy_container_of "$1")"
 }
 
 # --- service instances ---
@@ -225,83 +153,37 @@ service_status_url_of() { echo "http://127.0.0.1:$((SERVICE_STATUS_PORT_BASE + S
 service_pid_file_of() { echo "$SUITE_STATE_DIR/$1.pid"; }
 service_log_of() { echo "$SUITE_EVIDENCE_DIR/service-$1.log"; }
 
-service_pid_is_service() {
-  [[ "$(ps -p "$1" -o command= 2> /dev/null)" == "$GUARDIAND_BINARY canton-disclosure-service"* ]]
-}
-
 # start_service_instance <name> <index> <validator> [extra service flags...]: starts the service with its own listen and
 # status ports and waits until /v1/healthz answers. The auth proxy of the validator must run.
 start_service_instance() {
-  local name="$1" instance_index="$2" validator_name="$3" waited_seconds service_pid
+  local name="$1" instance_index="$2" validator_name="$3"
   shift 3
   (( instance_index >= 0 && instance_index < MAX_SERVICE_INSTANCES )) || fail "service instance index $instance_index"
   SERVICE_INDEX_OF[$name]="$instance_index"
   SERVICE_VALIDATOR_OF[$name]="$validator_name"
-  nohup "$GUARDIAND_BINARY" canton-disclosure-service \
-    --cantonRPC "127.0.0.1:$(auth_proxy_port_of "$validator_name")" \
-    --cantonReadAsParty "$GG_PARTY" \
-    --unsafePlaintext \
-    --listenAddress "127.0.0.1:$((SERVICE_LISTEN_PORT_BASE + instance_index))" \
-    --statusAddr "127.0.0.1:$((SERVICE_STATUS_PORT_BASE + instance_index))" \
-    --resnapshotInterval "$RESNAPSHOT_INTERVAL" \
-    "$@" >> "$(service_log_of "$name")" 2>&1 &
-  service_pid=$!
-  echo "$service_pid" > "$(service_pid_file_of "$name")"
   STARTED_SERVICE_INSTANCES+=("$name")
-  for ((waited_seconds = 0; waited_seconds < SERVICE_READY_SECONDS; waited_seconds++)); do
-    if curl_bounded -sSf -o /dev/null "$(service_url_of "$name")/v1/healthz" 2> /dev/null; then
-      echo "service $name (pid $service_pid) on $(service_url_of "$name"), reads $validator_name"
-      return 0
-    fi
-    service_pid_is_service "$service_pid" || { tail -n 20 "$(service_log_of "$name")" >&2; fail "service $name exited"; }
-    sleep 1
-  done
-  fail "service $name has no /v1/healthz after ${SERVICE_READY_SECONDS}s"
+  start_core_disclosure_process "$GUARDIAND_BINARY" "$(service_pid_file_of "$name")" "$(service_log_of "$name")" \
+    "$(auth_proxy_port_of "$validator_name")" "127.0.0.1:$((SERVICE_LISTEN_PORT_BASE + instance_index))" \
+    "127.0.0.1:$((SERVICE_STATUS_PORT_BASE + instance_index))" --resnapshotInterval "$RESNAPSHOT_INTERVAL" "$@"
+  echo "service $name reads $validator_name"
 }
 
-# stop_service_instance <name>: SIGTERM, then SIGKILL after SERVICE_STOP_SECONDS. Prints the exit wait in seconds.
+# stop_service_instance <name>: stop_core_disclosure_process of the instance.
 stop_service_instance() {
-  local name="$1" service_pid waited_seconds kept_names=() started_name
-  [[ -f "$(service_pid_file_of "$name")" ]] || return 0
-  service_pid="$(cat "$(service_pid_file_of "$name")")"
-  if service_pid_is_service "$service_pid"; then
-    kill -TERM "$service_pid"
-    for ((waited_seconds = 0; waited_seconds < SERVICE_STOP_SECONDS; waited_seconds++)); do
-      service_pid_is_service "$service_pid" || break
-      sleep 1
-    done
-    if service_pid_is_service "$service_pid"; then
-      kill -KILL "$service_pid"
-      echo "service $name (pid $service_pid) did not stop on SIGTERM; sent SIGKILL" >&2
-    fi
-  fi
-  rm -f "$(service_pid_file_of "$name")"
+  local name="$1" kept_names=() started_name
+  stop_core_disclosure_process "$GUARDIAND_BINARY" "$(service_pid_file_of "$name")"
   for started_name in "${STARTED_SERVICE_INSTANCES[@]}"; do
     [[ "$started_name" == "$name" ]] || kept_names+=("$started_name")
   done
   STARTED_SERVICE_INSTANCES=("${kept_names[@]}")
 }
 
-# stop_leftover_service_instances: instances of an earlier run that left a pid file. SIGTERM, then SIGKILL after
-# SERVICE_STOP_SECONDS, so that the ports are free for the next start.
+# stop_leftover_service_instances: instances of an earlier run that left a pid file, so that the ports are free.
 stop_leftover_service_instances() {
-  local pid_file service_pid waited_seconds
+  local pid_file
   for pid_file in "$SUITE_STATE_DIR"/*.pid; do
     [[ -f "$pid_file" ]] || continue
-    service_pid="$(cat "$pid_file")"
-    if service_pid_is_service "$service_pid"; then
-      kill -TERM "$service_pid"
-      for ((waited_seconds = 0; waited_seconds < SERVICE_STOP_SECONDS; waited_seconds++)); do
-        service_pid_is_service "$service_pid" || break
-        sleep 1
-      done
-      if service_pid_is_service "$service_pid"; then
-        kill -KILL "$service_pid"
-        echo "leftover service pid $service_pid did not stop on SIGTERM; sent SIGKILL" >&2
-      fi
-      echo "stopped leftover service pid $service_pid ($(basename "$pid_file" .pid))"
-    fi
-    rm -f "$pid_file"
+    stop_core_disclosure_process "$GUARDIAND_BINARY" "$pid_file"
   done
 }
 
@@ -329,17 +211,14 @@ service_metrics() {
 
 # service_readyz <name>: {httpStatus, status}.
 service_readyz() {
-  local response
-  response="$(service_get "$1" /v1/readyz)" || { jq -cn '{httpStatus: 0, status: "unreachable"}'; return 0; }
-  jq -cn --argjson httpStatus "$(tail -n 1 <<<"$response")" --arg body "$(sed '$d' <<<"$response")" \
-    '{httpStatus: $httpStatus, status: ($body | fromjson? | .status // $body)}'
+  core_disclosure_readyz "$(service_url_of "$1")"
 }
 
 # await_service_ready <name> <check-id>: polls /v1/readyz each second until 200. Records the statuses it saw.
 await_service_ready() {
   local name="$1" check_id="$2" waited_seconds readiness statuses="[]" started_seconds
   started_seconds="$(date +%s)"
-  for ((waited_seconds = 0; waited_seconds < SERVICE_READY_SECONDS; waited_seconds++)); do
+  for ((waited_seconds = 0; waited_seconds < CORE_DISCLOSURE_SERVICE_READY_SECONDS; waited_seconds++)); do
     readiness="$(service_readyz "$name")"
     statuses="$(jq -c --argjson readiness "$readiness" '. + [$readiness.status] | unique' <<<"$statuses")"
     if [[ "$(jq -r .httpStatus <<<"$readiness")" == 200 ]]; then
@@ -349,7 +228,7 @@ await_service_ready() {
     fi
     sleep 1
   done
-  record_check "$check_id" FAIL "$name: /v1/readyz is not 200 after ${SERVICE_READY_SECONDS}s" "$(jq -cn --argjson statuses "$statuses" '{statusesSeen: $statuses}')"
+  record_check "$check_id" FAIL "$name: /v1/readyz is not 200 after ${CORE_DISCLOSURE_SERVICE_READY_SECONDS}s" "$(jq -cn --argjson statuses "$statuses" '{statusesSeen: $statuses}')"
   tail -n 20 "$(service_log_of "$name")" >&2
   return 1
 }

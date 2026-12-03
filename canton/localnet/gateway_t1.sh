@@ -4,9 +4,11 @@
 # disclosure sets of the service. Docker on LocalNet only.
 #
 # Usage: gateway_t1.sh up|check|down|ledger-user|check-relayer
-#   up             Makes a throwaway CA and certificates, the read-only ledger user, the networks and three containers.
+#   up             Makes a throwaway CA and certificates, the read-only ledger users, the networks, five containers and
+#                  the core disclosure service process.
 #   check          Runs the checks. Exits non-zero if one check fails.
-#   down           Removes the three containers and the two networks. LocalNet keeps running.
+#   down           Removes the five containers, stops the core disclosure service and removes the two networks. LocalNet
+#                  keeps running.
 #   ledger-user    Makes only the read-only ledger user and its token file $LOCALNET_STATE_DIR/gateway-t1/gateway.jwt.
 #   check-relayer  Runs checks C3 to C8 only, against the service at GATEWAY_T1_SERVICE_URL.
 #
@@ -14,14 +16,20 @@
 #   host relayer -> 127.0.0.1:7599 -> edge (gateway-edge-net, gateway-net)
 #     -> disclosure service (gateway-net only, internal) -> mutual TLS -> ledger proxy (gateway-net, localnet)
 #     -> canton:3975 (app-provider JSON Ledger API)
+#   disclosure service -> HTTPS -> core proxy (gateway-net, localnet) -> host.docker.internal:7660
+#     -> guardiand canton-disclosure-service (host process) -> core auth proxy (localnet) -> canton:3901 (app-provider)
 # gateway-net is an internal network: on Docker Desktop, a container on a normal bridge network reaches the
-# loopback-published LocalNet ports through host.docker.internal.
+# loopback-published LocalNet ports and the host core disclosure service through host.docker.internal.
 #
 # Precondition: ntt_burn_mint.sh and ntt_lock_unlock_gg.sh ran.
 # DISCLOSURE_SERVICE_IMAGE names the local image built from canton/disclosure/service/Dockerfile of the NTT repo.
 set -euo pipefail
 # shellcheck source=ntt_lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_lib.sh"
+# shellcheck source=core_disclosure_service_lib.sh
+source "$LOCALNET_SCRIPT_DIR/core_disclosure_service_lib.sh"
+# shellcheck source=gateway_t1_offline_lib.sh
+source "$LOCALNET_SCRIPT_DIR/gateway_t1_offline_lib.sh"
 
 readonly GATEWAY_NETWORK="gateway-net"
 readonly EDGE_NETWORK="gateway-edge-net"
@@ -29,22 +37,28 @@ readonly PARTICIPANT_NETWORK="localnet"
 readonly PARTICIPANT_HOST="canton"
 readonly PARTICIPANT_JSON_API_PORT=3975
 readonly PARTICIPANT_LEDGER_API_PORT=3901
-readonly PROXY_CONTAINER="t1-ledger-proxy"
+readonly PROXY_CONTAINER="$GATEWAY_T1_LEDGER_PROXY_CONTAINER"
 readonly PROXY_PORT=7443
-readonly SERVICE_CONTAINER="t1-disclosure-gateway"
+readonly SERVICE_CONTAINER="$GATEWAY_T1_SERVICE_CONTAINER"
 readonly SERVICE_PORT=7599
-readonly EDGE_CONTAINER="t1-gateway-edge"
+readonly EDGE_CONTAINER="$GATEWAY_T1_EDGE_CONTAINER"
 readonly SERVICE_URL="${GATEWAY_T1_SERVICE_URL:-http://127.0.0.1:$SERVICE_PORT}"
 readonly GATEWAY_LEDGER_USER="disclosure-gateway"
 readonly GATEWAY_STATE_DIR="$LOCALNET_STATE_DIR/gateway-t1"
+readonly GATEWAY_EVIDENCE_DIR="$EVIDENCE_DIR/gateway-t1"
+readonly CORE_SERVICE_VALIDATOR="app-provider"
+readonly CORE_SERVICE_BINARY="$GATEWAY_STATE_DIR/guardiand"
+readonly CORE_SERVICE_PID_FILE="$GATEWAY_STATE_DIR/core-disclosure-service.pid"
+# Holds the JWT of the core reader ledger user.
+readonly CORE_AUTH_PROXY_CONFIG="$GATEWAY_STATE_DIR/core-auth-proxy.conf"
+readonly CORE_PROXY_CONFIG="$GATEWAY_STATE_DIR/core-disclosure-proxy.conf"
+readonly CORE_READYZ_MAX_POLLS=180
+readonly CORE_PROXY_PROBE_MAX_POLLS=30
+readonly REGISTER_FLOW_MAX_POLLS=15
 readonly CERT_DAYS=2
 readonly HEALTHZ_MAX_POLLS=30
 readonly PROBE_CONNECT_SECONDS=3
 readonly FRESH_SET_MAX_POLLS=15
-# The digest-pinned LocalNet nginx image of images.lock.
-NGINX_IMAGE="$(awk '$1 == "nginx/nginx-unprivileged" {print $1 ":" $2 "@" $3}' "$LOCALNET_SCRIPT_DIR/images.lock")"
-readonly NGINX_IMAGE
-[[ "$NGINX_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || fail "no digest-pinned nginx image in images.lock"
 
 # Peers of ntt_burn_mint.sh.
 readonly BURN_MINT_PEER_CHAIN_ID=2
@@ -77,8 +91,6 @@ readonly SERVICE_ROUTES_JSON='["/v1","/v1/flows/{flow}","/v1/healthz","/v1/manag
 mkdir -p "$GATEWAY_STATE_DIR"
 chmod 700 "$GATEWAY_STATE_DIR"
 
-container_exists() { docker container inspect "$1" > /dev/null 2>&1; }
-
 network_exists() { docker network inspect "$1" > /dev/null 2>&1; }
 
 # --- up ---
@@ -102,13 +114,16 @@ make_certificates() {
     }
     issue_certificate "$PROXY_CONTAINER" ca "subjectAltName=DNS:$PROXY_CONTAINER
 extendedKeyUsage=serverAuth"
+    issue_certificate "$CORE_DISCLOSURE_PROXY_CONTAINER" ca "subjectAltName=DNS:$CORE_DISCLOSURE_PROXY_CONTAINER
+extendedKeyUsage=serverAuth"
     issue_certificate gateway-client ca "extendedKeyUsage=clientAuth"
     issue_certificate rogue-client rogue-ca "extendedKeyUsage=clientAuth"
   )
   # Readable by the nginx container user 101.
-  chmod 644 "$cert_dir"/*.crt "$cert_dir/$PROXY_CONTAINER.key"
+  chmod 644 "$cert_dir"/*.crt "$cert_dir/$PROXY_CONTAINER.key" "$cert_dir/$CORE_DISCLOSURE_PROXY_CONTAINER.key"
   restrict_secret_to_service_user "$cert_dir/gateway-client.key"
-  openssl verify -CAfile "$cert_dir/ca.crt" "$cert_dir/$PROXY_CONTAINER.crt" "$cert_dir/gateway-client.crt"
+  openssl verify -CAfile "$cert_dir/ca.crt" "$cert_dir/$PROXY_CONTAINER.crt" "$cert_dir/gateway-client.crt" \
+    "$cert_dir/$CORE_DISCLOSURE_PROXY_CONTAINER.crt"
   if openssl verify -CAfile "$cert_dir/ca.crt" "$cert_dir/rogue-client.crt" > /dev/null 2>&1; then
     fail "the rogue client certificate verifies against the T1 CA"
   fi
@@ -166,7 +181,61 @@ server {
   }
 }
 EOF
-  chmod 644 "$GATEWAY_STATE_DIR/ledger-proxy.conf" "$GATEWAY_STATE_DIR/edge.conf"
+  cat > "$CORE_PROXY_CONFIG" <<EOF
+server {
+  listen $CORE_DISCLOSURE_PROXY_PORT ssl;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_certificate /etc/t1/$CORE_DISCLOSURE_PROXY_CONTAINER.crt;
+  ssl_certificate_key /etc/t1/$CORE_DISCLOSURE_PROXY_CONTAINER.key;
+  location /v1/ {
+    limit_except GET { deny all; }
+    proxy_pass http://host.docker.internal:${CORE_DISCLOSURE_LISTEN_ADDRESS##*:};
+    proxy_http_version 1.1;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 10s;
+  }
+  location / { return 404; }
+}
+EOF
+  chmod 644 "$GATEWAY_STATE_DIR/ledger-proxy.conf" "$GATEWAY_STATE_DIR/edge.conf" "$CORE_PROXY_CONFIG"
+}
+
+# check_core_disclosure_ready_quietly <service-url> [<curl option>...]: check_core_disclosure_ready_at without its
+# reason on stderr, for a poll.
+check_core_disclosure_ready_quietly() {
+  check_core_disclosure_ready_at "$@" 2> /dev/null
+}
+
+# start_core_disclosure_service <log-file>: guardiand canton-disclosure-service on the host, reading app-provider as
+# guardianGovernance, and the TLS proxy that puts it on gateway-net.
+start_core_disclosure_service() {
+  local core_service_log="$1"
+  local core_proxy_curl_options=(--resolve "$CORE_DISCLOSURE_PROXY_CONTAINER:$CORE_DISCLOSURE_PROXY_PORT:127.0.0.1"
+    --cacert "$GATEWAY_STATE_DIR/certs/ca.crt")
+  build_guardiand_binary "$CORE_SERVICE_BINARY"
+  start_auth_proxy_container "$CORE_SERVICE_VALIDATOR" "$CORE_DISCLOSURE_AUTH_PROXY_CONTAINER" \
+    "$CORE_DISCLOSURE_AUTH_PROXY_PORT" "$CORE_AUTH_PROXY_CONFIG"
+  start_core_disclosure_process "$CORE_SERVICE_BINARY" "$CORE_SERVICE_PID_FILE" "$core_service_log" \
+    "$CORE_DISCLOSURE_AUTH_PROXY_PORT" "$CORE_DISCLOSURE_LISTEN_ADDRESS" "$CORE_DISCLOSURE_STATUS_ADDRESS"
+  if ! await_command_succeeds "$CORE_READYZ_MAX_POLLS" 1 check_core_disclosure_ready_quietly \
+      "http://$CORE_DISCLOSURE_LISTEN_ADDRESS"; then
+    check_core_disclosure_ready_at "http://$CORE_DISCLOSURE_LISTEN_ADDRESS" || true
+    tail -n 20 "$core_service_log" >&2
+    fail "the core disclosure service is not ready after $CORE_READYZ_MAX_POLLS s"
+  fi
+  echo "core disclosure service ready: http://$CORE_DISCLOSURE_LISTEN_ADDRESS/v1/readyz 200, reads $CORE_SERVICE_VALIDATOR"
+  docker run -d --name "$CORE_DISCLOSURE_PROXY_CONTAINER" --network "$PARTICIPANT_NETWORK" \
+    --add-host host.docker.internal:host-gateway -p "127.0.0.1:$CORE_DISCLOSURE_PROXY_PORT:$CORE_DISCLOSURE_PROXY_PORT" \
+    -v "$CORE_PROXY_CONFIG:/etc/nginx/conf.d/default.conf:ro" \
+    -v "$GATEWAY_STATE_DIR/certs:/etc/t1:ro" "$NGINX_IMAGE" > /dev/null
+  docker network connect "$GATEWAY_NETWORK" "$CORE_DISCLOSURE_PROXY_CONTAINER"
+  if ! await_command_succeeds "$CORE_PROXY_PROBE_MAX_POLLS" 1 check_core_disclosure_ready_quietly \
+      "$CORE_DISCLOSURE_URL" "${core_proxy_curl_options[@]}"; then
+    check_core_disclosure_ready_at "$CORE_DISCLOSURE_URL" "${core_proxy_curl_options[@]}" || true
+    docker logs --tail 20 "$CORE_DISCLOSURE_PROXY_CONTAINER" >&2 || true
+    fail "the core proxy does not reach the core disclosure service on the host (Docker Desktop only)"
+  fi
+  echo "core proxy ready: $CORE_DISCLOSURE_URL/v1/readyz 200 with the T1 CA"
 }
 
 await_service_healthz() {
@@ -182,17 +251,47 @@ await_service_healthz() {
   fail "the disclosure service is not healthy after $HEALTHZ_MAX_POLLS s"
 }
 
+# register_flow_answers_ok <register-params-json>
+register_flow_answers_ok() {
+  [[ "$(service_get "$(register_flow_path "$1")" | tail -n 1)" == "200" ]]
+}
+
+# await_service_reads_core_contracts: the register flow needs the core contracts of the core disclosure service.
+await_service_reads_core_contracts() {
+  local register_params
+  register_params="$(jq -cn --arg gg "$GG_PARTY" '{admin: $gg, "instrument-admin": $gg, "instrument-id": "Amulet"}')"
+  if ! await_command_succeeds "$REGISTER_FLOW_MAX_POLLS" 1 register_flow_answers_ok "$register_params"; then
+    service_get "$(register_flow_path "$register_params")" >&2 || true
+    docker logs --tail 30 "$SERVICE_CONTAINER" >&2 || true
+    fail "the register flow does not answer 200 after $REGISTER_FLOW_MAX_POLLS polls"
+  fi
+  echo "register flow: HTTP 200 with the core contracts of $CORE_DISCLOSURE_URL"
+}
+
 gateway_up() {
   [[ -n "${DISCLOSURE_SERVICE_IMAGE:-}" ]] || fail "set DISCLOSURE_SERVICE_IMAGE to the local disclosure service image"
+  local container_name core_service_log service_arguments_text service_arguments
   docker image inspect "$DISCLOSURE_SERVICE_IMAGE" > /dev/null || fail "image $DISCLOSURE_SERVICE_IMAGE does not exist"
-  for container_name in "$PROXY_CONTAINER" "$SERVICE_CONTAINER" "$EDGE_CONTAINER"; do
+  while IFS= read -r container_name; do
     ! container_exists "$container_name" || fail "$container_name exists; run gateway_t1.sh down first"
-  done
+  done < <(gateway_container_names)
+  [[ ! -e "$CORE_SERVICE_PID_FILE" ]] || fail "$CORE_SERVICE_PID_FILE exists; run gateway_t1.sh down first"
+  service_arguments_text="$(disclosure_service_arguments "https://$PROXY_CONTAINER:$PROXY_PORT" "$GG_PARTY" \
+    "$NTT_CUSTODY_PARTY" "$CORE_DISCLOSURE_URL" "0.0.0.0:$SERVICE_PORT" \
+    --json-api-ca-file /etc/disclosure/ca.crt \
+    --json-api-client-cert-file /etc/disclosure/gateway-client.crt \
+    --json-api-client-key-file /etc/disclosure/gateway-client.key \
+    --access-token-file /etc/disclosure/gateway.jwt \
+    --behind-edge-proxy)" || fail "invalid disclosure service arguments"
+  mapfile -t service_arguments <<<"$service_arguments_text"
+  mkdir -p "$GATEWAY_EVIDENCE_DIR"
+  core_service_log="$GATEWAY_EVIDENCE_DIR/core-disclosure-service-$(date -u +%Y%m%dT%H%M%SZ).log"
   make_certificates
   ensure_gateway_ledger_user
   write_nginx_configs
   network_exists "$GATEWAY_NETWORK" || docker network create --internal "$GATEWAY_NETWORK" > /dev/null
   network_exists "$EDGE_NETWORK" || docker network create "$EDGE_NETWORK" > /dev/null
+  start_core_disclosure_service "$core_service_log"
 
   docker run -d --name "$PROXY_CONTAINER" --network "$PARTICIPANT_NETWORK" \
     -p "127.0.0.1:$PROXY_PORT:$PROXY_PORT" \
@@ -200,21 +299,14 @@ gateway_up() {
     -v "$GATEWAY_STATE_DIR/certs:/etc/t1:ro" "$NGINX_IMAGE" > /dev/null
   docker network connect "$GATEWAY_NETWORK" "$PROXY_CONTAINER"
 
+  # SSL_CERT_FILE: the core proxy certificate is from the T1 CA. The service reads the core URL with system roots only.
   docker run -d --name "$SERVICE_CONTAINER" --network "$GATEWAY_NETWORK" \
+    -e SSL_CERT_FILE=/etc/disclosure/ca.crt \
     -v "$GATEWAY_STATE_DIR/certs/ca.crt:/etc/disclosure/ca.crt:ro" \
     -v "$GATEWAY_STATE_DIR/certs/gateway-client.crt:/etc/disclosure/gateway-client.crt:ro" \
     -v "$GATEWAY_STATE_DIR/certs/gateway-client.key:/etc/disclosure/gateway-client.key:ro" \
     -v "$GATEWAY_STATE_DIR/gateway.jwt:/etc/disclosure/gateway.jwt:ro" \
-    "$DISCLOSURE_SERVICE_IMAGE" \
-    --json-api "https://$PROXY_CONTAINER:$PROXY_PORT" \
-    --json-api-ca-file /etc/disclosure/ca.crt \
-    --json-api-client-cert-file /etc/disclosure/gateway-client.crt \
-    --json-api-client-key-file /etc/disclosure/gateway-client.key \
-    --access-token-file /etc/disclosure/gateway.jwt \
-    --guardian-governance-party "$GG_PARTY" \
-    --ntt-custody-party "$NTT_CUSTODY_PARTY" \
-    --behind-edge-proxy \
-    --listen "0.0.0.0:$SERVICE_PORT" > /dev/null
+    "$DISCLOSURE_SERVICE_IMAGE" "${service_arguments[@]}" > /dev/null
 
   # nginx resolves its upstream at start: attach both networks before the start.
   docker create --name "$EDGE_CONTAINER" --network "$EDGE_NETWORK" -p "127.0.0.1:$SERVICE_PORT:$SERVICE_PORT" \
@@ -223,17 +315,18 @@ gateway_up() {
   docker start "$EDGE_CONTAINER" > /dev/null
 
   await_service_healthz
-  echo "gateway_t1.sh up: service $SERVICE_URL, image $DISCLOSURE_SERVICE_IMAGE"
+  await_service_reads_core_contracts
+  echo "gateway_t1.sh up: service $SERVICE_URL, image $DISCLOSURE_SERVICE_IMAGE, core $CORE_DISCLOSURE_URL"
 }
 
 gateway_down() {
-  local container_name network_name
-  for container_name in "$EDGE_CONTAINER" "$SERVICE_CONTAINER" "$PROXY_CONTAINER"; do
-    if container_exists "$container_name"; then
-      docker rm -f "$container_name" > /dev/null
-      echo "removed container $container_name"
-    fi
-  done
+  local network_name container_names container_removal_status=0
+  mapfile -t container_names < <(gateway_container_names)
+  (( ${#container_names[@]} == 5 )) || fail "expected five T1 container names, got ${#container_names[@]}"
+  remove_containers_if_present "${container_names[@]}" || container_removal_status=$?
+  stop_core_disclosure_process "$CORE_SERVICE_BINARY" "$CORE_SERVICE_PID_FILE"
+  rm -f "$CORE_AUTH_PROXY_CONFIG"
+  (( container_removal_status == 0 )) || fail "cannot remove a T1 container; the networks stay"
   for network_name in "$GATEWAY_NETWORK" "$EDGE_NETWORK"; do
     if network_exists "$network_name"; then
       docker network rm "$network_name" > /dev/null
