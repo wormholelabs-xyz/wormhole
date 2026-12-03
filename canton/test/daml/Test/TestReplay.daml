@@ -120,16 +120,16 @@ testTrieInsertAndReplay = do
   Set.size root.consumed === 3
   consumeMustFail consumer testNamespace digestA
 
--- | The consume past 'defaultSplitThreshold' splits the node into exactly 16 children (empty ones included),
+-- | The consume past 'replayNodeSplitThreshold' splits the node into exactly 16 children (empty ones included),
 -- suffixes bucketed by dropped first nibble; the parent is archived; the returned cid is the covering child.
 testTrieSplit : Script ()
 testTrieSplit = do
   (_, consumer, _) <- setupTrie
-  let fillerDigests = spreadDigestsUnder "" defaultSplitThreshold
+  let fillerDigests = spreadDigestsUnder "" replayNodeSplitThreshold
       splittingDigest = pad64 "e5"
   forA_ fillerDigests (consume consumer testNamespace)
   [(_, fullRoot)] <- query @ReplayNode consumer
-  Set.size fullRoot.consumed === defaultSplitThreshold
+  Set.size fullRoot.consumed === replayNodeSplitThreshold
   childCid <- consume consumer testNamespace splittingDigest
   nodes <- query @ReplayNode consumer
   length nodes === 16
@@ -153,13 +153,13 @@ testTrieSplit = do
 testMultiLevelSplit : Script ()
 testMultiLevelSplit = do
   (_, consumer, _) <- setupTrie
-  let fillerDigests = spreadDigestsUnder "f" (defaultSplitThreshold + 1)
+  let fillerDigests = spreadDigestsUnder "f" (replayNodeSplitThreshold + 1)
       grandchildDigest = pad64 "f2ff"
   -- The last filler splits the root; all suffixes share the 'f' bucket.
   forA_ fillerDigests (consume consumer testNamespace)
   (_, childF) <- coveringNode consumer testNamespace grandchildDigest
   childF.prefix === nibblePrefix "f"
-  Set.size childF.consumed === defaultSplitThreshold + 1
+  Set.size childF.consumed === replayNodeSplitThreshold + 1
   -- The next consume under 'f' splits the over-full child into grandchildren.
   _ <- consume consumer testNamespace grandchildDigest
   nodes <- query @ReplayNode consumer
@@ -185,7 +185,7 @@ testDigestValidation = do
 testWrongNodeRejected : Script ()
 testWrongNodeRejected = do
   (guardianGovernance, consumer, _) <- setupTrie
-  forA_ (spreadDigestsUnder "" (defaultSplitThreshold + 1)) (consume consumer testNamespace)  -- forces the split
+  forA_ (spreadDigestsUnder "" (replayNodeSplitThreshold + 1)) (consume consumer testNamespace)  -- forces the split
   (wrongCid, wrong) <- coveringNode consumer testNamespace (pad64 "a0")
   wrong.prefix === nibblePrefix "a"
   submitMustFail (actAs consumer <> actAs guardianGovernance) do exerciseCmd wrongCid ConsumeDigest with digest = pad64 "b9"
@@ -206,7 +206,7 @@ testStaleCidAndRetry = do
   -- Committed-but-timed-out case: the blind retry hits the membership check.
   consumeMustFail consumer testNamespace (pad64 "11")
 
--- | A depth-63 node holds at most 16 single-nibble suffixes, below 'defaultSplitThreshold', so it never
+-- | A depth-63 node holds at most 16 single-nibble suffixes, below 'replayNodeSplitThreshold', so it never
 -- splits; 'ensure' rejects degenerate nodes.
 testDepth63NodeHoldsEverySuffix : Script ()
 testDepth63NodeHoldsEverySuffix = do
@@ -266,7 +266,7 @@ testNamespaceScopes = do
   consumeMustFail consumer testNamespace (pad64 "aa")
   consumeMustFail consumer otherNamespace (pad64 "aa")
   -- Split the testNamespace trie; the other namespace keeps its single root.
-  forA_ (spreadDigestsUnder "1" defaultSplitThreshold) (consume consumer testNamespace)
+  forA_ (spreadDigestsUnder "1" replayNodeSplitThreshold) (consume consumer testNamespace)
   nodes <- query @ReplayNode consumer
   length (filter (\(_, n) -> n.namespace == testNamespace) nodes) === 16
   (_, rootB) <- coveringNode consumer otherNamespace (pad64 "aa")

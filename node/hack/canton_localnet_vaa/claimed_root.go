@@ -9,7 +9,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 )
 
-// Wormhole.Core.Replay constants (wormhole-core 0.12.4).
+// Wormhole.Core.Replay constants (wormhole-core 0.12.5).
 const (
 	claimedRootsNamespace    = "wormhole-core:replay-roots"
 	claimedRootDomainTag     = "wormhole-core:replay-root-claim"

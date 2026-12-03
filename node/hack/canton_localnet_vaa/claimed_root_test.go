@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Golden value of Test.TestClaimedReplayRoots.goldenClaimedRootDigest (wormhole-core 0.12.4).
+// Golden value of Test.TestClaimedReplayRoots.goldenClaimedRootDigest (wormhole-core 0.12.5).
 func TestClaimedRootDigestMatchesCoreGoldenValue(t *testing.T) {
 	require.Equal(t, "58d4dc29f0852dca5f0f626ac31c93ace1028ca0a41ba3ef972c0d681a841b4b",
 		claimedRootDigestHex("GoldenConsumer", "golden-namespace"))

@@ -54,7 +54,7 @@ readonly RESNAPSHOT_INTERVAL="1m"
 readonly RESNAPSHOT_INTERVAL_SECONDS=60
 # DefaultLedgerLagBound of node/pkg/cantondisclosure. The suite runs the service with its default bound.
 readonly LEDGER_LAG_BOUND_SECONDS=180
-# Wormhole.Core.Replay.defaultSplitThreshold, the node capacity of every trie: the 129th consume in one namespace splits the root.
+# Wormhole.Core.Replay.replayNodeSplitThreshold, the node capacity of every trie: the 129th consume in one namespace splits the root.
 readonly REPLAY_SPLIT_THRESHOLD=128
 readonly CONSUMES_AFTER_SPLIT=8
 readonly MAX_CONSUMES=$((REPLAY_SPLIT_THRESHOLD + CONSUMES_AFTER_SPLIT))

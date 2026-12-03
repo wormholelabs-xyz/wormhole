@@ -53,7 +53,7 @@ checkFeeRegistryGetsNoPrivilegedAuthority parties instrument = do
 --   * @feeUnits > 0@: after 'checkFeeRegistryGetsNoPrivilegedAuthority', the
 --     allocation leg must pay at least the fee, in the fee instrument, to the
 --     fee recipient, from the payer, executed by the payer, signed by the
---     instrument admin. At fee 0 no registry code runs, so a privileged payer stays valid.
+--     instrument admin. At a message fee of 0 no registry code runs, so a privileged payer stays valid.
 --     The ENTIRE leg amount transfers; overpayment is not refunded.
 --   * A spent allocation fails activeness on reuse.
 --   * @settleBefore@ is not checked: that is the registry's contract, and a time read would burden the publish path.

@@ -476,7 +476,7 @@ with Canton Coin or any standard token, chosen at genesis
   guardian namespace and a `CoreState` co-signer (the source of the receiver
   authority). The `CoreState` precondition rejects `feeRecipient` equal to
   `guardianGovernance`. When a fee is due, `chargeFee` rejects
-  `guardianGovernance` as payer or receiver. At fee 0, no registry code runs.
+  `guardianGovernance` as payer or receiver. At a message fee of 0, no registry code runs. Onboarding fees are never 0.
   In 0.8.0 to 0.8.2 (withdrawn) `feeRecipient` was `guardianGovernance`, so a fee
   registry could publish on any gg-owned `Emitter` (`canton/REDTEAM.md`, F1-core).
 - **Custody is governance-controlled**: `feeRecipient` is the `feeCustody`
@@ -717,7 +717,7 @@ template ReplayNode
 A trie starts as one root (empty prefix, empty set). `ConsumeDigest`
 (consuming, controllers `consumer` and `guardianGovernance`) checks the node covers the digest, rejects
 if the suffix is already present, and recreates the node with it inserted.
-When the node holds `defaultSplitThreshold` (128) suffixes, the consume instead **splits** it. The
+When the node holds `replayNodeSplitThreshold` (128) suffixes, the consume instead **splits** it. The
 split creates all 16 children (one per nibble, empty ones included). It buckets
 suffixes by their first nibble and drops that nibble. Internal nodes are never
 stored. **The invariant: a scope's active nodes partition the digest space —
@@ -748,7 +748,7 @@ In the core, two bodies have the `guardianGovernance` authority and exercise it:
 - `CoreState.VerifyAndConsumeVAA` consumes the digest of a VAA that it checked.
 - `ReplayRootRegistry.ClaimReplayRoot` consumes the claim digest in the claimed-roots tree.
 
-Every node splits at `defaultSplitThreshold`. No caller sets the capacity.
+Every node splits at `replayNodeSplitThreshold`. No caller sets the capacity.
 Thus each new node costs a full VAA verification or a claim fee.
 An attacker can still consume historical public VAAs into its own trie.
 Each costs one verification transaction for about 100 stored bytes. The design accepts this residual growth.
@@ -789,8 +789,8 @@ Properties:
   consumed") — a clean idempotency signal. Until the first split, all of one
   app's
   consumes serialize through its root; 16-way fan-out begins at
-  `defaultSplitThreshold` consumes.
-- **Cost.** `defaultSplitThreshold = 128`: suffixes are ≤64-char hex (~66 B
+  `replayNodeSplitThreshold` consumes.
+- **Cost.** `replayNodeSplitThreshold = 128`: suffixes are ≤64-char hex (~66 B
   serialized), so nodes top out ~8.5 KB, the average consume rewrites ~4 KB,
   and the split transaction redistributes the same bytes across 16 creates
   (~15 KB) — all far below Canton's request caps. Digests are uniform, so a
@@ -1369,7 +1369,12 @@ The `canton-list-publishes` admin command accepts the same `--cantonAuthAudience
 
 In one package line, `core/daml.yaml` sets `upgrades:` to the vendored DAR of the previous release.
 `damlc` then rejects a build that is not a valid smart contract upgrade (SCU) of it.
-The 0.12.4 main package id is `c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467` (Daml SDK 3.7.3).
+The 0.12.5 main package id is `f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16` (Daml SDK 3.7.3).
+0.12.5 is not an SCU upgrade of 0.12.4. It changes the VAA sequence to `VaaSequence`, removes `splitThreshold` from `ReplayNode` and makes the registry fee arguments required.
+Release note: the `VAA` results of `ParseAndVerifyVAA` and `VerifyAndConsumeVAA` carry `sequence` as a `VaaSequence` (16 lowercase hex digits), not an `Int`.
+0.12.5 replaces the 0.12.4 build (`c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467`). No participant vetted 0.12.4.
+
+The 0.12.4 main package id was `c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467` (Daml SDK 3.7.3).
 0.12.4 replaces the 0.12.3 build (`32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371`).
 
 The 0.12.3 main package id is `32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371` (Daml SDK 3.7.3).
@@ -1428,8 +1433,8 @@ No participant outside LocalNet vetted 0.7.0, 0.8.0, 0.8.1, 0.8.2, 0.8.3 or 0.9.
 0.8.0, 0.8.1 and 0.8.2 are withdrawn: their fee registry code runs with the authority of `guardianGovernance` (`REDTEAM.md`, F1-core).
 0.8.3 (`9d546b11014d1272be6b09a0ff9f6204a3401333829531d360e20fabd1b4163d`, and the first build
 `b5613c61c1aac18db84a87e2eb13cde6d544dd953d10c40de0440747e92a7e69`) is withdrawn: the operator signs its core contracts.
-`node/pkg/cantonclient/approved_core_packages.json` approves only 0.12.4.
-A test rejects the 0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.9.0, 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2 and 0.12.3 package ids.
+`node/pkg/cantonclient/approved_core_packages.json` approves only 0.12.5.
+A test rejects the 0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.9.0, 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.12.3 and 0.12.4 package ids.
 [A14_EMITTER_ID_UNIQUENESS.md](A14_EMITTER_ID_UNIQUENESS.md) gives the deployment, the scan, and the integrator cutover.
 The procedure below applies only to a non-breaking version: a valid SCU upgrade of the previous release.
 

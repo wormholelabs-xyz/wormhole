@@ -124,7 +124,7 @@ testCoreTemplateSignatoriesAndObservers = do
   Some emitter <- queryContractId owner emitterCid
   rootCid <- claimReplayRootAs bridge consumer "stakeholders"
   Some root <- queryContractId consumer rootCid
-  forA_ (spreadDigestsUnder "" (defaultSplitThreshold + 1)) (consume consumer "stakeholders")
+  forA_ (spreadDigestsUnder "" (replayNodeSplitThreshold + 1)) (consume consumer "stakeholders")
   (_, child) <- coveringNode consumer "stakeholders" (pad64 "1")
   nibbleCountOfPrefix child.prefix === 1
   _ <- relayGovernance bridge relayer bridge.coreStateCid govTransferFeesVAA
