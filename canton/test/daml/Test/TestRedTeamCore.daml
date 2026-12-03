@@ -25,7 +25,9 @@ import Wormhole.Core.Setup
 import Wormhole.Core.State
 import Wormhole.Core.VAA (VAA)
 import Test.MockToken
-import Test.TestCore (claimedRootsNodeCovering, setup, setupWithInstrument, registerEmitter, publishVia, govSetFeeVAA, devnetGenesisGuardian)
+import Test.TestCore
+  ( claimedRootsNodeCovering, devnetGenesisGuardian, govSetFeeVAA, payOnboardingFee, publishVia, registerEmitter
+  , registerEmitterPaidBy, setup, setupWithInstrument )
 
 -- Generated fixtures (CANTON_VECTORGEN=write rewrites these)
 
@@ -207,8 +209,8 @@ appendVaaBytes encodedVaa suffixBytes = parseHexBytesAsOrAbort (hexBytesOf encod
 
 -- A1: fee bypass
 
--- | A fee-charging registry or raised message fee cannot be skipped by omitting the CoreState or
--- allocation. Shadow-CoreState redirection: Test.TestFees.test*PinsGuardianGovernance.
+-- | A fee-charging registry or raised message fee cannot be skipped with an allocation below the fee
+-- or without an allocation. Shadow-CoreState redirection: Test.TestFees.test*PinsGuardianGovernance.
 testRedTeamA1FeeCannotBeSkipped : Script ()
 testRedTeamA1FeeCannotBeSkipped = do
   (guardianGovernance, coreStateCid) <- setup
@@ -218,22 +220,26 @@ testRedTeamA1FeeCannotBeSkipped = do
   feeRegistryCid <- submit guardianGovernance do
     createCmd (mkInitialEmitterRegistry registryParties 500)
   feeRegistryDisclosure <- fromSome <$> queryDisclosure guardianGovernance feeRegistryCid
-  registerResult <- trySubmit (actAs registrant <> disclose feeRegistryDisclosure) do
+  underpaidRegistration <- payOnboardingFee guardianGovernance registrant 499
+  registerResult <- trySubmit (actAs registrant <> disclose feeRegistryDisclosure <> disclose underpaidRegistration.coreStateDisclosure) do
     exerciseCmd feeRegistryCid RegisterEmitter with
-      requester = registrant, payer = registrant, coreStateCid = None, feeAllocation = None
+      requester = registrant, payer = registrant
+      coreStateCid = underpaidRegistration.coreStateCid, feeAllocation = underpaidRegistration.feeAllocation
       expectedGuardianGovernance = guardianGovernance
-  checkAttackFailedWith "A1 RegisterEmitter without CoreState" "registration fee due" registerResult
+  checkAttackFailedWith "A1 RegisterEmitter below the fee" "fee allocation amount below the fee" registerResult
 
   feeRootRegistryCid <- submit guardianGovernance do
     createCmd (mkInitialReplayRootRegistry registryParties 300)
   feeRootRegistryDisclosure <- fromSome <$> queryDisclosure guardianGovernance feeRootRegistryCid
   (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance registrant "redteam"
-  claimResult <- trySubmit (actAs registrant <> disclose feeRootRegistryDisclosure <> disclose claimedRootsNodeDisclosure) do
+  underpaidClaim <- payOnboardingFee guardianGovernance registrant 299
+  claimResult <- trySubmit (actAs registrant <> disclose feeRootRegistryDisclosure <> disclose claimedRootsNodeDisclosure
+                              <> disclose underpaidClaim.coreStateDisclosure) do
     exerciseCmd feeRootRegistryCid ClaimReplayRoot with
       consumer = registrant, namespace = "redteam"
-      payer = registrant, coreStateCid = None, feeAllocation = None
+      payer = registrant, coreStateCid = underpaidClaim.coreStateCid, feeAllocation = underpaidClaim.feeAllocation
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
-  checkAttackFailedWith "A1 ClaimReplayRoot without CoreState" "claim fee due" claimResult
+  checkAttackFailedWith "A1 ClaimReplayRoot below the fee" "fee allocation amount below the fee" claimResult
 
   feeCoreStateCid <- submitGovernance guardianGovernance coreStateCid govSetFeeVAA
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance feeCoreStateCid
@@ -626,7 +632,7 @@ testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry = do
   firstEmitterCid <- registerEmitter guardianGovernance honestOwner
   let registryParties = RegistryParties with guardianGovernance, onboardingFeeAdmin = partyWithNoRole
   resetResult <- trySubmit (actAs partyWithNoRole) do
-    createCmd (mkInitialEmitterRegistry registryParties 0)
+    createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
   checkAttackFailedWith "A14 party with no role resets the EmitterRegistry" "Authorization failure" resetResult
 
   [(realRegistryCid, realRegistry)] <- query @EmitterRegistry guardianGovernance
@@ -636,7 +642,7 @@ testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry = do
         [ ("archives the real EmitterRegistry", void <$> trySubmit (actAs partyWithNoRole <> disclose realRegistryDisclosure) do
             archiveCmd realRegistryCid)
         , ("sets the registration fee on the real EmitterRegistry", void <$> trySubmit (actAs partyWithNoRole <> disclose realRegistryDisclosure) do
-            exerciseCmd realRegistryCid SetRegistrationFee with newRegistrationFee = 0)
+            exerciseCmd realRegistryCid SetRegistrationFee with newRegistrationFee = minimumRegistrationFee)
         ]
   forA_ partyWithNoRoleAttacks \(attack, runAttack) -> do
     attackResult <- runAttack
@@ -663,7 +669,7 @@ testRedTeamA14RegistryNeedsGuardianGovernance = do
   let registryParties = RegistryParties with guardianGovernance, onboardingFeeAdmin = stranger
       strangerAttacks =
         [ ("creates an EmitterRegistry", void <$> trySubmit (actAs stranger) do
-            createCmd (mkInitialEmitterRegistry registryParties 0))
+            createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee))
         , ("archives the real EmitterRegistry", void <$> trySubmit (actAs stranger <> disclose realRegistryDisclosure) do
             archiveCmd realRegistryCid)
         ]
@@ -672,7 +678,7 @@ testRedTeamA14RegistryNeedsGuardianGovernance = do
     checkAttackFailedWith ("A14 stranger " <> attack) "Authorization failure" attackResult
   [(survivingRegistryCid, _)] <- query @EmitterRegistry guardianGovernance
   survivingRegistryCid === realRegistryCid
-  secondRegistryCid <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties 0)
+  secondRegistryCid <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
   submit guardianGovernance do archiveCmd secondRegistryCid
   submit guardianGovernance do archiveCmd realRegistryCid
   remainingRegistries <- query @EmitterRegistry guardianGovernance
@@ -747,6 +753,10 @@ data PaidChargeBridge = PaidChargeBridge with
     publisherEmitterCid         : ContractId Emitter
     guardianGovernanceEmitterCid : ContractId Emitter
 
+-- | Registration fees that 'setupPaidChargeBridge' pays for its two emitters.
+paidChargeBridgeSetupFees : Int
+paidChargeBridgeSetupFees = 2 * minimumRegistrationFee
+
 setupPaidChargeBridge : MessageFeeAtSetup -> Script PaidChargeBridge
 setupPaidChargeBridge messageFeeAtSetup = do
   feeRegistryAdmin <- allocateParty "F1HostileFeeRegistryAdmin"
@@ -755,7 +765,7 @@ setupPaidChargeBridge messageFeeAtSetup = do
   Some genesisCoreState <- queryContractId guardianGovernance genesisCoreStateCid
   publisher <- allocateParty "F1Publisher"
   publisherEmitterCid <- registerEmitter guardianGovernance publisher
-  guardianGovernanceEmitterCid <- registerEmitter guardianGovernance guardianGovernance
+  guardianGovernanceEmitterCid <- registerEmitterPaidBy guardianGovernance guardianGovernance publisher
   let registryParties = RegistryParties with guardianGovernance, onboardingFeeAdmin = guardianGovernance
   feeEmitterRegistryCid <- submit guardianGovernance do
     createCmd (mkInitialEmitterRegistry registryParties (feeDueAtChargePoint ChargeOnRegisterEmitter))
@@ -788,7 +798,7 @@ submitPaidCharge bridge chargePoint payer feeAllocation extraDisclosures = do
       void <$> trySubmit (submitOptions (coreStateDisclosure :: optionalToList registryDisclosure)) do
         exerciseCmd bridge.feeEmitterRegistryCid RegisterEmitter with
           requester = bridge.publisher, payer
-          coreStateCid = Some bridge.coreStateCid, feeAllocation = Some feeAllocation
+          coreStateCid = bridge.coreStateCid, feeAllocation
           expectedGuardianGovernance = bridge.guardianGovernance
     ChargeOnClaimReplayRoot -> do
       registryDisclosure <- queryDisclosure bridge.guardianGovernance bridge.feeReplayRootRegistryCid
@@ -796,7 +806,7 @@ submitPaidCharge bridge chargePoint payer feeAllocation extraDisclosures = do
       void <$> trySubmit (submitOptions (coreStateDisclosure :: claimedRootsNodeDisclosure :: optionalToList registryDisclosure)) do
         exerciseCmd bridge.feeReplayRootRegistryCid ClaimReplayRoot with
           consumer = bridge.publisher, namespace = "f1-core"
-          payer, coreStateCid = Some bridge.coreStateCid, feeAllocation = Some feeAllocation
+          payer, coreStateCid = bridge.coreStateCid, feeAllocation
           expectedGuardianGovernance = bridge.guardianGovernance, claimedRootsNodeCid
 
 -- | 'checkAttackFailedWith' as a value: 'Some' description when the outcome is
@@ -835,7 +845,7 @@ testRedTeamF1FeeRegistryCannotActAsGuardianGovernance = do
   Some feeEmitterRegistry <- queryContractId bridge.guardianGovernance bridge.feeEmitterRegistryCid
   feeEmitterRegistry.nextId === 0
   collectedFees <- mockBalance bridge.feeRegistryAdmin bridge.feeRecipient bridge.feeInstrument
-  collectedFees === 0.0
+  collectedFees === feeToDecimal paidChargeBridgeSetupFees
 
 -- | With guardianGovernance authority, fee registry code could publish on a guardianGovernance emitter.
 testRedTeamF1FeeRegistryCannotPublishOnGuardianGovernanceEmitter : Script ()
@@ -989,8 +999,8 @@ testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter = do
       (optionalToList (describeUnexpectedCoreStateCreate "fee instrument admin is guardianGovernance"
         CoreStateCreateRejectedByEnsure genesisResult))
     Right coreStateCid -> do
-      _ <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties 0)
-      guardianGovernanceEmitterCid <- registerEmitter guardianGovernance guardianGovernance
+      _ <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
+      guardianGovernanceEmitterCid <- registerEmitterPaidBy guardianGovernance guardianGovernance unrelatedPayer
       replayRootRegistryCid <- submit guardianGovernance do
         createCmd (mkInitialReplayRootRegistry registryParties (feeDueAtChargePoint ChargeOnClaimReplayRoot))
       claimedRootsNodeCid <- submit guardianGovernance do createCmd (mkInitialClaimedRootsNode guardianGovernance)
@@ -1008,7 +1018,7 @@ testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter = do
           <> discloseMany [coreStateDisclosure, registryDisclosure, emitterDisclosure, claimedRootsNodeDisclosure]) do
         exerciseCmd replayRootRegistryCid ClaimReplayRoot with
           consumer = unrelatedPayer, namespace = "b1"
-          payer = unrelatedPayer, coreStateCid = Some coreStateCid, feeAllocation = Some forgedPublishAllocation
+          payer = unrelatedPayer, coreStateCid, feeAllocation = forgedPublishAllocation
           expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
       checkNoAttackAccepted "B1 forged publish on the guardianGovernance emitter"
         (optionalToList (describeUnexpectedOutcome "paid ClaimReplayRoot"
@@ -1074,7 +1084,7 @@ testRedTeamF1CoreStateChargeChoicesRejectPrivilegedPayer = do
     pure (describeUnexpectedOutcome (chargeChoice <> ": " <> expectedFailure) expectedFailure chargeResult)
   checkNoAttackAccepted "F1-core CoreState charge choices" (catOptionals unexpectedOutcomes)
   collectedFees <- mockBalance bridge.feeRegistryAdmin bridge.feeRecipient bridge.feeInstrument
-  collectedFees === 0.0
+  collectedFees === feeToDecimal paidChargeBridgeSetupFees
 
 -- | Every charge point pays the fee recipient, and guardianGovernance holds no fees.
 testFeeCustodyReceivesFeesOnEveryChargePoint : Script ()
@@ -1089,6 +1099,6 @@ testFeeCustodyReceivesFeesOnEveryChargePoint = do
       Right () -> pure ()
       Left chargeError -> abort (show chargePoint <> ": paid charge rejected: " <> show chargeError)
   feeCustodyBalance <- mockBalance bridge.feeRegistryAdmin bridge.feeRecipient bridge.feeInstrument
-  feeCustodyBalance === feeToDecimal (sum (map feeDueAtChargePoint allFeeChargePoints))
+  feeCustodyBalance === feeToDecimal (paidChargeBridgeSetupFees + sum (map feeDueAtChargePoint allFeeChargePoints))
   guardianGovernanceBalance <- mockBalance bridge.feeRegistryAdmin bridge.guardianGovernance bridge.feeInstrument
   guardianGovernanceBalance === 0.0

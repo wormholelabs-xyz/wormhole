@@ -13,7 +13,7 @@ import Wormhole.Core.Bytes
 import Wormhole.Core.Replay
 import Wormhole.Core.Setup
 import Wormhole.Core.State
-import Test.TestCore (claimedRootsNodeCovering, setup)
+import Test.TestCore (claimedRootsNodeCovering, payOnboardingFee, setup)
 import Test.TestRedTeamCore (checkAttackFailedWith)
 
 partyOfText : Text -> Party
@@ -85,15 +85,19 @@ data ClaimFixture = ClaimFixture with
 
 tryClaimReplayRootWithNode : Party -> Party -> Text -> (ContractId ReplayNode, Disclosure) -> Script (Either SubmitError (ContractId ReplayNode))
 tryClaimReplayRootWithNode guardianGovernance consumer namespace (claimedRootsNodeCid, claimedRootsNodeDisclosure) = do
-  [(registryCid, _)] <- query @ReplayRootRegistry guardianGovernance
+  [(registryCid, registry)] <- query @ReplayRootRegistry guardianGovernance
   registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
-  trySubmit (actAs consumer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure) do
+  -- 'chargeFee' rejects guardianGovernance as payer: a gg claim (NTT shape) has a separate payer
+  payer <- if consumer == guardianGovernance then allocateParty "ClaimFeePayer" else pure consumer
+  payment <- payOnboardingFee guardianGovernance payer registry.claimFee
+  trySubmit (actAs consumer <> actAs payer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure
+               <> disclose payment.coreStateDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
       consumer
       namespace
-      payer = consumer
-      coreStateCid = None
-      feeAllocation = None
+      payer
+      coreStateCid = payment.coreStateCid
+      feeAllocation = payment.feeAllocation
       expectedGuardianGovernance = guardianGovernance
       claimedRootsNodeCid
 
@@ -242,7 +246,7 @@ testSameGuardianGovernanceRegenesisReusesClaimedRootsTree = do
       evictedGovernanceMaxTimestampSeconds = replayRecord.evictedGovernanceMaxTimestampSeconds
   _ <- submit guardianGovernance do
     createCmd (mkInitialReplayRootRegistry
-      (RegistryParties with guardianGovernance, onboardingFeeAdmin = firstRegistry.onboardingFeeAdmin) 0)
+      (RegistryParties with guardianGovernance, onboardingFeeAdmin = firstRegistry.onboardingFeeAdmin) minimumClaimFee)
   nodes <- query @ReplayNode guardianGovernance
   length (filter (\(_, node) -> node.consumer == guardianGovernance && node.namespace == claimedRootsNamespace) nodes) === 1
   repeatClaim <- tryClaimReplayRoot guardianGovernance integrator "app"

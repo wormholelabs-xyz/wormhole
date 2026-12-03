@@ -13,7 +13,7 @@ import Wormhole.Core.Fees (feeToDecimal, emptyExtraArgs)
 import Wormhole.Core.Setup
 import Wormhole.Core.State
 import Test.MockToken
-import Test.TestCore (claimedRootsNodeCovering, setupWithInstrument, registerEmitter, govSetFeeVAA, devnetGenesisGuardian)
+import Test.TestCore (claimedRootsNodeCovering, devnetGenesisGuardian, govSetFeeVAA, payOnboardingFee, registerEmitter, setupWithInstrument)
 import Wormhole.Core.Bytes
 
 -- | Bridge with a mock fee instrument; govSetFeeVAA sets messageFee = 1000 when submitted.
@@ -74,7 +74,7 @@ testMessageFeeLifecycle = do
   msg1.sequence === 1
   msg1.payload === parseHexTextOrAbort "bb"
   feeRecipientBalance <- mockBalance mockAdmin feeRecipient mockFeeInstrument
-  feeRecipientBalance === feeToDecimal mockFee
+  feeRecipientBalance === feeToDecimal (minimumRegistrationFee + mockFee)
 
   -- The allocation is consumed: reusing it fails on activeness.
   let emId2 = emitterCidAfterSecondPublish
@@ -182,7 +182,7 @@ testOverpayTransfersWholeAmount = do
       nonce = 1, payload = parseHexTextOrAbort "aa", consistencyLevel = 0
       coreStateCid = coreStateCid', payer = alice, feeAllocation = Some feePay
   feeRecipientBalance <- mockBalance mockAdmin feeRecipient mockFeeInstrument
-  feeRecipientBalance === feeToDecimal (2 * mockFee)
+  feeRecipientBalance === feeToDecimal (minimumRegistrationFee + 2 * mockFee)
 
 -- | Onboarding fees: a nonzero-fee 'EmitterRegistry' charges through the CoreState and rejects a
 -- missing CoreState or allocation.
@@ -195,20 +195,17 @@ testRegistrationFee = do
     createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance, onboardingFeeAdmin = guardianGovernance) 500)
   registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
-  -- Fee due: no CoreState / no allocation both rejected.
-  submitMustFail (actAs bob <> disclose registryDisclosure) do
-    exerciseCmd registryCid RegisterEmitter with
-      requester = bob, payer = bob, coreStateCid = None, feeAllocation = None
-      expectedGuardianGovernance = guardianGovernance
+  -- An allocation below the fee is rejected.
+  underpaidFeePay <- mintAndAllocate mockAdmin bob feeRecipient mockFeeInstrument (feeToDecimal 499)
   submitMustFail (actAs bob <> disclose registryDisclosure <> disclose coreStateDisclosure) do
     exerciseCmd registryCid RegisterEmitter with
-      requester = bob, payer = bob, coreStateCid = Some coreStateCid, feeAllocation = None
+      requester = bob, payer = bob, coreStateCid, feeAllocation = underpaidFeePay
       expectedGuardianGovernance = guardianGovernance
   -- Paid registration succeeds; the fee lands with the recipient.
   feePay <- mintAndAllocate mockAdmin bob feeRecipient mockFeeInstrument (feeToDecimal 500)
   (registryCid', emitterCid) <- submit (actAs bob <> disclose registryDisclosure <> disclose coreStateDisclosure) do
     exerciseCmd registryCid RegisterEmitter with
-      requester = bob, payer = bob, coreStateCid = Some coreStateCid, feeAllocation = Some feePay
+      requester = bob, payer = bob, coreStateCid, feeAllocation = feePay
       expectedGuardianGovernance = guardianGovernance
   Some bobEmitter <- queryContractId bob emitterCid
   bobEmitter.owner === bob
@@ -223,7 +220,7 @@ testRegistrationFee = do
   payerFeePay <- mintAndAllocate mockAdmin regPayer feeRecipient mockFeeInstrument (feeToDecimal 500)
   (_, secondEmitterCid) <- submit (actAs dave <> actAs regPayer <> disclose registryDisclosure' <> disclose coreStateDisclosure) do
     exerciseCmd registryCid' RegisterEmitter with
-      requester = dave, payer = regPayer, coreStateCid = Some coreStateCid, feeAllocation = Some payerFeePay
+      requester = dave, payer = regPayer, coreStateCid, feeAllocation = payerFeePay
       expectedGuardianGovernance = guardianGovernance
   Some daveEmitter <- queryContractId dave secondEmitterCid
   daveEmitter.owner === dave
@@ -240,7 +237,7 @@ testSetRegistrationFee = do
   _ <- registerEmitter guardianGovernance outsider
   [(registryCid, registry)] <- query @EmitterRegistry guardianGovernance
   registry.nextId === 2
-  registry.registrationFee === 0
+  registry.registrationFee === minimumRegistrationFee
   registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
   let feeAdmin = registry.onboardingFeeAdmin
       unauthorizedSubmitters =
@@ -256,7 +253,8 @@ testSetRegistrationFee = do
       Right _ -> abort ("SetRegistrationFee accepted from " <> submitterName)
 
   forA_
-    [ ("a negative fee", -1, "registration fee must not be negative")
+    [ ("a negative fee", -1, "registration fee below minimumRegistrationFee")
+    , ("a zero fee", 0, "registration fee below minimumRegistrationFee")
     , ("a fee above maxOnboardingFee", maxOnboardingFee + 1, "registration fee exceeds maxOnboardingFee")
     ] \(caseName, newRegistrationFee, expectedText) -> do
     setFeeResult <- trySubmit (actAs feeAdmin <> disclose registryDisclosure) do
@@ -276,14 +274,15 @@ testSetRegistrationFee = do
   bob <- allocateParty "SetFeeBob"
   registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance feeRegCid
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
-  submitMustFail (actAs bob <> disclose registryDisclosure) do
+  underpaidFeePay <- mintAndAllocate mockAdmin bob feeRecipient mockFeeInstrument (feeToDecimal minimumRegistrationFee)
+  submitMustFail (actAs bob <> disclose registryDisclosure <> disclose coreStateDisclosure) do
     exerciseCmd feeRegCid RegisterEmitter with
-      requester = bob, payer = bob, coreStateCid = None, feeAllocation = None
+      requester = bob, payer = bob, coreStateCid, feeAllocation = underpaidFeePay
       expectedGuardianGovernance = guardianGovernance
   feePay <- mintAndAllocate mockAdmin bob feeRecipient mockFeeInstrument (feeToDecimal 500)
   (_, emitterCid) <- submit (actAs bob <> disclose registryDisclosure <> disclose coreStateDisclosure) do
     exerciseCmd feeRegCid RegisterEmitter with
-      requester = bob, payer = bob, coreStateCid = Some coreStateCid, feeAllocation = Some feePay
+      requester = bob, payer = bob, coreStateCid, feeAllocation = feePay
       expectedGuardianGovernance = guardianGovernance
   Some bobEmitter <- queryContractId bob emitterCid
   bobEmitter.emitterId === 2
@@ -299,16 +298,17 @@ testClaimFee = do
   registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
   (carolNodeCid, carolNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance carol "fees"
+  underpaidFeePay <- mintAndAllocate mockAdmin carol feeRecipient mockFeeInstrument (feeToDecimal 299)
   submitMustFail (actAs carol <> disclose registryDisclosure <> disclose coreStateDisclosure <> disclose carolNodeDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
       consumer = carol, namespace = "fees"
-      payer = carol, coreStateCid = Some coreStateCid, feeAllocation = None
+      payer = carol, coreStateCid, feeAllocation = underpaidFeePay
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid = carolNodeCid
   feePay <- mintAndAllocate mockAdmin carol feeRecipient mockFeeInstrument (feeToDecimal 300)
   rootCid <- submit (actAs carol <> disclose registryDisclosure <> disclose coreStateDisclosure <> disclose carolNodeDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
       consumer = carol, namespace = "fees"
-      payer = carol, coreStateCid = Some coreStateCid, feeAllocation = Some feePay
+      payer = carol, coreStateCid, feeAllocation = feePay
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid = carolNodeCid
   Some root <- queryContractId carol rootCid
   hexTextOf root.prefix === ""
@@ -323,7 +323,7 @@ testClaimFee = do
   rootCid2 <- submit (actAs dave <> actAs claimPayer <> disclose registryDisclosure <> disclose coreStateDisclosure <> disclose daveNodeDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
       consumer = dave, namespace = "fees"
-      payer = claimPayer, coreStateCid = Some coreStateCid, feeAllocation = Some payerFeePay
+      payer = claimPayer, coreStateCid, feeAllocation = payerFeePay
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid = daveNodeCid
   Some root2 <- queryContractId dave rootCid2
   hexTextOf root2.prefix === ""
@@ -398,8 +398,8 @@ testRegisterEmitterPinsGuardianGovernance = do
     exerciseCmd registryCid RegisterEmitter with
       requester = bob
       payer = bob
-      coreStateCid = Some fakeCoreStateCid
-      feeAllocation = Some feePay
+      coreStateCid = fakeCoreStateCid
+      feeAllocation = feePay
       expectedGuardianGovernance = guardianGovernance
   case submitResult of
     Left (FailureStatusError fs) ->
@@ -417,7 +417,7 @@ testRegisterEmitterChecksExpectedGuardianGovernance = do
   rogueGovernance <- allocateParty "ExpectedGovRogue"
   requester <- allocateParty "ExpectedGovRequester"
   _ <- submit rogueGovernance do
-    createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = rogueGovernance, onboardingFeeAdmin = rogueGovernance) 0)
+    createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = rogueGovernance, onboardingFeeAdmin = rogueGovernance) minimumRegistrationFee)
   -- Columns: case name | guardianGovernance of the registry | expectedGuardianGovernance | expected failure
   let registrationCases =
         [ ("the real guardianGovernance on the real registry", realGovernance, realGovernance, None)
@@ -429,9 +429,10 @@ testRegisterEmitterChecksExpectedGuardianGovernance = do
   forA_ registrationCases \(caseName, registryGovernance, expectedGuardianGovernance, expectedFailure) -> do
     [(currentRegistryCid, _)] <- query @EmitterRegistry registryGovernance
     registryDisclosure <- fromSome <$> queryDisclosure registryGovernance currentRegistryCid
-    registrationResult <- trySubmit (actAs requester <> disclose registryDisclosure) do
+    payment <- payOnboardingFee realGovernance requester minimumRegistrationFee
+    registrationResult <- trySubmit (actAs requester <> disclose registryDisclosure <> disclose payment.coreStateDisclosure) do
       exerciseCmd currentRegistryCid RegisterEmitter with
-        requester, payer = requester, coreStateCid = None, feeAllocation = None
+        requester, payer = requester, coreStateCid = payment.coreStateCid, feeAllocation = payment.feeAllocation
         expectedGuardianGovernance
     case (expectedFailure, registrationResult) of
       (None, Right _) -> pure ()
@@ -463,7 +464,7 @@ testClaimReplayRootPinsGuardianGovernance = do
   submitResult <- trySubmit (actAs carol <> disclose registryDisclosure <> disclose fakeDisclosure <> disclose carolNodeDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
       consumer = carol, namespace = "fees"
-      payer = carol, coreStateCid = Some fakeCoreStateCid, feeAllocation = Some feePay
+      payer = carol, coreStateCid = fakeCoreStateCid, feeAllocation = feePay
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid = carolNodeCid
   case submitResult of
     Left (FailureStatusError fs) ->

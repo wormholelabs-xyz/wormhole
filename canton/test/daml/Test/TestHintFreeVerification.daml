@@ -23,7 +23,7 @@ import Test.TestRedTeamCore
 import Test.TestCore
   ( claimedRootsNodeCovering, devnetGenesisGuardian, devnetGuardian, devnetGuardianMember, devnetGuardianPubKey, devnetGuardianSet1Key
   , devnetGuardianSet1PubKey, fixtureVaaTimestampSeconds
-  , govGuardianSetUpgradeVAA, govSetFeeVAA, numberCases, set1MessageVAA, setup )
+  , govGuardianSetUpgradeVAA, govSetFeeVAA, numberCases, payOnboardingFee, set1MessageVAA, setup )
 
 -- | Set 1 member of 'govGuardianSetUpgradeVAA' with its key attached.
 devnetGuardianSet1Member : GuardianSetMember
@@ -74,13 +74,14 @@ testVerifyWithoutHintsByExternalParty = do
   (guardianGovernance, coreStateCid) <- setup
   integrator <- allocateParty "HintFreeIntegrator"
   verifyAs guardianGovernance integrator coreStateCid govSetFeeVAA >>= checkVerifiedBySet "govSetFeeVAA" 0
-  [(registryCid, _)] <- query @ReplayRootRegistry guardianGovernance
+  [(registryCid, registry)] <- query @ReplayRootRegistry guardianGovernance
   registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
   (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance integrator "hint-free"
-  rootCid <- submit (actAs integrator <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure) do
+  payment <- payOnboardingFee guardianGovernance integrator registry.claimFee
+  rootCid <- submit (actAs integrator <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure <> disclose payment.coreStateDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
       consumer = integrator, namespace = "hint-free"
-      payer = integrator, coreStateCid = None, feeAllocation = None
+      payer = integrator, coreStateCid = payment.coreStateCid, feeAllocation = payment.feeAllocation
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
   (vaa, _) <- submit (actAs integrator <> disclose coreStateDisclosure) do

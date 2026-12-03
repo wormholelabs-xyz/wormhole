@@ -16,7 +16,8 @@ import Wormhole.Core.GuardianSet (GuardianSet(..), GuardianSetMember(..))
 import Wormhole.Core.Replay
 import Wormhole.Core.Setup
 import Wormhole.Core.State
-import Test.TestCore (claimedRootsNodeCovering, devnetGuardian, devnetGuardianPubKey, govSetFeeVAA, registerEmitter, setupWithPartyLabel)
+import Test.TestCore (devnetGuardian, devnetGuardianPubKey, govSetFeeVAA, registerEmitter, setupWithPartyLabel)
+import Test.TestReplay (registerReplayRoot)
 
 -- | One value at one ledger boundary.
 data ForgedValueCase
@@ -148,14 +149,7 @@ runForgedValueCase partyLabel forgedCase = do
 
 claimReplayRoot : Party -> Party -> Script (ContractId ReplayNode)
 claimReplayRoot guardianGovernance consumer = do
-  [(registryCid, _)] <- query @ReplayRootRegistry guardianGovernance
-  registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
-  (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance consumer "forged"
-  submit (actAs consumer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure) do
-    exerciseCmd registryCid ClaimReplayRoot with
-      consumer, namespace = "forged"
-      payer = consumer, coreStateCid = None, feeAllocation = None
-      expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
+  registerReplayRoot guardianGovernance consumer "forged"
 
 -- | Valid control values: the harness accepts each one, so a rejection in the
 -- shell table comes from the forged value.

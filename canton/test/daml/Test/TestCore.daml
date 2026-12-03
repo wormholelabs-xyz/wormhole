@@ -11,14 +11,18 @@ import DA.Map qualified as Map
 import DA.Optional (fromOptional, fromSome)
 import DA.Text qualified as T
 import DA.Time (addRelTime, microseconds, seconds, time)
+import Splice.Api.Token.AllocationV1 (Allocation)
 import Splice.Api.Token.HoldingV1 (InstrumentId(..))
+import Splice.Api.Token.MetadataV1 (ExtraArgs)
 import Wormhole.Core.Bytes
+import Wormhole.Core.Fees (feeToDecimal)
 import Wormhole.Core.Governance (GovernanceAction(..))
 import Wormhole.Core.GuardianSet
 import Wormhole.Core.Replay
 import Wormhole.Core.State
 import Wormhole.Core.Setup
 import Wormhole.Core.VAA ()   -- HasField instances for VAA record-dot access
+import Test.MockToken (mintAndAllocate)
 
 -- Tilt devnet guardian address.
 devnetGuardian : GuardianAddress
@@ -92,8 +96,8 @@ setupWithGenesisGuardianSetIndex partyLabel genesisIndex optionalFeeInstrument =
                  defaultGovernanceContract
                  GenesisGuardianSet with guardianSetIndex = genesisIndex, guardians = [devnetGenesisGuardian]
                  feeInstrument feeCustody)
-  _ <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties 0)
-  _ <- submit guardianGovernance do createCmd (mkInitialReplayRootRegistry registryParties 0)
+  _ <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
+  _ <- submit guardianGovernance do createCmd (mkInitialReplayRootRegistry registryParties minimumClaimFee)
   _ <- submit guardianGovernance do createCmd (mkInitialClaimedRootsNode guardianGovernance)
   pure (guardianGovernance, coreStateCid)
 
@@ -114,18 +118,53 @@ claimedRootsNodeCovering guardianGovernance consumer namespace = do
       pure (nodeCid, nodeDisclosure)
     coveringNodes -> abort ("expected one covering claimed-roots node, found " <> show (length coveringNodes))
 
+-- | An onboarding fee paid through the one 'CoreState' of a guardianGovernance.
+data OnboardingFeePayment = OnboardingFeePayment with
+    coreStateCid        : ContractId CoreState
+    coreStateDisclosure : Disclosure
+    feeAllocation       : (ContractId Allocation, ExtraArgs)
+
+-- | Mints an allocation of @fee@ from @payer@ to the feeRecipient of the 'CoreState' of @guardianGovernance@,
+-- signed by its fee instrument admin (Test.MockToken).
+payOnboardingFee : Party -> Party -> Int -> Script OnboardingFeePayment
+payOnboardingFee guardianGovernance payer fee = do
+  coreStates <- query @CoreState guardianGovernance
+  (coreStateCid, coreState) <- case filter (\(_, coreState) -> coreState.guardianGovernance == guardianGovernance) coreStates of
+    [one] -> pure one
+    others -> abort ("expected one CoreState of the guardianGovernance, found " <> show (length others))
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  feeAllocation <- mintAndAllocate coreState.feeInstrument.admin payer coreState.feeRecipient coreState.feeInstrument (feeToDecimal fee)
+  pure OnboardingFeePayment with coreStateCid, coreStateDisclosure, feeAllocation
+
+-- | A 'CoreState' of @guardianGovernance@ with its own fee custody and placeholder fee instrument, so a
+-- registry of that anchor can charge its fee. Returns the cid.
+createFeeChargingCoreState : Party -> Text -> Script (ContractId CoreState)
+createFeeChargingCoreState guardianGovernance partyLabel = do
+  feeCustody <- allocateParty ("FeeCustody" <> partyLabel)
+  feeInstrumentAdmin <- allocateParty ("UnusedFeeInstrumentAdmin" <> partyLabel)
+  submit (actAs guardianGovernance <> actAs feeCustody) do
+    createCmd (mkInitialCoreState guardianGovernance solanaGovernanceChainId defaultGovernanceContract
+                 GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]
+                 (InstrumentId with admin = feeInstrumentAdmin, id = "UNUSED") feeCustody)
+
 -- | Register an emitter for @owner@ as production does: the requester submits alone against the
--- disclosed 'EmitterRegistry' (disclosure fetched as guardianGovernance).
+-- disclosed 'EmitterRegistry' and 'CoreState' (disclosures fetched as guardianGovernance) and pays the fee.
 registerEmitter : Party -> Party -> Script (ContractId Emitter)
-registerEmitter guardianGovernance owner = do
-  [(registryCid, _)] <- query @EmitterRegistry guardianGovernance
+registerEmitter guardianGovernance owner = registerEmitterPaidBy guardianGovernance owner owner
+
+-- | 'registerEmitter' with a separate @payer@; a guardianGovernance-owned emitter needs one, since
+-- 'chargeFee' rejects guardianGovernance as payer.
+registerEmitterPaidBy : Party -> Party -> Party -> Script (ContractId Emitter)
+registerEmitterPaidBy guardianGovernance owner payer = do
+  [(registryCid, registry)] <- query @EmitterRegistry guardianGovernance
   registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
-  (_, emitterCid) <- submit (actAs owner <> disclose registryDisclosure) do
+  payment <- payOnboardingFee guardianGovernance payer registry.registrationFee
+  (_, emitterCid) <- submit (actAs owner <> actAs payer <> disclose registryDisclosure <> disclose payment.coreStateDisclosure) do
     exerciseCmd registryCid RegisterEmitter with
       requester = owner
-      payer = owner    -- direct registration: own payer, controller set collapses
-      coreStateCid = None
-      feeAllocation = None
+      payer
+      coreStateCid = payment.coreStateCid
+      feeAllocation = payment.feeAllocation
       expectedGuardianGovernance = guardianGovernance
   pure emitterCid
 
@@ -271,12 +310,13 @@ testEmitterIdBounds = do
         emitterAddress = emitterAddressFor guardianGovernance owner (max 0 emitterId)
         sequence
       registryCases =
-        [ ("registry nextId -1", registryWith 0 (-1), False)
-        , ("registry nextId 0", registryWith 0 0, True)
-        , ("registry nextId maxEmitterId + 1", registryWith 0 (maxEmitterIdLiteral + 1), True)
-        , ("registry nextId maxEmitterId + 2", registryWith 0 (maxEmitterIdLiteral + 2), False)
+        [ ("registry nextId -1", registryWith minimumRegistrationFee (-1), False)
+        , ("registry nextId 0", registryWith minimumRegistrationFee 0, True)
+        , ("registry nextId maxEmitterId + 1", registryWith minimumRegistrationFee (maxEmitterIdLiteral + 1), True)
+        , ("registry nextId maxEmitterId + 2", registryWith minimumRegistrationFee (maxEmitterIdLiteral + 2), False)
         , ("registration fee -1", registryWith (-1) 0, False)
-        , ("registration fee 0", registryWith 0 0, True)
+        , ("registration fee 0", registryWith 0 0, False)
+        , ("registration fee minimumRegistrationFee", registryWith minimumRegistrationFee 0, True)
         , ("registration fee maxOnboardingFee", registryWith maxOnboardingFeeLiteral 0, True)
         , ("registration fee maxOnboardingFee + 1", registryWith (maxOnboardingFeeLiteral + 1) 0, False)
         ]
@@ -306,18 +346,20 @@ testEmitterIdBounds = do
 
   -- The last id is issued; the registry then holds maxEmitterId + 1 and issues no more.
   lastIdRegistryCid <- submit guardianGovernance do
-    createCmd (registryWith 0 maxEmitterIdLiteral)
+    createCmd (registryWith minimumRegistrationFee maxEmitterIdLiteral)
   lastIdRegistryDisclosure <- fromSome <$> queryDisclosure guardianGovernance lastIdRegistryCid
-  (exhaustedRegistryCid, lastEmitterCid) <- submit (actAs owner <> disclose lastIdRegistryDisclosure) do
+  lastIdPayment <- payOnboardingFee guardianGovernance owner minimumRegistrationFee
+  (exhaustedRegistryCid, lastEmitterCid) <- submit (actAs owner <> disclose lastIdRegistryDisclosure <> disclose lastIdPayment.coreStateDisclosure) do
     exerciseCmd lastIdRegistryCid RegisterEmitter with
-      requester = owner, payer = owner, coreStateCid = None, feeAllocation = None
+      requester = owner, payer = owner, coreStateCid = lastIdPayment.coreStateCid, feeAllocation = lastIdPayment.feeAllocation
       expectedGuardianGovernance = guardianGovernance
   Some lastEmitter <- queryContractId owner lastEmitterCid
   lastEmitter.emitterId === maxEmitterIdLiteral
   exhaustedRegistryDisclosure <- fromSome <$> queryDisclosure guardianGovernance exhaustedRegistryCid
-  exhaustedResult <- trySubmit (actAs owner <> disclose exhaustedRegistryDisclosure) do
+  exhaustedPayment <- payOnboardingFee guardianGovernance owner minimumRegistrationFee
+  exhaustedResult <- trySubmit (actAs owner <> disclose exhaustedRegistryDisclosure <> disclose exhaustedPayment.coreStateDisclosure) do
     exerciseCmd exhaustedRegistryCid RegisterEmitter with
-      requester = owner, payer = owner, coreStateCid = None, feeAllocation = None
+      requester = owner, payer = owner, coreStateCid = exhaustedPayment.coreStateCid, feeAllocation = exhaustedPayment.feeAllocation
       expectedGuardianGovernance = guardianGovernance
   checkCreateOutcome "registration after maxEmitterId" False exhaustedResult
 
@@ -730,10 +772,10 @@ testArchives = do
   stranger <- allocateParty "ArchStranger"
   Some cs <- queryContractId guardianGovernance coreStateCid
   -- CoreState is co-signed, so archiving needs guardianGovernance and feeRecipient.
-  submitMustFail guardianGovernance do archiveCmd coreStateCid
-  submit (actAs guardianGovernance <> actAs cs.feeRecipient) do archiveCmd coreStateCid
   bob <- allocateParty "ArchBob"
   emitterCid <- registerEmitter guardianGovernance bob
+  submitMustFail guardianGovernance do archiveCmd coreStateCid
+  submit (actAs guardianGovernance <> actAs cs.feeRecipient) do archiveCmd coreStateCid
   -- Emitter is signed by the owner and guardianGovernance; both must authorize.
   submitMustFail bob do archiveCmd emitterCid
   submit (actAs bob <> actAs guardianGovernance) do archiveCmd emitterCid
