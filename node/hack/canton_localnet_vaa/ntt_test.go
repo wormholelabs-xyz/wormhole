@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/hex"
+	"math"
 	"strings"
 	"testing"
 
@@ -148,6 +149,75 @@ func TestParseVAARequestNttKinds(t *testing.T) {
 		{"ntt-instrument-id with an empty admin party", "-kind ntt-instrument-id -admin-party= -instrument-nonce 0", "-admin-party must not be empty"},
 	}
 	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := parseVAARequest(strings.Fields(testCase.commandLine))
+			require.ErrorContains(t, err, testCase.expectedErrorMessage)
+		})
+	}
+}
+
+// Payload of acceptAdminHappyVAA in canton/test/daml/Test/TestNtt.daml of the NTT repository (chain 72).
+func TestEncodeNttAcceptAdminToGovernanceMatchesTheNttVector(t *testing.T) {
+	const acceptAdminHappyPayload = "00000000000000000000000000000000000000000000000000000000004e7474" + "01" + "0048" +
+		"00000000000000000000000000000000000000000000000000000000000000aa" + "0000000000000000"
+	encoded := encodeNttAcceptAdminToGovernance(72, mustHex32(t, strings.Repeat("00", 31)+"aa"), 0)
+	require.Equal(t, acceptAdminHappyPayload, hex.EncodeToString(encoded))
+	require.Len(t, encoded, nttGovernanceAcceptAdminPayloadLength)
+}
+
+func TestEncodeNttAcceptAdminToGovernanceFieldOffsets(t *testing.T) {
+	managerAddress := mustHex32(t, strings.Repeat("5d", 32))
+	tests := []struct {
+		name          string
+		configEpoch   uint64
+		expectedEpoch string
+	}{
+		{"epoch 0", 0, "0000000000000000"},
+		{"epoch 1", 1, "0000000000000001"},
+		{"max epoch", math.MaxUint64, "ffffffffffffffff"},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			encoded := encodeNttAcceptAdminToGovernance(uint16(vaa.ChainIDCanton), managerAddress, testCase.configEpoch)
+			require.Len(t, encoded, nttGovernanceAcceptAdminPayloadLength)
+			require.Equal(t, nttGovernanceModule[:], encoded[:32])
+			require.Equal(t, byte(nttGovernanceAcceptAdminAction), encoded[32])
+			require.Equal(t, "004b", hex.EncodeToString(encoded[33:35]))
+			require.Equal(t, managerAddress[:], encoded[35:67])
+			require.Equal(t, testCase.expectedEpoch, hex.EncodeToString(encoded[67:75]))
+		})
+	}
+}
+
+func TestParseVAARequestNttAcceptAdmin(t *testing.T) {
+	managerHex := strings.Repeat("5d", 32)
+	complete := "-kind ntt-accept-admin -signing-set-index 1 -signing-key-indices 1 -sequence 9 -manager-address " + managerHex + " -config-epoch 3"
+	request, err := parseVAARequest(strings.Fields(complete))
+	require.NoError(t, err)
+	require.Equal(t, vaaKindNttAcceptAdmin, request.kind)
+	require.Equal(t, mustHex32(t, managerHex), request.nttAcceptAdminManagerAddress)
+	require.Equal(t, uint64(3), request.nttAcceptAdminConfigEpoch)
+
+	emitterChain, emitterAddress, payload, err := buildPayload(request)
+	require.NoError(t, err)
+	require.Equal(t, vaa.GovernanceChain, emitterChain)
+	require.Equal(t, vaa.GovernanceEmitter, emitterAddress)
+	require.Equal(t, encodeNttAcceptAdminToGovernance(uint16(vaa.ChainIDCanton), mustHex32(t, managerHex), 3), payload)
+
+	failures := []struct {
+		name                 string
+		commandLine          string
+		expectedErrorMessage string
+	}{
+		{"without manager address", strings.Replace(complete, " -manager-address "+managerHex, "", 1), "-kind ntt-accept-admin requires -manager-address"},
+		{"without config epoch", strings.Replace(complete, " -config-epoch 3", "", 1), "-kind ntt-accept-admin requires -config-epoch"},
+		{"31-byte manager address", strings.Replace(complete, managerHex, strings.Repeat("5d", 31), 1), "manager-address: expected 32 bytes"},
+		{"uppercase manager address", strings.Replace(complete, managerHex, strings.Repeat("5D", 32), 1), "manager-address: expected 32 bytes"},
+		{"negative config epoch", strings.Replace(complete, "-config-epoch 3", "-config-epoch -1", 1), "invalid value"},
+		{"manager address on message", "-kind message -manager-address " + managerHex, "flag -manager-address applies only to -kind ntt-accept-admin"},
+		{"config epoch on message", "-kind message -config-epoch 1", "flag -config-epoch applies only to -kind ntt-accept-admin"},
+	}
+	for _, testCase := range failures {
 		t.Run(testCase.name, func(t *testing.T) {
 			_, err := parseVAARequest(strings.Fields(testCase.commandLine))
 			require.ErrorContains(t, err, testCase.expectedErrorMessage)
