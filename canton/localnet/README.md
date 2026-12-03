@@ -856,7 +856,10 @@ The update id is the same on each participant.
   The DSO updates this round one time each 24 hours.
   Thus the custody pot can be from round 0, and then the option has no effect.
 - The validator wallet automation merges the Amulets of each wallet user. A custodian that is a wallet user loses its
-  custody pot this way, about 3 minutes after the pot exists. Then `Transfer` and `Release` fail until `ConsolidateCustody`.
+  custody pot this way, about 3 minutes after the pot exists. Then `Transfer` and `Release` fail.
+  `ConsolidateCustody` cannot repair this `LockedLedger`.
+  A custodial deployment repairs it with `ReplaceCustodyHoldings`.
+  A deployment that `guardianGovernance` administers repairs it with `ReplaceCustodyByDonation`.
   Set `NTT_CUSTODY_MERGE_WAIT_SECONDS` (0 to 900) to wait that long after the lock. A wait of 240 s shows that the pot
   of a custodian that is not a wallet user stays active.
 - The message fee is 0. The `Transfer` commands do not include a fee allocation.
@@ -947,6 +950,14 @@ The CA, the certificates and the token go to `$LOCALNET_STATE_DIR/gateway-t1`.
 - A disclosure service image from `canton/disclosure/service/Dockerfile` of the NTT repository, commit `3902ace` or later. From that commit, the service writes `managerId` as a JSON string of the canonical decimal, as the JSON Ledger API writes a Daml `Int`. Check C3 compares the string. An image before `3902ace` fails C3.
   The image must have the role flags (`--guardian-governance-party`, `--ntt-custody-party`) and `--behind-edge-proxy`.
   An image from `3902ace` or later has no `/v1/disclosures` route.
+- A disclosure service image from NTT commit `f0caeaf4` or later.
+  This image gives each custody holding that the `LockedLedger` tracks as the role `tracked custody Holding <index>`.
+  An earlier image gives the role `custody pot Holding`, and C7 fails.
+  For commit `d036ca19`, build the image in the NTT repository:
+
+  ```bash
+  docker build -t disclosure-service:ntt-d036ca19 canton/disclosure/service
+  ```
 
 ### Procedure
 
@@ -990,7 +1001,7 @@ After this time, run `down`, then `up`.
 | C4 | The relayer sees no `NttManager`, `CoreState` or `LockedLedger`. |
 | C5 | The relayer submits `Mint` on the burn/mint deployment. |
 | C6 | A user on `app-user` locks Canton Coin with `Transfer` on the deployment of `ntt_lock_unlock_gg.sh`. |
-| C7 | The relayer submits `Release`. The recipient receives Canton Coin from the `nttCustody` reserve. |
+| C7 | The relayer gets each `tracked custody Holding <index>` of the release set, in index order. The relayer gives these holdings to the Scan transfer factory as input holdings. The relayer submits `Release`. The recipient receives Canton Coin from the `nttCustody` reserve. |
 | C8 | A `Release` with the set from before C7 fails with `LOCAL_VERDICT_INACTIVE_CONTRACTS`. A new set succeeds. |
 
 For Canton Coin, the service names the committed `TransferFactory` and the `TransferPreapproval` as `missing`.
