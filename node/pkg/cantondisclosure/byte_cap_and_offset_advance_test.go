@@ -1,6 +1,7 @@
 package cantondisclosure
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -262,6 +263,73 @@ func TestTruncatedBootstrapSnapshot(t *testing.T) {
 			result, err := index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, "b"+testCoveredDigestHexText[1:]))
 			require.NoError(t, err)
 			require.Equal(t, testContractIDHex(2), result.Contract().ContractID().String())
+		})
+	}
+}
+
+// A snapshot lists ReplayNodes before singletons. The cap holds the singletons plus one entry overhead, as
+// canton/localnet/disclosure_service_check.sh D9 sets it.
+func TestBootstrapSnapshotAdmitsSingletonsBeforeReplayNodes(t *testing.T) {
+	singletonEntryBytes := int64(len(singletonTemplates)) * (testSingletonBlobBytes + indexEntryOverheadBytes)
+	replayNodes := []IndexedCoreContract{
+		newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", testReplayNodeBlobBytes),
+		newTestReplayNodeContract(t, 2, testServedReplayConsumer, testNamespace, "b", testReplayNodeBlobBytes),
+	}
+	testCases := []struct {
+		name                    string
+		byteCapBytes            int64
+		snapshot                func() []IndexedCoreContract
+		expectedError           error
+		expectedLiveReplayNodes int
+		expectedSkippedCreates  uint64
+	}{
+		{
+			name:                   "replay nodes first, cap of the singletons",
+			byteCapBytes:           singletonEntryBytes + indexEntryOverheadBytes,
+			snapshot:               func() []IndexedCoreContract { return append(slices.Clone(replayNodes), testGenesisSingletons(t)...) },
+			expectedSkippedCreates: uint64(len(replayNodes)),
+		},
+		{
+			name:                   "singletons first, cap of the singletons",
+			byteCapBytes:           singletonEntryBytes + indexEntryOverheadBytes,
+			snapshot:               func() []IndexedCoreContract { return append(testGenesisSingletons(t), replayNodes...) },
+			expectedSkippedCreates: uint64(len(replayNodes)),
+		},
+		{
+			name:                    "replay nodes first, large cap",
+			byteCapBytes:            testLargeIndexByteCap,
+			snapshot:                func() []IndexedCoreContract { return append(slices.Clone(replayNodes), testGenesisSingletons(t)...) },
+			expectedLiveReplayNodes: len(replayNodes),
+		},
+		{
+			name:          "replay nodes first, cap one byte below the singletons",
+			byteCapBytes:  singletonEntryBytes - 1,
+			snapshot:      func() []IndexedCoreContract { return append(slices.Clone(replayNodes), testGenesisSingletons(t)...) },
+			expectedError: ErrByteCapExceeded,
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			index := newTestIndex(t, testCase.byteCapBytes)
+			err := index.applyBootstrapSnapshot(testBootstrapOffset, testCase.snapshot(), false)
+			if testCase.expectedError != nil {
+				require.ErrorIs(t, err, testCase.expectedError)
+				return
+			}
+			require.NoError(t, err)
+			status := index.Status()
+			require.Equal(t, testCase.expectedLiveReplayNodes, status.LiveReplayNodeCount)
+			require.Equal(t, testCase.expectedSkippedCreates, status.SkippedReplayNodeCreateCount)
+			require.Equal(t, len(singletonTemplates)+testCase.expectedLiveReplayNodes, status.LiveContractCount)
+			for _, template := range singletonTemplates {
+				_, err := index.LookupSingleton(template)
+				require.NoError(t, err, template.String())
+			}
+			if testCase.expectedSkippedCreates > 0 {
+				require.Equal(t, IndexReadinessByteCapReached, status.Readiness)
+			} else {
+				require.Equal(t, IndexReadinessReady, status.Readiness)
+			}
 		})
 	}
 }

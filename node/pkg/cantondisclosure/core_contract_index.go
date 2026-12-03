@@ -266,9 +266,15 @@ func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts [
 		}
 	}
 	index.replayNodeCreateSkippedAtByteCap = isTruncatedSnapshot
-	for contractIndex, contract := range contracts {
-		if err := index.insertContractLocked(contract); err != nil {
-			return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: contract %d: %w", offset, contractIndex, err)
+	// Singletons first: ReplayNodes earlier in the snapshot must not take the singleton reserve.
+	for _, admitsReplayNodes := range []bool{false, true} {
+		for contractIndex, contract := range contracts {
+			if _, isReplayNode := contract.replayNodeLocationOf(); isReplayNode != admitsReplayNodes {
+				continue
+			}
+			if err := index.insertContractLocked(contract); err != nil {
+				return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: contract %d: %w", offset, contractIndex, err)
+			}
 		}
 	}
 	index.offset = offset
