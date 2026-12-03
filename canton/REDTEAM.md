@@ -218,7 +218,8 @@ Tests:
 - `testFeeRegistryActsOnlyAsFeeCustody`
 - `testFeeCustodyReceivesFeesOnEveryChargePoint`
 - `testGuardianGovernanceIsNeverAFeeAllocationController`
-- `testGgHarnessDirectExecuteLeaksGgAuthority` (control: the leak without the scope)
+- `testExecuteWithoutScopeLeaksGuardianGovernanceAuthority` (control: the leak without the scope)
+- `testScopeAuthorityAloneRejectsAllocationNamingGuardianGovernance` (Daml authorization, without the controllers check)
 - `testFeeChargeScopeRejectsAllocationNamingGuardianGovernance`
 - `testFeeChargeScopeEnsureRejectsGuardianGovernance`
 - `testPaidPublishExecutesAllocationInsideScope`
