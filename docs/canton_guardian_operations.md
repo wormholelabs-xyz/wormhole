@@ -870,7 +870,9 @@ Check the offer:
 5. Make sure that `feeCustody` is the `feeCustody` party and `nttCustody` is the `nttCustody` party.
 6. Make sure that `onboardingFeeAdmin` is the agreed admin.
 7. Make sure that `feeInstrument` is the agreed instrument. Its admin is not `gg` and not `feeCustody`.
-8. Make sure that `initialMessageFee`, `registrationFee` and `replayRootClaimFee` are 0 (Section 7.8).
+8. Make sure that `initialMessageFee` is 0 (Section 7.8).
+   Make sure that `registrationFee` and `replayRootClaimFee` are the agreed values, each from 1 to 10000000000000000.
+   The `wormhole-core` registries reject an onboarding fee of 0.
 9. For a first genesis, make sure that `genesisKind` is `FirstGenesis`.
 10. For a first genesis, make sure that `firstEmitterId` and `firstNttManagerId` are 0.
 11. For a first genesis, make sure that `coreGovernanceReplayRecord` and `nttGovernanceReplayRecord` are empty.
@@ -1263,12 +1265,14 @@ Do not add a removed participant again without a new replication (Section 4.3).
 ### 7.8 Fee increase gate
 
 NTT paths where `gg` pays a fee fail when the fee is above 0 (decision U5).
-Keep each fee at 0 until each NTT path has a fee payer that is not `gg`.
+Keep the message fee at 0 until each NTT path has a fee payer that is not `gg`.
+The registration fee and the claim fee are always above 0. The `wormhole-core` registries enforce a floor of 1.
+In the NTT registration (`RegisterManager`, `RegisterManagerByVaa`), the registering admin pays both fees, not `gg`.
 
 1. Do not sign a `SetMessageFee` VAA for chain 75 with a fee above 0.
-2. Do not accept a genesis offer with a `registrationFee` or a `replayRootClaimFee` above 0.
-3. Make sure that the onboarding fee admin sets no registration fee and no claim fee above 0.
-4. Make sure that the fee payer of each NTT path is not `gg`. Record the result before a fee goes above 0.
+2. Accept a genesis offer only with the agreed `registrationFee` and `replayRootClaimFee`.
+3. Make sure that the onboarding fee admin sets the registration fee and the claim fee to the agreed values.
+4. Make sure that the fee payer of each NTT path is not `gg`. Record the result before the message fee goes above 0.
 
 ### 7.9 Onboarding fee admin replacement
 

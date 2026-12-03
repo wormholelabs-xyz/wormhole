@@ -16,7 +16,7 @@ import Splice.Api.Token.HoldingV1 (InstrumentId(..))
 import Wormhole.Core.Bytes
 import Wormhole.Core.State
 import Wormhole.Core.Setup
-import Test.TestCore (setup, registerEmitter, publishVia, devnetGenesisGuardian)
+import Test.TestCore (devnetGenesisGuardian, payOnboardingFee, publishVia, registerEmitter, setup)
 
 -- | The real bridge: 'CoreState' signed by @guardianGovernance@ and the fee custody party.
 data RealBridge = RealBridge with
@@ -76,12 +76,21 @@ integrationGovernanceReaderPublish bridge = do
 
   rogueGovernance <- allocateParty "RogueGovernance"
   rogueOwner <- allocateParty "RogueEmitterOwner"
+  rogueFeeCustody <- allocateParty "RogueFeeCustody"
+  rogueFeeInstrumentAdmin <- allocateParty "RogueFeeInstrumentAdmin"
+  let shadowFeeInstrument = InstrumentId with admin = rogueFeeInstrumentAdmin, id = "UNUSED"
+  shadowCoreStateCid <- submit (actAs rogueGovernance <> actAs rogueFeeCustody) do
+    createCmd (mkInitialCoreState rogueGovernance solanaGovernanceChainId
+                 defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian])
+                 shadowFeeInstrument rogueFeeCustody)
   rogueRegistryCid <- submit rogueGovernance do
-    createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = rogueGovernance, onboardingFeeAdmin = rogueGovernance) 0)
+    createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = rogueGovernance, onboardingFeeAdmin = rogueGovernance) minimumRegistrationFee)
   rogueRegistryDisclosure <- fromSome <$> queryDisclosure rogueGovernance rogueRegistryCid
-  (rogueRegistryAfterFirstCid, rogueEmitterCid) <- submit (actAs rogueOwner <> disclose rogueRegistryDisclosure) do
+  rogueOwnerPayment <- payOnboardingFee rogueGovernance rogueOwner minimumRegistrationFee
+  (rogueRegistryAfterFirstCid, rogueEmitterCid) <- submit (actAs rogueOwner <> disclose rogueRegistryDisclosure <> disclose rogueOwnerPayment.coreStateDisclosure) do
     exerciseCmd rogueRegistryCid RegisterEmitter with
-      requester = rogueOwner, payer = rogueOwner, coreStateCid = None, feeAllocation = None
+      requester = rogueOwner, payer = rogueOwner
+      coreStateCid = rogueOwnerPayment.coreStateCid, feeAllocation = rogueOwnerPayment.feeAllocation
       expectedGuardianGovernance = rogueGovernance
 
   realCoreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance bridge.coreStateCid
@@ -90,21 +99,16 @@ integrationGovernanceReaderPublish bridge = do
       nonce = rogueShadowNonce, payload = rogueShadowPayload, consistencyLevel = 0
       coreStateCid = bridge.coreStateCid, payer = rogueOwner, feeAllocation = None
 
-  rogueFeeCustody <- allocateParty "RogueFeeCustody"
-  rogueFeeInstrumentAdmin <- allocateParty "RogueFeeInstrumentAdmin"
-  let shadowFeeInstrument = InstrumentId with admin = rogueFeeInstrumentAdmin, id = "UNUSED"
-  shadowCoreStateCid <- submit (actAs rogueGovernance <> actAs rogueFeeCustody) do
-    createCmd (mkInitialCoreState rogueGovernance solanaGovernanceChainId
-                 defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian])
-                 shadowFeeInstrument rogueFeeCustody)
   (_, rogueShadowMessage) <- publishVia rogueGovernance shadowCoreStateCid rogueOwner rogueEmitterCid
                                rogueShadowNonce rogueShadowPayload 0
   rogueShadowMessage.owner === rogueOwner
 
   rogueRegistryAfterFirstDisclosure <- fromSome <$> queryDisclosure rogueGovernance rogueRegistryAfterFirstCid
-  (_, ggOwnedEmitterCid) <- submit (actAs guardianGovernance <> disclose rogueRegistryAfterFirstDisclosure) do
+  ggOwnedPayment <- payOnboardingFee rogueGovernance guardianGovernance minimumRegistrationFee
+  (_, ggOwnedEmitterCid) <- submit (actAs guardianGovernance <> disclose rogueRegistryAfterFirstDisclosure <> disclose ggOwnedPayment.coreStateDisclosure) do
     exerciseCmd rogueRegistryAfterFirstCid RegisterEmitter with
-      requester = guardianGovernance, payer = guardianGovernance, coreStateCid = None, feeAllocation = None
+      requester = guardianGovernance, payer = guardianGovernance
+      coreStateCid = ggOwnedPayment.coreStateCid, feeAllocation = ggOwnedPayment.feeAllocation
       expectedGuardianGovernance = rogueGovernance
   (_, ggOwnedMessage) <- publishVia rogueGovernance shadowCoreStateCid guardianGovernance ggOwnedEmitterCid
                            ggOwnedForeignRegistrarNonce ggOwnedForeignRegistrarPayload 0

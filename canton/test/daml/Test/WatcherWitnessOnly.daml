@@ -12,7 +12,7 @@ import Splice.Api.Token.HoldingV1 (InstrumentId(..))
 import Wormhole.Core.Bytes
 import Wormhole.Core.State
 import Wormhole.Core.Setup
-import Test.TestCore (registerEmitter, publishVia, devnetGenesisGuardian)
+import Test.TestCore (devnetGenesisGuardian, payOnboardingFee, publishVia, registerEmitter)
 import Test.WatcherGovernanceReader (RealBridge(..), integrationGovernanceReaderSetup)
 
 -- | Makes @witness@ an informee of the consuming 'PublishWitnessed' exercise,
@@ -72,13 +72,6 @@ integrationWitnessOnlyPublish bridge = do
                            trustedWitnessOnlyNonce trustedWitnessOnlyPayload 0
 
   rogueGovernance <- allocateParty "WitnessOnlyRogueGovernance"
-  rogueRegistryCid <- submit rogueGovernance do
-    createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = rogueGovernance, onboardingFeeAdmin = rogueGovernance) 0)
-  rogueRegistryDisclosure <- fromSome <$> queryDisclosure rogueGovernance rogueRegistryCid
-  (_, forgedEmitterCid) <- submit (actAs trustedOwner <> disclose rogueRegistryDisclosure) do
-    exerciseCmd rogueRegistryCid RegisterEmitter with
-      requester = trustedOwner, payer = trustedOwner, coreStateCid = None, feeAllocation = None
-      expectedGuardianGovernance = rogueGovernance
   rogueFeeCustody <- allocateParty "WitnessOnlyRogueFeeCustody"
   rogueFeeInstrumentAdmin <- allocateParty "WitnessOnlyRogueFeeInstrumentAdmin"
   let shadowFeeInstrument = InstrumentId with admin = rogueFeeInstrumentAdmin, id = "UNUSED"
@@ -87,6 +80,15 @@ integrationWitnessOnlyPublish bridge = do
                  defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian])
                  shadowFeeInstrument rogueFeeCustody)
   shadowCoreStateDisclosure <- fromSome <$> queryDisclosure rogueGovernance shadowCoreStateCid
+  rogueRegistryCid <- submit rogueGovernance do
+    createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = rogueGovernance, onboardingFeeAdmin = rogueGovernance) minimumRegistrationFee)
+  rogueRegistryDisclosure <- fromSome <$> queryDisclosure rogueGovernance rogueRegistryCid
+  forgedRegistrationPayment <- payOnboardingFee rogueGovernance trustedOwner minimumRegistrationFee
+  (_, forgedEmitterCid) <- submit (actAs trustedOwner <> disclose rogueRegistryDisclosure <> disclose shadowCoreStateDisclosure) do
+    exerciseCmd rogueRegistryCid RegisterEmitter with
+      requester = trustedOwner, payer = trustedOwner
+      coreStateCid = shadowCoreStateCid, feeAllocation = forgedRegistrationPayment.feeAllocation
+      expectedGuardianGovernance = rogueGovernance
   publisherCid <- submit trustedOwner do
     createCmd WitnessedPublisher with owner = trustedOwner, witness = bridge.guardianGovernance
   forgedMessage <- submit (actAs trustedOwner <> disclose shadowCoreStateDisclosure) do

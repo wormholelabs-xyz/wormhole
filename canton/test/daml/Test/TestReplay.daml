@@ -13,7 +13,7 @@ import DA.Text qualified as T
 import Wormhole.Core.Bytes
 import Wormhole.Core.Replay
 import Wormhole.Core.State
-import Test.TestCore (claimedRootsNodeCovering, setup, govSetFeeVAA)
+import Test.TestCore (claimedRootsNodeCovering, govSetFeeVAA, payOnboardingFee, setup)
 
 -- | Right-pad a hex fragment with zeros to a full 64-nibble digest.
 pad64 : Text -> VaaDigest
@@ -40,19 +40,20 @@ testNamespace : Text
 testNamespace = "test"
 
 -- | Consumer-submitted root claim: the consumer attaches the 'ReplayRootRegistry' disclosure
--- (read as guardianGovernance, cacheable until a claim-fee or admin change) and submits alone.
+-- (read as guardianGovernance, cacheable until a claim-fee or admin change), pays the claim fee and submits alone.
 registerReplayRoot : Party -> Party -> Text -> Script (ContractId ReplayNode)
 registerReplayRoot guardianGovernance consumer namespace = do
-  [(registryCid, _)] <- query @ReplayRootRegistry guardianGovernance
+  [(registryCid, registry)] <- query @ReplayRootRegistry guardianGovernance
   registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
   (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance consumer namespace
-  submit (actAs consumer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure) do
+  payment <- payOnboardingFee guardianGovernance consumer registry.claimFee
+  submit (actAs consumer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure <> disclose payment.coreStateDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
       consumer
       namespace
       payer = consumer       -- direct claim: own payer, controller set collapses
-      coreStateCid = None    -- claimFee is 0 in the fixture
-      feeAllocation = None
+      coreStateCid = payment.coreStateCid
+      feeAllocation = payment.feeAllocation
       expectedGuardianGovernance = guardianGovernance
       claimedRootsNodeCid
 
@@ -290,13 +291,15 @@ testReplayNamespaceLengthBounds = do
     ggNodes <- query @ReplayNode guardianGovernance
     [(claimedRootsNodeCid, _)] <- pure (filter (\(_, node) -> node.namespace == claimedRootsNamespace) ggNodes)
     claimedRootsNodeDisclosure <- fromSome <$> queryDisclosure guardianGovernance claimedRootsNodeCid
+    payment <- payOnboardingFee guardianGovernance consumer minimumClaimFee
     let createNode = createCmd ReplayNode with
           consumer, guardianGovernance, namespace, prefix = rootPrefix, consumed = Set.empty
         claimRoot = exerciseCmd registryCid ClaimReplayRoot with
           consumer, namespace, payer = consumer
-          coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = guardianGovernance
-          claimedRootsNodeCid
+          coreStateCid = payment.coreStateCid, feeAllocation = payment.feeAllocation
+          expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
         claimSubmitOptions = actAs consumer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure
+          <> disclose payment.coreStateDisclosure
     if isAccepted
       then do
         _ <- submit (actAs consumer <> actAs guardianGovernance) createNode
@@ -318,7 +321,7 @@ testNodeArchiveNeedsBoth = do
   [(registryCid, _)] <- query @ReplayRootRegistry guardianGovernance
   submit guardianGovernance do archiveCmd registryCid
 
--- | Root claims are free; the registry fixes WHOSE scope a claim can touch. A claim needs the
+-- | The registry fixes WHOSE scope a claim can touch. A claim needs the
 -- consumer's authority, a second claim of one scope fails (Test.TestClaimedReplayRoots), and the
 -- consumer alone cannot mint a root without guardianGovernance's signature.
 testRootClaims : Script ()
@@ -332,24 +335,26 @@ testRootClaims = do
   -- A third party cannot claim a root for someone else's scope.
   mallory <- allocateParty "TrieMallory"
   (malloryNodeCid, malloryNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance consumer "mallory-scope"
-  submitMustFail (actAs mallory <> disclose registryDisclosure <> disclose malloryNodeDisclosure) do
+  malloryPayment <- payOnboardingFee guardianGovernance mallory minimumClaimFee
+  submitMustFail (actAs mallory <> disclose registryDisclosure <> disclose malloryNodeDisclosure <> disclose malloryPayment.coreStateDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
       consumer
       namespace = "mallory-scope"
-      payer = consumer
-      coreStateCid = None
-      feeAllocation = None
+      payer = mallory
+      coreStateCid = malloryPayment.coreStateCid
+      feeAllocation = malloryPayment.feeAllocation
       expectedGuardianGovernance = guardianGovernance
       claimedRootsNodeCid = malloryNodeCid
   -- The consumer cannot duplicate its own root.
   (duplicateNodeCid, duplicateNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance consumer testNamespace
-  submitMustFail (actAs consumer <> disclose registryDisclosure <> disclose duplicateNodeDisclosure) do
+  duplicatePayment <- payOnboardingFee guardianGovernance consumer minimumClaimFee
+  submitMustFail (actAs consumer <> disclose registryDisclosure <> disclose duplicateNodeDisclosure <> disclose duplicatePayment.coreStateDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
       consumer
       namespace = testNamespace
       payer = consumer
-      coreStateCid = None
-      feeAllocation = None
+      coreStateCid = duplicatePayment.coreStateCid
+      feeAllocation = duplicatePayment.feeAllocation
       expectedGuardianGovernance = guardianGovernance
       claimedRootsNodeCid = duplicateNodeCid
   roots <- query @ReplayNode consumer

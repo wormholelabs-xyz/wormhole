@@ -270,14 +270,15 @@ registry, and the loser retries with the fresh cid:
 template EmitterRegistry with
     guardianGovernance : Party    -- sole signatory; carried into each new Emitter
     onboardingFeeAdmin : Party    -- sets registrationFee only; not a signatory
-    registrationFee    : Int      -- 10^-10 feeInstrument units; 0 for free
+    registrationFee    : Int      -- 10^-10 feeInstrument units; at least minimumRegistrationFee
     nextId             : Int
   where
     signatory guardianGovernance  -- only the guardian threshold resets nextId (A14-3)
     ensure nextId >= 0 && nextId <= maxEmitterId + 1      -- maxEmitterId = 2^53 - 1
-      && registrationFee >= 0 && registrationFee <= maxOnboardingFee
+      && registrationFee >= minimumRegistrationFee && registrationFee <= maxOnboardingFee
     -- choice RegisterEmitter : (ContractId EmitterRegistry, ContractId Emitter)
-    --   with requester, payer : Party; coreStateCid, feeAllocation : Optional ...
+    --   with requester, payer : Party; coreStateCid : ContractId CoreState
+    --        feeAllocation : (ContractId Allocation, ExtraArgs)
     --        expectedGuardianGovernance : Party -- pins the registry
     --   controller requester, payer -- gg authority inherited; no crank
     --   returns (successorRegistryCid, emitterCid)
@@ -456,8 +457,8 @@ with Canton Coin or any standard token, chosen at genesis
   An app that publishes on behalf of a user names `payer` explicitly (NTT §10).
   `payer` co-controls the publish, so it cannot be a third party who did not
   authorize the spend of its funds.
-  Registries charge their `registrationFee`/`claimFee` the same way, skipping the
-  `CoreState` entirely at fee 0. Before charging, every call site pins the
+  Registries charge their `registrationFee`/`claimFee` the same way.
+  These fees are never 0 (see the fee floor below). Before charging, every call site pins the
   `CoreState` by exercising `GetGuardianGovernance` against the
   `guardianGovernance` committed on the emitter or registry, the authenticity
   anchor. `ChargeMessageFee` and `ChargeFee` return `guardianGovernance`. The
@@ -622,6 +623,16 @@ ContractUpgrade and SetMessageFee accept chain 75 only.
 
 `RecoverChainId` (EVM action 5) is **EVM-specific** (it repairs `block.chainid`
 after a fork) and has no analog on Canton; it is intentionally omitted.
+
+**Onboarding fee floor.** `registrationFee` is at least `minimumRegistrationFee` and `claimFee` is at least `minimumClaimFee`.
+Both floors are 1 (10^-10 fee instrument units). Genesis sets the real fees.
+The registry precondition checks the floor. `SetRegistrationFee`, `SetClaimFee`, `RegisterEmitter` and `ClaimReplayRoot` also check it.
+Each registration contends on the consuming `EmitterRegistry` and adds an `Emitter`.
+Each claim contends on the claimed-roots tree and adds a `ReplayNode`.
+Thus the fee is the control that bounds this cost. A fee of 0 would turn the control off.
+`RegisterEmitter` and `ClaimReplayRoot` require a `coreStateCid`. They also require a `feeAllocation`.
+The payer of an onboarding fee is never `guardianGovernance`, because `chargeFee` rejects it.
+A `guardianGovernance`-owned emitter or root (NTT) has a separate payer, for example the registering admin.
 
 **SetMessageFee note:** governance sequences are random `uint64` values, so they do not order two fee changes.
 The VAA timestamp orders them. `CoreState.messageFeeGovernanceTimestampSeconds` holds the timestamp of the last applied fee change.

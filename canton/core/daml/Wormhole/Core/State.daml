@@ -90,6 +90,16 @@ maxEmitterSequence = 9223372036854775806
 maxOnboardingFee : Int
 maxOnboardingFee = 10000000000000000
 
+-- | Floor of 'EmitterRegistry.registrationFee', in 10^-10 units. Genesis sets the real fee.
+-- SECURITY: each registration contends on the registry and adds an 'Emitter'; the fee bounds that cost.
+minimumRegistrationFee : Int
+minimumRegistrationFee = 1
+
+-- | Floor of 'ReplayRootRegistry.claimFee', in 10^-10 units. Genesis sets the real fee.
+-- SECURITY: each claim contends on the claimed-roots tree and adds a 'ReplayNode'; the fee bounds that cost.
+minimumClaimFee : Int
+minimumClaimFee = 1
+
 ----------------------------------------------------------------------
 -- Core state singleton
 ----------------------------------------------------------------------
@@ -688,22 +698,22 @@ template EmitterRegistry
   with
     guardianGovernance : Party  -- signatory; pinned in RegisterEmitter's fee charge
     onboardingFeeAdmin : Party  -- controller of SetRegistrationFee
-    registrationFee    : Int    -- 10^-10 feeInstrument units; 0 for free
+    registrationFee    : Int    -- 10^-10 feeInstrument units; minimumRegistrationFee .. maxOnboardingFee
     nextId             : Int
   where
     signatory guardianGovernance
     -- @nextId == maxEmitterId + 1@ is an exhausted registry: its next
     -- registration fails on the 'Emitter' ensure.
     ensure nextId >= 0 && nextId <= maxEmitterId + 1
-      && registrationFee >= 0 && registrationFee <= maxOnboardingFee
+      && registrationFee >= minimumRegistrationFee && registrationFee <= maxOnboardingFee
 
-    -- | Re-prices registration within 0 .. maxOnboardingFee; no governance VAA covers it.
+    -- | Re-prices registration within minimumRegistrationFee .. maxOnboardingFee; no governance VAA covers it.
     choice SetRegistrationFee : ContractId EmitterRegistry
       with
         newRegistrationFee : Int
       controller onboardingFeeAdmin
       do
-        assertMsg "registration fee must not be negative" (newRegistrationFee >= 0)
+        assertMsg "registration fee below minimumRegistrationFee" (newRegistrationFee >= minimumRegistrationFee)
         assertMsg "registration fee exceeds maxOnboardingFee" (newRegistrationFee <= maxOnboardingFee)
         successor <- create this with registrationFee = newRegistrationFee
         successorRegistry <- fetch successor
@@ -731,8 +741,8 @@ template EmitterRegistry
         pure successor
 
     -- | Permissionless registration: allocates the next id and creates the co-signed
-    -- 'Emitter'. The requester needs this registry disclosed (README §4.7), plus the
-    -- 'CoreState' and a fee allocation when @registrationFee > 0@ (README §4.2).
+    -- 'Emitter'. The requester needs this registry and the 'CoreState' disclosed (README §4.7),
+    -- and a fee allocation of at least @registrationFee@ (README §4.2).
     -- Consuming: racing registrations contend; the loser re-resolves and retries.
     --
     -- @payer@ funds the fee and co-controls, as in 'PublishMessage'. A direct registrant is
@@ -741,24 +751,21 @@ template EmitterRegistry
       with
         requester     : Party
         payer         : Party  -- funds registrationFee; = requester for a direct registration
-        coreStateCid  : Optional (ContractId CoreState)  -- required iff fee > 0
-        feeAllocation : Optional (ContractId Allocation, ExtraArgs)
+        coreStateCid  : ContractId CoreState
+        feeAllocation : (ContractId Allocation, ExtraArgs)
         expectedGuardianGovernance : Party  -- aborts unless it is this registry's guardianGovernance (README §4.7)
       controller requester, payer
       do
         assertMsg "registry guardianGovernance mismatch" (expectedGuardianGovernance == guardianGovernance)
+        assertMsg "registration fee below minimumRegistrationFee" (registrationFee >= minimumRegistrationFee)
         -- SECURITY: the gg pin runs before the charge, so a shadow CoreState cannot redirect the fee
-        case (registrationFee > 0, coreStateCid) of
-          (False, _) -> pure ()
-          (True, None) -> abort "registration fee due: pass the CoreState"
-          (True, Some feeCoreStateCid) -> do
-            coreStateGovernance <- exercise feeCoreStateCid GetGuardianGovernance with reader = requester
-            assertMsg "core state guardianGovernance mismatch" (coreStateGovernance == guardianGovernance)
-            chargedGovernance <- exercise feeCoreStateCid ChargeFee with
-              payer
-              fee = registrationFee
-              feeAllocation
-            assertMsg "core state guardianGovernance mismatch after charge" (chargedGovernance == guardianGovernance)
+        coreStateGovernance <- exercise coreStateCid GetGuardianGovernance with reader = requester
+        assertMsg "core state guardianGovernance mismatch" (coreStateGovernance == guardianGovernance)
+        chargedGovernance <- exercise coreStateCid ChargeFee with
+          payer
+          fee = registrationFee
+          feeAllocation = Some feeAllocation
+        assertMsg "core state guardianGovernance mismatch after charge" (chargedGovernance == guardianGovernance)
         successorRegistryCid <- create this with nextId = nextId + 1
         emitter <- create Emitter with
           guardianGovernance
@@ -782,18 +789,18 @@ template ReplayRootRegistry
   with
     guardianGovernance : Party  -- signatory; pinned in ClaimReplayRoot's fee charge
     onboardingFeeAdmin : Party  -- controller of SetClaimFee
-    claimFee           : Int    -- 10^-10 feeInstrument units; 0 for free
+    claimFee           : Int    -- 10^-10 feeInstrument units; minimumClaimFee .. maxOnboardingFee
   where
     signatory guardianGovernance
-    ensure claimFee >= 0 && claimFee <= maxOnboardingFee
+    ensure claimFee >= minimumClaimFee && claimFee <= maxOnboardingFee
 
-    -- | Re-prices root claims within 0 .. maxOnboardingFee.
+    -- | Re-prices root claims within minimumClaimFee .. maxOnboardingFee.
     choice SetClaimFee : ContractId ReplayRootRegistry
       with
         newClaimFee : Int
       controller onboardingFeeAdmin
       do
-        assertMsg "claim fee must not be negative" (newClaimFee >= 0)
+        assertMsg "claim fee below minimumClaimFee" (newClaimFee >= minimumClaimFee)
         assertMsg "claim fee exceeds maxOnboardingFee" (newClaimFee <= maxOnboardingFee)
         successor <- create this with claimFee = newClaimFee
         successorRegistry <- fetch successor
@@ -824,8 +831,8 @@ template ReplayRootRegistry
         consumer       : Party
         namespace      : Text -- opaque sub-scope of @consumer@
         payer          : Party  -- funds claimFee; = consumer for a direct claim
-        coreStateCid   : Optional (ContractId CoreState)  -- required iff fee > 0
-        feeAllocation  : Optional (ContractId Allocation, ExtraArgs)
+        coreStateCid   : ContractId CoreState
+        feeAllocation  : (ContractId Allocation, ExtraArgs)
         expectedGuardianGovernance : Party  -- aborts unless it is this registry's guardianGovernance
         claimedRootsNodeCid : ContractId ReplayNode  -- covers 'claimedRootDigest' of the pair
       controller consumer, payer
@@ -837,6 +844,7 @@ template ReplayRootRegistry
         assertMsg "replay namespace exceeds 128 chars"
           (T.length namespace <= replayNamespaceMaxLength)
         assertMsg "replay namespace is reserved for the core" (namespace /= claimedRootsNamespace)
+        assertMsg "claim fee below minimumClaimFee" (claimFee >= minimumClaimFee)
         claimedRootsNode <- fetch claimedRootsNodeCid
         assertMsg "claimed roots node guardianGovernance mismatch"
           (claimedRootsNode.guardianGovernance == guardianGovernance)
@@ -849,17 +857,13 @@ template ReplayRootRegistry
         assertMsg "claimed roots tree did not record the pair" (checkReplayNodeRecordsDigest recordingNode pairDigest)
         assertMsg "claimed roots tree changed namespace" (recordingNode.namespace == claimedRootsNamespace)
         -- SECURITY: the gg pin runs before the charge, so a shadow CoreState cannot redirect the fee (README §4.2)
-        case (claimFee > 0, coreStateCid) of
-          (False, _) -> pure ()
-          (True, None) -> abort "claim fee due: pass the CoreState"
-          (True, Some feeCoreStateCid) -> do
-            coreStateGovernance <- exercise feeCoreStateCid GetGuardianGovernance with reader = consumer
-            assertMsg "core state guardianGovernance mismatch" (coreStateGovernance == guardianGovernance)
-            chargedGovernance <- exercise feeCoreStateCid ChargeFee with
-              payer
-              fee = claimFee
-              feeAllocation
-            assertMsg "core state guardianGovernance mismatch after charge" (chargedGovernance == guardianGovernance)
+        coreStateGovernance <- exercise coreStateCid GetGuardianGovernance with reader = consumer
+        assertMsg "core state guardianGovernance mismatch" (coreStateGovernance == guardianGovernance)
+        chargedGovernance <- exercise coreStateCid ChargeFee with
+          payer
+          fee = claimFee
+          feeAllocation = Some feeAllocation
+        assertMsg "core state guardianGovernance mismatch after charge" (chargedGovernance == guardianGovernance)
         create ReplayNode with
           consumer
           guardianGovernance

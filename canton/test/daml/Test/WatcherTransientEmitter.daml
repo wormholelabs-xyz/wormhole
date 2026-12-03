@@ -10,7 +10,9 @@ import Splice.Api.Token.HoldingV1 (InstrumentId(..))
 import Wormhole.Core.Bytes
 import Wormhole.Core.State
 import Wormhole.Core.Setup
-import Test.TestCore (registerEmitter, devnetGenesisGuardian)
+import Splice.Api.Token.AllocationV1 (Allocation)
+import Splice.Api.Token.MetadataV1 (ExtraArgs)
+import Test.TestCore (devnetGenesisGuardian, payOnboardingFee, registerEmitter)
 import Test.WatcherGovernanceReader (RealBridge(..), integrationGovernanceReaderSetup)
 
 -- | @witness@ observes the publisher, thus witnesses each consuming choice and its subtree.
@@ -43,12 +45,13 @@ template TransientEmitterPublisher
         registryCid                : ContractId EmitterRegistry
         registryGuardianGovernance : Party
         coreStateCid               : ContractId CoreState
+        registrationFeeAllocation  : (ContractId Allocation, ExtraArgs)
         nonce                      : Int
         payload                    : MessagePayload
       controller owner
       do
         (_, registeredEmitterCid) <- exercise registryCid RegisterEmitter with
-          requester = owner, payer = owner, coreStateCid = None, feeAllocation = None
+          requester = owner, payer = owner, coreStateCid, feeAllocation = registrationFeeAllocation
           expectedGuardianGovernance = registryGuardianGovernance
         (_, message) <- exercise registeredEmitterCid PublishMessage with
           nonce, payload, consistencyLevel = 0
@@ -124,15 +127,17 @@ integrationTransientEmitterPublish bridge = do
   realRegistryDisclosure <- fromSome <$> queryDisclosure guardianGovernance realRegistryCid
   registeringPublisherCid <- submit owner do
     createCmd TransientEmitterPublisher with owner, witness = bridge.guardianGovernance
+  realRegistrationPayment <- payOnboardingFee bridge.guardianGovernance owner minimumRegistrationFee
   registeredMessage <- submit (actAs owner <> disclose coreStateDisclosure <> disclose realRegistryDisclosure) do
     exerciseCmd registeringPublisherCid RegisterEmitterAndPublish with
       registryCid = realRegistryCid, registryGuardianGovernance = bridge.guardianGovernance, coreStateCid = bridge.coreStateCid
+      registrationFeeAllocation = realRegistrationPayment.feeAllocation
       nonce = registerAndPublishNonce, payload = registerAndPublishPayload
 
   rogueGovernance <- allocateParty "TransientEmitterRogueGovernance"
   rogueOwner <- allocateParty "TransientEmitterRogueOwner"
   rogueRegistryCid <- submit rogueGovernance do
-    createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = rogueGovernance, onboardingFeeAdmin = rogueGovernance) 0)
+    createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = rogueGovernance, onboardingFeeAdmin = rogueGovernance) minimumRegistrationFee)
   rogueRegistryDisclosure <- fromSome <$> queryDisclosure rogueGovernance rogueRegistryCid
   rogueFeeCustody <- allocateParty "TransientEmitterRogueFeeCustody"
   rogueFeeInstrumentAdmin <- allocateParty "TransientEmitterRogueFeeInstrumentAdmin"
@@ -144,9 +149,11 @@ integrationTransientEmitterPublish bridge = do
   shadowCoreStateDisclosure <- fromSome <$> queryDisclosure rogueGovernance shadowCoreStateCid
   roguePublisherCid <- submit rogueOwner do
     createCmd TransientEmitterPublisher with owner = rogueOwner, witness = bridge.guardianGovernance
+  rogueRegistrationPayment <- payOnboardingFee rogueGovernance rogueOwner minimumRegistrationFee
   rogueMessage <- submit (actAs rogueOwner <> disclose shadowCoreStateDisclosure <> disclose rogueRegistryDisclosure) do
     exerciseCmd roguePublisherCid RegisterEmitterAndPublish with
       registryCid = rogueRegistryCid, registryGuardianGovernance = rogueGovernance, coreStateCid = shadowCoreStateCid
+      registrationFeeAllocation = rogueRegistrationPayment.feeAllocation
       nonce = rogueRegisterAndPublishNonce, payload = rogueRegisterAndPublishPayload
 
   pure TransientEmitterPublishes with

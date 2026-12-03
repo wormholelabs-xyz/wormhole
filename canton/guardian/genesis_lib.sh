@@ -60,8 +60,10 @@ check_first_genesis_parameters() {
     expect(.onboardingFeeAdmin | party; "onboardingFeeAdmin is not a party id"),
     expect(.governanceChainId == $chain; "governanceChainId is \(.governanceChainId), expected \($chain)"),
     expect(.governanceContract == {tag: "EmitterAddress", value: $contract}; "governanceContract is \(.governanceContract | tojson), expected the address \($contract)"),
-    expect(.initialMessageFee == "0" and .registrationFee == "0" and .replayRootClaimFee == "0";
-      "a fee is not 0: initialMessageFee \(.initialMessageFee), registrationFee \(.registrationFee), replayRootClaimFee \(.replayRootClaimFee)"),
+    def onboarding_fee: type == "string" and test("^[1-9][0-9]{0,16}$") and tonumber <= 10000000000000000;
+    expect(.initialMessageFee == "0"; "initialMessageFee is \(.initialMessageFee), expected 0"),
+    expect((.registrationFee | onboarding_fee) and (.replayRootClaimFee | onboarding_fee);
+      "an onboarding fee is outside 1 to 10000000000000000: registrationFee \(.registrationFee), replayRootClaimFee \(.replayRootClaimFee)"),
     expect((.feeInstrument | type == "object" and keys == ["admin", "id"]) and (.feeInstrument.admin | party); "feeInstrument is not {admin, id}"),
     expect(.feeInstrument.admin != $gg and .feeInstrument.admin != $fee; "the feeInstrument admin is guardianGovernance or feeCustody"),
     expect(.genesisKind == {tag: "FirstGenesis", value: {}}; "genesisKind is \(.genesisKind | tojson), expected FirstGenesis"),

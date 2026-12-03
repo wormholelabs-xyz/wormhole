@@ -48,9 +48,9 @@ func baselineCreateArguments(template CoreContractTemplate) map[string]*apiv2.Va
 	case CoreContractTemplateCoreState:
 		return map[string]*apiv2.Value{"guardianGovernance": partyValue(governanceParty), "chainId": int64Value(75), "feeRecipient": partyValue(testConsumerPartyID)}
 	case CoreContractTemplateEmitterRegistry:
-		return map[string]*apiv2.Value{"guardianGovernance": partyValue(governanceParty), "onboardingFeeAdmin": partyValue(testConsumerPartyID), "registrationFee": int64Value(0), "nextId": int64Value(1)}
+		return map[string]*apiv2.Value{"guardianGovernance": partyValue(governanceParty), "onboardingFeeAdmin": partyValue(testConsumerPartyID), "registrationFee": int64Value(1), "nextId": int64Value(1)}
 	case CoreContractTemplateReplayRootRegistry:
-		return map[string]*apiv2.Value{"guardianGovernance": partyValue(governanceParty), "onboardingFeeAdmin": partyValue(testConsumerPartyID), "claimFee": int64Value(0)}
+		return map[string]*apiv2.Value{"guardianGovernance": partyValue(governanceParty), "onboardingFeeAdmin": partyValue(testConsumerPartyID), "claimFee": int64Value(1)}
 	case CoreContractTemplateReplayNode:
 		return map[string]*apiv2.Value{
 			"consumer":           partyValue(testConsumerPartyID),

@@ -11,7 +11,7 @@ import DA.Optional (fromSome)
 import Wormhole.Core.State
 import Wormhole.Core.Setup (RegistryParties(..), mkInitialEmitterRegistry)
 import Wormhole.Core.GuardianSet (guardianAddressesOf)
-import Test.TestCore (setup, registerEmitter, publishVia, submitGovernanceAs, devnetGuardian, govSetFeeVAA)
+import Test.TestCore (createFeeChargingCoreState, devnetGuardian, govSetFeeVAA, publishVia, registerEmitter, setup, submitGovernanceAs)
 import Wormhole.Core.Bytes
 
 -- | Alice owns the emitter; guardianGovernance sees it after a publish.
@@ -104,13 +104,10 @@ testRogueGovernanceEmitterCannotPublishOnRealCoreState = do
   (guardianGovernance, coreStateCid) <- setup
   rogueGovernance <- allocateParty "RogueGovernance"
   alice <- allocateParty "Alice"
-  rogueRegistryCid <- submit rogueGovernance do
-    createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = rogueGovernance, onboardingFeeAdmin = rogueGovernance) 0)
-  rogueRegistryDisclosure <- fromSome <$> queryDisclosure rogueGovernance rogueRegistryCid
-  (_, rogueEmitterCid) <- submit (actAs alice <> disclose rogueRegistryDisclosure) do
-    exerciseCmd rogueRegistryCid RegisterEmitter with
-      requester = alice, payer = alice, coreStateCid = None, feeAllocation = None
-      expectedGuardianGovernance = rogueGovernance
+  _ <- createFeeChargingCoreState rogueGovernance "-RogueVisibility"
+  _ <- submit rogueGovernance do
+    createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = rogueGovernance, onboardingFeeAdmin = rogueGovernance) minimumRegistrationFee)
+  rogueEmitterCid <- registerEmitter rogueGovernance alice
 
   Some rogueEmitter <- queryContractId rogueGovernance rogueEmitterCid
   rogueEmitter.guardianGovernance === rogueGovernance
