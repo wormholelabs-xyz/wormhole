@@ -6,24 +6,30 @@
 #
 # Usage: registry_api_check.sh
 # Precondition: ntt_burn_mint.sh ran, and gateway_t1.sh up ran: the service reads the
-# participant through the T1 mutual-TLS ledger proxy, because it sends a token only over https or to loopback.
+# participant through the T1 mutual-TLS ledger proxy, because it sends a token only over https or to loopback. It reads
+# the core contracts from the T1 core disclosure service through the T1 core proxy.
 # DISCLOSURE_SERVICE_IMAGE names an image of canton/disclosure/service with the registry API.
 # Set NTT_GUARDIAN_SET_INDEX and NTT_GUARDIAN_KEY_INDICES to the current guardian set of CoreState (ntt_lib.sh).
 # The script starts one container on the localnet network and removes it at exit.
 set -euo pipefail
 # shellcheck source=ntt_lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_lib.sh"
+# shellcheck source=core_disclosure_service_lib.sh
+source "$LOCALNET_SCRIPT_DIR/core_disclosure_service_lib.sh"
+# shellcheck source=gateway_t1_offline_lib.sh
+source "$LOCALNET_SCRIPT_DIR/gateway_t1_offline_lib.sh"
 
 readonly SERVICE_CONTAINER="registry-api-check-service"
 readonly SERVICE_HOST_PORT="${REGISTRY_API_CHECK_PORT:-7601}"
 readonly SERVICE_CONTAINER_PORT=7599
 readonly SERVICE_URL="http://127.0.0.1:$SERVICE_HOST_PORT"
 readonly PARTICIPANT_NETWORK="localnet"
-readonly LEDGER_PROXY_CONTAINER="t1-ledger-proxy"
+readonly LEDGER_PROXY_CONTAINER="$GATEWAY_T1_LEDGER_PROXY_CONTAINER"
 readonly PARTICIPANT_JSON_API="https://$LEDGER_PROXY_CONTAINER:7443"
 readonly GATEWAY_CERT_DIR="$LOCALNET_STATE_DIR/gateway-t1/certs"
 readonly GATEWAY_LEDGER_USER="disclosure-gateway"
 readonly HEALTHZ_MAX_POLLS=30
+readonly CORE_PROXY_PROBE_MAX_POLLS=30
 # The service keeps ledger reads for --cache-ttl. The script sets 1 s and waits longer before a read that must see a write.
 readonly SERVICE_CACHE_TTL="1s"
 readonly CACHE_SETTLE_SECONDS=2
@@ -48,6 +54,20 @@ docker image inspect "$DISCLOSURE_SERVICE_IMAGE" > /dev/null || fail "image $DIS
 ! docker container inspect "$SERVICE_CONTAINER" > /dev/null 2>&1 || fail "container $SERVICE_CONTAINER exists; remove it first"
 [[ "$(docker container inspect -f '{{.State.Running}}' "$LEDGER_PROXY_CONTAINER" 2> /dev/null)" == "true" ]] \
   || fail "container $LEDGER_PROXY_CONTAINER is not running; run gateway_t1.sh up"
+[[ "$(docker container inspect -f '{{.State.Running}}' "$CORE_DISCLOSURE_PROXY_CONTAINER" 2> /dev/null)" == "true" ]] \
+  || fail "container $CORE_DISCLOSURE_PROXY_CONTAINER is not running; run gateway_t1.sh up"
+[[ -f "$GATEWAY_CERT_DIR/ca.crt" ]] || fail "$GATEWAY_CERT_DIR/ca.crt is absent; run gateway_t1.sh up"
+readonly CORE_PROXY_CURL_OPTIONS=(--resolve "$CORE_DISCLOSURE_PROXY_CONTAINER:$CORE_DISCLOSURE_PROXY_PORT:127.0.0.1"
+  --cacert "$GATEWAY_CERT_DIR/ca.crt")
+# check_core_disclosure_ready_quietly <service-url> [<curl option>...]: check_core_disclosure_ready_at without its
+# reason on stderr, for a poll.
+check_core_disclosure_ready_quietly() { check_core_disclosure_ready_at "$@" 2> /dev/null; }
+if ! await_command_succeeds "$CORE_PROXY_PROBE_MAX_POLLS" 1 check_core_disclosure_ready_quietly \
+    "$CORE_DISCLOSURE_URL" "${CORE_PROXY_CURL_OPTIONS[@]}"; then
+  check_core_disclosure_ready_at "$CORE_DISCLOSURE_URL" "${CORE_PROXY_CURL_OPTIONS[@]}" || true
+  fail "the core disclosure service is not ready through $CORE_DISCLOSURE_URL; run gateway_t1.sh down, then gateway_t1.sh up"
+fi
+echo "core disclosure service ready through $CORE_DISCLOSURE_URL"
 
 run_label="$(date +%s)"
 check_passes=0
@@ -169,20 +189,23 @@ chmod 755 "$service_dir"
 
 echo "== 2. Start the service with the registry API on $SERVICE_URL"
 # --behind-edge-proxy: the container binds 0.0.0.0, and Docker publishes the port on 127.0.0.1 only.
+service_arguments_text="$(disclosure_service_arguments "$PARTICIPANT_JSON_API" "$GG_PARTY" "$NTT_CUSTODY_PARTY" \
+  "$CORE_DISCLOSURE_URL" "0.0.0.0:$SERVICE_CONTAINER_PORT" \
+  --access-token-file /etc/disclosure/gateway.jwt \
+  --json-api-ca-file /etc/disclosure/ca.crt --json-api-client-cert-file /etc/disclosure/gateway-client.crt \
+  --json-api-client-key-file /etc/disclosure/gateway-client.key \
+  --registry-instruments-file /etc/disclosure/instruments.json \
+  --cache-ttl "$SERVICE_CACHE_TTL" --behind-edge-proxy)" || fail "invalid disclosure service arguments"
+mapfile -t service_arguments <<<"$service_arguments_text"
+# SSL_CERT_FILE: the core proxy certificate is from the T1 CA. The service reads the core URL with system roots only.
 docker run -d --name "$SERVICE_CONTAINER" --network "$PARTICIPANT_NETWORK" \
-  -p "127.0.0.1:$SERVICE_HOST_PORT:$SERVICE_CONTAINER_PORT" \
+  -p "127.0.0.1:$SERVICE_HOST_PORT:$SERVICE_CONTAINER_PORT" -e SSL_CERT_FILE=/etc/disclosure/ca.crt \
   -v "$service_dir/gateway.jwt:/etc/disclosure/gateway.jwt:ro" \
   -v "$service_dir/instruments.json:/etc/disclosure/instruments.json:ro" \
   -v "$GATEWAY_CERT_DIR/ca.crt:/etc/disclosure/ca.crt:ro" \
   -v "$GATEWAY_CERT_DIR/gateway-client.crt:/etc/disclosure/gateway-client.crt:ro" \
   -v "$GATEWAY_CERT_DIR/gateway-client.key:/etc/disclosure/gateway-client.key:ro" \
-  "$DISCLOSURE_SERVICE_IMAGE" \
-  --json-api "$PARTICIPANT_JSON_API" --access-token-file /etc/disclosure/gateway.jwt \
-  --json-api-ca-file /etc/disclosure/ca.crt --json-api-client-cert-file /etc/disclosure/gateway-client.crt \
-  --json-api-client-key-file /etc/disclosure/gateway-client.key \
-  --guardian-governance-party "$GG_PARTY" --ntt-custody-party "$NTT_CUSTODY_PARTY" \
-  --registry-instruments-file /etc/disclosure/instruments.json \
-  --cache-ttl "$SERVICE_CACHE_TTL" --listen "0.0.0.0:$SERVICE_CONTAINER_PORT" --behind-edge-proxy > /dev/null
+  "$DISCLOSURE_SERVICE_IMAGE" "${service_arguments[@]}" > /dev/null
 for (( poll = 1; poll <= HEALTHZ_MAX_POLLS; poll++ )); do
   curl_bounded -sSf "$SERVICE_URL/v1/healthz" > /dev/null 2>&1 && break
   (( poll < HEALTHZ_MAX_POLLS )) || { docker logs --tail 30 "$SERVICE_CONTAINER" >&2; fail "service not healthy"; }

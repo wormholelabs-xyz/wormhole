@@ -166,3 +166,12 @@ core_disclosure_readyz() {
   jq -cn --argjson httpStatus "$(tail -n 1 <<<"$response")" --arg body "$(sed '$d' <<<"$response")" \
     '{httpStatus: $httpStatus, status: ($body | fromjson? | .status // $body)}'
 }
+
+# check_core_disclosure_ready_at <service-url> [<curl option>...]: check_core_disclosure_readyz of GET /v1/readyz.
+# Needs gateway_t1_offline_lib.sh.
+check_core_disclosure_ready_at() {
+  local service_url="$1" response
+  shift
+  response="$(curl_bounded -sS -w '\n%{http_code}' "$@" "$service_url/v1/readyz")" || return 1
+  check_core_disclosure_readyz "$(tail -n 1 <<<"$response")" "$(sed '$d' <<<"$response")"
+}

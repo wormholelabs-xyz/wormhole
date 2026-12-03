@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Table-driven test of gateway_t1_offline_lib.sh. Needs bash. docker and sleep are stubs.
+# Table-driven test of gateway_t1_offline_lib.sh. Needs bash and jq. docker and sleep are stubs.
 # Usage: canton/localnet/test/gateway_t1_offline_lib_test.sh
 set -uo pipefail
 LOCALNET_TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
