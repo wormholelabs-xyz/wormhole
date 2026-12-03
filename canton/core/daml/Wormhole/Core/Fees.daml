@@ -91,7 +91,7 @@ chargeFee parties instrument feeUnits maybeFeeAllocation
           ExecuteFeeAllocation
 
 -- | One fee charge. The allocation's execute body gets the authority of the payer and the
--- fee recipient only.
+-- fee recipient as controllers, plus the allocation signatories (the instrument admin).
 template FeeChargeAuthorityScope
   with
     feeChargeParties : FeeChargeParties

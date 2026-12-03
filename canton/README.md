@@ -1373,7 +1373,7 @@ The `canton-list-publishes` admin command accepts the same `--cantonAuthAudience
 In one package line, `core/daml.yaml` sets `upgrades:` to the vendored DAR of the previous release.
 `damlc` then rejects a build that is not a valid smart contract upgrade (SCU) of it.
 The 0.12.6 main package id is `929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee` (Daml SDK 3.7.3).
-0.12.6 adds `FeeChargeAuthorityScope`: the fee allocation executes with the authority of the payer and `feeCustody` only.
+0.12.6 adds `FeeChargeAuthorityScope`. The fee allocation executes with the authority of the payer, `feeCustody` and the allocation signatories (the fee instrument admin).
 0.12.6 replaces the 0.12.5 build (`f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16`). No participant outside LocalNet vetted 0.12.5.
 
 The 0.12.5 main package id was `f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16` (Daml SDK 3.7.3).
