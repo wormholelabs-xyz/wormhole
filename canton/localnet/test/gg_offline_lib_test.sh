@@ -103,12 +103,14 @@ check_case "first genesis: exact parameters JSON" 0 "$(jq -cn --arg gg "$GG" --a
     genesisGuardianSet: {guardianSetIndex: "0", guardians: [{address: {tag: "GuardianAddress", value: $address},
       publicKey: {tag: "GuardianPublicKey", value: $publicKey}}]}, governanceChainId: "1",
     governanceContract: {tag: "EmitterAddress", value: "0000000000000000000000000000000000000000000000000000000000000004"},
-    initialMessageFee: "0", feeInstrument: {admin: $dso, id: "Amulet"}, registrationFee: "0", replayRootClaimFee: "0",
+    initialMessageFee: "0", feeInstrument: {admin: $dso, id: "Amulet"}, registrationFee: "1", replayRootClaimFee: "1",
     firstEmitterId: "0", firstNttManagerId: "0",
     coreGovernanceReplayRecord: {consumedGovernance: []}, nttGovernanceReplayRecord: {consumedGovernance: []},
     genesisKind: {tag: "FirstGenesis", value: {}}}')" - echo "$PARAMETERS"
 check_case "first genesis: no 0.1.0 consumed digest list" 0 false - \
   jq -c 'has("consumedCoreGovernanceDigests") or has("consumedNttGovernanceDigests")' <<<"$PARAMETERS"
+check_case "first genesis: no message fee governance timestamp (None)" 0 false - \
+  jq -c 'has("messageFeeGovernanceTimestampSeconds")' <<<"$PARAMETERS"
 
 OFFER="$(genesis_offer_arguments "$OPERATOR" "$PARAMETERS")"
 readonly OFFER
@@ -137,6 +139,7 @@ readonly ACCEPT_GENESIS_CASES=(
   "mismatched first emitter id|$OFFER|$(jq -c '.firstEmitterId = "7"' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
   "mismatched core replay record digests|$OFFER|$(jq -c '.coreGovernanceReplayRecord.consumedGovernance = [[{tag: "VaaDigest", value: "'"$(printf 'ab%.0s' $(seq 1 32))"'"}, "1"]]' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
   "agreed parameters with an explicit null floor|$OFFER|$(jq -c '.coreGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds = null' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
+  "agreed parameters with an explicit null message fee governance timestamp|$OFFER|$(jq -c '.messageFeeGovernanceTimestampSeconds = null' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
   "mismatched NTT replay record floor|$OFFER|$(jq -c '.nttGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds = "1"' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
   "mismatched genesis kind|$OFFER|$(jq -c '.genesisKind.tag = "ReGenesisReplacing"' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
   "agreed parameters with an extra key|$OFFER|$(jq -c '. + {operator: "x"}' <<<"$PARAMETERS")|1|genesis offer parameters differ from the agreed parameters"
@@ -233,6 +236,113 @@ for disclosure_case in "${CORE_STATE_DISCLOSURE_CASES[@]}"; do
   check_case "core_state_disclosures: $case_name" "$expected_status" "$expected_stdout" "$stderr_fragment" \
     core_state_disclosures "$disclosure" "$CORE_STATE_CID"
 done
+
+# Columns: case | fee units | expected status | expected amount or stderr fragment
+readonly FEE_UNITS_AMOUNT_CASES=(
+  "fee floor 1|1|0|0.0000000001"
+  "ten units|10|0|0.0000000010"
+  "one token|10000000000|0|1.0000000000"
+  "maxOnboardingFee 10^16|10000000000000000|0|1000000.0000000000"
+  "zero|0|1|fee units are not"
+  "above maxOnboardingFee|10000000000000001|1|fee units are not"
+  "leading zero|01|1|fee units are not"
+  "negative|-1|1|fee units are not"
+  "decimal|1.0|1|fee units are not"
+  "empty||1|fee units are not"
+)
+for fee_units_case in "${FEE_UNITS_AMOUNT_CASES[@]}"; do
+  IFS='|' read -r case_name fee_units expected_status expected_text <<<"$fee_units_case"
+  if [[ "$expected_status" == 0 ]]; then
+    check_case "fee_units_as_decimal_amount: $case_name" 0 "$expected_text" - fee_units_as_decimal_amount "$fee_units"
+  else
+    check_case "fee_units_as_decimal_amount: $case_name" 1 - "$expected_text" fee_units_as_decimal_amount "$fee_units"
+  fi
+done
+
+FEE_PAYER="$(party_id CorePublisher ee)"
+readonly FEE_PAYER
+readonly FEE_INSTRUMENT="{\"admin\":\"$DSO\",\"id\":\"Amulet\"}"
+readonly FEE_INPUTS='["00a1","00b2"]'
+# 2026-12-03T00:00:00Z
+readonly FEE_REQUESTED_AT_SECONDS=1796256000
+check_case "fee_allocation_factory_choice_arguments: exact AllocationFactory_Allocate arguments" 0 \
+  "$(jq -cn --arg dso "$DSO" --arg payer "$FEE_PAYER" --arg recipient "$FEE_CUSTODY" '{
+    expectedAdmin: $dso,
+    allocation: {
+      settlement: {executor: $payer, settlementRef: {id: "fee-ref-1", cid: null}, requestedAt: "2026-12-03T00:00:00Z",
+        allocateBefore: "2026-12-03T01:00:00Z", settleBefore: "2026-12-03T02:00:00Z", meta: {values: {}}},
+      transferLegId: "fee",
+      transferLeg: {sender: $payer, receiver: $recipient, amount: "0.0000000001", instrumentId: {admin: $dso, id: "Amulet"},
+        meta: {values: {}}}},
+    requestedAt: "2026-12-03T00:00:00Z", inputHoldingCids: ["00a1", "00b2"],
+    extraArgs: {context: {values: {}}, meta: {values: {}}}}')" - \
+  fee_allocation_factory_choice_arguments "$FEE_INSTRUMENT" "$FEE_PAYER" "$FEE_CUSTODY" 1 "$FEE_INPUTS" \
+    "$FEE_REQUESTED_AT_SECONDS" fee-ref-1
+# Columns: case | instrument | payer | fee recipient | fee units | inputs | requested-at seconds | settlement ref | stderr fragment
+readonly FEE_ALLOCATION_ARGUMENT_REJECTION_CASES=(
+  "instrument without id|{\"admin\":\"$DSO\"}|$FEE_PAYER|$FEE_CUSTODY|1|$FEE_INPUTS|$FEE_REQUESTED_AT_SECONDS|ref|fee instrument is not"
+  "instrument admin not a party|{\"admin\":\"DSO\",\"id\":\"Amulet\"}|$FEE_PAYER|$FEE_CUSTODY|1|$FEE_INPUTS|$FEE_REQUESTED_AT_SECONDS|ref|fee instrument is not"
+  "instrument not JSON|Amulet|$FEE_PAYER|$FEE_CUSTODY|1|$FEE_INPUTS|$FEE_REQUESTED_AT_SECONDS|ref|fee instrument is not"
+  "empty payer|$FEE_INSTRUMENT||$FEE_CUSTODY|1|$FEE_INPUTS|$FEE_REQUESTED_AT_SECONDS|ref|fee payer is not"
+  "empty fee recipient|$FEE_INSTRUMENT|$FEE_PAYER||1|$FEE_INPUTS|$FEE_REQUESTED_AT_SECONDS|ref|fee recipient is not"
+  "payer is the fee recipient|$FEE_INSTRUMENT|$FEE_CUSTODY|$FEE_CUSTODY|1|$FEE_INPUTS|$FEE_REQUESTED_AT_SECONDS|ref|fee payer is fee recipient"
+  "fee recipient is the instrument admin|$FEE_INSTRUMENT|$FEE_PAYER|$DSO|1|$FEE_INPUTS|$FEE_REQUESTED_AT_SECONDS|ref|fee recipient is fee instrument admin"
+  "fee 0|$FEE_INSTRUMENT|$FEE_PAYER|$FEE_CUSTODY|0|$FEE_INPUTS|$FEE_REQUESTED_AT_SECONDS|ref|fee units are not"
+  "no input holding|$FEE_INSTRUMENT|$FEE_PAYER|$FEE_CUSTODY|1|[]|$FEE_REQUESTED_AT_SECONDS|ref|input holdings are not"
+  "duplicate input holding|$FEE_INSTRUMENT|$FEE_PAYER|$FEE_CUSTODY|1|[\"00a1\",\"00a1\"]|$FEE_REQUESTED_AT_SECONDS|ref|input holdings are not"
+  "input holding not a contract id|$FEE_INSTRUMENT|$FEE_PAYER|$FEE_CUSTODY|1|[\"a1\"]|$FEE_REQUESTED_AT_SECONDS|ref|input holdings are not"
+  "requested-at not seconds|$FEE_INSTRUMENT|$FEE_PAYER|$FEE_CUSTODY|1|$FEE_INPUTS|2026-12-03|ref|requested-at is not"
+  "requested-at 0|$FEE_INSTRUMENT|$FEE_PAYER|$FEE_CUSTODY|1|$FEE_INPUTS|0|ref|requested-at is not"
+  "empty settlement ref|$FEE_INSTRUMENT|$FEE_PAYER|$FEE_CUSTODY|1|$FEE_INPUTS|$FEE_REQUESTED_AT_SECONDS||settlement reference id is empty"
+)
+for rejection_case in "${FEE_ALLOCATION_ARGUMENT_REJECTION_CASES[@]}"; do
+  IFS='|' read -r case_name instrument payer recipient fee_units inputs requested_at settlement_ref stderr_fragment <<<"$rejection_case"
+  check_case "fee_allocation_factory_choice_arguments: $case_name" 1 - "$stderr_fragment" \
+    fee_allocation_factory_choice_arguments "$instrument" "$payer" "$recipient" "$fee_units" "$inputs" "$requested_at" "$settlement_ref"
+done
+
+# Columns: case | AllocationFactory_Allocate result JSON | expected status | expected cid or stderr fragment
+readonly ALLOCATE_RESULT_CASES=(
+  "completed|{\"output\":{\"tag\":\"AllocationInstructionResult_Completed\",\"value\":{\"allocationCid\":\"00c3\"}},\"senderChangeCids\":[],\"meta\":{\"values\":{}}}|0|00c3"
+  "pending|{\"output\":{\"tag\":\"AllocationInstructionResult_Pending\",\"value\":{\"allocationInstructionCid\":\"00c4\"}}}|1|AllocationInstructionResult_Pending"
+  "failed|{\"output\":{\"tag\":\"AllocationInstructionResult_Failed\",\"value\":{}}}|1|AllocationInstructionResult_Failed"
+  "completed without a contract id|{\"output\":{\"tag\":\"AllocationInstructionResult_Completed\",\"value\":{\"allocationCid\":\"c3\"}}}|1|allocation contract id is not"
+  "not JSON|not json|1|AllocationFactory_Allocate result is not"
+)
+for allocate_case in "${ALLOCATE_RESULT_CASES[@]}"; do
+  IFS='|' read -r case_name allocate_result expected_status expected_text <<<"$allocate_case"
+  if [[ "$expected_status" == 0 ]]; then
+    check_case "completed_allocation_cid: $case_name" 0 "$expected_text" - completed_allocation_cid "$allocate_result"
+  else
+    check_case "completed_allocation_cid: $case_name" 1 - "$expected_text" completed_allocation_cid "$allocate_result"
+  fi
+done
+
+readonly AMULET_RULES_DISCLOSURE='{"templateId":"aa:Splice.AmuletRules:AmuletRules","contractId":"00d1","createdEventBlob":"Q0E=","synchronizerId":"global::1220aa"}'
+readonly OPEN_ROUND_DISCLOSURE='{"templateId":"aa:Splice.Round:OpenMiningRound","contractId":"00d2","createdEventBlob":"Q0I=","synchronizerId":"global::1220aa"}'
+EXECUTE_TRANSFER_CONTEXT="$(jq -cn --argjson rules "$AMULET_RULES_DISCLOSURE" --argjson round "$OPEN_ROUND_DISCLOSURE" '{
+  choiceContextData: {values: {"amulet-rules": {tag: "AV_ContractId", value: "00d1"}, "open-round": {tag: "AV_ContractId", value: "00d2"}}},
+  disclosedContracts: [($rules + {debugPackageName: "splice-amulet"}), $round]}')"
+readonly EXECUTE_TRANSFER_CONTEXT
+check_case "fee_allocation_argument: allocation and execute-transfer context" 0 \
+  "$(jq -cn --argjson context "$EXECUTE_TRANSFER_CONTEXT" '{_1: "00c3", _2: {context: $context.choiceContextData, meta: {values: {}}}}')" - \
+  fee_allocation_argument 00c3 "$EXECUTE_TRANSFER_CONTEXT"
+check_case "fee_allocation_argument: allocation cid not a contract id" 1 - "allocation contract id is not" \
+  fee_allocation_argument c3 "$EXECUTE_TRANSFER_CONTEXT"
+check_case "fee_allocation_argument: context without choiceContextData" 1 - "execute-transfer context is not" \
+  fee_allocation_argument 00c3 "$(jq -c 'del(.choiceContextData)' <<<"$EXECUTE_TRANSFER_CONTEXT")"
+check_case "fee_allocation_argument: context not JSON" 1 - "execute-transfer context is not" fee_allocation_argument 00c3 "not json"
+check_case "registry_disclosures: DisclosedContract fields only" 0 "[$AMULET_RULES_DISCLOSURE,$OPEN_ROUND_DISCLOSURE]" - \
+  registry_disclosures "$EXECUTE_TRANSFER_CONTEXT"
+check_case "registry_extra_args: context data and empty meta" 0 \
+  "$(jq -c '{context: .choiceContextData, meta: {values: {}}}' <<<"$EXECUTE_TRANSFER_CONTEXT")" - registry_extra_args "$EXECUTE_TRANSFER_CONTEXT"
+
+check_case "merged_disclosures: one entry for each contract id" 0 "[$AMULET_RULES_DISCLOSURE,$OPEN_ROUND_DISCLOSURE]" - \
+  merged_disclosures "[$AMULET_RULES_DISCLOSURE]" "[$OPEN_ROUND_DISCLOSURE,$AMULET_RULES_DISCLOSURE]"
+check_case "merged_disclosures: no array" 0 "[]" - merged_disclosures
+check_case "merged_disclosures: one contract id with two blobs" 1 - "two different disclosures of 00d1" \
+  merged_disclosures "[$AMULET_RULES_DISCLOSURE]" "[$(jq -c '.createdEventBlob = "Q0M="' <<<"$AMULET_RULES_DISCLOSURE")]"
+check_case "merged_disclosures: argument not an array" 1 - "disclosures are not a JSON array" merged_disclosures "{}"
 
 if [[ "$failure_count" -ne 0 ]]; then
   echo "gg_offline_lib_test: $failure_count of $case_count cases failed" >&2

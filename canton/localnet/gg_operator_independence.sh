@@ -7,6 +7,7 @@
 #     3-4 gg_genesis.sh: LabsOperator offers genesis; gg, feeCustody and nttCustody accept once.
 #   Phase 2, app-provider disconnected. Local parties submit on sv or app-user, with disclosures read as gg on sv:
 #     5 disconnect app-provider    6 RegisterEmitter        7 PublishMessage at fee 0   8 watcher on sv observes it
+#     6, 9, 14 and 20 pay the onboarding fees with Amulet fee allocations of the payer (fee_allocation_lib.sh).
 #     9 ClaimReplayRoot           9a the same pair again fails
 #    10 VerifyAndConsumeVAA       11 the same VAA again fails                           12 relay SetMessageFee 0
 #    13 relay TransferFees        14 NTT RegisterManager   15 SetPeer                   16 Transfer (lock), observed
@@ -241,12 +242,21 @@ set_participant_connection disconnect "$LABS_OPERATOR_VALIDATOR"
 pass 5 "app-provider is disconnected"
 run_harness_on sv live "$WORMHOLE_CORE_PACKAGE_ID" "$WORMHOLE_CORE_VERSION" "" 1800
 
-step 6 "RegisterEmitter by CorePublisher"
+# register_emitter_command <registry-cid> <requester-payer> <core-state-cid> <amulet-fee-allocation-json>
+register_emitter_command() {
+  exercise_command "$EMITTER_REGISTRY_TEMPLATE" "$1" RegisterEmitter "$(jq -n --arg party "$2" --arg gg "$GG_PARTY" \
+    --arg coreState "$3" --argjson feeAllocation "$(jq -c .feeAllocation <<<"$4")" \
+    '{requester: $party, payer: $party, coreStateCid: $coreState, feeAllocation: $feeAllocation, expectedGuardianGovernance: $gg}')"
+}
+
+step 6 "RegisterEmitter by CorePublisher, registration fee allocated by CorePublisher"
+registration_fee="$(amulet_fee_allocation sv "$core_publisher" "" "$(registration_fee_units)" "oi-register-emitter-fee-$run_label")"
 registry_cid="$(core_contract_id emitterRegistry)"
+core_state_cid="$(core_contract_id coreState)"
 register_transaction="$(submit_local sv "oi-register-emitter-$run_label" "$(json_array "\"$core_publisher\"")" \
-  "$(exercise_command "$EMITTER_REGISTRY_TEMPLATE" "$registry_cid" RegisterEmitter "$(jq -n --arg party "$core_publisher" --arg gg "$GG_PARTY" \
-    '{requester: $party, payer: $party, coreStateCid: null, feeAllocation: null, expectedGuardianGovernance: $gg}')")" \
-  "$(json_array "$(gg_disclosure :Wormhole.Core.State:EmitterRegistry "$registry_cid")")")"
+  "$(register_emitter_command "$registry_cid" "$core_publisher" "$core_state_cid" "$registration_fee")" \
+  "$(merged_disclosures "$(json_array "$(gg_disclosure :Wormhole.Core.State:EmitterRegistry "$registry_cid")" \
+    "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")" "$(jq -c .disclosures <<<"$registration_fee")")")"
 publisher_emitter_event="$(created_event "$register_transaction" :Wormhole.Core.State:Emitter)"
 check_sorted_parties_equal "Emitter signatories" "$(jq -c .signatories <<<"$publisher_emitter_event")" "$core_publisher" "$GG_PARTY"
 check_sorted_parties_equal "EmitterRegistry successor signatories" \
@@ -273,30 +283,37 @@ pass 8 "chain 75, emitter $(jq -r .emitterAddress <<<"$observation") (Emitter.em
 step 9 "ClaimReplayRoot by CoreIntegrator"
 replay_namespace="$REPLAY_NAMESPACE_PREFIX-$run_label"
 replay_registry_cid="$(core_contract_id replayRootRegistry)"
-# claim_replay_root_command <claimed-roots-node-cid>
+core_state_cid="$(core_contract_id coreState)"
+# claim_replay_root_command <claimed-roots-node-cid> <amulet-fee-allocation-json>
 claim_replay_root_command() {
   exercise_command "$REPLAY_ROOT_REGISTRY_TEMPLATE" "$replay_registry_cid" ClaimReplayRoot "$(jq -n --arg party "$core_integrator" \
-    --arg gg "$GG_PARTY" --arg namespace "$replay_namespace" --arg claimedRootsNode "$1" \
-    '{consumer: $party, namespace: $namespace, payer: $party, coreStateCid: null, feeAllocation: null,
+    --arg gg "$GG_PARTY" --arg namespace "$replay_namespace" --arg claimedRootsNode "$1" --arg coreState "$core_state_cid" \
+    --argjson feeAllocation "$(jq -c .feeAllocation <<<"$2")" \
+    '{consumer: $party, namespace: $namespace, payer: $party, coreStateCid: $coreState, feeAllocation: $feeAllocation,
       expectedGuardianGovernance: $gg, claimedRootsNodeCid: $claimedRootsNode}')"
 }
-# claim_replay_root_disclosures <claimed-roots-node-cid>
+# claim_replay_root_disclosures <claimed-roots-node-cid> <amulet-fee-allocation-json>
 claim_replay_root_disclosures() {
-  json_array "$(gg_disclosure :Wormhole.Core.State:ReplayRootRegistry "$replay_registry_cid")" \
-    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$1")"
+  merged_disclosures "$(json_array "$(gg_disclosure :Wormhole.Core.State:ReplayRootRegistry "$replay_registry_cid")" \
+    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$1")" "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")" \
+    "$(jq -c .disclosures <<<"$2")"
 }
+claim_fee="$(amulet_fee_allocation sv "$core_integrator" "" "$(claim_fee_units)" "oi-claim-fee-$run_label")"
 claimed_roots_node_cid="$(claimed_roots_node_covering "$core_integrator" "$replay_namespace")"
 claim_transaction="$(submit_local sv "oi-claim-$run_label" "$(json_array "\"$core_integrator\"")" \
-  "$(claim_replay_root_command "$claimed_roots_node_cid")" "$(claim_replay_root_disclosures "$claimed_roots_node_cid")")"
+  "$(claim_replay_root_command "$claimed_roots_node_cid" "$claim_fee")" \
+  "$(claim_replay_root_disclosures "$claimed_roots_node_cid" "$claim_fee")")"
 replay_root_event="$(created_replay_node_in "$claim_transaction" "$replay_namespace")"
 check_sorted_parties_equal "ReplayNode signatories" "$(jq -c .signatories <<<"$replay_root_event")" "$core_integrator" "$GG_PARTY"
 check_sorted_parties_equal "claimed-roots ReplayNode successor signatories" \
   "$(created_replay_node_in "$claim_transaction" "$CLAIMED_ROOTS_NAMESPACE" | jq -c .signatories)" "$GG_PARTY"
 pass 9 "ReplayNode signatories [CoreIntegrator, gg], namespace $replay_namespace; the claimed-roots tree recorded the pair"
+# The second claim pays its fee, so the consumed digest is the rejection cause.
+second_claim_fee="$(amulet_fee_allocation sv "$core_integrator" "" "$(claim_fee_units)" "oi-claim-again-fee-$run_label")"
 claimed_roots_node_cid="$(claimed_roots_node_covering "$core_integrator" "$replay_namespace")"
 submit_local_expect_rejection sv "oi-claim-again-$run_label" "$(json_array "\"$core_integrator\"")" \
-  "$(claim_replay_root_command "$claimed_roots_node_cid")" "$(claim_replay_root_disclosures "$claimed_roots_node_cid")" \
-  "digest already consumed"
+  "$(claim_replay_root_command "$claimed_roots_node_cid" "$second_claim_fee")" \
+  "$(claim_replay_root_disclosures "$claimed_roots_node_cid" "$second_claim_fee")" "digest already consumed"
 pass 9a "a second ClaimReplayRoot of (CoreIntegrator, $replay_namespace) is rejected: digest already consumed"
 
 step 10 "VerifyAndConsumeVAA with a devnet-signed app VAA"
@@ -360,7 +377,9 @@ jq -e --arg amount "$TRANSFER_FEES_AMOUNT" --arg recipient "$TRANSFER_FEES_RECIP
   <<<"$withdrawal_event" > /dev/null || fail "step 13: FeeWithdrawalAuthorization fields $(jq -c .createArgument <<<"$withdrawal_event")"
 pass 13 "one FeeWithdrawalAuthorization, signatory gg, no observer"
 
-step 14 "NTT RegisterManager (lock/unlock of Amulet) by NttAdmin"
+step 14 "NTT RegisterManager (lock/unlock of Amulet) by NttAdmin, both onboarding fees allocated by NttAdmin"
+emitter_fee="$(amulet_fee_allocation "$NTT_WALLET_VALIDATOR" "$ntt_admin" "" "$(registration_fee_units)" "oi-ntt-emitter-fee-$run_label")"
+claim_fee="$(amulet_fee_allocation "$NTT_WALLET_VALIDATOR" "$ntt_admin" "" "$(claim_fee_units)" "oi-ntt-claim-fee-$run_label")"
 dso="$(dso_party)"
 amulet_instrument="$(jq -n --arg dso "$dso" '{admin: $dso, id: "Amulet"}')"
 user_inputs="$(amulet_holdings "$NTT_WALLET_VALIDATOR" "$ntt_user" | jq -c '[.[].contractId]')"
@@ -377,18 +396,20 @@ register_manager_transaction="$(submit_local "$NTT_WALLET_VALIDATOR" "oi-ntt-reg
     --arg admin "$ntt_admin" --arg emitterRegistry "$registry_cid" --arg replayRootRegistry "$replay_registry_cid" \
     --arg claimedRootsNode "$claimed_roots_node_cid" \
     --argjson instrument "$amulet_instrument" --arg factory "$transfer_factory_cid" --arg coreState "$core_state_cid" \
-    --arg decimals "$AMULET_DECIMALS" '{
+    --arg decimals "$AMULET_DECIMALS" --argjson emitterFee "$(jq -c .feeAllocation <<<"$emitter_fee")" \
+    --argjson claimFee "$(jq -c .feeAllocation <<<"$claim_fee")" '{
       admin: $admin, chainId: "75", emitterRegistryCid: $emitterRegistry, replayRootRegistryCid: $replayRootRegistry,
       claimedRootsNodeCid: $claimedRootsNode,
       instrumentId: $instrument, instrumentNonce: "0", tokenConfig: "LockUnlock", tokenDecimals: $decimals,
       factory: {tag: "TransferFactoryCid", value: $factory}, coreStateCid: $coreState, consistencyLevel: "0",
-      emitterFeeAllocation: null, claimFeeAllocation: null, feeAllocation: null}')")" \
-  "$(json_array \
+      emitterFeeAllocation: $emitterFee, claimFeeAllocation: $claimFee, feeAllocation: null}')")" \
+  "$(merged_disclosures "$(json_array \
     "$(gg_disclosure :Wormhole.Ntt.Governance:NttGovernance "$governance_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:EmitterRegistry "$registry_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:ReplayRootRegistry "$replay_registry_cid")" \
     "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$claimed_roots_node_cid")" \
-    "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")")"
+    "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")" \
+    "$(jq -c .disclosures <<<"$emitter_fee")" "$(jq -c .disclosures <<<"$claim_fee")")")"
 manager_event="$(created_event "$register_manager_transaction" :Wormhole.Ntt.Manager:NttManager)"
 ledger_event="$(created_event "$register_manager_transaction" :Wormhole.Ntt.Ledger:LockedLedger)"
 transceiver_emitter_event="$(last_created_event "$register_manager_transaction" :Wormhole.Core.State:Emitter)"
@@ -426,10 +447,12 @@ lock_transaction="$(submit_local "$NTT_WALLET_VALIDATOR" "oi-ntt-lock-$run_label
     --arg emitter "$transceiver_emitter_cid" --arg coreState "$core_state_cid" --arg ledger "$ledger_cid" --arg chain "$PEER_CHAIN_ID" \
     --argjson recipient "$(byte_variant_json UniversalAddress "$PEER_RECIPIENT_ADDRESS")" --arg rawAmount "$LOCK_RAW_AMOUNT" --arg nonce "$OUTBOUND_NONCE" \
     --argjson inputs "$user_inputs" --argjson extraArgs "$(registry_extra_args "$lock_registry")" \
-    --argjson expectedManager "$(byte_variant_json NttManagerAddress "$manager_address")" '{
+    --argjson expectedManager "$(byte_variant_json NttManagerAddress "$manager_address")" \
+    --argjson expectedRecipientManager "$(byte_variant_json NttManagerAddress "$PEER_MANAGER_ADDRESS")" '{
       user: $user, transceiverEmitterCid: $emitter, coreStateCid: $coreState, ledgerCid: $ledger,
       recipientChain: $chain, recipientAddress: $recipient, rawAmount: $rawAmount, nonce: $nonce, consistencyLevel: "0",
-      inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager}')")" \
+      inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager,
+      expectedRecipientManagerAddress: $expectedRecipientManager}')")" \
   "$(jq -c '. + $registry' --argjson registry "$(registry_disclosures "$lock_registry")" <<<"$(json_array \
     "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$manager_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:Emitter "$transceiver_emitter_cid")" \
@@ -438,7 +461,7 @@ lock_transaction="$(submit_local "$NTT_WALLET_VALIDATOR" "oi-ntt-lock-$run_label
 lock_message="$(exercise_result "$lock_transaction" :Wormhole.Ntt.Manager:NttManager Transfer)"
 ledger_after_lock="$(created_event "$lock_transaction" :Wormhole.Ntt.Ledger:LockedLedger)"
 ledger_cid="$(jq -r .contractId <<<"$ledger_after_lock")"
-pot_cid="$(jq -er .createArgument.custodyHoldingCid <<<"$ledger_after_lock")"
+pot_cid="$(only_custody_holding_cid "$(jq -c .createArgument <<<"$ledger_after_lock")")"
 [[ "$(decimal_to_units "$(jq -er .createArgument.balance <<<"$ledger_after_lock")" "$AMULET_DECIMALS")" == \
   "$(decimal_to_units "$LOCK_AMOUNT" "$AMULET_DECIMALS")" ]] || fail "step 16: LockedLedger balance is not $LOCK_AMOUNT"
 lock_observation="$(await_observation live "$(jq -er .updateId <<<"$lock_transaction")")"
@@ -464,7 +487,7 @@ release_transaction="$(submit_local sv "oi-ntt-release-$run_label" "$(json_array
     --arg recipient "$ntt_recipient" --arg ledger "$ledger_cid" \
     --argjson extraArgs "$(registry_extra_args "$release_registry")" '{
       executor: $relayer, coreStateCid: $coreState, replayNodeCid: $replayNode, vaaBytes: {tag: "EncodedVaa", value: $vaa},
-      recipient: $recipient, ledgerCid: $ledger, inputHoldingCids: [], extraArgs: $extraArgs}')")" \
+      recipient: $recipient, ledgerCid: $ledger, extraArgs: $extraArgs}')")" \
   "$(jq -c '. + $registry' --argjson registry "$(registry_disclosures "$release_registry")" <<<"$(json_array \
     "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$manager_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")" \
@@ -513,14 +536,17 @@ step 20 "control: reconnect app-provider, disconnect sv and app-user, publish"
 set_participant_connection reconnect "$LABS_OPERATOR_VALIDATOR"
 await_core_state_on "$LABS_OPERATOR_VALIDATOR"
 control_publisher="$(allocate_local_party "$LABS_OPERATOR_VALIDATOR" "ControlPublisher-$run_label")"
+control_registration_fee="$(amulet_fee_allocation "$LABS_OPERATOR_VALIDATOR" "$control_publisher" "" "$(registration_fee_units)" \
+  "oi-control-register-fee-$run_label")"
 control_registry_cid="$(core_contract_id emitterRegistry "$LABS_OPERATOR_VALIDATOR")"
-control_register_transaction="$(submit_local "$LABS_OPERATOR_VALIDATOR" "oi-control-register-$run_label" "$(json_array "\"$control_publisher\"")" \
-  "$(exercise_command "$EMITTER_REGISTRY_TEMPLATE" "$control_registry_cid" RegisterEmitter "$(jq -n --arg party "$control_publisher" --arg gg "$GG_PARTY" \
-    '{requester: $party, payer: $party, coreStateCid: null, feeAllocation: null, expectedGuardianGovernance: $gg}')")" \
-  "$(json_array "$(disclosed_contract "$LABS_OPERATOR_VALIDATOR" "$GG_PARTY" :Wormhole.Core.State:EmitterRegistry "$control_registry_cid")")")"
-control_emitter_cid="$(created_event "$control_register_transaction" :Wormhole.Core.State:Emitter | jq -r .contractId)"
 control_core_state_cid="$(core_contract_id coreState "$LABS_OPERATOR_VALIDATOR")"
 control_core_state_disclosure="$(disclosed_contract "$LABS_OPERATOR_VALIDATOR" "$GG_PARTY" :Wormhole.Core.State:CoreState "$control_core_state_cid")"
+control_register_transaction="$(submit_local "$LABS_OPERATOR_VALIDATOR" "oi-control-register-$run_label" "$(json_array "\"$control_publisher\"")" \
+  "$(register_emitter_command "$control_registry_cid" "$control_publisher" "$control_core_state_cid" "$control_registration_fee")" \
+  "$(merged_disclosures "$(json_array \
+    "$(disclosed_contract "$LABS_OPERATOR_VALIDATOR" "$GG_PARTY" :Wormhole.Core.State:EmitterRegistry "$control_registry_cid")" \
+    "$control_core_state_disclosure")" "$(jq -c .disclosures <<<"$control_registration_fee")")")"
+control_emitter_cid="$(created_event "$control_register_transaction" :Wormhole.Core.State:Emitter | jq -r .contractId)"
 set_participant_connection disconnect sv,app-user
 start_clock_ticker "$CONTROL_TICKER_SECONDS" "$LABS_OPERATOR_VALIDATOR"
 SUBMIT_AWAIT_COMPLETION=true submit_local "$LABS_OPERATOR_VALIDATOR" "oi-control-publish-$run_label" "$(json_array "\"$control_publisher\"")" \

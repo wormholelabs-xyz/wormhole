@@ -54,6 +54,8 @@ check_first_genesis_parameters() {
         "genesisGuardianSet", "genesisKind", "governanceChainId", "governanceContract", "guardianGovernance",
         "initialMessageFee", "nttCustody", "nttGovernanceReplayRecord", "onboardingFeeAdmin", "registrationFee",
         "replayRootClaimFee"]; "the parameters have the keys \(keys | join(","))"),
+    expect(has("messageFeeGovernanceTimestampSeconds") | not;
+      "omit messageFeeGovernanceTimestampSeconds: a first genesis has none, and the JSON API omits a None field"),
     expect(.guardianGovernance == $gg; "guardianGovernance is \(.guardianGovernance), your party record has \($gg)"),
     expect(.feeCustody == $fee; "feeCustody is \(.feeCustody), your party record has \($fee)"),
     expect(.nttCustody == $ntt; "nttCustody is \(.nttCustody), your party record has \($ntt)"),

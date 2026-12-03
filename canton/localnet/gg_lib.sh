@@ -6,6 +6,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/owner_key_input_checks.sh"
 # shellcheck source=gg_offline_lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/gg_offline_lib.sh"
+# shellcheck source=fee_allocation_lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/fee_allocation_lib.sh"
 
 # Every run appends its stdout and stderr to an evidence log. Tokens go only to mode 0600 files in $gg_work_dir,
 # private keys only to mode 0600 key files.

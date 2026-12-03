@@ -21,13 +21,20 @@ current_set_index="$(jq -er .guardianSetIndex <<<"$core_state_argument")"
 [[ "$(jq -er .messageFee <<<"$core_state_argument")" == "0" ]] || fail "the message fee is not 0; this script publishes at fee 0"
 publisher_only="$(jq -cn --arg party "$CORE_PUBLISHER_PARTY" '[$party]')"
 
-echo "RegisterEmitter (requester = payer = CorePublisher, on $CORE_ROLE_VALIDATOR)"
+echo "RegisterEmitter (requester = payer = CorePublisher, on $CORE_ROLE_VALIDATOR), registration fee allocated in Amulet"
+register_label="register-emitter-$(date +%s)"
+registration_fee="$(amulet_fee_allocation "$CORE_ROLE_VALIDATOR" "$CORE_PUBLISHER_PARTY" "" "$(registration_fee_units)" "$register_label")"
 emitter_registry_cid="$(core_contract_id emitterRegistry "$CORE_ROLE_VALIDATOR")"
-register_transaction="$(submit_local "$CORE_ROLE_VALIDATOR" "register-emitter-$(date +%s)" "$publisher_only" \
+core_state_cid="$(core_contract_id coreState "$CORE_ROLE_VALIDATOR")"
+register_transaction="$(submit_local "$CORE_ROLE_VALIDATOR" "$register_label" "$publisher_only" \
   "$(exercise_command "$EMITTER_REGISTRY_TEMPLATE" "$emitter_registry_cid" RegisterEmitter \
-    "$(jq -n --arg party "$CORE_PUBLISHER_PARTY" --arg gg "$GG_PARTY" \
-      '{requester: $party, payer: $party, coreStateCid: null, feeAllocation: null, expectedGuardianGovernance: $gg}')")" \
-  "$(jq -cn --argjson disclosure "$(disclosed_contract "$CORE_ROLE_VALIDATOR" "$GG_PARTY" :Wormhole.Core.State:EmitterRegistry "$emitter_registry_cid")" '[$disclosure]')")"
+    "$(jq -n --arg party "$CORE_PUBLISHER_PARTY" --arg gg "$GG_PARTY" --arg coreState "$core_state_cid" \
+      --argjson feeAllocation "$(jq -c .feeAllocation <<<"$registration_fee")" \
+      '{requester: $party, payer: $party, coreStateCid: $coreState, feeAllocation: $feeAllocation, expectedGuardianGovernance: $gg}')")" \
+  "$(merged_disclosures \
+    "$(jq -cn --argjson disclosure "$(disclosed_contract "$CORE_ROLE_VALIDATOR" "$GG_PARTY" :Wormhole.Core.State:EmitterRegistry "$emitter_registry_cid")" '[$disclosure]')" \
+    "$(core_state_disclosures "$(disclosed_contract "$CORE_ROLE_VALIDATOR" "$GG_PARTY" :Wormhole.Core.State:CoreState "$core_state_cid")" "$core_state_cid")" \
+    "$(jq -c .disclosures <<<"$registration_fee")")")"
 created_contract_id "$register_transaction" ":Wormhole.Core.State:EmitterRegistry" >/dev/null
 echo "Emitter $(created_contract_id "$register_transaction" ":Wormhole.Core.State:Emitter")"
 

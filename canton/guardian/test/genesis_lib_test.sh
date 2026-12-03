@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Table test of check_first_genesis_parameters in genesis_lib.sh: the onboarding fee bounds.
+# Table test of check_first_genesis_parameters in genesis_lib.sh: the onboarding fee bounds and the message fee
+# governance timestamp of a first genesis.
 # Needs bash and jq.
 # Usage: canton/guardian/test/genesis_lib_test.sh
 set -uo pipefail
@@ -49,6 +50,9 @@ readonly FEE_CASES=(
   "message fee 1|1|1|1|1"
 )
 
+GENESIS_TEST_STDERR="$(mktemp)"
+readonly GENESIS_TEST_STDERR
+trap 'rm -f "$GENESIS_TEST_STDERR"' EXIT
 failure_count=0
 for fee_case in "${FEE_CASES[@]}"; do
   IFS='|' read -r case_name message_fee registration_fee claim_fee expected_status <<<"$fee_case"
@@ -62,5 +66,28 @@ for fee_case in "${FEE_CASES[@]}"; do
     failure_count=$((failure_count + 1))
   fi
 done
-echo "${#FEE_CASES[@]} cases, $failure_count failed"
+# The JSON API omits a None field from the offer it returns, so a first genesis omits the timestamp.
+# Columns: case | jq update of valid parameters | expected status | stderr fragment
+readonly MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES=(
+  "timestamp omitted (None)|.|0|-"
+  "timestamp null|.messageFeeGovernanceTimestampSeconds = null|1|omit messageFeeGovernanceTimestampSeconds"
+  "timestamp 1|.messageFeeGovernanceTimestampSeconds = \"1\"|1|omit messageFeeGovernanceTimestampSeconds"
+  "unknown key|.unknownParameter = \"1\"|1|the parameters have the keys"
+)
+for timestamp_case in "${MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]}"; do
+  IFS='|' read -r case_name parameter_update expected_status stderr_fragment <<<"$timestamp_case"
+  parameters="$(first_genesis_parameters_with_fees 0 1 1 | jq -cS "$parameter_update")"
+  actual_status=0
+  ( check_first_genesis_parameters "$parameters" ) > /dev/null 2> "$GENESIS_TEST_STDERR" || actual_status=$?
+  if [[ "$actual_status" != "$expected_status" ]]; then
+    echo "FAIL: $case_name: status $actual_status, expected $expected_status" >&2
+    failure_count=$((failure_count + 1))
+  elif [[ "$stderr_fragment" != "-" ]] && ! grep -qF -- "$stderr_fragment" "$GENESIS_TEST_STDERR"; then
+    echo "FAIL: $case_name: stderr '$(head -c 300 "$GENESIS_TEST_STDERR")' lacks '$stderr_fragment'" >&2
+    failure_count=$((failure_count + 1))
+  else
+    echo "ok: $case_name"
+  fi
+done
+echo "$(( ${#FEE_CASES[@]} + ${#MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]} )) cases, $failure_count failed"
 (( failure_count == 0 ))

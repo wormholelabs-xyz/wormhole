@@ -9,7 +9,8 @@
 #
 # Usage: canton/guardian/test/localnet_rehearsal.sh
 # Needs: a running LocalNet (canton/localnet/start.sh), the console jar (canton/localnet/console_jar_from_image.sh),
-#   node, and the built DARs of wormhole-core, ntt and wormhole-genesis (CORE_DAR, NTT_DAR, GENESIS_DAR).
+#   node, and the built DARs of wormhole-core, ntt and wormhole-genesis (CORE_DAR, NTT_DAR, GENESIS_DAR). Build ntt and
+#   wormhole-genesis from NTT commit NTT_PINNED_COMMIT of canton/localnet/ntt_offline_lib.sh.
 # Each run makes a new decentralized namespace with new owner keys and one genesis for its guardianGovernance.
 # REHEARSAL_DIR (default: a new temporary directory) keeps the files of the run.
 set -euo pipefail
@@ -23,8 +24,8 @@ source "$LOCALNET_SCRIPT_DIR/gg_offline_lib.sh"
 readonly KEY_TOOL="$REPO_ROOT/canton/devnet/guardian_key_tool.js"
 readonly CORE_DAR="${CORE_DAR:-$(localnet_core_dar_path)}"
 readonly NTT_REPO_CANTON_DIR="${NTT_REPO_DIR:-$(cd "$REPO_ROOT/.." && pwd)/ntt}/canton"
-readonly NTT_DAR="${NTT_DAR:-$NTT_REPO_CANTON_DIR/ntt/.daml/dist/ntt-0.7.0.dar}"
-readonly GENESIS_DAR="${GENESIS_DAR:-$NTT_REPO_CANTON_DIR/genesis/.daml/dist/wormhole-genesis-0.3.0.dar}"
+readonly NTT_DAR="${NTT_DAR:-$NTT_REPO_CANTON_DIR/ntt/.daml/dist/ntt-0.9.0.dar}"
+readonly GENESIS_DAR="${GENESIS_DAR:-$NTT_REPO_CANTON_DIR/genesis/.daml/dist/wormhole-genesis-0.5.0.dar}"
 readonly DEVNET_GUARDIAN="befa429d57cd18b7f8a4d91a2da9ab4af05d0fbe:04d4a4629979f0c9fa0f0bb54edf33f87c8c5a1f42c0350a30d68f7e967023e34e495a8ebf5101036d0fd66e3b0a8c7c61b65fceeaf487ab3cd1b5b7b50beb7970"
 # A new watcher user for each run: the user of an earlier run reads the guardianGovernance of that run.
 WATCHER_USER="wormhole-watcher-$(date -u +%Y%m%d%H%M%S)"

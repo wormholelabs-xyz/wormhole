@@ -89,7 +89,9 @@ lock_registry="$(amulet_transfer_factory "$locker_party" "$custodian_party" "$LO
 transfer_factory_cid="$(jq -er .factoryId <<<"$lock_registry")"
 echo "Amulet transfer factory ${transfer_factory_cid:0:16}, locker-to-custodian kind $(jq -r .transferKind <<<"$lock_registry")"
 
-echo "== 2. RegisterManager (LockUnlock) by the custodian"
+echo "== 2. RegisterManager (LockUnlock) by the custodian; the custodian pays both onboarding fees"
+emitter_fee="$(amulet_fee_allocation app-provider "$custodian_party" "" "$(registration_fee_units)" "ntt-lock-unlock-emitter-fee-$run_label")"
+claim_fee="$(amulet_fee_allocation app-provider "$custodian_party" "" "$(claim_fee_units)" "ntt-lock-unlock-claim-fee-$run_label")"
 governance_cid="$(current_ntt_governance)"
 emitter_registry_cid="$(current_emitter_registry)"
 replay_root_registry_cid="$(core_contract_id replayRootRegistry)"
@@ -100,18 +102,20 @@ register_transaction="$(submit_local app-provider "ntt-register-lock-unlock-$run
     --arg admin "$custodian_party" --arg emitterRegistry "$emitter_registry_cid" --arg replayRootRegistry "$replay_root_registry_cid" \
     --arg claimedRootsNode "$claimed_roots_node_cid" \
     --argjson instrument "$amulet_instrument" --arg factory "$transfer_factory_cid" --arg coreState "$core_state_cid" \
-    --arg decimals "$AMULET_DECIMALS" '{
+    --arg decimals "$AMULET_DECIMALS" --argjson emitterFee "$(jq -c .feeAllocation <<<"$emitter_fee")" \
+    --argjson claimFee "$(jq -c .feeAllocation <<<"$claim_fee")" '{
       admin: $admin, chainId: "75", emitterRegistryCid: $emitterRegistry, replayRootRegistryCid: $replayRootRegistry,
       claimedRootsNodeCid: $claimedRootsNode,
       instrumentId: $instrument, instrumentNonce: "0", tokenConfig: "LockUnlock", tokenDecimals: $decimals,
       factory: {tag: "TransferFactoryCid", value: $factory}, coreStateCid: $coreState, consistencyLevel: "0",
-      emitterFeeAllocation: null, claimFeeAllocation: null, feeAllocation: null}')")" \
-  "$(json_array \
+      emitterFeeAllocation: $emitterFee, claimFeeAllocation: $claimFee, feeAllocation: null}')")" \
+  "$(merged_disclosures "$(json_array \
     "$(gg_disclosure :Wormhole.Ntt.Governance:NttGovernance "$governance_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:EmitterRegistry "$emitter_registry_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:ReplayRootRegistry "$replay_root_registry_cid")" \
     "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$claimed_roots_node_cid")" \
-    "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")")"
+    "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")" \
+    "$(jq -c .disclosures <<<"$emitter_fee")" "$(jq -c .disclosures <<<"$claim_fee")")")"
 register_result="$(exercise_result "$register_transaction" :Wormhole.Ntt.Governance:NttGovernance RegisterManager)"
 manager_cid="$(jq -r ._2 <<<"$register_result")"
 ledger_cid="$(jq -r ._4 <<<"$register_result")"
@@ -151,10 +155,12 @@ lock_transaction="$(submit_local app-user "ntt-lock-$run_label" "$(jq -n --arg p
     --arg emitter "$emitter_cid" --arg coreState "$core_state_cid" --arg ledger "$ledger_cid" --arg chain "$PEER_CHAIN_ID" \
     --argjson recipient "$(byte_variant_json UniversalAddress "$PEER_RECIPIENT_ADDRESS")" --arg rawAmount "$LOCK_RAW_AMOUNT" --arg nonce "$OUTBOUND_NONCE" \
     --argjson inputs "$locker_inputs" --argjson extraArgs "$(registry_extra_args "$lock_registry")" \
-    --argjson expectedManager "$(byte_variant_json NttManagerAddress "$manager_address")" '{
+    --argjson expectedManager "$(byte_variant_json NttManagerAddress "$manager_address")" \
+    --argjson expectedRecipientManager "$(byte_variant_json NttManagerAddress "$PEER_MANAGER_ADDRESS")" '{
       user: $user, transceiverEmitterCid: $emitter, coreStateCid: $coreState, ledgerCid: $ledger,
       recipientChain: $chain, recipientAddress: $recipient, rawAmount: $rawAmount, nonce: $nonce, consistencyLevel: "0",
-      inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager}')")" \
+      inputHoldingCids: $inputs, feeAllocation: null, extraArgs: $extraArgs, expectedManagerAddress: $expectedManager,
+      expectedRecipientManagerAddress: $expectedRecipientManager}')")" \
   "$(jq -c '. + $registry' --argjson registry "$(registry_disclosures "$lock_registry")" <<<"$(json_array \
     "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$manager_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:Emitter "$emitter_cid")" \
@@ -164,7 +170,7 @@ lock_message="$(exercise_result "$lock_transaction" :Wormhole.Ntt.Manager:NttMan
 echo "outbound NTT message $(message_summary "$lock_message") update $(jq -r .updateId <<<"$lock_transaction")"
 ledger_after_lock="$(created_contract_argument "$lock_transaction" ":Wormhole.Ntt.Ledger:LockedLedger")"
 ledger_cid="$(created_contract_id "$lock_transaction" ":Wormhole.Ntt.Ledger:LockedLedger")"
-pot_cid="$(jq -er .custodyHoldingCid <<<"$ledger_after_lock")"
+pot_cid="$(only_custody_holding_cid "$ledger_after_lock")"
 custodian_after_lock_units="$(amulet_total_units app-provider "$custodian_party")"
 echo "LockedLedger balance $(jq -r .balance <<<"$ledger_after_lock"), custody pot ${pot_cid:0:16}"
 echo "custodian units $custodian_before_lock_units -> $custodian_after_lock_units"
@@ -216,7 +222,7 @@ release_command() {
     --arg recipient "$recipient_party" --arg ledger "$3" \
     --argjson extraArgs "$(registry_extra_args "$4")" '{
       executor: $relayer, coreStateCid: $coreState, replayNodeCid: $replayNode, vaaBytes: {tag: "EncodedVaa", value: $vaa},
-      recipient: $recipient, ledgerCid: $ledger, inputHoldingCids: [], extraArgs: $extraArgs}')"
+      recipient: $recipient, ledgerCid: $ledger, extraArgs: $extraArgs}')"
 }
 # release_disclosures <replay-node-cid> <ledger-cid> <custody-pot-cid> <registry-json>
 release_disclosures() {
@@ -235,7 +241,7 @@ release_result="$(exercise_result "$release_transaction" :Wormhole.Ntt.Manager:N
 ledger_after_release="$(created_contract_argument "$release_transaction" ":Wormhole.Ntt.Ledger:LockedLedger")"
 recipient_after_release_units="$(amulet_total_units app-user "$recipient_party")"
 echo "Release decoded transfer $(jq -c '._2 | {decimals, amount, recipientChain}' <<<"$release_result")"
-echo "LockedLedger balance $(jq -r .balance <<<"$ledger_after_release"), custody pot $(jq -r '.custodyHoldingCid // "none" | .[0:16]' <<<"$ledger_after_release")"
+echo "LockedLedger balance $(jq -r .balance <<<"$ledger_after_release"), custody holdings $(jq -c '[.custodyHoldingCids[] | .[0:16]]' <<<"$ledger_after_release")"
 echo "recipient units $recipient_before_release_units -> $recipient_after_release_units"
 custodian_after_release="$(amulet_holdings_with_round app-provider "$custodian_party")"
 echo "custodian Amulets before release $custodian_before_release"
@@ -251,7 +257,7 @@ fi
 
 echo "== 5a. The same Release VAA again is rejected"
 ledger_cid="$(created_contract_id "$release_transaction" ":Wormhole.Ntt.Ledger:LockedLedger")"
-pot_cid="$(jq -er .custodyHoldingCid <<<"$ledger_after_release")"
+pot_cid="$(only_custody_holding_cid "$ledger_after_release")"
 replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$release_vaa")")"
 replay_registry="$(amulet_transfer_factory "$custodian_party" "$recipient_party" "$RELEASE_AMOUNT" "$(jq -n --arg pot "$pot_cid" '[$pot]')")"
 submit_local_expect_rejection sv "ntt-release-replay-$run_label" "$relayer_only" \
