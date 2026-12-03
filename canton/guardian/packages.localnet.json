@@ -2,8 +2,8 @@
   "network": "localnet",
   "packages": [
     {"name": "wormhole-core", "version": "0.12.6", "packageId": "929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee"},
-    {"name": "ntt", "version": "0.9.0", "packageId": "e12daaf1e204854bf679d0e07bee989484f0708aa92ce57a2eba79c14d754cca"},
+    {"name": "ntt", "version": "0.9.1", "packageId": "fb8acee08df9d709f996d330782b2b709502968f5db1d7df054af672a39e5755"},
     {"name": "token-cip0056", "version": "0.2.0", "packageId": "0a624d6a07264860159e881ca7ff6b349f58e95f393c8861529089f9cd8ba474"},
-    {"name": "wormhole-genesis", "version": "0.5.0", "packageId": "0d18ada624abac23cbaac92d79a49e3c5214f5ba9f07e1e43d91eb252d7bb4db", "genesisOnly": true}
+    {"name": "wormhole-genesis", "version": "0.5.1", "packageId": "fbab0ef9e3730735191320841cf7db14ad06facdaf0dba131d2b61ae2ae3eee6", "genesisOnly": true}
   ]
 }
