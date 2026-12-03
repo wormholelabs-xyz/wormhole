@@ -22,6 +22,8 @@
 set -euo pipefail
 # shellcheck source=ntt_lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_lib.sh"
+# shellcheck source=core_disclosure_service_lib.sh
+source "$LOCALNET_SCRIPT_DIR/core_disclosure_service_lib.sh"
 
 readonly GATEWAY_NETWORK="gateway-net"
 readonly EDGE_NETWORK="gateway-edge-net"
@@ -41,10 +43,6 @@ readonly CERT_DAYS=2
 readonly HEALTHZ_MAX_POLLS=30
 readonly PROBE_CONNECT_SECONDS=3
 readonly FRESH_SET_MAX_POLLS=15
-# The digest-pinned LocalNet nginx image of images.lock.
-NGINX_IMAGE="$(awk '$1 == "nginx/nginx-unprivileged" {print $1 ":" $2 "@" $3}' "$LOCALNET_SCRIPT_DIR/images.lock")"
-readonly NGINX_IMAGE
-[[ "$NGINX_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || fail "no digest-pinned nginx image in images.lock"
 
 # Peers of ntt_burn_mint.sh.
 readonly BURN_MINT_PEER_CHAIN_ID=2
@@ -76,8 +74,6 @@ readonly SERVICE_ROUTES_JSON='["/v1","/v1/flows/{flow}","/v1/healthz","/v1/manag
 
 mkdir -p "$GATEWAY_STATE_DIR"
 chmod 700 "$GATEWAY_STATE_DIR"
-
-container_exists() { docker container inspect "$1" > /dev/null 2>&1; }
 
 network_exists() { docker network inspect "$1" > /dev/null 2>&1; }
 
