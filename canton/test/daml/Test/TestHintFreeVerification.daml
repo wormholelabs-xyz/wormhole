@@ -79,7 +79,7 @@ testVerifyWithoutHintsByExternalParty = do
   (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance integrator "hint-free"
   rootCid <- submit (actAs integrator <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
-      consumer = integrator, namespace = "hint-free", splitThreshold = defaultSplitThreshold
+      consumer = integrator, namespace = "hint-free"
       payer = integrator, coreStateCid = None, feeAllocation = None
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid

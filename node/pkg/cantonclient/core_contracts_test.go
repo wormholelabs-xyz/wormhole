@@ -57,7 +57,6 @@ func baselineCreateArguments(template CoreContractTemplate) map[string]*apiv2.Va
 			"guardianGovernance": partyValue(governanceParty),
 			"namespace":          textValue("ntt-manager"),
 			"prefix":             digestNibblePrefixValue(pinnedPackageID, "a7"),
-			"splitThreshold":     int64Value(128),
 		}
 	default:
 		panic("unknown template")

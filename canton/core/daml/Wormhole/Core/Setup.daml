@@ -103,5 +103,4 @@ mkInitialClaimedRootsNode guardianGovernance =
     guardianGovernance
     namespace = claimedRootsNamespace
     prefix = parseHexTextOrAbort ""
-    splitThreshold = defaultSplitThreshold
     consumed = Set.empty

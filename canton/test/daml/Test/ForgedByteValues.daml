@@ -118,17 +118,18 @@ runForgedValueCase partyLabel forgedCase = do
           coreStateCid, payer = emitterOwner, feeAllocation = None
     ConsumeDigestArgument forgedDigest -> do
       rootCid <- claimReplayRoot guardianGovernance relayer
-      describeSubmitOutcome <$> trySubmit relayer do exerciseCmd rootCid ConsumeDigest with digest = forgedDigest
+      describeSubmitOutcome <$> trySubmit (actAs relayer <> actAs guardianGovernance) do
+        exerciseCmd rootCid ConsumeDigest with digest = forgedDigest
     ReplayNodePrefix forgedPrefix -> describeSubmitOutcome <$>
       trySubmit (actAs relayer <> actAs guardianGovernance) do
         createCmd ReplayNode with
           consumer = relayer, guardianGovernance, namespace = "forged"
-          prefix = forgedPrefix, splitThreshold = defaultSplitThreshold, consumed = Set.empty
+          prefix = forgedPrefix, consumed = Set.empty
     ReplayNodeConsumedSuffix forgedSuffix -> describeSubmitOutcome <$>
       trySubmit (actAs relayer <> actAs guardianGovernance) do
         createCmd ReplayNode with
           consumer = relayer, guardianGovernance, namespace = "forged"
-          prefix = parseHexTextOrAbort "", splitThreshold = defaultSplitThreshold
+          prefix = parseHexTextOrAbort ""
           consumed = Set.singleton forgedSuffix
     EmitterEmitterAddress forgedAddress -> describeSubmitOutcome <$>
       trySubmit (actAs relayer <> actAs guardianGovernance) do
@@ -152,7 +153,7 @@ claimReplayRoot guardianGovernance consumer = do
   (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance consumer "forged"
   submit (actAs consumer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
-      consumer, namespace = "forged", splitThreshold = defaultSplitThreshold
+      consumer, namespace = "forged"
       payer = consumer, coreStateCid = None, feeAllocation = None
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
 

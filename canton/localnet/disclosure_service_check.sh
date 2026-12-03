@@ -54,7 +54,7 @@ readonly RESNAPSHOT_INTERVAL="1m"
 readonly RESNAPSHOT_INTERVAL_SECONDS=60
 # DefaultLedgerLagBound of node/pkg/cantondisclosure. The suite runs the service with its default bound.
 readonly LEDGER_LAG_BOUND_SECONDS=180
-# Wormhole.Core.Replay.defaultSplitThreshold: the 129th consume in one namespace splits the root.
+# Wormhole.Core.Replay.defaultSplitThreshold, the node capacity of every trie: the 129th consume in one namespace splits the root.
 readonly REPLAY_SPLIT_THRESHOLD=128
 readonly CONSUMES_AFTER_SPLIT=8
 readonly MAX_CONSUMES=$((REPLAY_SPLIT_THRESHOLD + CONSUMES_AFTER_SPLIT))
@@ -311,8 +311,8 @@ compare_singletons_with_ledger() {
 # claim_replay_root_command <registry-cid> <claimed-roots-node-cid> <consumer> <namespace>
 claim_replay_root_command() {
   exercise_command "$REPLAY_ROOT_REGISTRY_TEMPLATE" "$1" ClaimReplayRoot "$(jq -n --arg consumer "$3" --arg gg "$GG_PARTY" \
-    --arg namespace "$4" --arg threshold "$REPLAY_SPLIT_THRESHOLD" --arg claimedRootsNode "$2" \
-    '{consumer: $consumer, namespace: $namespace, splitThreshold: $threshold, payer: $consumer, coreStateCid: null,
+    --arg namespace "$4" --arg claimedRootsNode "$2" \
+    '{consumer: $consumer, namespace: $namespace, payer: $consumer, coreStateCid: null,
       feeAllocation: null, expectedGuardianGovernance: $gg, claimedRootsNodeCid: $claimedRootsNode}')"
 }
 

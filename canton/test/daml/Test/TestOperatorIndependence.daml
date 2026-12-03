@@ -22,6 +22,7 @@ import Wormhole.Core.State
 import Wormhole.Core.VAA (parseVAA)
 import Test.MockToken
 import Test.TestCore
+import Test.TestReplay (consume, coveringNode, pad64, spreadDigestsUnder)
 import Test.TestRedTeamCore (checkAttackFailedWith, rtAppMessageBySet0, rtGuardianSetUpgradeWrongEmitterAddress,
   rtGuardianSetUpgradeWrongEmitterChain, rtSetMessageFeeBySet1BelowQuorum, upgradeToSet1)
 
@@ -96,14 +97,14 @@ registerEmitterAs bridge requester = do
       expectedGuardianGovernance = bridge.guardianGovernance
   pure emitterCid
 
-claimReplayRootAs : CoreBridge -> Party -> Text -> Int -> Script (ContractId ReplayNode)
-claimReplayRootAs bridge consumer namespace splitThreshold = do
+claimReplayRootAs : CoreBridge -> Party -> Text -> Script (ContractId ReplayNode)
+claimReplayRootAs bridge consumer namespace = do
   [(registryCid, _)] <- query @ReplayRootRegistry bridge.guardianGovernance
   registryDisclosure <- discloseAsGuardianGovernance bridge registryCid
   (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering bridge.guardianGovernance consumer namespace
   submit (actAs consumer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure) do
     exerciseCmd registryCid ClaimReplayRoot with
-      consumer, namespace, splitThreshold, payer = consumer, coreStateCid = None, feeAllocation = None
+      consumer, namespace, payer = consumer, coreStateCid = None, feeAllocation = None
       expectedGuardianGovernance = bridge.guardianGovernance, claimedRootsNodeCid
 
 -- | Amount and recipient of 'govTransferFeesVAA'.
@@ -135,11 +136,10 @@ testCoreTemplateSignatoriesAndObservers = do
   Some replayRegistry <- queryContractId guardianGovernance bridge.replayRegistryCid
   emitterCid <- registerEmitterAs bridge owner
   Some emitter <- queryContractId owner emitterCid
-  rootCid <- claimReplayRootAs bridge consumer "stakeholders" 1
+  rootCid <- claimReplayRootAs bridge consumer "stakeholders"
   Some root <- queryContractId consumer rootCid
-  firstNodeCid <- submit consumer do exerciseCmd rootCid ConsumeDigest with digest = parseHexTextOrAbort (mconcat (replicate 64 "1"))
-  childCid <- submit consumer do exerciseCmd firstNodeCid ConsumeDigest with digest = parseHexTextOrAbort (mconcat (replicate 64 "2"))
-  Some child <- queryContractId consumer childCid
+  forA_ (spreadDigestsUnder "" (defaultSplitThreshold + 1)) (consume consumer "stakeholders")
+  (_, child) <- coveringNode consumer "stakeholders" (pad64 "1")
   nibbleCountOfPrefix child.prefix === 1
   _ <- relayGovernance bridge relayer bridge.coreStateCid govTransferFeesVAA
   [(_, feeWithdrawal)] <- query @FeeWithdrawalAuthorization guardianGovernance
@@ -197,7 +197,7 @@ testEachCoreFunctionNeedsOnlyCallerAuthority = do
   (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance consumer "caller-only"
   rootCid <- submit (actAs consumer <> disclose replayRegistryDisclosure <> disclose claimedRootsNodeDisclosure) do
     exerciseCmd bridge.replayRegistryCid ClaimReplayRoot with
-      consumer, namespace = "caller-only", splitThreshold = defaultSplitThreshold, payer = consumer
+      consumer, namespace = "caller-only", payer = consumer
       coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
   Some root <- queryContractId consumer rootCid
   sort (signatory root) === sort [consumer, guardianGovernance]
@@ -297,7 +297,7 @@ testPartyWithNoRoleHasNoCorePower = do
         , ("create ReplayNode for Alice", discardResult $ trySubmit asPartyWithNoRole do
               createCmd ReplayNode with
                 consumer = alice, guardianGovernance = guardianGovernance, namespace = "stolen", prefix = parseHexTextOrAbort ""
-                splitThreshold = defaultSplitThreshold, consumed = Set.empty)
+                consumed = Set.empty)
         , ("archive CoreState", discardResult $ trySubmit (asPartyWithNoRole <> allDisclosures) do archiveCmd bridge.coreStateCid)
         , ("archive EmitterRegistry", discardResult $ trySubmit (asPartyWithNoRole <> allDisclosures) do archiveCmd bridge.emitterRegistryCid)
         , ("archive ReplayRootRegistry", discardResult $ trySubmit (asPartyWithNoRole <> allDisclosures) do archiveCmd bridge.replayRegistryCid)
@@ -447,7 +447,7 @@ testShadowAnchorsAreRejected = do
   rogueNodeCid <- submit (actAs consumer <> actAs rogueGovernance) do
     createCmd ReplayNode with
       consumer, guardianGovernance = rogueGovernance, namespace = "shadow", prefix = parseHexTextOrAbort ""
-      splitThreshold = defaultSplitThreshold, consumed = Set.empty
+      consumed = Set.empty
   coreStateDisclosure <- discloseAsGuardianGovernance bridge bridge.coreStateCid
 
   publishResult <- discardResult $ trySubmit (actAs owner <> disclose shadowCoreStateDisclosure) do
@@ -464,7 +464,7 @@ testShadowAnchorsAreRejected = do
   claimResult <- discardResult $ trySubmit
     (actAs consumer <> disclose paidReplayRegistryDisclosure <> disclose shadowCoreStateDisclosure <> disclose shadowClaimNodeDisclosure) do
     exerciseCmd paidReplayRegistryCid ClaimReplayRoot with
-      consumer, namespace = "shadow", splitThreshold = defaultSplitThreshold, payer = consumer
+      consumer, namespace = "shadow", payer = consumer
       coreStateCid = Some shadowCoreStateCid, feeAllocation = Some claimPayment, expectedGuardianGovernance = guardianGovernance
       claimedRootsNodeCid = shadowClaimNodeCid
   checkAttackFailedWith "ClaimReplayRoot on a shadow CoreState" "core state guardianGovernance mismatch" claimResult
@@ -480,7 +480,7 @@ testShadowAnchorsAreRejected = do
   rogueClaimResult <- discardResult $ trySubmit
     (actAs consumer <> disclose rogueReplayRegistryDisclosure <> disclose shadowClaimNodeDisclosure) do
     exerciseCmd rogueReplayRegistryCid ClaimReplayRoot with
-      consumer, namespace = "shadow", splitThreshold = defaultSplitThreshold, payer = consumer
+      consumer, namespace = "shadow", payer = consumer
       coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = guardianGovernance
       claimedRootsNodeCid = shadowClaimNodeCid
   checkAttackFailedWith "ClaimReplayRoot on a shadow ReplayRootRegistry" "replay root registry guardianGovernance mismatch" rogueClaimResult
@@ -656,7 +656,7 @@ testCompromisedFeeAdminStopsOnlyOnboarding = do
   let guardianGovernance = bridge.guardianGovernance
       feeAdmin = bridge.onboardingFeeAdmin
   emitterCid <- registerEmitterAs bridge owner
-  rootCid <- claimReplayRootAs bridge consumer "compromised-fee-admin" defaultSplitThreshold
+  rootCid <- claimReplayRootAs bridge consumer "compromised-fee-admin"
   Some coreState <- queryContractId guardianGovernance bridge.coreStateCid
   [(registryCid, _)] <- query @EmitterRegistry guardianGovernance
 
@@ -682,7 +682,7 @@ testCompromisedFeeAdminStopsOnlyOnboarding = do
         , CompromisedFeeAdminCase "new replay root claim without a fee"
             (discardResult $ trySubmit (actAs newcomer <> disclose pricedOutReplayRegistryDisclosure <> disclose newcomerNodeDisclosure) do
               exerciseCmd pricedOutReplayRegistryCid ClaimReplayRoot with
-                consumer = newcomer, namespace = "newcomer", splitThreshold = defaultSplitThreshold, payer = newcomer
+                consumer = newcomer, namespace = "newcomer", payer = newcomer
                 coreStateCid = None, feeAllocation = None, expectedGuardianGovernance = guardianGovernance
                 claimedRootsNodeCid = newcomerNodeCid)
             (StepFailsWithText "claim fee due")
@@ -732,7 +732,7 @@ testCompromisedFeeAdminStopsOnlyOnboarding = do
   newcomerEmitterCid <- registerEmitterAs bridge newcomer
   Some newcomerEmitter <- queryContractId newcomer newcomerEmitterCid
   newcomerEmitter.emitterId === 1
-  newcomerRootCid <- claimReplayRootAs bridge newcomer "newcomer" defaultSplitThreshold
+  newcomerRootCid <- claimReplayRootAs bridge newcomer "newcomer"
   Some newcomerRoot <- queryContractId newcomer newcomerRootCid
   sort (signatory newcomerRoot) === sort [newcomer, guardianGovernance]
 

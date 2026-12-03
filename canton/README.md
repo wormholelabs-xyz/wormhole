@@ -698,16 +698,15 @@ template ReplayNode
     guardianGovernance : Party  -- co-signs: no unilateral archive or re-create
     namespace      : Text     -- opaque sub-scope: one consumer, many tries; 1..128 chars
     prefix         : DigestNibblePrefix  -- lowercase hex, 0..63 nibbles; "" at the root
-    splitThreshold : Int      -- node capacity; children inherit it
     consumed       : Set DigestNibbleSuffix  -- suffixes, each (64 − |prefix|) nibbles
   where
     signatory consumer, guardianGovernance  -- gg alone when consumer == gg (NTT)
 ```
 
 A trie starts as one root (empty prefix, empty set). `ConsumeDigest`
-(consuming, controller `consumer`) checks the node covers the digest, rejects
+(consuming, controllers `consumer` and `guardianGovernance`) checks the node covers the digest, rejects
 if the suffix is already present, and recreates the node with it inserted.
-When the node is at `splitThreshold`, the consume instead **splits** it. The
+When the node holds `defaultSplitThreshold` (128) suffixes, the consume instead **splits** it. The
 split creates all 16 children (one per nibble, empty ones included). It buckets
 suffixes by their first nibble and drops that nibble. Internal nodes are never
 stored. **The invariant: a scope's active nodes partition the digest space —
@@ -730,6 +729,20 @@ node to the (consumer, namespace, guardianGovernance) scope, and exercises
 `ConsumeDigest` with the digest: check + consume + act in one transaction.
 A node of another `guardianGovernance` fails with "replay node
 guardianGovernance mismatch".
+
+**Trie growth needs a checked VAA or a claim.** `guardianGovernance` is a controller of `ConsumeDigest`.
+A consumer that exercises `ConsumeDigest` directly fails with an authorization error.
+In the core, two bodies have the `guardianGovernance` authority and exercise it:
+
+- `CoreState.VerifyAndConsumeVAA` consumes the digest of a VAA that it checked.
+- `ReplayRootRegistry.ClaimReplayRoot` consumes the claim digest in the claimed-roots tree.
+
+Every node splits at `defaultSplitThreshold`. No caller sets the capacity.
+Thus each new node costs a full VAA verification or a claim fee.
+An attacker can still consume historical public VAAs into its own trie.
+Each costs one verification transaction for about 100 stored bytes. The design accepts this residual growth.
+When `consumer == guardianGovernance` (NTT), the controller set is `guardianGovernance` alone, and each NTT manager body has that authority.
+Do not exercise `ConsumeDigest` from an NTT body or from another body with `guardianGovernance` authority.
 
 Properties:
 
@@ -765,7 +778,7 @@ Properties:
   consumed") — a clean idempotency signal. Until the first split, all of one
   app's
   consumes serialize through its root; 16-way fan-out begins at
-  `splitThreshold` consumes.
+  `defaultSplitThreshold` consumes.
 - **Cost.** `defaultSplitThreshold = 128`: suffixes are ≤64-char hex (~66 B
   serialized), so nodes top out ~8.5 KB, the average consume rewrites ~4 KB,
   and the split transaction redistributes the same bytes across 16 creates
@@ -774,8 +787,7 @@ Properties:
   node holds about 10 M / 65 536 ≈ 153 digests. This is more than 128, thus
   each depth-4 node splits. The trie then has about 16^5 ≈ 1.05 M live leaf
   nodes at depth 5, with about 10 digests each. The ACS bytes are about 66 B
-  per digest plus the fixed bytes of each node. Larger thresholds thin the
-  ACS but amplify every write.
+  per digest plus the fixed bytes of each node.
 - **Visibility.** `guardianGovernance` co-signs each node, thus each guardian
   participant sees each node. A node holds digests of public VAAs. The core
   disclosure service serves only the nodes whose consumer is
@@ -787,7 +799,7 @@ Its consumer is `guardianGovernance` and its namespace is `claimedRootsNamespace
 `ClaimReplayRoot` takes the covering node of this tree as `claimedRootsNodeCid`.
 The choice computes `claimedRootDigest consumer namespace` and exercises `ConsumeDigest` with it on that node.
 A repeated pair fails with "digest already consumed".
-The registry body has the authority of `guardianGovernance`, which is the `ConsumeDigest` controller of the tree.
+The registry body has the authority of `guardianGovernance`. In this tree the consumer is `guardianGovernance`, so it is the only `ConsumeDigest` controller.
 Thus the consumer and the payer need no more authority.
 The choice checks the node before the consume:
 
