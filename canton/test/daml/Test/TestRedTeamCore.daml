@@ -331,7 +331,7 @@ testRedTeamA9MalformedEncodings = do
         [ ("A9 truncated signature", "sliceBytes: out of range", takeVaaBytes 60 govSetFeeVAA)
         , ("A9 body missing its last byte", "invalid signature", takeVaaBytes (encodedVaaByteLength govSetFeeVAA - 1) govSetFeeVAA)
         , ("A9 extra trailing byte", "invalid signature", appendVaaBytes govSetFeeVAA (intToHexByte 0))
-        , ("A9 signature count zero", "ArithmeticError", replaceVaaByteAt 5 0 govSetFeeVAA)
+        , ("A9 signature count zero", "no quorum: have 0, need 1", replaceVaaByteAt 5 0 govSetFeeVAA)
         , ("A9 signature count two", "invalid signature", replaceVaaByteAt 5 2 govSetFeeVAA)
         , ("A9 version two", "unsupported VAA version", replaceVaaByteAt 0 2 govSetFeeVAA)
         , ("A9 version zero", "unsupported VAA version", replaceVaaByteAt 0 0 govSetFeeVAA)
@@ -487,7 +487,7 @@ testRedTeamA9EmptyApplicationPayloadVerifies = do
   (guardianGovernance, coreStateCid) <- setup
   verified <- verifyVAA guardianGovernance coreStateCid rtAppMessageEmptyPayloadBySet0
   verified.payload === parseHexTextOrAbort ""
-  verified.sequence === 2
+  verified.sequence === parseHexTextOrAbort "0000000000000002"
 
 -- | No core bridge caps the payload size; each size publishes and takes the next sequence.
 testRedTeamA9PublishAcceptsAnyPayloadSize : Script ()

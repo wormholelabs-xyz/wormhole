@@ -63,6 +63,7 @@ mkInitialCoreState guardianGovernance governanceChainId governanceContract genes
             members = map guardianSetMemberOfGenesisGuardian genesisSet.guardians
             expirationTime = None ) ]
     messageFee = 0
+    messageFeeGovernanceTimestampSeconds = None
     feeInstrument
     feeRecipient
     consumedGovernance = Map.empty

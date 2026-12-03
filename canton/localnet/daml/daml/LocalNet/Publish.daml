@@ -14,7 +14,7 @@ data SmokePublishResult = SmokePublishResult with
     emitterOwner : Party
     coreStateCid : ContractId CoreState
     publishedSequences : [Int]
-    verifiedVaaSequence : Int
+    verifiedVaaSequence : VaaSequence
   deriving (Eq, Show)
 
 -- | Bootstrap, register one emitter, publish sequences 0 and 1 by threaded cid,
@@ -40,7 +40,7 @@ bootstrapPublishAndVerify runLabel = do
       encodedVAA = govSetFeeVAA
   verifiedVaa.guardianSetIndex === 0
   verifiedVaa.emitterChain === 1
-  verifiedVaa.sequence === 1
+  verifiedVaa.sequence === parseHexTextOrAbort "0000000000000001"
   pure SmokePublishResult with
     guardianGovernance, emitterOwner, coreStateCid
     publishedSequences = [firstMessage.sequence, secondMessage.sequence]

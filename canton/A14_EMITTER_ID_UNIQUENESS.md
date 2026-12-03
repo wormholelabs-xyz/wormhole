@@ -456,10 +456,8 @@ These results of that run still apply:
 
 ### Open items
 
-This item needs a Daml change, thus a new `wormhole-core` package id.
-
-- `TestRedTeamCore.daml` "A9 signature count zero" expects `ArithmeticError`, not the `no quorum` check of `verifyVAA`.
-  Add a case that also removes the signature bytes, and expect `no quorum`.
+The "A9 signature count zero" case of `TestRedTeamCore.daml` now expects the `no quorum` check of `verifyVAA`.
+The VAA sequence is 8 bytes, not an `Int`, so the parse no longer aborts with `ArithmeticError`.
 
 These items need no Daml change:
 
