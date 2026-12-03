@@ -628,11 +628,12 @@ release_vaa() {
     -trimmed-decimals 8 -trimmed-amount "$2"
 }
 
-# submit_release_response <command-id> <vaa-json> <flow-json> <amount>: response body and HTTP status line.
+# submit_release_response <command-id> <vaa-json> <flow-json> <amount>: response body and HTTP status line. The
+# input holdings are the tracked custody holdings of the set. Status 1 when the set has none.
 submit_release_response() {
-  local vaa="$2" flow="$3" registry
-  registry="$(amulet_transfer_factory "$NTT_CUSTODY_PARTY" "$recipient_party" "$4" \
-    "$(jq -n --arg pot "$(flow_role_cid "$flow" "custody pot Holding")" '[$pot]')")"
+  local vaa="$2" flow="$3" registry custody_holding_cids
+  custody_holding_cids="$(tracked_custody_holding_cids "$flow")" || return 1
+  registry="$(amulet_transfer_factory "$NTT_CUSTODY_PARTY" "$recipient_party" "$4" "$custody_holding_cids")"
   submit_local_response app-user "$1" "$relayer_only" \
     "$(exercise_command "$NTT_MANAGER_TEMPLATE" "$(flow_role_cid "$flow" NttManager)" Release "$(jq -n \
       --arg relayer "$relayer_party" --arg coreState "$(flow_role_cid "$flow" CoreState)" \
@@ -648,7 +649,8 @@ submit_release_response() {
 check_release() {
   local response recipient_before recipient_after
   recipient_before="$(amulet_units app-user "$recipient_party")"
-  response="$(submit_release_response "$2" "$3" "$4" "$5")"
+  response="$(submit_release_response "$2" "$3" "$4" "$5")" \
+    || { fail_check "$1 release set has no tracked custody holdings"; return; }
   if [[ "$(tail -n 1 <<<"$response")" != "200" ]]; then
     fail_check "$1 Release rejected: $(sed '$d' <<<"$response" | head -c 400)"
     return
@@ -685,21 +687,23 @@ check_release_through_service() {
   echo "release set roles $(jq -c '[.disclosures[].role]' <<<"$flow") missing $(jq -c '[.missing[].role]' <<<"$flow")"
   check_flow_missing_roles "$flow" '["committed TransferFactory", "recipient TransferPreapproval"]' \
     || fail_check "C7 release set missing roles $(jq -c '[.missing[].role]' <<<"$flow")"
+  tracked_custody_holding_cids "$flow" > /dev/null || { fail_check "C7 release set has no tracked custody holdings"; return; }
   pre_release_flow="$flow"
   check_release C7 "t1-release-$run_label" "$vaa" "$flow" "$RELEASE_AMOUNT"
 }
 
 check_stale_disclosure_fails() {
   local vaa response fresh_flow poll stale_ledger_cid fresh_ledger_cid
-  echo "== C8. A stale set (LockedLedger and pot from before the release) fails; a fresh set succeeds"
+  echo "== C8. A stale set (LockedLedger and tracked custody holdings from before the release) fails; a fresh set succeeds"
   [[ -n "$pre_release_flow" ]] || { fail_check "C8 needs the C7 release set"; return; }
   stale_ledger_cid="$(flow_role_cid "$pre_release_flow" LockedLedger)" || { fail_check "C8 C7 set has no LockedLedger"; return; }
   vaa="$(release_vaa "$((run_label + 1))" "$SECOND_RELEASE_TRIMMED_AMOUNT")"
-  response="$(submit_release_response "t1-release-stale-$run_label" "$vaa" "$pre_release_flow" "$SECOND_RELEASE_AMOUNT")"
+  response="$(submit_release_response "t1-release-stale-$run_label" "$vaa" "$pre_release_flow" "$SECOND_RELEASE_AMOUNT")" \
+    || { fail_check "C8 stale set has no tracked custody holdings"; return; }
   echo "stale response: HTTP $(tail -n 1 <<<"$response") $(sed '$d' <<<"$response" | jq -c '{code, cause: (.cause // "" | .[0:300])}' 2> /dev/null || sed '$d' <<<"$response" | head -c 300)"
   if [[ "$(tail -n 1 <<<"$response")" != "200" ]] \
       && [[ "$(sed '$d' <<<"$response" | jq -r '.code // empty' 2> /dev/null)" == "LOCAL_VERDICT_INACTIVE_CONTRACTS" ]]; then
-    pass "C8 stale set (LockedLedger ${stale_ledger_cid:0:16} and pot from before the release): LOCAL_VERDICT_INACTIVE_CONTRACTS"
+    pass "C8 stale set (LockedLedger ${stale_ledger_cid:0:16} and tracked custody holdings from before the release): LOCAL_VERDICT_INACTIVE_CONTRACTS"
   else
     fail_check "C8 stale set: HTTP $(tail -n 1 <<<"$response")"
   fi

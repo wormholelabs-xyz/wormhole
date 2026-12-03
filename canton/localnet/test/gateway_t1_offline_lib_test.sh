@@ -229,7 +229,7 @@ EOF_TABLE
 check_equal "gateway_t1.sh: no custody pot Holding role" \
   "$(grep -c '"custody pot Holding"' "$LOCALNET_TEST_DIR/../gateway_t1.sh")" 0
 check_equal "gateway_t1.sh: the release uses tracked_custody_holding_cids" \
-  "$(grep -c 'tracked_custody_holding_cids "[$]flow"' "$LOCALNET_TEST_DIR/../gateway_t1.sh")" 1
+  "$(grep -c 'custody_holding_cids="[$](tracked_custody_holding_cids "[$]flow")"' "$LOCALNET_TEST_DIR/../gateway_t1.sh")" 1
 
 if [[ "$failure_count" -ne 0 ]]; then
   echo "gateway_t1_offline_lib_test.sh: $failure_count failures" >&2

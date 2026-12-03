@@ -21,9 +21,9 @@ readonly RELEASE_TRIMMED_AMOUNT=200000000
 readonly LEDGER_BALANCE_AFTER_RELEASE="3.0"
 readonly TAP_AMOUNT_USD="10.0"
 readonly OUTBOUND_NONCE=8
-# NTT_RELEASE_AFTER_ROUNDS > 0 releases from a custody pot that is that many mining rounds old. Token-standard
-# transfers use the round of ExternalPartyConfigState, which the DSO updates each 24 hours; a pot from round 0
-# makes the option have no effect.
+# NTT_RELEASE_AFTER_ROUNDS > 0 releases from a tracked custody holding that is that many mining rounds old.
+# Token-standard transfers use the round of ExternalPartyConfigState, which the DSO updates each 24 hours; a tracked
+# custody holding from round 0 makes the option have no effect.
 if ! check_release_after_rounds "${NTT_RELEASE_AFTER_ROUNDS:-0}"; then
   echo "NTT_RELEASE_AFTER_ROUNDS must be a decimal integer from 0 to $MAX_RELEASE_AFTER_ROUNDS, got '${NTT_RELEASE_AFTER_ROUNDS:-}'" >&2
   exit 1
@@ -31,7 +31,8 @@ fi
 readonly RELEASE_AFTER_ROUNDS=$((10#${NTT_RELEASE_AFTER_ROUNDS:-0}))
 readonly RELEASE_WAIT_POLL_SECONDS=30
 # NTT_CUSTODY_MERGE_WAIT_SECONDS > 0 waits that long after the lock, before the release. A wait longer than one
-# validator wallet automation interval (about 3 minutes) shows that the custody pot outlives the wallet merges.
+# validator wallet automation interval (about 3 minutes) shows that the tracked custody holding outlives the wallet
+# merges.
 readonly MAX_CUSTODY_MERGE_WAIT_SECONDS=900
 if [[ ! "${NTT_CUSTODY_MERGE_WAIT_SECONDS:-0}" =~ ^[0-9]{1,3}$ ]] \
   || (( 10#${NTT_CUSTODY_MERGE_WAIT_SECONDS:-0} > MAX_CUSTODY_MERGE_WAIT_SECONDS )); then
@@ -61,7 +62,7 @@ ledger_balance_units() {
 
 echo "== 1. Custodian party, wallet users, Canton Coin and TransferPreapprovals"
 # The custodian is a plain local party: the validator wallet automation merges a wallet user's Amulets, which
-# archives the custody pot that the LockedLedger names.
+# archives the tracked custody holding that the LockedLedger names.
 locker_user="ntt-locker-$run_label"
 recipient_user="ntt-recipient-$run_label"
 custodian_party="$(allocate_local_party app-provider "NttCustodian-$run_label")"
@@ -224,7 +225,7 @@ release_command() {
       executor: $relayer, coreStateCid: $coreState, replayNodeCid: $replayNode, vaaBytes: {tag: "EncodedVaa", value: $vaa},
       recipient: $recipient, ledgerCid: $ledger, extraArgs: $extraArgs}')"
 }
-# release_disclosures <replay-node-cid> <ledger-cid> <custody-pot-cid> <registry-json>
+# release_disclosures <replay-node-cid> <ledger-cid> <tracked-custody-holding-cid> <registry-json>
 release_disclosures() {
   jq -c '. + $registry' --argjson registry "$(registry_disclosures "$4")" <<<"$(json_array \
     "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$manager_cid")" \
