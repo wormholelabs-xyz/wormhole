@@ -123,7 +123,7 @@ testHighBitSequenceAppVaaVerifiesAndConsumes : Script ()
 testHighBitSequenceAppVaaVerifiesAndConsumes = do
   (guardianGovernance, coreStateCid) <- setupWithPartyLabel "-HighBitApp" None
   integrator <- allocateParty "HighBitIntegrator"
-  _ <- registerReplayRoot guardianGovernance integrator "high-bit" defaultSplitThreshold
+  _ <- registerReplayRoot guardianGovernance integrator "high-bit"
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
   verifiedVAA <- submit (actAs integrator <> disclose coreStateDisclosure) do
     exerciseCmd coreStateCid ParseAndVerifyVAA with verifier = integrator, encodedVAA = highBitAppMessageVAA

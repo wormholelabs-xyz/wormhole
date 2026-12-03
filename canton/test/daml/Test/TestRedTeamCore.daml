@@ -230,7 +230,7 @@ testRedTeamA1FeeCannotBeSkipped = do
   (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance registrant "redteam"
   claimResult <- trySubmit (actAs registrant <> disclose feeRootRegistryDisclosure <> disclose claimedRootsNodeDisclosure) do
     exerciseCmd feeRootRegistryCid ClaimReplayRoot with
-      consumer = registrant, namespace = "redteam", splitThreshold = 4
+      consumer = registrant, namespace = "redteam"
       payer = registrant, coreStateCid = None, feeAllocation = None
       expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
   checkAttackFailedWith "A1 ClaimReplayRoot without CoreState" "claim fee due" claimResult
@@ -795,7 +795,7 @@ submitPaidCharge bridge chargePoint payer feeAllocation extraDisclosures = do
       (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering bridge.guardianGovernance bridge.publisher "f1-core"
       void <$> trySubmit (submitOptions (coreStateDisclosure :: claimedRootsNodeDisclosure :: optionalToList registryDisclosure)) do
         exerciseCmd bridge.feeReplayRootRegistryCid ClaimReplayRoot with
-          consumer = bridge.publisher, namespace = "f1-core", splitThreshold = 4
+          consumer = bridge.publisher, namespace = "f1-core"
           payer, coreStateCid = Some bridge.coreStateCid, feeAllocation = Some feeAllocation
           expectedGuardianGovernance = bridge.guardianGovernance, claimedRootsNodeCid
 
@@ -1007,7 +1007,7 @@ testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter = do
       attackResult <- trySubmit (actAs unrelatedPayer
           <> discloseMany [coreStateDisclosure, registryDisclosure, emitterDisclosure, claimedRootsNodeDisclosure]) do
         exerciseCmd replayRootRegistryCid ClaimReplayRoot with
-          consumer = unrelatedPayer, namespace = "b1", splitThreshold = 4
+          consumer = unrelatedPayer, namespace = "b1"
           payer = unrelatedPayer, coreStateCid = Some coreStateCid, feeAllocation = Some forgedPublishAllocation
           expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
       checkNoAttackAccepted "B1 forged publish on the guardianGovernance emitter"

@@ -1,0 +1,103 @@
+-- | Replay trie growth needs guardianGovernance authority (F-23): 'ConsumeDigest' has the
+-- controllers consumer and guardianGovernance, and every node splits at 'defaultSplitThreshold'.
+module Test.TestReplayConsumeAuthority where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Foldable (forA_)
+import DA.List (sort)
+import DA.Optional (fromSome)
+import DA.Set qualified as Set
+import DA.Text qualified as T
+import Wormhole.Core.Bytes
+import Wormhole.Core.Replay
+import Wormhole.Core.State
+import Wormhole.Core.VAA (VAA, parseVAA)
+import Test.TestCore (govSetFeeVAA, setup)
+import Test.TestOperatorIndependence (checkFailsOnMissingAuthorization)
+import Test.TestRedTeamCore (checkAttackFailedWith)
+import Test.TestReplay (coveringNode, digestSuffixAtDepth, nibbles, pad64, registerReplayRoot, setupTrie, spreadDigestsUnder, testNamespace)
+
+-- | Test-only shortcut for the guardianGovernance authority that 'VerifyAndConsumeVAA' and 'ClaimReplayRoot' supply.
+consumeWithGuardianGovernance : Party -> Party -> Text -> VaaDigest -> Script (ContractId ReplayNode)
+consumeWithGuardianGovernance guardianGovernance consumer namespace digest = do
+  (coveringNodeCid, _) <- coveringNode consumer namespace digest
+  submit (actAs consumer <> actAs guardianGovernance) do exerciseCmd coveringNodeCid ConsumeDigest with digest
+
+verifyAndConsume : Party -> ContractId CoreState -> Party -> Text -> EncodedVaa -> Script (Either SubmitError (VAA, ContractId ReplayNode))
+verifyAndConsume guardianGovernance coreStateCid consumer namespace encodedVAA = do
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  (replayNodeCid, _) <- coveringNode consumer namespace (parseVAA encodedVAA).hash
+  trySubmit (actAs consumer <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with encodedVAA, consumer, namespace, replayNodeCid
+
+-- | A consumer alone cannot grow its trie: 'ConsumeDigest' needs guardianGovernance too.
+testConsumeDigestNeedsGuardianGovernance : Script ()
+testConsumeDigestNeedsGuardianGovernance = do
+  (guardianGovernance, consumer, rootCid) <- setupTrie
+  let digest = pad64 "a1"
+  forA_
+    [ ("consumer alone", actAs consumer)
+    , ("guardianGovernance alone", actAs guardianGovernance)
+    ] \(caseName, submitOptions) -> do
+      consumeResult <- trySubmit submitOptions do exerciseCmd rootCid ConsumeDigest with digest
+      checkFailsOnMissingAuthorization caseName consumeResult
+  successorCid <- submit (actAs consumer <> actAs guardianGovernance) do exerciseCmd rootCid ConsumeDigest with digest
+  Some successor <- queryContractId consumer successorCid
+  Set.toList successor.consumed === [digestSuffixAtDepth 0 digest]
+  replayResult <- trySubmit (actAs consumer <> actAs guardianGovernance) do
+    exerciseCmd successorCid ConsumeDigest with digest
+  checkAttackFailedWith "second consume of one digest" "digest already consumed" replayResult
+
+-- | 'VerifyAndConsumeVAA' splits a node of 'defaultSplitThreshold' entries into 16 children.
+testVerifyAndConsumeVAASplitsAtDefaultThreshold : Script ()
+testVerifyAndConsumeVAASplitsAtDefaultThreshold = do
+  defaultSplitThreshold === 128
+  (guardianGovernance, coreStateCid) <- setup
+  consumer <- allocateParty "SplitConsumer"
+  _ <- registerReplayRoot guardianGovernance consumer testNamespace
+  let vaaDigest = (parseVAA govSetFeeVAA).hash
+      fillerDigests = spreadDigestsUnder "" defaultSplitThreshold
+  assertMsg "a filler digest equals the VAA digest" (vaaDigest `notElem` fillerDigests)
+  forA_ fillerDigests (consumeWithGuardianGovernance guardianGovernance consumer testNamespace)
+  [(_, fullRoot)] <- query @ReplayNode consumer
+  Set.size fullRoot.consumed === defaultSplitThreshold
+
+  consumeResult <- verifyAndConsume guardianGovernance coreStateCid consumer testNamespace govSetFeeVAA
+  (_, coveringChildCid) <- either (\submitError -> abort ("verify and consume failed: " <> show submitError)) pure consumeResult
+  nodes <- query @ReplayNode consumer
+  sort (map (\(_, node) -> hexTextOf node.prefix) nodes) === nibbles
+  let vaaFirstNibble = T.take 1 (hexTextOf vaaDigest)
+  forA_ nodes \(nodeCid, node) ->
+    if hexTextOf node.prefix == vaaFirstNibble
+      then do
+        nodeCid === coveringChildCid
+        Set.size node.consumed === defaultSplitThreshold / 16 + 1
+        assertMsg "covering child does not hold the VAA digest" (checkReplayNodeRecordsDigest node vaaDigest)
+      else Set.size node.consumed === defaultSplitThreshold / 16
+
+  replayResult <- verifyAndConsume guardianGovernance coreStateCid consumer testNamespace govSetFeeVAA
+  checkAttackFailedWith "replay after the split" "digest already consumed" replayResult
+
+-- | A split can leave a child above 'defaultSplitThreshold'; its next consume splits it one level deeper.
+testOverFullChildSplitsAgain : Script ()
+testOverFullChildSplitsAgain = do
+  (guardianGovernance, coreStateCid) <- setup
+  consumer <- allocateParty "OverFullConsumer"
+  _ <- registerReplayRoot guardianGovernance consumer testNamespace
+  let vaaDigest = (parseVAA govSetFeeVAA).hash
+      vaaFirstNibble = T.take 1 (hexTextOf vaaDigest)
+      fillerDigests = spreadDigestsUnder vaaFirstNibble (defaultSplitThreshold + 1)
+  assertMsg "a filler digest equals the VAA digest" (vaaDigest `notElem` fillerDigests)
+  forA_ fillerDigests (consumeWithGuardianGovernance guardianGovernance consumer testNamespace)
+  (_, overFullChild) <- coveringNode consumer testNamespace vaaDigest
+  hexTextOf overFullChild.prefix === vaaFirstNibble
+  Set.size overFullChild.consumed === defaultSplitThreshold + 1
+
+  consumeResult <- verifyAndConsume guardianGovernance coreStateCid consumer testNamespace govSetFeeVAA
+  (_, coveringGrandchildCid) <- either (\submitError -> abort ("verify and consume failed: " <> show submitError)) pure consumeResult
+  nodes <- query @ReplayNode consumer
+  length nodes === 15 + 16
+  Some coveringGrandchild <- queryContractId consumer coveringGrandchildCid
+  hexTextOf coveringGrandchild.prefix === T.take 2 (hexTextOf vaaDigest)
+  assertMsg "covering grandchild does not hold the VAA digest" (checkReplayNodeRecordsDigest coveringGrandchild vaaDigest)

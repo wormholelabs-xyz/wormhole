@@ -10,7 +10,7 @@
 -- TRIE: a 'ReplayNode' holds a hex @prefix@ and the consumed digest suffixes
 -- under it (a digest is 64 nibbles; a node at depth d stores (64 - d)-nibble
 -- suffixes). A trie starts as one root (empty prefix). When a node holds
--- @splitThreshold@ entries, the next consume splits it into 16 children, one
+-- 'defaultSplitThreshold' entries, the next consume splits it into 16 children, one
 -- per first nibble, empty ones included.
 -- INVARIANT: the active nodes of a consumer partition the digest space; each
 -- digest has exactly one covering node.
@@ -26,9 +26,14 @@
 -- nobody can archive, re-create or fork another party's scope. A second root
 -- for one (consumer, namespace) fails: 'ClaimReplayRoot' consumes
 -- 'claimedRootDigest' in the claimed-roots tree (namespace
--- 'claimedRootsNamespace', consumer guardianGovernance). When
--- This also binds code that runs with inherited guardianGovernance authority (NTT).
+-- 'claimedRootsNamespace', consumer guardianGovernance).
 -- When @consumer == guardianGovernance@ (NTT), guardianGovernance alone signs.
+--
+-- GROWTH: 'ConsumeDigest' needs the consumer and guardianGovernance. In the core,
+-- only 'VerifyAndConsumeVAA' (a verified VAA digest) and 'ClaimReplayRoot' (the
+-- claim digest) supply guardianGovernance authority, so each consume costs a
+-- verified VAA or a claim fee. Do not exercise 'ConsumeDigest' from another body
+-- that holds guardianGovernance authority (NTT choices hold it).
 --
 -- OFF-LEDGER: a disclosure service locates the covering node by
 -- (consumer, namespace, prefix); it is untrusted, a wrong node only fails.
@@ -43,9 +48,8 @@ import DA.Set qualified as Set
 import DA.Text qualified as T
 import Wormhole.Core.Bytes
 
--- | Default node capacity: bounds the node payload (~8.5 KB), the per-consume
+-- | Node capacity of every trie: bounds the node payload (~8.5 KB), the per-consume
 -- write (~4 KB) and the split's 16 creates (~15 KB) below Canton's request caps.
--- 'ensure' caps it at 4096.
 defaultSplitThreshold : Int
 defaultSplitThreshold = 128
 
@@ -64,15 +68,13 @@ template ReplayNode
     guardianGovernance : Party  -- co-signs: the consumer alone cannot archive or re-create
     namespace      : Text     -- opaque sub-scope: one consumer, many tries; 1..128 chars
     prefix         : DigestNibblePrefix         -- "" at the root
-    splitThreshold : Int      -- copied to children; see 'defaultSplitThreshold'
     consumed       : Set DigestNibbleSuffix     -- each exactly (64 − |prefix|) nibbles
   where
     signatory consumer, guardianGovernance
     -- Shape invariants only; not a trust boundary (signatories can sign a well-formed shadow node).
     -- The namespace is copied into all 16 children, hence the upper bound.
-    -- @size consumed@ may exceed @splitThreshold@: a split can yield an over-full child.
-    ensure splitThreshold >= 1 && splitThreshold <= 4096
-        && T.length namespace >= replayNamespaceMinLength
+    -- @size consumed@ may exceed 'defaultSplitThreshold': a split can yield an over-full child.
+    ensure T.length namespace >= replayNamespaceMinLength
         && T.length namespace <= replayNamespaceMaxLength
         && checkHexValueIsWellFormed prefix
         && all (\suffix -> checkHexValueIsWellFormed suffix
@@ -82,12 +84,15 @@ template ReplayNode
     -- | Record @digest@ as consumed, or fail if it already was. Returns the node
     -- now holding the digest: the recreated node, or on a split the covering child.
     -- Chain a second consume on the returned cid.
+    --
+    -- SECURITY: guardianGovernance is a controller, so a consumer alone cannot grow
+    -- guardianGovernance's active contract set (module header, GROWTH).
     choice ConsumeDigest : ContractId ReplayNode
       with
         digest : VaaDigest
-      controller consumer
+      controller consumer, guardianGovernance
       do
-        -- exercisable outside 'VerifyAndConsumeVAA'; membership is exact-text
+        -- membership is exact-text
         assertMsg "digest is not a well-formed VaaDigest" (checkHexValueIsWellFormed digest)
         let digestHex = hexTextOf digest
             prefixHex = hexTextOf prefix
@@ -96,7 +101,7 @@ template ReplayNode
         let suffix = parseHexTextOrAbort @DigestNibbleSuffix (T.drop (T.length prefixHex) digestHex)
         -- SECURITY: the replay check precedes the split; a duplicate insert would be a silent no-op.
         assertMsg "digest already consumed" (not (Set.member suffix consumed))
-        if Set.size consumed < splitThreshold || nibbleCountOfPrefix prefix == maximumPrefixNibbles
+        if Set.size consumed < defaultSplitThreshold || nibbleCountOfPrefix prefix == maximumPrefixNibbles
           -- depth-63 nodes hold at most 16 single-nibble suffixes; children would be unrepresentable depth-64 nodes
           then create this with consumed = Set.insert suffix consumed
           else do

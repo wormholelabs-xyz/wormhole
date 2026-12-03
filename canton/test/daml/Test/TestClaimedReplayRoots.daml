@@ -58,7 +58,6 @@ testGenesisCreatesOneClaimedRootsNode = do
       claimedRootsNode.consumer === guardianGovernance
       hexTextOf claimedRootsNode.prefix === ""
       Set.size claimedRootsNode.consumed === 0
-      claimedRootsNode.splitThreshold === defaultSplitThreshold
     claimedRootsNodes -> abort ("expected one claimed-roots node, found " <> show (length claimedRootsNodes))
 
 data ClaimantRole = ClaimByIntegrator | ClaimByGuardianGovernance
@@ -92,7 +91,6 @@ tryClaimReplayRootWithNode guardianGovernance consumer namespace (claimedRootsNo
     exerciseCmd registryCid ClaimReplayRoot with
       consumer
       namespace
-      splitThreshold = defaultSplitThreshold
       payer = consumer
       coreStateCid = None
       feeAllocation = None
@@ -171,7 +169,7 @@ testClaimReplayRootOncePerPair = do
   _ <- submit (actAs integrator <> actAs guardianGovernance) do
     createCmd ReplayNode with
       consumer = integrator, guardianGovernance, namespace = claimedRootsNamespace
-      prefix = parseHexTextOrAbort "", splitThreshold = defaultSplitThreshold, consumed = Set.empty
+      prefix = parseHexTextOrAbort "", consumed = Set.empty
   _ <- submit rogueGovernance do createCmd (mkInitialClaimedRootsNode rogueGovernance)
   _ <- submit (actAs guardianGovernance <> actAs rogueGovernance) do
     createCmd (mkInitialClaimedRootsNode guardianGovernance) with guardianGovernance = rogueGovernance
@@ -199,11 +197,8 @@ testClaimReplayRootAfterClaimedRootsTreeSplits : Script ()
 testClaimReplayRootAfterClaimedRootsTreeSplits = do
   (guardianGovernance, _) <- setup
   integrator <- allocateParty "SplitClaimIntegrator"
-  (genesisNodeCid, _) <- claimedRootsNodeCovering guardianGovernance integrator "split-0"
-  submit guardianGovernance do archiveCmd genesisNodeCid
-  _ <- submit guardianGovernance do
-    createCmd (mkInitialClaimedRootsNode guardianGovernance) with splitThreshold = 1
-  let namespaces = map (\position -> "split-" <> show position) [0 .. 5]
+  -- one claim more than 'defaultSplitThreshold' splits the claimed-roots root
+  let namespaces = map (\position -> "split-" <> show position) [0 .. defaultSplitThreshold]
   forA_ namespaces \namespace -> do
     claimResult <- tryClaimReplayRoot guardianGovernance integrator namespace
     case claimResult of

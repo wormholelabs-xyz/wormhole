@@ -16,7 +16,6 @@ const (
 	digestNibblePrefixModuleName  = "Wormhole.Core.Bytes"
 	digestNibblePrefixEntityName  = "DigestNibblePrefix"
 	digestNibblePrefixConstructor = "DigestNibblePrefix"
-	replayNodeSplitThreshold      = 128
 )
 
 // CoreContractLedger is the read party and the approved package of the events that a test decodes.
@@ -80,7 +79,6 @@ func (ledger CoreContractLedger) createArguments(event CoreContractEvent) *apiv2
 			&apiv2.RecordField{Label: "consumer", Value: partyValue(event.ConsumerText)},
 			&apiv2.RecordField{Label: "namespace", Value: textValue(event.NamespaceText)},
 			&apiv2.RecordField{Label: "prefix", Value: prefixVariant},
-			&apiv2.RecordField{Label: "splitThreshold", Value: int64Value(replayNodeSplitThreshold)},
 		)
 	}
 	return &apiv2.Record{Fields: fields}

@@ -451,6 +451,8 @@ To unvet a package is to remove the vetting of that package from your participan
    Such code can create a `ReplayNode` with `consumer = gg` in the namespace of a live deployment.
    That opens a second trie, so one inbound VAA can mint or release two times.
    Such code can also claim the pair of a future deployment first. Then that registration fails.
+6. Vet no package whose code runs with `gg` authority and exercises `ConsumeDigest`, except `wormhole-core`.
+   Such code can grow the `ReplayNode` contracts of `gg` without a checked VAA or a claim fee.
 
 ### 6.2 Package classes
 

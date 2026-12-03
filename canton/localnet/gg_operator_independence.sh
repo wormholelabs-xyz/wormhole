@@ -29,7 +29,6 @@ source "$LOCALNET_SCRIPT_DIR/watcher_harness_lib.sh"
 readonly CONTROL_TICKER_SECONDS=600
 readonly OBSERVATION_WAIT_SECONDS=60
 readonly REPLAY_NAMESPACE_PREFIX="operator-independence"
-readonly REPLAY_SPLIT_THRESHOLD=64
 readonly MESSAGE_PAYLOAD_HEX="6f70657261746f72206f66666c696e65"
 readonly TRANSFER_FEES_RECIPIENT="000000000000000000000000f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
 readonly TRANSFER_FEES_AMOUNT=1
@@ -277,8 +276,8 @@ replay_registry_cid="$(core_contract_id replayRootRegistry)"
 # claim_replay_root_command <claimed-roots-node-cid>
 claim_replay_root_command() {
   exercise_command "$REPLAY_ROOT_REGISTRY_TEMPLATE" "$replay_registry_cid" ClaimReplayRoot "$(jq -n --arg party "$core_integrator" \
-    --arg gg "$GG_PARTY" --arg namespace "$replay_namespace" --arg threshold "$REPLAY_SPLIT_THRESHOLD" --arg claimedRootsNode "$1" \
-    '{consumer: $party, namespace: $namespace, splitThreshold: $threshold, payer: $party, coreStateCid: null, feeAllocation: null,
+    --arg gg "$GG_PARTY" --arg namespace "$replay_namespace" --arg claimedRootsNode "$1" \
+    '{consumer: $party, namespace: $namespace, payer: $party, coreStateCid: null, feeAllocation: null,
       expectedGuardianGovernance: $gg, claimedRootsNodeCid: $claimedRootsNode}')"
 }
 # claim_replay_root_disclosures <claimed-roots-node-cid>

@@ -104,7 +104,7 @@ setupIntegrator = do
       peerChain = solanaGovernanceChainId
       peerAddress = defaultGovernanceContract
   -- One-time ceremony: the manager's replay trie root.
-  _ <- registerReplayRoot guardianGovernance manager exampleNamespace defaultSplitThreshold
+  _ <- registerReplayRoot guardianGovernance manager exampleNamespace
   -- The disclosure service exports the CoreState disclosure and, per redemption, the covering node's.
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
   pure IntegratorFixture with guardianGovernance, coreStateCid, manager, users = [alice, bob], intCid, coreStateDisclosure
@@ -157,7 +157,7 @@ testIntegratorRedeem = do
       users = [alice]
       peerChain = solanaGovernanceChainId
       peerAddress = defaultGovernanceContract
-  _ <- registerReplayRoot guardianGovernance manager2 exampleNamespace defaultSplitThreshold
+  _ <- registerReplayRoot guardianGovernance manager2 exampleNamespace
   (node2Cid, node2Disclosure) <- coveringDisclosure manager2 manager2 exampleNamespace digest
   receipt2Cid <- submit (actAs alice <> disclose coreStateDisclosure <> disclose node2Disclosure) do
     exerciseCmd intCid2 Redeem with
@@ -254,7 +254,7 @@ testIntegratorCoreStatePin = do
         users = [redeemer]
         peerChain = pinCase.peerChain
         peerAddress = pinCase.peerAddress
-    _ <- registerReplayRoot guardianGovernance manager exampleNamespace defaultSplitThreshold
+    _ <- registerReplayRoot guardianGovernance manager exampleNamespace
     let digest = (parseVAA pinCase.encodedVAA).hash
     (nodeCid, nodeDisclosure) <- coveringDisclosure manager manager exampleNamespace digest
     redeemResult <- trySubmit (actAs redeemer <> disclose pinCase.coreStateDisclosure <> disclose nodeDisclosure) do
