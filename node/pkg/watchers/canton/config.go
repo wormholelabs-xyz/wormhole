@@ -14,6 +14,11 @@ import (
 	"github.com/wormhole-foundation/wormhole/sdk/vaa"
 )
 
+// ProcessorGuardianSetReader reports the processor guardian set; nil until the first set.
+type ProcessorGuardianSetReader interface {
+	Get() *common.GuardianSet
+}
+
 type WatcherConfig struct {
 	NetworkID watchers.NetworkID // human readable name
 	ChainID   vaa.ChainID
@@ -48,6 +53,9 @@ type WatcherConfig struct {
 	// optional Audience requires the credential fields. Requires TLS, so it is
 	// incompatible with unsafe dev mode (plaintext).
 	Auth AuthConfig
+	// ProcessorGuardianSet is the guardian set state the processor writes. guardiand sets it, not a flag.
+	// Run reads the ledger only after it holds a set. Create requires it outside unsafe dev mode.
+	ProcessorGuardianSet ProcessorGuardianSetReader
 }
 
 func (wc *WatcherConfig) GetNetworkID() watchers.NetworkID {
@@ -128,7 +136,12 @@ func (wc *WatcherConfig) buildWatcher(
 		return nil, fmt.Errorf("canton: OAuth auth requires TLS and cannot be used in unsafe dev mode")
 	}
 
-	return newWatcherWithApprovedList(
+	// SECURITY: without it Run streams before the processor accepts observations, and the cursor passes dropped ones (F-33).
+	if !devMode && wc.ProcessorGuardianSet == nil {
+		return nil, fmt.Errorf("canton: the processor guardian set must be set outside unsafe dev mode")
+	}
+
+	watcher, err := newWatcherWithApprovedList(
 		approvedCorePackages,
 		wc.Rpc,
 		acceptedPackageIDs,
@@ -138,6 +151,11 @@ func (wc *WatcherConfig) buildWatcher(
 		msgC,
 		obsvReqC,
 	)
+	if err != nil {
+		return nil, err
+	}
+	watcher.processorGuardianSet = wc.ProcessorGuardianSet
+	return watcher, nil
 }
 
 // acceptedPackageIDs is the dev-mode wildcard when every package flag is

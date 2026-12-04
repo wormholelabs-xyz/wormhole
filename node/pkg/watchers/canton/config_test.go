@@ -12,6 +12,7 @@ import (
 	"github.com/certusone/wormhole/node/pkg/cantonclient"
 	"github.com/certusone/wormhole/node/pkg/common"
 	gossipv1 "github.com/certusone/wormhole/node/pkg/proto/gossip/v1"
+	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wormhole-foundation/wormhole/sdk/vaa"
@@ -73,6 +74,7 @@ func createWithPackageFlags(t *testing.T, flags corePackageFlags, readAsParty st
 		RetiringPackageAcceptedUntil: flags.retiringPackageAcceptedUntil,
 		RetiringPackageVersion:       flags.retiringPackageVersion,
 		ReadAsParty:                  readAsParty,
+		ProcessorGuardianSet:         processorGuardianSetStateWithSet(),
 	}
 	_, err := wc.buildWatcher(
 		*testApprovedCorePackages(t),
@@ -225,13 +227,14 @@ func TestCreateParsesReadAsParty(t *testing.T) {
 func createWithAuth(t *testing.T, auth AuthConfig, env common.Environment) error {
 	t.Helper()
 	wc := &WatcherConfig{
-		NetworkID:      "canton",
-		ChainID:        vaa.ChainIDCanton,
-		Rpc:            "canton:6865",
-		PackageID:      testCurrentPackageID,
-		PackageVersion: testCurrentPackageVersion,
-		ReadAsParty:    testGovernanceParty,
-		Auth:           auth,
+		NetworkID:            "canton",
+		ChainID:              vaa.ChainIDCanton,
+		Rpc:                  "canton:6865",
+		PackageID:            testCurrentPackageID,
+		PackageVersion:       testCurrentPackageVersion,
+		ReadAsParty:          testGovernanceParty,
+		Auth:                 auth,
+		ProcessorGuardianSet: processorGuardianSetStateWithSet(),
 	}
 	_, err := wc.buildWatcher(
 		*testApprovedCorePackages(t),
@@ -335,9 +338,9 @@ func TestCreateRequiresAnHTTPSTokenURL(t *testing.T) {
 	}
 }
 
-// TestWatcherConfigFieldsAreExactlyTheFlagFields: each WatcherConfig field comes from a guardiand flag. A package
-// test cannot set a transport through the production config.
-func TestWatcherConfigFieldsAreExactlyTheFlagFields(t *testing.T) {
+// TestWatcherConfigFieldsAreTheFlagFieldsAndTheProcessorGuardianSet: each other WatcherConfig field comes from a
+// guardiand flag. A package test cannot set a transport through the production config.
+func TestWatcherConfigFieldsAreTheFlagFieldsAndTheProcessorGuardianSet(t *testing.T) {
 	configType := reflect.TypeOf(WatcherConfig{})
 	fieldNames := make([]string, 0, configType.NumField())
 	for fieldIndex := 0; fieldIndex < configType.NumField(); fieldIndex++ {
@@ -345,7 +348,7 @@ func TestWatcherConfigFieldsAreExactlyTheFlagFields(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{
 		"NetworkID", "ChainID", "Rpc", "PackageID", "RetiringPackageID", "RetiringPackageAcceptedUntil",
-		"PackageVersion", "RetiringPackageVersion", "ReadAsParty", "Auth",
+		"PackageVersion", "RetiringPackageVersion", "ReadAsParty", "Auth", "ProcessorGuardianSet",
 	}, fieldNames)
 }
 
@@ -371,12 +374,13 @@ func TestCreateChecksTheCompiledApprovedList(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			watcherConfig := &WatcherConfig{
-				NetworkID:      "canton",
-				ChainID:        vaa.ChainIDCanton,
-				Rpc:            "canton:6865",
-				PackageID:      testCase.packageID,
-				PackageVersion: testCase.packageVersion,
-				ReadAsParty:    testGovernanceParty,
+				NetworkID:            "canton",
+				ChainID:              vaa.ChainIDCanton,
+				Rpc:                  "canton:6865",
+				PackageID:            testCase.packageID,
+				PackageVersion:       testCase.packageVersion,
+				ReadAsParty:          testGovernanceParty,
+				ProcessorGuardianSet: processorGuardianSetStateWithSet(),
 			}
 			runnable, reobserver, err := watcherConfig.Create(make(chan *common.MessagePublication, 1),
 				make(chan *gossipv1.ObservationRequest, 1), nil, nil, nil, common.MainNet)
@@ -412,13 +416,14 @@ func TestBuildWatcherSelectsTransportByEnvironment(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			watcherConfig := &WatcherConfig{
-				NetworkID:      "canton",
-				ChainID:        vaa.ChainIDCanton,
-				Rpc:            "canton:6865",
-				PackageID:      testCurrentPackageID,
-				PackageVersion: testCurrentPackageVersion,
-				ReadAsParty:    testGovernanceParty,
-				Auth:           testCase.auth,
+				NetworkID:            "canton",
+				ChainID:              vaa.ChainIDCanton,
+				Rpc:                  "canton:6865",
+				PackageID:            testCurrentPackageID,
+				PackageVersion:       testCurrentPackageVersion,
+				ReadAsParty:          testGovernanceParty,
+				Auth:                 testCase.auth,
+				ProcessorGuardianSet: processorGuardianSetStateWithSet(),
 			}
 			watcher, err := watcherConfig.buildWatcher(*testApprovedCorePackages(t), make(chan *common.MessagePublication, 1),
 				make(chan *gossipv1.ObservationRequest, 1), testCase.environment)
@@ -437,6 +442,53 @@ func TestBuildWatcherSelectsTransportByEnvironment(t *testing.T) {
 			currentPackageID, isPinned := watcher.acceptedPackageIDs.CurrentPackageID()
 			require.True(t, isPinned)
 			require.Equal(t, testCurrentPackageID, currentPackageID.String())
+		})
+	}
+}
+
+// processorGuardianSetStateWithSet is the processor guardian set state after the first guardian set.
+func processorGuardianSetStateWithSet() *common.GuardianSetState {
+	guardianSetState := common.NewGuardianSetState(nil)
+	guardianSetState.Set(common.NewGuardianSet([]ethcommon.Address{ethcommon.HexToAddress("0x01")}, 0))
+	return guardianSetState
+}
+
+// F-33: outside unsafe dev mode Create requires the processor guardian set, so Run cannot stream before it.
+func TestCreateRequiresProcessorGuardianSetOutsideDevMode(t *testing.T) {
+	processorGuardianSet := processorGuardianSetStateWithSet()
+	testCases := []struct {
+		name                         string
+		environment                  common.Environment
+		processorGuardianSet         ProcessorGuardianSetReader
+		expectedErrorMessage         string
+		expectedProcessorGuardianSet ProcessorGuardianSetReader
+	}{
+		{name: "MainNet without the processor guardian set", environment: common.MainNet, expectedErrorMessage: "processor guardian set"},
+		{name: "TestNet without the processor guardian set", environment: common.TestNet, expectedErrorMessage: "processor guardian set"},
+		{name: "MainNet with the processor guardian set", environment: common.MainNet, processorGuardianSet: processorGuardianSet, expectedProcessorGuardianSet: processorGuardianSet},
+		{name: "UnsafeDevNet without the processor guardian set", environment: common.UnsafeDevNet},
+		{name: "UnsafeDevNet with the processor guardian set", environment: common.UnsafeDevNet, processorGuardianSet: processorGuardianSet, expectedProcessorGuardianSet: processorGuardianSet},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			watcherConfig := &WatcherConfig{
+				NetworkID:            "canton",
+				ChainID:              vaa.ChainIDCanton,
+				Rpc:                  "canton:6865",
+				PackageID:            testCurrentPackageID,
+				PackageVersion:       testCurrentPackageVersion,
+				ReadAsParty:          testGovernanceParty,
+				ProcessorGuardianSet: testCase.processorGuardianSet,
+			}
+			watcher, err := watcherConfig.buildWatcher(*testApprovedCorePackages(t), make(chan *common.MessagePublication, 1),
+				make(chan *gossipv1.ObservationRequest, 1), testCase.environment)
+			if testCase.expectedErrorMessage != "" {
+				require.ErrorContains(t, err, testCase.expectedErrorMessage)
+				require.Nil(t, watcher)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, testCase.expectedProcessorGuardianSet, watcher.processorGuardianSet)
 		})
 	}
 }

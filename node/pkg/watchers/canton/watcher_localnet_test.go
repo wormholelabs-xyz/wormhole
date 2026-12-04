@@ -114,12 +114,13 @@ func TestCantonWatcherLocalNet(t *testing.T) {
 	msgC := make(chan *common.MessagePublication, 64)
 	obsvReqC := make(chan *gossipv1.ObservationRequest, localNetMaxReobservations)
 	watcherConfig := WatcherConfig{
-		NetworkID:      "canton",
-		ChainID:        vaa.ChainIDCanton,
-		Rpc:            rpcAddress,
-		PackageID:      corePackageID,
-		PackageVersion: corePackageVersion,
-		ReadAsParty:    readAsParty,
+		NetworkID:            "canton",
+		ChainID:              vaa.ChainIDCanton,
+		Rpc:                  rpcAddress,
+		PackageID:            corePackageID,
+		PackageVersion:       corePackageVersion,
+		ReadAsParty:          readAsParty,
+		ProcessorGuardianSet: processorGuardianSetStateWithSet(),
 	}
 	approvedCorePackages := cantonclient.DefaultApprovedCorePackages()
 	if approvedCorePackagesFile := os.Getenv("CANTON_LOCALNET_APPROVED_CORE_PACKAGES_FILE"); approvedCorePackagesFile != "" {
