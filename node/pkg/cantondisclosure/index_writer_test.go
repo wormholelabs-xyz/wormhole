@@ -1657,3 +1657,66 @@ func TestWriterKeepsTheEarlyEndIndexWhenItsReplacementReadEndsEarly(t *testing.T
 	_, subscribes := reader.callCounts()
 	require.Equal(t, 1, subscribes)
 }
+
+func TestEarlyFullReadEndAcceptanceOf(t *testing.T) {
+	testCases := []struct {
+		reason   IndexRebuildReason
+		expected earlyFullReadEndAcceptance
+	}{
+		{reason: IndexRebuildReasonInconsistentIndex, expected: earlyFullReadEndAccepted},
+		{reason: IndexRebuildReasonIndexUpdateRefused, expected: earlyFullReadEndAccepted},
+		{reason: IndexRebuildReasonPrunedOffset, expected: earlyFullReadEndAccepted},
+		{reason: IndexRebuildReasonFailedPrecondition, expected: earlyFullReadEndAccepted},
+		{reason: IndexRebuildReasonStreamDecodeFailure, expected: earlyFullReadEndAccepted},
+		{reason: IndexRebuildReasonReconnectsExhausted, expected: earlyFullReadEndAccepted},
+		{reason: IndexRebuildReasonResnapshotDifference, expected: earlyFullReadEndAccepted},
+		{reason: IndexRebuildReasonReadPartyRehosted, expected: earlyFullReadEndAccepted},
+		{reason: IndexRebuildReasonByteCapRetry, expected: earlyFullReadEndRefused},
+		{reason: IndexRebuildReasonSnapshotReplayNodeLimit, expected: earlyFullReadEndRefused},
+		{reason: IndexRebuildReasonFullReadCompleted, expected: earlyFullReadEndRefused},
+	}
+	for _, testCase := range testCases {
+		t.Run(string(testCase.reason), func(t *testing.T) {
+			require.Equal(t, testCase.expected, earlyFullReadEndAcceptanceOf(testCase.reason))
+		})
+	}
+}
+
+func TestWriterKeepsTheByteCapIndexWhenItsReplacementReadEndsEarly(t *testing.T) {
+	ledger := testDecodingLedger()
+	const byteCapBytes = int64(20_000)
+	oversizedNode := decodedReplayNodeEvent(1, "a")
+	oversizedNode.CreatedEventBlob = testBlob(1, int(byteCapBytes))
+	heldNode := decodedReplayNodeEvent(2, "0")
+	snapshot := decodedGenesisSnapshot(t, ledger, heldNode, oversizedNode)
+	reader := &fakeCoreContractLedgerReader{
+		ledgerEnd: testBootstrapOffset,
+		snapshotResponses: []fakeSnapshotResponse{
+			{contracts: snapshot},
+			{contracts: snapshot, fullReadEntryCount: len(singletonTemplates), fullReadEnd: cantonclient.ReplayNodeTruncationFullReadDeadline},
+		},
+	}
+	timing := testWriterTiming()
+	timing.ResnapshotInterval = 5 * time.Millisecond
+	buildFailuresBefore := testutil.ToFloat64(indexBuildFailuresCounter)
+	byteCapRetriesBefore := rebuildCount(IndexRebuildReasonByteCapRetry)
+	served, stop := runTestWriter(t, reader, byteCapBytes, timing)
+	requireEventuallyServiceStatus(t, served, ServiceReadinessStatusReadyByteCapReached)
+	requireReadinessStaysReadyUntil(t, served, func() bool {
+		snapshotReads, _ := reader.callCounts()
+		return snapshotReads >= 5
+	})
+	require.Equal(t, ServiceReadinessStatusReadyByteCapReached, served.ServiceReadiness().Status())
+	status, _ := served.IndexStatus()
+	require.Equal(t, IndexReadinessByteCapReached, status.Readiness)
+	require.False(t, status.BootstrapFullReadEndedEarly)
+	require.Equal(t, 1, status.LiveReplayNodeCount)
+	result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, "0"+testCoveredDigestHexText[1:]))
+	require.NoError(t, err)
+	require.Equal(t, testContractIDHex(2), result.Contract().ContractID().String())
+	_, err = served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+	require.ErrorIs(t, err, ErrReplayNodeMissAfterByteCapSkip)
+	require.NoError(t, stop())
+	require.Greater(t, testutil.ToFloat64(indexBuildFailuresCounter), buildFailuresBefore)
+	require.Equal(t, byteCapRetriesBefore, rebuildCount(IndexRebuildReasonByteCapRetry))
+}
