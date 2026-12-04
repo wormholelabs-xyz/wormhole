@@ -4,7 +4,7 @@
 # Usage: disclosure_service_check.sh check [<current-set-key-indices>]
 #        disclosure_service_check.sh hosting-change [<owner-name> <owner-name>]
 #        disclosure_service_check.sh down
-#   check           D1 to D5, D7 to D10 against a service that reads sv as guardianGovernance. The default key indices
+#   check           D1 to D5, D7 to D11 against a service that reads sv as guardianGovernance. The default key indices
 #                   are 1 (the guardian set after gg_operator_independence.sh 0 1).
 #   hosting-change  D6: replicates the guardian namespace parties to guardian4, removes app-user as a host, and compares
 #                   service instances on sv, app-user and guardian4 with the ledger. Run it after check. It changes
@@ -23,6 +23,8 @@
 #   D8 restart rebuilds the same answers
 #   D9 a small byte cap serves the singletons; a claimed-roots lookup that misses after a skip gives 503
 #   D10 /v1/replay-node for a consumer other than guardianGovernance gives 404 with the fixed message
+#   D11 SubmitGovernanceVAA with the CoreState and the covering core governance node that the service serves, until the
+#       core governance trie of guardianGovernance splits; the served node equals the ledger covering node at each relay
 #
 # The service binary is built from this checkout. The LocalNet Ledger API needs a JWT, and the service supports only
 # OAuth2 over TLS or no authentication. An nginx container per participant (the pinned image of images.lock) therefore
@@ -31,6 +33,7 @@
 # Evidence: $LOCALNET_STATE_DIR/evidence/disclosure-service/<subcommand>-<UTC time>/ has results.jsonl (one line for each
 # check row), one JSON file for each measurement, and the log of each service instance.
 # Precondition: gg_host.sh, custody_host.sh for feeCustody and nttCustody, and gg_operator_independence.sh 0 1 ran.
+# D11 needs a core governance trie that has not split; after D11 it has split until a LocalNet reset.
 set -euo pipefail
 # shellcheck source=ntt_lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_lib.sh"
@@ -527,6 +530,96 @@ check_claim_from_app_user() {
   fi
 }
 
+# --- D11 ---
+
+# core_governance_trie_node_count: the live nodes of the core governance trie of guardianGovernance on sv.
+core_governance_trie_node_count() {
+  active_contracts "$CORE_ROLE_VALIDATOR" "$GG_PARTY" "$REPLAY_NODE_SUFFIX" \
+    | jq -er --arg gg "$GG_PARTY" --arg namespace "$CORE_GOVERNANCE_REPLAY_NAMESPACE" \
+      '[.[] | select(.createArgument.consumer == $gg and .createArgument.namespace == $namespace)] | length'
+}
+
+# current_message_fee: the messageFee of the CoreState of guardianGovernance on sv.
+current_message_fee() {
+  active_contracts "$CORE_ROLE_VALIDATOR" "$GG_PARTY" :Wormhole.Core.State:CoreState \
+    | jq -er --arg gg "$GG_PARTY" '[.[] | select(.createArgument.guardianGovernance == $gg)]
+        | if length == 1 then .[0].createArgument.messageFee else error("expected one CoreState, found \(length)") end'
+}
+
+# submit_served_governance_relay_response <command-id> <vaa-hex> <served-core-state-json> <served-governance-node-json>:
+# SubmitGovernanceVAA by GovernanceRelayer with served blobs only. Prints the response, then the HTTP status.
+submit_served_governance_relay_response() {
+  local command
+  command="$(relay_governance_vaa_command "$(jq -r .contractId <<<"$3")" "$GOVERNANCE_RELAYER_PARTY" "$2" \
+    "$(jq -r .contractId <<<"$4")")" || return 1
+  submit_local_response "$CORE_ROLE_VALIDATOR" "$1" "$(json_array "\"$GOVERNANCE_RELAYER_PARTY\"")" "$command" \
+    "$(json_array "$(lookup_response_disclosure "$3")" "$(lookup_response_disclosure "$4")")"
+}
+
+# relay_governance_until_split: D11. SetMessageFee VAAs with the current fee, relayed with the CoreState and the covering
+# core governance node that sv-main serves, until the trie root splits, then CONSUMES_AFTER_SPLIT more.
+relay_governance_until_split() {
+  local relay_number message_fee vaa digest served_core_state served_node served_node_id ledger_node_id response transaction
+  local split_offset="" split_root_id="" relays_after_split=0 mismatches=0 rejected_relays=0 node_count
+  if [[ "$SUBMITTING_VALIDATOR" != "$CORE_ROLE_VALIDATOR" ]]; then
+    record_check D11 NOT_TESTED "sv-main reads $SUBMITTING_VALIDATOR; GovernanceRelayer submits on $CORE_ROLE_VALIDATOR"
+    return 0
+  fi
+  node_count="$(core_governance_trie_node_count)" || { record_check D11 FAIL "no core governance trie nodes on sv"; return 1; }
+  if (( node_count != 1 )); then
+    record_check D11 NOT_TESTED "the core governance trie has $node_count nodes, expected 1 (no split yet); reset LocalNet"
+    return 0
+  fi
+  message_fee="$(current_message_fee)" || { record_check D11 FAIL "no single CoreState on sv"; return 1; }
+  for ((relay_number = 1; relay_number <= MAX_CONSUMES; relay_number++)); do
+    # SetMessageFee needs a VAA timestamp above the last fee change; the timestamp has one-second resolution.
+    sleep 1
+    vaa="$(suite_vaa -kind set-message-fee -fee "$message_fee" -signing-set-index "$guardian_set_index" \
+      -signing-key-indices "$guardian_key_indices" -sequence "$((run_label * 1000 + relay_number))")"
+    digest="$(jq -er .digestHex <<<"$vaa")"
+    served_core_state="$(service_lookup_at_offset sv-main /v1/core-state "$last_core_offset")" \
+      || { record_check D11 FAIL "relay $relay_number: no served CoreState"; return 1; }
+    served_node="$(service_lookup_at_offset sv-main \
+      "$(replay_node_query_path "$GG_PARTY" "$CORE_GOVERNANCE_REPLAY_NAMESPACE" "$digest")" "$last_core_offset")" \
+      || { record_check D11 FAIL "relay $relay_number: no served core governance node"; return 1; }
+    served_node_id="$(jq -r .contractId <<<"$served_node")"
+    ledger_node_id="$(core_governance_node_id "$CORE_ROLE_VALIDATOR" "$digest")" \
+      || { record_check D11 FAIL "relay $relay_number: the ledger has no single covering core governance node"; return 1; }
+    if [[ "$served_node_id" != "$ledger_node_id" || "$served_node_id" == "$split_root_id" ]]; then
+      mismatches=$((mismatches + 1))
+      echo "relay $relay_number: served node $served_node_id, ledger node $ledger_node_id, split root ${split_root_id:-none}" >&2
+    fi
+    response="$(submit_served_governance_relay_response "disclosure-governance-$run_label-$relay_number" \
+      "$(jq -r .vaaHex <<<"$vaa")" "$served_core_state" "$served_node")"
+    if [[ "$(tail -n 1 <<<"$response")" != 200 ]]; then
+      rejected_relays=$((rejected_relays + 1))
+      echo "relay $relay_number rejected: $(sed '$d' <<<"$response" | head -c 400)" >&2
+      break
+    fi
+    transaction="$(sed '$d' <<<"$response" | jq -c .transaction)"
+    last_core_offset="$(jq -r .offset <<<"$transaction")"
+    if [[ -n "$split_offset" ]]; then
+      relays_after_split=$((relays_after_split + 1))
+      (( relays_after_split == CONSUMES_AFTER_SPLIT )) && break
+    elif (( $(created_replay_node_count_in "$transaction" "$CORE_GOVERNANCE_REPLAY_NAMESPACE") == 16 )); then
+      split_offset="$last_core_offset"
+      split_root_id="$served_node_id"
+      echo "relay $relay_number split the core governance root into 16 nodes at offset $split_offset"
+    fi
+  done
+  write_evidence_json governance-split.json "$(jq -cn --argjson relays "$relay_number" --argjson rejected "$rejected_relays" \
+    --arg splitOffset "$split_offset" --arg splitRoot "$split_root_id" --argjson relaysAfterSplit "$relays_after_split" \
+    --argjson mismatches "$mismatches" \
+    '{relays: $relays, rejectedRelays: $rejected, splitOffset: $splitOffset, splitRootId: $splitRoot,
+      relaysAfterSplit: $relaysAfterSplit, servedNodeMismatches: $mismatches}')"
+  check_or_record D11 "each SubmitGovernanceVAA with the served CoreState and covering core governance node commits" \
+    test "$rejected_relays" -eq 0
+  check_or_record D11 "the core governance trie of guardianGovernance split" test -n "$split_offset"
+  check_or_record D11 "$CONSUMES_AFTER_SPLIT relays after the split" test "$relays_after_split" -eq "$CONSUMES_AFTER_SPLIT"
+  check_or_record D11 "the served covering node equals the ledger covering node at each relay, and is not the split root after the split ($mismatches mismatches)" \
+    test "$mismatches" -eq 0
+}
+
 # --- D7 ---
 
 # measure_idle_lag <name>: samples /v1/readyz and the lag gauges each IDLE_LAG_SAMPLE_SECONDS for IDLE_LAG_SECONDS. The suite
@@ -773,6 +866,9 @@ run_check() {
   check_claim_from_app_user || true
   compare_claimed_roots_nodes D3 sv-main
   write_check_context
+
+  echo "== D11. Served core governance nodes across a split of the core governance trie"
+  relay_governance_until_split || true
 
   echo "== D7. Idle ledger lag for ${IDLE_LAG_SECONDS}s, resnapshots, core packages"
   measure_idle_lag sv-main
