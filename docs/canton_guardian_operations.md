@@ -949,6 +949,9 @@ The expiry check compares whole seconds: the old set is valid while `now <= expi
 Thus the old set is valid for all of the expiry second, as on EVM.
 The old set is not valid one second after the expiry second.
 A governance VAA must have the signatures of the current set.
+A guardian set upgrade makes each unapplied governance VAA of the old set invalid.
+Sign each pending action again with the new set.
+EVM, CosmWasm, Sui and NEAR cores have the same rule.
 
 1. Sign the `GuardianSetUpgrade` VAA through the usual guardian procedure.
 2. Keep your participant online until `CoreState` shows the result of the VAA.
@@ -1644,6 +1647,13 @@ Each lock and each release makes a new pot. Thus only an idle pot ages.
 
 A call with only the pot does not refresh the pot.
 The NTT red-team finding is F4 in `canton/REDTEAM.md` of the NTT repository.
+
+### 9.3 Delegated guardians
+
+If governance configures delegated guardians for Canton, a payload above 1 MiB gets no delegated observation (`DelegatedPayloadLenMax`).
+Only the delegated guardians sign such a message.
+A VAA results only if the delegated guardians alone reach the guardian set quorum.
+The Canton core has no payload limit, as on the other core bridges.
 
 ## 10. Open items and decisions
 
