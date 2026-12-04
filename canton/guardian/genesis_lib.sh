@@ -67,7 +67,8 @@ check_first_genesis_parameters() {
     expect(.onboardingFeeAdmin | party; "onboardingFeeAdmin is not a party id"),
     expect(.governanceChainId == $chain; "governanceChainId is \(.governanceChainId), expected \($chain)"),
     expect(.governanceContract == {tag: "EmitterAddress", value: $contract}; "governanceContract is \(.governanceContract | tojson), expected the address \($contract)"),
-    def onboarding_fee: type == "string" and test("^[1-9][0-9]{0,16}$") and tonumber <= 10000000000000000;
+    # String rules: jq 1.6 compares numbers as doubles and accepts 10^16 + 1. 10^16 is the only valid 17-digit fee.
+    def onboarding_fee: type == "string" and test("^[1-9][0-9]{0,16}$") and (length <= 16 or . == "10000000000000000");
     expect(.initialMessageFee == "0"; "initialMessageFee is \(.initialMessageFee), expected 0"),
     expect((.registrationFee | onboarding_fee) and (.replayRootClaimFee | onboarding_fee);
       "an onboarding fee is outside 1 to 10000000000000000: registrationFee \(.registrationFee), replayRootClaimFee \(.replayRootClaimFee)"),
