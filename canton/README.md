@@ -1962,7 +1962,7 @@ matches its effect.
   step 17.
 - Outside unsafe dev mode, the watcher continues to emit the publishes of an
   id without metadata. The approved list binds each id to its version. Thus
-  the unvet does not stop the recovery of steps 18 to 21.
+  the unvet does not stop the recovery of steps 18 to 24.
 - In unsafe dev mode, guardiand has no approved list. Thus each role needs one
   match while the watcher runs. Before that match, the watcher drops each
   publish of that role and increments the error count. The stream continues.
@@ -2043,21 +2043,26 @@ Recover the old-core messages:
 
 18. On the participant of step 3, run `guardiand admin canton-list-publishes`.
     Set `--fromOffset` to the offset of step 3. Set `--executingPackageID` to
-    the 0.9.0 package id.
-19. For each output line, find the VAA by emitter chain, emitter address, and
-    sequence.
-20. For each line without a VAA, run
+    the 0.9.0 package id. Keep the output lines.
+19. Read the last output line. This line is the summary.
+20. If `isComplete` in the summary is `false`, do step 18 again. Set
+    `--fromOffset` to `listedThroughOffset` of the summary. Set `--toOffset`
+    to `listingEndOffset` of the first run.
+21. Continue only when a summary has `isComplete` equal to `true`.
+22. For each record line of all runs, find the VAA by emitter chain, emitter
+    address, and sequence.
+23. For each record line without a VAA, run
     `guardiand admin send-observation-request 75 <txId>`.
-21. Continue only when each line of step 18 has a VAA.
+24. Continue only when each record line of step 22 has a VAA.
 
 Close the window:
 
-22. At a later restart, remove the three retiring flags from each guardian.
+25. At a later restart, remove the three retiring flags from each guardian.
 
 > **WARNING:** Do not do step 10 before all guardians confirm step 9. A
 > guardian without the 0.9.1 id drops each 0.9.1 message.
 
-> **WARNING:** Do not remove the retiring flags before step 21 is complete.
+> **WARNING:** Do not remove the retiring flags before step 24 is complete.
 > After the removal, reobservation cannot recover a 0.9.0 message.
 
 > **CAUTION:** Until the deadline or the unvet, the guardians sign 0.9.0
@@ -2070,20 +2075,27 @@ Close the window:
 > enforces it also without step 14.
 
 > **NOTE:** `canton-list-publishes` reads as `guardianGovernance` with the
-> watcher filter, from `--fromOffset` (exclusive) to the ledger end at its
-> start. It stops with an error after 100000 publishes. Each guardian operator
-> runs steps 18 to 21 on its own participant.
+> watcher filter, from `--fromOffset` (exclusive) to `--toOffset`
+> (inclusive). Without `--toOffset`, the end is the ledger end at its start.
+> It writes one line for each record, then one summary line. Each guardian
+> operator does steps 18 to 24 on its own participant.
+
+> **NOTE:** A run stops after 10 minutes or at a read error. Then its summary
+> has `isComplete` equal to `false`, and the command exits with an error. The
+> output has only the records of whole transactions up to
+> `listedThroughOffset`. A next run from that offset does not repeat a record
+> and does not skip a record.
 
 > **NOTE:** `canton-list-publishes` uses the registrar pin of the watcher. It
 > does not write a publish whose `registrar` is not the read-as party, because
-> no guardian signs that publish. It writes the number of these publishes to
-> standard error. `--cantonReadAsParty` must be a `guardianGovernance` party ID
+> no guardian signs that publish. The summary line gives the number of these
+> publishes in `skippedForeignRegistrarCount`. `--cantonReadAsParty` must be a `guardianGovernance` party ID
 > in the watcher form. The command has no unsafe dev mode.
 
 > **NOTE:** `canton-list-publishes` accepts `--executingPackageID` with no
 > deadline. Thus it also lists 0.9.0 publishes with a record time at or after
 > the deadline. The watcher drops the reobservation of these publishes. In
-> step 20, skip each line with a `recordTime` at or after the deadline.
+> step 23, skip each line with a `recordTime` at or after the deadline.
 
 > **NOTE:** A restarted guardian does not see the messages of its restart
 > period. The other guardians keep the quorum. Reobservation by update id
@@ -2139,7 +2151,7 @@ Known limits:
 7. If step 17 is complete, vet 0.9.0 again on all participants.
 8. Tell integrators to submit with the 0.9.0 package id.
 9. Before the new deadline, unvet 0.9.1 on all participants.
-10. Recover the 0.9.1 messages with steps 18 to 21. Use the 0.9.1 package id.
+10. Recover the 0.9.1 messages with steps 18 to 24. Use the 0.9.1 package id.
 
 > **WARNING:** Do not vet 0.9.0 again before 0.9.0 is the current id on each
 > guardian. A guardian without the id drops each 0.9.0 message.

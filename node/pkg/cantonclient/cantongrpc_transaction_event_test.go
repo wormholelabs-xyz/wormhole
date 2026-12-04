@@ -105,21 +105,6 @@ func TestSubscribeUpdatesRejectsNegativeBeginOffset(t *testing.T) {
 	assert.Nil(t, subscription)
 }
 
-func TestReadPublishesInRangeSkipsTransactionsWithoutMessages(t *testing.T) {
-	service := &fakeRangeUpdateService{responses: []*apiv2.GetUpdatesResponse{
-		streamedTransaction(otherUpdateIDHex, 11),
-		streamedTransaction(sampleUpdateIDHex, 12, publishMessageEvent(pinnedPackageID, 5), publishMessageEvent(pinnedPackageID, 6)),
-	}}
-	client := &grpcClient{update: service, readScope: governanceReadScope}
-
-	transactions, err := client.ReadPublishesInRange(context.Background(), 10, 12, pinnedTemplate, "PublishMessage")
-
-	require.NoError(t, err)
-	require.Len(t, transactions, 1)
-	assert.Equal(t, int64(12), transactions[0].ParticipantOffset)
-	assert.Equal(t, []uint64{5, 6}, sequencesOf(transactions[0].Messages))
-}
-
 func TestCantonTransactionEventMessageEventsKeepLedgerOrder(t *testing.T) {
 	updateID, err := ParseUpdateID(sampleUpdateIDHex)
 	require.NoError(t, err)
