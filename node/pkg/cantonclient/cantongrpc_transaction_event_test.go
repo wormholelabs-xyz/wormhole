@@ -26,6 +26,8 @@ func TestSubscribeUpdatesEmitsOneEventPerStreamPosition(t *testing.T) {
 		publishMessageEvent(pinnedPackageID, 6),
 		publishMessageEvent(pinnedPackageID, 7))
 	withLedgerTimes(threeMessages.GetTransaction(), sampleEffectiveAt, sampleRecordTime)
+	oneMessageAfterCheckpoints := streamedTransaction(sampleUpdateIDHex, 14, publishMessageEvent(pinnedPackageID, 5))
+	withLedgerTimes(oneMessageAfterCheckpoints.GetTransaction(), sampleEffectiveAt, sampleRecordTime)
 	cases := []struct {
 		name          string
 		responses     []*apiv2.GetUpdatesResponse
@@ -38,7 +40,7 @@ func TestSubscribeUpdatesEmitsOneEventPerStreamPosition(t *testing.T) {
 		{name: "checkpoint at the offset of the previous transaction is skipped", responses: []*apiv2.GetUpdatesResponse{threeMessages, streamedOffsetCheckpoint(11), streamedOffsetCheckpoint(12)}, wantOffsets: []int64{11, 12}, wantSequences: [][]uint64{{5, 6, 7}, nil}},
 		{name: "checkpoint below the begin offset is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(9), streamedOffsetCheckpoint(13)}, wantOffsets: []int64{13}, wantSequences: [][]uint64{nil}},
 		{name: "checkpoint at the begin offset is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(10), streamedOffsetCheckpoint(13)}, wantOffsets: []int64{13}, wantSequences: [][]uint64{nil}},
-		{name: "checkpoint below the previous checkpoint is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(13), streamedOffsetCheckpoint(12), streamedTransaction(sampleUpdateIDHex, 14, publishMessageEvent(pinnedPackageID, 5))}, wantOffsets: []int64{13, 14}, wantSequences: [][]uint64{nil, {5}}},
+		{name: "checkpoint below the previous checkpoint is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(13), streamedOffsetCheckpoint(12), oneMessageAfterCheckpoints}, wantOffsets: []int64{13, 14}, wantSequences: [][]uint64{nil, {5}}},
 		{name: "reassignment is not a stream position", responses: []*apiv2.GetUpdatesResponse{streamedReassignment(14), streamedOffsetCheckpoint(15)}, wantOffsets: []int64{15}, wantSequences: [][]uint64{nil}},
 	}
 	for _, tc := range cases {

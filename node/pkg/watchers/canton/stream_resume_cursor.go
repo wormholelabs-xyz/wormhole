@@ -52,18 +52,6 @@ func (cursor *streamResumeCursor) advanceForRun(runID uint64, offset int64) bool
 	return true
 }
 
-// resetForRun clears the cursor if runID is the newest Run, so the next Run starts at its ledger end.
-func (cursor *streamResumeCursor) resetForRun(runID uint64) bool {
-	cursor.mu.Lock()
-	defer cursor.mu.Unlock()
-	if runID != cursor.newestRunID {
-		return false
-	}
-	cursor.offset = 0
-	cursor.isSet = false
-	return true
-}
-
 // storedOffset returns the offset and whether it is set.
 func (cursor *streamResumeCursor) storedOffset() (int64, bool) {
 	cursor.mu.Lock()

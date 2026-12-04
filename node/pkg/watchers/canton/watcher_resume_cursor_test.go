@@ -226,7 +226,7 @@ func TestPublishStreamTransactionRejectsOutOfOrderEvents(t *testing.T) {
 			msgC := make(chan *common.MessagePublication, 4)
 			w := newCursorTestWatcher(t, msgC, nil)
 
-			err := w.publishStreamTransaction(context.Background(), zap.NewNop(), newFakeClient(), tc.committedOffset, tc.transactionEvent)
+			_, err := w.publishStreamTransaction(context.Background(), zap.NewNop(), newFakeClient(), tc.committedOffset, tc.transactionEvent)
 
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.Empty(t, msgC)

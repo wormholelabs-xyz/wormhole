@@ -145,6 +145,10 @@ type CantonClient interface {
 	// beginExclusive (UpdateService.GetUpdates). Messages are the named choice's, filtered like GetTransactionByUpdateID.
 	SubscribeUpdates(ctx context.Context, beginExclusive int64, template TemplateID, choiceName string, eventSink chan<- CantonTransactionEvent) (*Subscription, error)
 
+	// GetParticipantPrunedUpToInclusive returns the offset up to which the participant pruned its updates
+	// (StateService.GetLatestPrunedOffsets); 0 when nothing is pruned.
+	GetParticipantPrunedUpToInclusive(ctx context.Context) (int64, error)
+
 	// GetTransactionByUpdateID returns every message of one transaction, filtered like
 	// SubscribeUpdates (UpdateService.GetUpdateById).
 	GetTransactionByUpdateID(ctx context.Context, updateID UpdateID, template TemplateID, choiceName string) (CantonTransaction, error)

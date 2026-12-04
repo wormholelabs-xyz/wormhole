@@ -214,10 +214,15 @@ var (
 			Name: "wormhole_canton_accepted_publish_messages_total",
 			Help: "PublishMessage exercises the watcher emitted from the stream, by the role of the executing core package id",
 		}, []string{"role"})
-	cantonPrunedResumeOffsetResets = promauto.NewCounter(
+	cantonPrunedResumeOffsetSkips = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "wormhole_canton_pruned_resume_offset_resets_total",
-			Help: "Update stream restarts at the ledger end because the participant pruned the resume offset; reobservation must cover the gap",
+			Name: "wormhole_canton_pruned_resume_offset_skips_total",
+			Help: "Update stream restarts at the participant pruned-up-to offset because the participant pruned the resume offset",
+		})
+	cantonPrunedResumeSkippedOffsets = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Name: "wormhole_canton_pruned_resume_skipped_offsets_total",
+			Help: "Participant offsets that pruned resume offsets skipped; reobservation must cover them",
 		})
 	retiringPackageAcceptedUntilGauge = promauto.NewGauge(
 		prometheus.GaugeOpts{
@@ -225,6 +230,8 @@ var (
 			Help: "Exclusive record-time deadline of the retiring wormhole-core package id (Unix seconds); 0 outside an upgrade window",
 		})
 )
+
+const prunedResumeRangeSkippedMessage = "canton resume offset is pruned: the next run starts at the participant pruned-up-to offset; request reobservation of the skipped range"
 
 // Warnings for an open upgrade window and a retiring id past its deadline.
 const (
@@ -657,58 +664,71 @@ func (e *Watcher) Run(ctx context.Context) error {
 }
 
 // pumpStreamTransactions publishes each streamed transaction, then stores its offset as the resume cursor.
-// A transaction that is not fully handed to the processor is read again by the next Run.
+// A transaction that is not fully handed to the processor is read again by the next Run. After a dev-mode drop, the
+// cursor stays before the transaction of the dropped message until the next Run.
 func (e *Watcher) pumpStreamTransactions(ctx context.Context, logger *zap.Logger, client cantonclient.CantonClient, runID uint64, beginExclusive int64) error {
 	eventChan := make(chan cantonclient.CantonTransactionEvent, 64)
 	subscription, err := client.SubscribeUpdates(ctx, beginExclusive, e.templateID(), publishMessageChoice, eventChan)
 	if err != nil {
-		e.resetResumeCursorIfPruned(logger, runID, err)
+		e.moveResumeCursorPastPrunedRange(ctx, logger, client, runID, err)
 		return fmt.Errorf("canton_data_pump failed to subscribe to updates: %w", err)
 	}
 	defer subscription.Unsubscribe()
 
-	committedOffset := beginExclusive
+	streamOffset := beginExclusive
+	resumeOffset := beginExclusive
+	isResumeOffsetHeldByDrop := false
 	for {
 		select {
 		case <-ctx.Done():
 			logger.Error("canton_data_pump context done")
 			return ctx.Err()
 		case subErr := <-subscription.Err():
-			e.resetResumeCursorIfPruned(logger, runID, subErr)
+			e.moveResumeCursorPastPrunedRange(ctx, logger, client, runID, subErr)
 			return fmt.Errorf("canton_data_pump subscription error: %w", subErr)
 		case transactionEvent := <-eventChan:
-			if err := e.publishStreamTransaction(ctx, logger, client, committedOffset, transactionEvent); err != nil {
+			droppedMessageCount, err := e.publishStreamTransaction(ctx, logger, client, streamOffset, transactionEvent)
+			if err != nil {
 				return err
 			}
 			// SECURITY: a cancel can end a send after the last message; never commit after it.
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if !e.resumeCursor.advanceForRun(runID, transactionEvent.ParticipantOffset) {
+			streamOffset = transactionEvent.ParticipantOffset
+			if droppedMessageCount > 0 && !isResumeOffsetHeldByDrop {
+				isResumeOffsetHeldByDrop = true
+				logger.Error("canton_data_pump holds the resume cursor before a dropped message until the next run",
+					zap.Int64("resumeOffset", resumeOffset), zap.Int64("droppedAtOffset", transactionEvent.ParticipantOffset))
+			}
+			if !isResumeOffsetHeldByDrop {
+				resumeOffset = transactionEvent.ParticipantOffset
+			}
+			if !e.resumeCursor.advanceForRun(runID, resumeOffset) {
 				return fmt.Errorf("canton_data_pump: a newer run owns the resume cursor")
 			}
-			committedOffset = transactionEvent.ParticipantOffset
 		}
 	}
 }
 
-// publishStreamTransaction checks the stream order, admits every message, then hands each to the processor.
+// publishStreamTransaction checks the stream order, admits every message, then hands each admitted message to the
+// processor. It returns the count of messages that the dev-mode gate dropped.
 // SECURITY: a refused message stops the pump before any message of the transaction is published.
-func (e *Watcher) publishStreamTransaction(ctx context.Context, logger *zap.Logger, client cantonclient.CantonClient, committedOffset int64, transactionEvent cantonclient.CantonTransactionEvent) error {
+func (e *Watcher) publishStreamTransaction(ctx context.Context, logger *zap.Logger, client cantonclient.CantonClient, streamOffset int64, transactionEvent cantonclient.CantonTransactionEvent) (droppedMessageCount int, err error) {
 	if transactionEvent.ParticipantOffset <= 0 {
-		return fmt.Errorf("canton_data_pump: stream offset %d is not positive", transactionEvent.ParticipantOffset)
+		return 0, fmt.Errorf("canton_data_pump: stream offset %d is not positive", transactionEvent.ParticipantOffset)
 	}
-	if transactionEvent.ParticipantOffset < committedOffset {
-		return fmt.Errorf("canton_data_pump: stream offset %d precedes the committed offset %d", transactionEvent.ParticipantOffset, committedOffset)
+	if transactionEvent.ParticipantOffset < streamOffset {
+		return 0, fmt.Errorf("canton_data_pump: stream offset %d precedes the committed offset %d", transactionEvent.ParticipantOffset, streamOffset)
 	}
 	if transactionEvent.IsOffsetOnly() {
 		if !transactionEvent.UpdateID.IsZero() {
-			return fmt.Errorf("canton_data_pump: offset-only event at offset %d has an update id", transactionEvent.ParticipantOffset)
+			return 0, fmt.Errorf("canton_data_pump: offset-only event at offset %d has an update id", transactionEvent.ParticipantOffset)
 		}
-		return nil
+		return 0, nil
 	}
-	if transactionEvent.ParticipantOffset == committedOffset {
-		return fmt.Errorf("canton_data_pump: transaction repeats the committed offset %d", committedOffset)
+	if transactionEvent.ParticipantOffset == streamOffset {
+		return 0, fmt.Errorf("canton_data_pump: transaction repeats the committed offset %d", streamOffset)
 	}
 
 	messageEvents := transactionEvent.MessageEvents()
@@ -716,42 +736,68 @@ func (e *Watcher) publishStreamTransaction(ctx context.Context, logger *zap.Logg
 	for _, messageEvent := range messageEvents {
 		admitErr := e.checkPublishPackageAdmitted(ctx, logger, client, messageEvent.Message.AcceptedPackageRole)
 		if errors.Is(admitErr, errPackageMetadataNeverVerifiedInDevMode) {
-			// Drop this message only; reobservation recovers it after a match.
+			// Drop this message only; reobservation or the next Run recovers it after a match.
 			logger.Error("canton_data_pump dropped a message that the package metadata gate refused",
 				zap.Int64("participantOffset", messageEvent.ParticipantOffset),
 				zap.Stringer("updateId", messageEvent.UpdateID),
 				zap.Error(admitErr))
 			p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
+			droppedMessageCount++
 			continue
 		}
 		if admitErr != nil {
 			// SECURITY: fail closed on a mismatch or an RPC failure; the next Run reads the whole transaction again.
-			if committedOffset >= transactionEvent.ParticipantOffset {
+			if streamOffset >= transactionEvent.ParticipantOffset {
 				panic("canton: committed offset is at or after a refused transaction")
 			}
-			return fmt.Errorf("canton_data_pump stopped at offset %d: %w", transactionEvent.ParticipantOffset, admitErr)
+			return 0, fmt.Errorf("canton_data_pump stopped at offset %d: %w", transactionEvent.ParticipantOffset, admitErr)
 		}
 		admittedMessageEvents = append(admittedMessageEvents, messageEvent)
 	}
+	if len(admittedMessageEvents)+droppedMessageCount != len(messageEvents) {
+		panic("canton: admitted and dropped messages differ from the transaction messages")
+	}
 	for _, messageEvent := range admittedMessageEvents {
 		if err := e.processMessage(ctx, logger, messageEvent, false); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return droppedMessageCount, nil
 }
 
-// resetResumeCursorIfPruned makes the next Run start at its ledger end when the participant pruned the resume offset.
-func (e *Watcher) resetResumeCursorIfPruned(logger *zap.Logger, runID uint64, streamErr error) {
+// moveResumeCursorPastPrunedRange moves the cursor of runID to the participant pruned-up-to offset when the participant
+// pruned the resume offset. It keeps the cursor when that offset is unknown or not above the cursor.
+func (e *Watcher) moveResumeCursorPastPrunedRange(ctx context.Context, logger *zap.Logger, client cantonclient.CantonClient, runID uint64, streamErr error) {
 	if !cantonclient.IsPrunedOffsetError(streamErr) {
 		return
 	}
-	prunedOffset, _ := e.resumeCursor.storedOffset()
-	if !e.resumeCursor.resetForRun(runID) {
+	resumeOffset, isSet := e.resumeCursor.storedOffset()
+	if !isSet {
+		panic("canton: pruned resume offset without a resume cursor")
+	}
+	prunedUpToInclusive, err := client.GetParticipantPrunedUpToInclusive(ctx)
+	if err != nil {
+		p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
+		logger.Error("canton resume offset is pruned, and the pruned offset read failed: the next run starts at the resume offset",
+			zap.Int64("resumeOffset", resumeOffset), zap.NamedError("streamError", streamErr), zap.Error(err))
 		return
 	}
-	cantonPrunedResumeOffsetResets.Inc()
+	if prunedUpToInclusive <= resumeOffset {
+		p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
+		logger.Error("canton resume offset is pruned, but the participant pruned offset is not above it: the next run starts at the resume offset",
+			zap.Int64("resumeOffset", resumeOffset), zap.Int64("participantPrunedUpToInclusive", prunedUpToInclusive), zap.Error(streamErr))
+		return
+	}
+	if !e.resumeCursor.advanceForRun(runID, prunedUpToInclusive) {
+		return
+	}
+	skippedOffsetCount := prunedUpToInclusive - resumeOffset
+	cantonPrunedResumeOffsetSkips.Inc()
+	cantonPrunedResumeSkippedOffsets.Add(float64(skippedOffsetCount))
 	p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
-	logger.Error("canton resume offset is pruned: the next run starts at the ledger end; reobservation must cover the gap",
-		zap.Int64("prunedResumeOffset", prunedOffset), zap.Error(streamErr))
+	logger.Error(prunedResumeRangeSkippedMessage,
+		zap.Int64("skippedAfterOffset", resumeOffset),
+		zap.Int64("skippedThroughOffset", prunedUpToInclusive),
+		zap.Int64("skippedOffsetCount", skippedOffsetCount),
+		zap.Error(streamErr))
 }
