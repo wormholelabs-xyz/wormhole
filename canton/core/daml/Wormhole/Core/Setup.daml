@@ -66,8 +66,7 @@ mkInitialCoreState guardianGovernance governanceChainId governanceContract genes
     messageFeeGovernanceTimestampSeconds = None
     feeInstrument
     feeRecipient
-    consumedGovernance = Map.empty
-    evictedGovernanceMaxTimestampSeconds = None
+    genesisGuardianSetIndex = genesisSet.guardianSetIndex
 
 -- | The parties of a genesis registry; a record so the 'Party' values cannot be swapped.
 data RegistryParties = RegistryParties with
@@ -96,11 +95,33 @@ mkInitialReplayRootRegistry parties claimFee =
 
 -- | Root of the claimed-roots tree. First genesis of a guardianGovernance only; a
 -- re-genesis keeps the existing tree. Needs the @guardianGovernance@ signature.
-mkInitialClaimedRootsNode : Party -> ReplayNode
-mkInitialClaimedRootsNode guardianGovernance =
+--
+-- SECURITY: the (guardianGovernance, namespace) claim of 'coreGovernanceReplayNamespace'
+-- and of each of @governanceNamespaces@ starts consumed, so no claim creates a second
+-- root of a governance trie.
+mkInitialClaimedRootsNode : Party -> [Text] -> ReplayNode
+mkInitialClaimedRootsNode guardianGovernance governanceNamespaces =
   ReplayNode with
     consumer = guardianGovernance
     guardianGovernance
     namespace = claimedRootsNamespace
     prefix = parseHexTextOrAbort ""
+    consumed = Set.fromList
+      [ parseHexTextOrAbort (hexTextOf (claimedRootDigest guardianGovernance governanceNamespace))
+      | governanceNamespace <- coreGovernanceReplayNamespace :: governanceNamespaces ]
+
+-- | Root of the governance trie @namespace@ of @guardianGovernance@ (consumer guardianGovernance).
+-- First genesis only; a re-genesis keeps the existing trie. Needs the @guardianGovernance@ signature.
+mkInitialGovernanceReplayNode : Party -> Text -> ReplayNode
+mkInitialGovernanceReplayNode guardianGovernance namespace =
+  ReplayNode with
+    consumer = guardianGovernance
+    guardianGovernance
+    namespace
+    prefix = parseHexTextOrAbort ""
     consumed = Set.empty
+
+-- | Root of the core governance trie ('SubmitGovernanceVAA').
+mkInitialCoreGovernanceReplayNode : Party -> ReplayNode
+mkInitialCoreGovernanceReplayNode guardianGovernance =
+  mkInitialGovernanceReplayNode guardianGovernance coreGovernanceReplayNamespace

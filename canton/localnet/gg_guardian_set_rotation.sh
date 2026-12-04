@@ -58,7 +58,7 @@ upgrade_vaa="$(generate_vaa -kind guardian-set-upgrade -signing-set-index "$old_
   -signing-key-indices "$old_key_indices" -new-set-index "$new_set_index" -new-key-indices "$new_key_indices" \
   -sequence "$run_sequence")"
 echo "Step 1: SubmitGovernanceVAA (GuardianSetUpgrade, digest $(jq -er .digestHex <<<"$upgrade_vaa"))"
-upgrade_transaction="$(relay_governance_vaa "guardian-set-upgrade-$run_sequence" "$(jq -er .vaaHex <<<"$upgrade_vaa")")"
+upgrade_transaction="$(relay_governance_vaa "guardian-set-upgrade-$run_sequence" "$upgrade_vaa")"
 created_contract_id "$upgrade_transaction" ":Wormhole.Core.State:CoreState" >/dev/null
 upgrade_record_time="$(jq -er .recordTime <<<"$upgrade_transaction")"
 unkeyed_public_keys="$(jq -c --arg index "$new_set_index" --argjson upgradeVaa "$upgrade_vaa" \
@@ -129,7 +129,7 @@ echo "Step 4: governance VAA signed by the old set"
 old_set_governance="$(generate_vaa -kind set-message-fee -fee 0 -signing-set-index "$old_set_index" \
   -signing-key-indices "$old_key_indices" -sequence "$((run_sequence + 1))")"
 expect_rejected old-set-governance "governance: not signed by current guardian set" relay_governance_vaa "old-set-governance-$run_sequence" \
-  "$(jq -er .vaaHex <<<"$old_set_governance")"
+  "$old_set_governance"
 
 echo "Step 5: VAA that names the new set, with old key $first_old_key at guardian index 0 (keys $forged_key_indices)"
 forged_new_set="$(generate_vaa -kind message -signing-set-index "$new_set_index" -signing-key-indices "$forged_key_indices" -sequence "$run_sequence")"

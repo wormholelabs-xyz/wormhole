@@ -69,7 +69,7 @@ var (
 	ErrByteCapExceeded                  = errors.New("cantondisclosure: core contract index byte cap exceeded")
 	ErrNoCoveringReplayNode             = errors.New("cantondisclosure: no live replay node covers the digest")
 	ErrMultipleCoveringReplayNodes      = errors.New("cantondisclosure: more than one live replay node covers the digest")
-	ErrReservedReplayNamespace          = errors.New("cantondisclosure: replay namespace is reserved for the claimed-roots tree")
+	ErrReservedReplayNamespace          = errors.New("cantondisclosure: replay namespace is reserved for the core")
 	ErrSnapshotOffsetMismatch           = errors.New("cantondisclosure: snapshot offset is not the index offset")
 	ErrSnapshotRepeatsContractID        = errors.New("cantondisclosure: snapshot repeats a contract id")
 	ErrReplayNodeCreateSkippedAtByteCap = errors.New("cantondisclosure: index skipped a replay node create at the byte cap")

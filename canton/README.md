@@ -139,9 +139,9 @@ digest = keccak256( keccak256( body ) )          // double keccak, Ethereum-styl
 ```
 
 Guardians sign `digest` with secp256k1 (Ethereum ECDSA, 65-byte `r‖s‖v`).
-Replay protection records `digest` (the double keccak — EVM's `vm.hash`), both
-for governance (`consumedGovernance`, §4.4) and for integrator VAAs (the
-`ReplayNode` trie, §4.6). The on-chain Daml verifier reconstructs and re-hashes
+Replay protection records `digest` (the double keccak — EVM's `vm.hash`) in a
+`ReplayNode` trie, both for governance (the core governance trie, §4.4) and for
+integrator VAAs (§4.6). The on-chain Daml verifier reconstructs and re-hashes
 the body and checks signatures against the stored guardian set (§5).
 
 `ChainID` for Canton is **75** (`ChainIDCanton`).
@@ -178,14 +178,14 @@ template CoreState
     messageFeeGovernanceTimestampSeconds : Optional Int  -- VAA timestamp of the last applied SetMessageFee (§4.4)
     feeInstrument      : InstrumentId   -- CIP-0056 instrument; genesis-fixed
     feeRecipient       : Party          -- feeCustody; genesis-fixed
-    consumedGovernance : Map VaaDigest Int  -- digest -> VAA timestamp, seconds; at most 32 (§4.4)
-    evictedGovernanceMaxTimestampSeconds : Optional Int  -- floor of evicted digests (§4.4)
+    genesisGuardianSetIndex : Int       -- guardian set index of the first genesis; genesis-fixed
   where
     signatory guardianGovernance, feeRecipient
     ensure feeRecipient /= guardianGovernance
       && checkGuardianSetsAreConsistent guardianSetIndex guardianSets
       && Map.size guardianSets <= maxStoredGuardianSets
-      && checkConsumedGovernanceIsBounded evictedGovernanceMaxTimestampSeconds consumedGovernance
+      && guardianSetIndex >= genesisGuardianSetIndex
+      && checkGenesisStateHasEveryGuardianKey genesisGuardianSetIndex guardianSetIndex guardianSets
 ```
 
 **Genesis guardian set index.** Genesis installs the guardian set at the live
@@ -555,8 +555,9 @@ Governance follows [0002](../whitepapers/0002_governance_messaging.md). A single
 `SubmitGovernanceVAA` choice on `CoreState` checks the VAA and dispatches on
 the parsed action. Its controller is `submitter`, an argument: any party submits
 a governance VAA (EVM `Governance.sol` parity). The guardian signatures are the
-authority. A submitter that is not a stakeholder needs the `CoreState`
-disclosure (§4.7). The module identifier is **`"Core"`**
+authority. The submitter passes `governanceReplayNodeCid`, the node of the core
+governance trie that covers the VAA digest. A submitter that is not a stakeholder
+needs the `CoreState` and node disclosures (§4.7). The module identifier is **`"Core"`**
 (`0x00..00436f7265`, 32 bytes). The choice accepts a governance VAA only if (matching
 `Governance.sol:190`):
 
@@ -564,50 +565,39 @@ disclosure (§4.7). The module identifier is **`"Core"`**
 2. `emitterChain == governanceChainId` and `emitterAddress == governanceContract`;
 3. `module == "Core"` and `action` matches the choice;
 4. `chain == chainId` (or `0` for chain-independent actions);
-5. `digest ∉ consumedGovernance`, then the digest and the VAA timestamp go into the map (replay protection);
-6. the VAA timestamp is above `evictedGovernanceMaxTimestampSeconds`, if that floor has a value;
-7. for `SetMessageFee`, the VAA timestamp is above `messageFeeGovernanceTimestampSeconds`, if it has a value.
+5. for `SetMessageFee`, the VAA timestamp is above `messageFeeGovernanceTimestampSeconds`, if it has a value;
+6. the digest is not in the core governance trie. The choice consumes it into the trie in the same transaction (replay protection).
 
-The top-level functions `governanceOutcomeFor` (pure) and
-`createGovernanceOutcome` hold the choice body. Four postcondition checks run on
+The top-level functions `governanceOutcomeFor` (pure), `consumeGovernanceDigest` and
+`createGovernanceOutcome` hold the choice body. The choice returns `GovernanceSubmission`:
+the successor `CoreState` and the trie node that records the digest. Three postcondition checks run on
 each successor:
 
 - `checkGovernanceKeepsGenesisFields`: `guardianGovernance`, `chainId`,
-  `governanceChainId`, `governanceContract`, `feeInstrument` and `feeRecipient`
-  stay the same.
+  `governanceChainId`, `governanceContract`, `feeInstrument`, `feeRecipient` and
+  `genesisGuardianSetIndex` stay the same.
 - `checkOnlySetMessageFeeChangesTheMessageFee`: only `SetMessageFee` changes `messageFee` and
   `messageFeeGovernanceTimestampSeconds`, and that timestamp only rises.
-- `checkGovernanceRecordsDigest`: the map has at most 32 entries, the floor does not decrease,
-  and the VAA digest is in the map or its timestamp is at or below the floor.
-  Without an eviction, the map grows by exactly one entry.
 - `checkGovernanceBoundsGuardianSets`: at most 4 stored sets, each set is active at the ledger time,
   and each stored set other than the current set was in the earlier state.
 
-**Capacity of `consumedGovernance`.** The map holds at most `maxRetainedGovernanceDigests` (32) entries.
-Each publish discloses the `CoreState`, so the map size costs each transaction.
-When an insert makes 33 entries, the map removes each entry at the lowest timestamp.
-`evictedGovernanceMaxTimestampSeconds` then becomes that timestamp.
-A governance VAA with a timestamp at or below this floor fails.
+**Core governance trie.** `SubmitGovernanceVAA` records each applied digest in the `ReplayNode` trie of
+(`guardianGovernance`, `coreGovernanceReplayNamespace` = `wormhole-core:governance`). The trie keeps each record
+for its lifetime, as EVM (`consumedGovernanceActions`), Solana, Sui, Aptos and CosmWasm do. It has no capacity.
+`CoreState` does not hold the digests, so the governance history does not add to the size of a publish.
 
 The VAA digest includes the body timestamp but not the guardian set index.
 A later guardian set can sign an old governance body again, and the digest stays the same.
-Guardians do this for wildcard (chain 0) actions.
-A removed digest has a timestamp at or below the floor, so a copy signed again also fails.
-Thus replay protection holds for each consumed digest, as on EVM, Sui and Solana.
-These runtimes keep each record permanently; Canton keeps 32 records and the floor.
-The floor also rejects a new VAA with an old timestamp.
+Guardians do this for wildcard (chain 0) actions. A copy signed again fails as consumed.
+A `GuardianSetUpgrade` records its digest too. Its structural rules (current-set signature, `newIndex == current + 1`) stay as a second control.
 
-**Timestamp rule for governance proposals.** Each governance VAA for Canton except `GuardianSetUpgrade` must have a new timestamp.
-The timestamp must be more than the current `evictedGovernanceMaxTimestampSeconds`.
-A `GuardianSetUpgrade` at or below the floor applies, and `CoreState` does not record its digest.
-Its replay fails, because it needs the current-set signature and `newIndex == current + 1`.
-The index only increases.
-If the floor rejected it, no quorum of the old set could sign it again after the other chains move to the new set.
-To read the floor, read `evictedGovernanceMaxTimestampSeconds` in the `createArgument` of the active `CoreState`.
-Use the Ledger API endpoint `/v2/state/active-contracts`. The value `null` means that no floor applies.
-A VAA at or below the floor fails with `governance: VAA timestamp at or below the evicted governance timestamp floor`.
-Then make a new proposal with a new timestamp, sign it again, and submit the new VAA.
-The procedure is in `docs/canton_guardian_operations.md` §7.3.1.
+`consumeGovernanceDigest` runs with the `CoreState` signatories' authority. It checks the node consumer, the
+node `guardianGovernance`, the namespace and the prefix before it exercises `ConsumeDigest`. A failed governance action consumes nothing.
+The first genesis creates the root of the trie (`mkInitialCoreGovernanceReplayNode`). A re-genesis keeps the trie, so the history stays.
+The disclosure index serves the covering node (`/v1/replay-node`, consumer `guardianGovernance`, namespace `wormhole-core:governance`).
+It holds the nodes of this trie in the byte reserve of the singletons, so the growth of other tries cannot remove them from service.
+Without a disclosure service, read the covering node as `guardianGovernance` on a guardian participant
+(`docs/canton_guardian_operations.md` §7.3.1).
 
 Supported actions (parity with `GovernanceStructs.sol`). Each packet must have
 the exact length that `sdk/vaa/payloads.go` serializes: 67 bytes for
@@ -652,7 +642,7 @@ A sequence of 2^63 or more is valid. About half of all governance VAAs have one.
 in-place code mutation. To upgrade the bridge logic, each guardian participant
 vets the new package version out of band. Daml smart-contract upgrade (SCU)
 keeps the contract data. The `ContractUpgrade` VAA records the consumed digest
-in `consumedGovernance` and leaves the other `CoreState` fields unchanged. This
+in the core governance trie and leaves the `CoreState` fields unchanged. This
 governance action differs most from EVM; see Open Questions.
 
 ### 4.5 Guardian-set expiry and capacity
@@ -675,11 +665,9 @@ A rejected upgrade would keep an old guardian set active, so the upgrade removes
 
 ### 4.6 Replay protection for integrators: a trie of consumed digests
 
-Governance replay protection is the bounded `consumedGovernance` map inside `CoreState`
-(§4.4) — fine there, because governance actions are rare and already churn the
-singleton. Do **not** record app VAAs (token bridge / NTT) that way. Daml
+Do **not** record consumed digests in a field of a long-lived contract, such as `CoreState`. Daml
 values have no structural sharing across contract updates. An ever-growing
-set would reserialize into every create node. Payload size, participant DB
+set would reserialize into every create node, and every publish discloses `CoreState`. Payload size, participant DB
 write and network cost are all linear in history. Every integrator's consume
 would also contend on the one singleton contract.
 
@@ -746,10 +734,16 @@ guardianGovernance mismatch".
 
 **Trie growth needs a checked VAA or a claim.** `guardianGovernance` is a controller of `ConsumeDigest`.
 A consumer that exercises `ConsumeDigest` directly fails with an authorization error.
-In the core, two bodies have the `guardianGovernance` authority and exercise it:
+In the core, three bodies have the `guardianGovernance` authority and exercise it:
 
 - `CoreState.VerifyAndConsumeVAA` consumes the digest of a VAA that it checked.
 - `ReplayRootRegistry.ClaimReplayRoot` consumes the claim digest in the claimed-roots tree.
+- `CoreState.SubmitGovernanceVAA` consumes the digest of a current-set governance VAA in the core governance trie.
+
+**Core namespaces.** The core owns each namespace that starts with `wormhole-core:`.
+`VerifyAndConsumeVAA` and `ClaimReplayRoot` reject such a namespace (`replay namespace is reserved for the core`).
+Otherwise a body with `guardianGovernance` authority could consume a real governance VAA into the core governance trie without applying it.
+The genesis claimed-roots root also records the claim digest of each governance namespace (`mkInitialClaimedRootsNode`), so no claim creates a second root.
 
 Every node splits at `replayNodeSplitThreshold`. No caller sets the capacity.
 Thus each new node costs a full VAA verification or a claim fee.
@@ -1019,7 +1013,7 @@ The widths come from `sdk/vaa/structs.go` and `sdk/vaa/payloads.go`.
 | - | - | - |
 | `EncodedVaa` | even length, at least 57 bytes | `encodedVAA` choice arguments |
 | `MessagePayload` | even length, 0 or more bytes | `PublishMessage.payload`, `WormholeMessage.payload`, `VAA.payload` |
-| `VaaDigest` | 32 bytes | `VAA.hash`, `consumedGovernance`, `ConsumeDigest.digest`, `FeeWithdrawalAuthorization.vaaHash` |
+| `VaaDigest` | 32 bytes | `VAA.hash`, `ConsumeDigest.digest`, `FeeWithdrawalAuthorization.vaaHash` |
 | `EmitterAddress` | 32 bytes | `VAA.emitterAddress`, `governanceContract`, `Emitter.emitterAddress` |
 | `UniversalAddress` | 32 bytes | `ContractUpgrade.newContract`, `TransferFees.recipient` |
 | `GuardianAddress` | 20 bytes | `GuardianSetMember.address` |
@@ -1372,7 +1366,15 @@ The `canton-list-publishes` admin command accepts the same `--cantonAuthAudience
 
 In one package line, `core/daml.yaml` sets `upgrades:` to the vendored DAR of the previous release.
 `damlc` then rejects a build that is not a valid smart contract upgrade (SCU) of it.
-The 0.12.6 main package id is `929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee` (Daml SDK 3.7.3).
+The 0.13.0 main package id is `2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f` (Daml SDK 3.7.3).
+0.13.0 records governance digests in the core governance trie (§4.4).
+It removes `consumedGovernance`, `evictedGovernanceMaxTimestampSeconds` and the re-genesis replay merge.
+It adds `genesisGuardianSetIndex`.
+`SubmitGovernanceVAA` takes `governanceReplayNodeCid` and returns `GovernanceSubmission`.
+`mkInitialClaimedRootsNode` takes the governance namespaces of the integrators.
+0.13.0 is not an SCU upgrade of 0.12.6. No participant outside LocalNet vetted 0.12.6.
+
+The 0.12.6 main package id was `929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee` (Daml SDK 3.7.3).
 0.12.6 adds `FeeChargeAuthorityScope`. The fee allocation executes with the authority of the payer, `feeCustody` and the allocation signatories (the fee instrument admin).
 0.12.6 replaces the 0.12.5 build (`f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16`). No participant outside LocalNet vetted 0.12.5.
 

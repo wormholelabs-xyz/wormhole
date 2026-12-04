@@ -20,10 +20,6 @@ data GovernanceAction
       with chain : Int; amount : Int; recipient : UniversalAddress
   deriving (Eq, Show)
 
-isGuardianSetUpgrade : GovernanceAction -> Bool
-isGuardianSetUpgrade action = case action of
-  GuardianSetUpgrade {} -> True
-  _ -> False
 
 -- | Exact packet lengths in bytes per @sdk/vaa/payloads.go@.
 contractUpgradePacketBytes : Int
