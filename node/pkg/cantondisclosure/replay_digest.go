@@ -52,10 +52,11 @@ func (digest ReplayDigest) prefixOfNibbleCount(nibbleCount int) (cantonclient.Di
 	return cantonclient.ParseDigestNibblePrefix(digest.hexText[:nibbleCount])
 }
 
-// Daml Wormhole.Core.Replay.claimedRootsNamespace and claimedRootDomainTag.
+// Daml Wormhole.Core.Replay.coreReplayNamespacePrefix, claimedRootsNamespace and claimedRootDomainTag.
 const (
-	claimedRootsNamespace = "wormhole-core:replay-roots"
-	claimedRootDomainTag  = "wormhole-core:replay-root-claim"
+	coreReplayNamespacePrefix = "wormhole-core:"
+	claimedRootsNamespace     = "wormhole-core:replay-roots"
+	claimedRootDomainTag      = "wormhole-core:replay-root-claim"
 )
 
 // ClaimedRootDigest is Daml Wormhole.Core.Replay.claimedRootDigest:

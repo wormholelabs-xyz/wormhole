@@ -73,7 +73,7 @@ const (
 	publicMessageServiceBusy                = "service busy, retry"
 	publicMessageIndexNotReady              = "index not ready, retry"
 	publicMessageNoCoveringNode             = "no live replay node covers the digest"
-	publicMessageReservedNamespace          = "namespace is reserved for the claimed-roots tree"
+	publicMessageReservedNamespace          = "namespace is reserved for the core"
 	publicMessageReplayConsumerNotServed    = "the service serves only guardianGovernance replay nodes; read your replay nodes from your own participant"
 	publicMessageReplayNodeSkippedAtByteCap = "replay node not held at the byte cap, retry"
 	publicMessageInternalError              = "internal error"

@@ -1,10 +1,11 @@
--- | Per-consumer replay protection for integrators (token bridge / NTT): a
--- prefix trie of consumed VAA digests, one contract per node. A trie is scoped
--- by (consumer, namespace): @consumer@ carries the authority and @namespace@
--- lets one consumer keep many independent tries.
+-- | Per-consumer replay protection: a prefix trie of consumed VAA digests, one
+-- contract per node. A trie is scoped by (consumer, namespace): @consumer@ carries
+-- the authority and @namespace@ lets one consumer keep many independent tries.
+-- Integrators (token bridge, NTT) consume app VAAs; core governance consumes into
+-- 'coreGovernanceReplayNamespace' and NTT governance into its own gg-scoped trie.
+-- Each consumed digest stays recorded for the lifetime of the trie.
 --
--- Governance replay protection lives in 'CoreState'. App VAAs use this trie
--- because absence is proved without contract keys: on Daml-LF 2.3 a key lookup
+-- Absence is proved without contract keys: on Daml-LF 2.3 a key lookup
 -- resolves against the submitter's readers and no confirmer re-checks a negative result.
 --
 -- TRIE: a 'ReplayNode' holds a hex @prefix@ and the consumed digest suffixes
@@ -30,10 +31,15 @@
 -- When @consumer == guardianGovernance@ (NTT), guardianGovernance alone signs.
 --
 -- GROWTH: 'ConsumeDigest' needs the consumer and guardianGovernance. In the core,
--- only 'VerifyAndConsumeVAA' (a verified VAA digest) and 'ClaimReplayRoot' (the
--- claim digest) supply guardianGovernance authority, so each consume costs a
--- verified VAA or a claim fee. Do not exercise 'ConsumeDigest' from another body
--- that holds guardianGovernance authority (NTT choices hold it).
+-- only 'VerifyAndConsumeVAA' (a verified VAA digest), 'ClaimReplayRoot' (the
+-- claim digest) and 'SubmitGovernanceVAA' (a current-set governance VAA digest)
+-- supply guardianGovernance authority, so each consume costs a verified VAA or a
+-- claim fee. Do not exercise 'ConsumeDigest' from another body that holds
+-- guardianGovernance authority (NTT choices hold it).
+--
+-- RESERVED: the core owns each namespace with prefix 'coreReplayNamespacePrefix';
+-- 'VerifyAndConsumeVAA' and 'ClaimReplayRoot' reject them. Genesis records the claim
+-- digest of each governance namespace in the claimed-roots tree, so no second root exists.
 --
 -- OFF-LEDGER: a disclosure service locates the covering node by
 -- (consumer, namespace, prefix); it is untrusted, a wrong node only fails.
@@ -119,9 +125,20 @@ template ReplayNode
               Some childCid -> pure childCid
               None -> abort "unreachable: split lost the covering child"
 
+-- | Prefix of every core-owned namespace.
+coreReplayNamespacePrefix : Text
+coreReplayNamespacePrefix = "wormhole-core:"
+
 -- | Namespace of the claimed-roots tree (one per guardianGovernance, @consumer == guardianGovernance@); claims of it fail.
 claimedRootsNamespace : Text
 claimedRootsNamespace = "wormhole-core:replay-roots"
+
+-- | Namespace of the core governance trie (one per guardianGovernance, @consumer == guardianGovernance@).
+coreGovernanceReplayNamespace : Text
+coreGovernanceReplayNamespace = "wormhole-core:governance"
+
+checkReplayNamespaceIsOutsideTheCore : Text -> Bool
+checkReplayNamespaceIsOutsideTheCore namespace = not (coreReplayNamespacePrefix `T.isPrefixOf` namespace)
 
 claimedRootDomainTag : Text
 claimedRootDomainTag = "wormhole-core:replay-root-claim"

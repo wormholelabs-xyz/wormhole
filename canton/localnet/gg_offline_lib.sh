@@ -28,6 +28,8 @@ readonly FEE_ALLOCATION_SETTLE_WINDOW_SECONDS=7200
 # Wormhole.Core.Replay.claimedRootsNamespace: the namespace of the gg claimed-roots tree.
 # shellcheck disable=SC2034 # used by the scripts that source this file
 readonly CLAIMED_ROOTS_NAMESPACE="wormhole-core:replay-roots"
+# Wormhole.Core.Replay.coreGovernanceReplayNamespace: the trie that SubmitGovernanceVAA consumes in.
+readonly CORE_GOVERNANCE_REPLAY_NAMESPACE="wormhole-core:governance"
 
 # check_party_id <label> <party-id>: <hint>::1220<64 lowercase hex>.
 check_party_id() {
@@ -176,11 +178,33 @@ accept_genesis_arguments() {
   jq -cn --argjson agreed "$agreed_parameters" '{agreedParameters: $agreed}'
 }
 
-# relay_governance_vaa_command <core-state-cid> <submitter> <vaa-hex>: the SubmitGovernanceVAA command.
+# covering_core_governance_node_id <replay-node-events-json> <guardian-governance> <digest-hex>: the contract id of the
+# one node of the core governance trie of guardianGovernance whose prefix starts the digest.
+covering_core_governance_node_id() {
+  local replay_node_events="$1" guardian_governance="$2" digest_hex="$3"
+  if [[ ! "$digest_hex" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "governance VAA digest is not 64 lowercase hex characters: '$digest_hex'" >&2
+    return 1
+  fi
+  jq -er --arg gg "$guardian_governance" --arg namespace "$CORE_GOVERNANCE_REPLAY_NAMESPACE" --arg digest "$digest_hex" '
+    [.[] | select(.createArgument.consumer == $gg and .createArgument.guardianGovernance == $gg
+                  and .createArgument.namespace == $namespace)
+         | select(.createArgument.prefix.value as $prefix | $digest | startswith($prefix))
+         | .contractId]
+    | if length == 1 then .[0] else error("expected one covering core governance node, found \(length)") end' \
+    <<<"$replay_node_events"
+}
+
+# relay_governance_vaa_command <core-state-cid> <submitter> <vaa-hex> <governance-replay-node-cid>: the
+# SubmitGovernanceVAA command.
 relay_governance_vaa_command() {
-  local core_state_cid="$1" submitter="$2" vaa_hex="$3"
+  local core_state_cid="$1" submitter="$2" vaa_hex="$3" governance_replay_node_cid="$4"
   if [[ ! "$core_state_cid" =~ ^00[0-9a-f]+$ ]]; then
     echo "CoreState contract id is not 00<hex>: '$core_state_cid'" >&2
+    return 1
+  fi
+  if [[ ! "$governance_replay_node_cid" =~ ^00[0-9a-f]+$ ]]; then
+    echo "governance ReplayNode contract id is not 00<hex>: '$governance_replay_node_cid'" >&2
     return 1
   fi
   check_party_id submitter "$submitter" || return 1
@@ -193,8 +217,8 @@ relay_governance_vaa_command() {
     return 1
   fi
   exercise_command "$CORE_STATE_TEMPLATE" "$core_state_cid" SubmitGovernanceVAA \
-    "$(jq -cn --arg submitter "$submitter" --arg vaa "$vaa_hex" \
-      '{submitter: $submitter, encodedVAA: {tag: "EncodedVaa", value: $vaa}}')"
+    "$(jq -cn --arg submitter "$submitter" --arg vaa "$vaa_hex" --arg node "$governance_replay_node_cid" \
+      '{submitter: $submitter, encodedVAA: {tag: "EncodedVaa", value: $vaa}, governanceReplayNodeCid: $node}')"
 }
 
 # attach_guardian_public_keys_command <core-state-cid> <submitter> <guardian-set-index> <public-keys-hex-json-array>:

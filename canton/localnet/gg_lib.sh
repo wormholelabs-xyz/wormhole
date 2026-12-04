@@ -412,12 +412,24 @@ verify_vaa() {
     "$(core_state_disclosures_on "$CORE_ROLE_VALIDATOR")"
 }
 
-# relay_governance_vaa <command-id> <vaa-hex>: SubmitGovernanceVAA on the current CoreState by
-# GovernanceRelayer.
+# core_governance_node_id <validator> <digest-hex>: the node of the core governance trie that covers the digest,
+# read as guardianGovernance there.
+core_governance_node_id() {
+  covering_core_governance_node_id "$(active_contracts "$1" "$GG_PARTY" :Wormhole.Core.Replay:ReplayNode)" "$GG_PARTY" "$2"
+}
+
+# relay_governance_vaa <command-id> <vaa-json>: SubmitGovernanceVAA on the current CoreState by GovernanceRelayer, with
+# the covering core governance node. <vaa-json> is the generate_vaa output.
 relay_governance_vaa() {
+  local vaa_hex governance_node_cid
+  vaa_hex="$(jq -er .vaaHex <<<"$2")" || return 1
+  governance_node_cid="$(core_governance_node_id "$CORE_ROLE_VALIDATOR" "$(jq -er .digestHex <<<"$2")")" || return 1
   submit_local "$CORE_ROLE_VALIDATOR" "$1" "$(jq -cn --arg party "$GOVERNANCE_RELAYER_PARTY" '[$party]')" \
-    "$(relay_governance_vaa_command "$(core_contract_id coreState "$CORE_ROLE_VALIDATOR")" "$GOVERNANCE_RELAYER_PARTY" "$2")" \
-    "$(core_state_disclosures_on "$CORE_ROLE_VALIDATOR")"
+    "$(relay_governance_vaa_command "$(core_contract_id coreState "$CORE_ROLE_VALIDATOR")" "$GOVERNANCE_RELAYER_PARTY" \
+      "$vaa_hex" "$governance_node_cid")" \
+    "$(merged_disclosures "$(core_state_disclosures_on "$CORE_ROLE_VALIDATOR")" \
+      "$(jq -cn --argjson node "$(disclosed_contract "$CORE_ROLE_VALIDATOR" "$GG_PARTY" :Wormhole.Core.Replay:ReplayNode \
+        "$governance_node_cid")" '[$node]')")"
 }
 
 # attach_guardian_public_keys <command-id> <guardian-set-index> <public-keys-hex-json-array>: AttachGuardianPublicKeys

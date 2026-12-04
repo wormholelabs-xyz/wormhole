@@ -8,12 +8,11 @@ import DA.Foldable (forA_)
 import DA.Map qualified as Map
 import DA.Optional (fromSome, isSome)
 import DA.Text qualified as T
-import DA.Time (seconds)
+import DA.Time (addRelTime, hours, seconds)
 import Splice.Api.Token.HoldingV1 (InstrumentId(..))
 import Wormhole.Core.Bytes
 import Wormhole.Core.Governance (GovernanceAction(..))
 import Wormhole.Core.GuardianSet
-import Wormhole.Core.Replay
 import Wormhole.Core.Setup
 import Wormhole.Core.State
 import Wormhole.Core.VAA (parseVAA)
@@ -23,7 +22,7 @@ import Test.TestRedTeamCore
 import Test.TestCore
   ( claimedRootsNodeCovering, devnetGenesisGuardian, devnetGuardian, devnetGuardianMember, devnetGuardianPubKey, devnetGuardianSet1Key
   , devnetGuardianSet1PubKey, fixtureVaaTimestampSeconds
-  , govGuardianSetUpgradeVAA, govSetFeeVAA, numberCases, payOnboardingFee, set1MessageVAA, setup )
+  , govGuardianSetUpgradeVAA, govSetFeeVAA, numberCases, payOnboardingFee, set1MessageVAA, setup, submitGovernanceAs )
 
 -- | Set 1 member of 'govGuardianSetUpgradeVAA' with its key attached.
 devnetGuardianSet1Member : GuardianSetMember
@@ -60,8 +59,7 @@ verifyAs guardianGovernance verifier coreStateCid encodedVAA = do
 setupWithUnkeyedSet1 : Script (Party, ContractId CoreState)
 setupWithUnkeyedSet1 = do
   (guardianGovernance, genesisCid) <- setup
-  upgradedCid <- submit guardianGovernance do
-    exerciseCmd genesisCid SubmitGovernanceVAA with submitter = guardianGovernance, encodedVAA = govGuardianSetUpgradeVAA
+  upgradedCid <- submitGovernanceAs guardianGovernance guardianGovernance genesisCid govGuardianSetUpgradeVAA
   Some upgradedState <- queryContractId guardianGovernance upgradedCid
   (fromSome (Map.lookup 1 upgradedState.guardianSets)).members
     === [GuardianSetMember with address = devnetGuardianSet1Key, publicKey = None]
@@ -155,9 +153,10 @@ testAttachRejectsExpiredSet = do
         members = [GuardianSetMember with address = devnetGuardianSet1Key, publicKey = None]
         expirationTime = Some now
   coreStateCid <- submit (actAs guardianGovernance <> actAs feeCustody) do
+    -- Genesis index 6 below the current index 7 lifts the genesis key rule for the unkeyed set 6.
     createCmd genesisState with
       guardianSets = Map.insert 6 expiringSet6 genesisState.guardianSets
-      consumedGovernance = Map.singleton (parseHexTextOrAbort (mconcat (replicate 64 "a"))) 0
+      genesisGuardianSetIndex = 6
   passTime (seconds 1)
   attachAs guardianGovernance relayer coreStateCid 6 [devnetGuardianSet1PubKey]
     >>= checkSubmitOutcome "expired set 6" (Some "attach: guardian set 6 has expired")
@@ -186,11 +185,11 @@ testCoreStatePreconditionChecksPublicKeyBinding = do
         genesisState = mkInitialCoreState guardianGovernance solanaGovernanceChainId defaultGovernanceContract
           GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]
           feeInstrument feeCustody
-    -- A governance digest lifts the genesis rule, so each row tests the binding alone.
+    -- Current index 1 above the genesis index 0 lifts the genesis key rule, so each row tests the binding alone.
     createResult <- trySubmit (actAs guardianGovernance <> actAs feeCustody) do
       createCmd genesisState with
-        guardianSets = Map.fromList [(0, GuardianSet with members, expirationTime = None)]
-        consumedGovernance = Map.singleton (parseHexTextOrAbort (mconcat (replicate 64 "a"))) 0
+        guardianSetIndex = 1
+        guardianSets = Map.fromList [(1, GuardianSet with members, expirationTime = None)]
     checkSubmitOutcome caseName (if expectAccepted then None else Some "precondition") createResult
 
 -- | Each property of the member validator, with its error text.
@@ -263,21 +262,32 @@ testGenesisStoresPublicKeys = do
 
 data GenesisKeyCase = GenesisKeyCase with
     caseName                : Text
-    members                 : [GuardianSetMember]
-    hasGovernanceHistory    : Bool
+    genesisIndex            : Int
+    currentIndex            : Int
+    storedSets              : Map.Map Int GuardianSet
     expectedErrorFragment   : Optional Text
 
--- | A 'CoreState' without governance history is genesis, so each guardian must hold a public key; after
--- a governance VAA a new guardian may lack its key until attached.
+-- | While the current index is the genesis index, each guardian of each stored set must hold a
+-- public key; after a GuardianSetUpgrade a new guardian may lack its key until attached.
 testGenesisRequiresEveryGuardianKey : Script ()
 testGenesisRequiresEveryGuardianKey = do
+  now <- getTime
   let unkeyedSet1Member = devnetGuardianSet1Member with publicKey = None
-      governanceDigest = parseHexTextOrAbort (mconcat (replicate 64 "a"))
+      currentSetOf members = GuardianSet with members, expirationTime = None
+      previousSetOf members = GuardianSet with members, expirationTime = Some (addRelTime now (hours 1))
       cases =
-        [ GenesisKeyCase "genesis with every key" [devnetGuardianMember, devnetGuardianSet1Member] False None
-        , GenesisKeyCase "genesis with one key missing" [devnetGuardianMember, unkeyedSet1Member] False (Some "precondition")
-        , GenesisKeyCase "genesis with no key" [devnetGuardianMember with publicKey = None] False (Some "precondition")
-        , GenesisKeyCase "after governance, one key missing" [devnetGuardianMember, unkeyedSet1Member] True None
+        [ GenesisKeyCase "genesis with every key" 0 0
+            (Map.fromList [(0, currentSetOf [devnetGuardianMember, devnetGuardianSet1Member])]) None
+        , GenesisKeyCase "genesis with one key missing" 0 0
+            (Map.fromList [(0, currentSetOf [devnetGuardianMember, unkeyedSet1Member])]) (Some "precondition")
+        , GenesisKeyCase "genesis with no key" 0 0
+            (Map.fromList [(0, currentSetOf [devnetGuardianMember with publicKey = None])]) (Some "precondition")
+        , GenesisKeyCase "genesis with an unkeyed previous set" 1 1
+            (Map.fromList [(0, previousSetOf [unkeyedSet1Member]), (1, currentSetOf [devnetGuardianMember])]) (Some "precondition")
+        , GenesisKeyCase "after an upgrade, one key missing" 0 1
+            (Map.fromList [(1, currentSetOf [devnetGuardianMember, unkeyedSet1Member])]) None
+        , GenesisKeyCase "current index below the genesis index" 1 0
+            (Map.fromList [(0, currentSetOf [devnetGuardianMember])]) (Some "precondition")
         ]
   forA_ (numberCases cases) \(caseNumber, genesisCase) -> do
     guardianGovernance <- allocateParty ("GenesisKeyGovernance" <> show caseNumber)
@@ -289,8 +299,9 @@ testGenesisRequiresEveryGuardianKey = do
           guardianGovernance
           feeRecipient = feeCustody
           feeInstrument = InstrumentId with admin = placeholderFeeInstrumentAdmin, id = "UNUSED"
-          guardianSets = Map.fromList [(0, GuardianSet with members = genesisCase.members, expirationTime = None)]
-          consumedGovernance = if genesisCase.hasGovernanceHistory then Map.singleton governanceDigest 0 else Map.empty
+          guardianSetIndex = genesisCase.currentIndex
+          guardianSets = genesisCase.storedSets
+          genesisGuardianSetIndex = genesisCase.genesisIndex
     createResult <- trySubmit (actAs guardianGovernance <> actAs feeCustody) do createCmd coreState
     checkSubmitOutcome genesisCase.caseName genesisCase.expectedErrorFragment createResult
 
@@ -312,8 +323,7 @@ testUnkeyedSignerFailsKeyedQuorum : Script ()
 testUnkeyedSignerFailsKeyedQuorum = do
   (guardianGovernance, genesisCid) <- setup
   relayer <- allocateParty "UnkeyedSignerRelayer"
-  upgradedCid <- submit guardianGovernance do
-    exerciseCmd genesisCid SubmitGovernanceVAA with submitter = guardianGovernance, encodedVAA = rtGuardianSetUpgradeToSet1
+  upgradedCid <- submitGovernanceAs guardianGovernance guardianGovernance genesisCid rtGuardianSetUpgradeToSet1
   attachAs guardianGovernance relayer upgradedCid 1 [redTeamGuardianPubKey1, redTeamGuardianPubKey1]
     >>= checkSubmitOutcome "duplicate key on a four-guardian set" (Some "attach: duplicate public key")
   Right partiallyKeyedCid <- attachAs guardianGovernance relayer upgradedCid 1 [redTeamGuardianPubKey1, redTeamGuardianPubKey2]

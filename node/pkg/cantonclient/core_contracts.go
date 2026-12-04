@@ -198,6 +198,15 @@ func ParseReplayNamespace(text string) (ReplayNamespace, error) {
 
 func (namespace ReplayNamespace) String() string { return namespace.text }
 
+// CoreGovernanceReplayNamespace is Daml Wormhole.Core.Replay.coreGovernanceReplayNamespace: the trie of
+// SubmitGovernanceVAA. Its nodes are kept ahead of the other ReplayNodes, so a governance relay always finds one.
+const CoreGovernanceReplayNamespace = "wormhole-core:governance"
+
+// IsCoreGovernanceReplayNamespace is true for the namespace of the core governance trie.
+func (namespace ReplayNamespace) IsCoreGovernanceReplayNamespace() bool {
+	return namespace.text == CoreGovernanceReplayNamespace
+}
+
 // Wormhole.Core.Bytes.DigestNibblePrefix: 0 to 63 nibbles; "" is the trie root.
 const maxDigestNibblePrefixNibbles = 63
 

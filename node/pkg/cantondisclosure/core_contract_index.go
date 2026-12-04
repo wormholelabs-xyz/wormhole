@@ -19,7 +19,7 @@ const maxIndexByteCapBytes int64 = 1 << 40
 const byteCapWarningPercent = 80
 
 // replayNodeByteBudgetPercent is the used-byte percentage of the cap above which a ReplayNode create is skipped.
-// The rest of the cap is the singleton reserve.
+// The rest of the cap is the reserve of the singletons and the core governance trie nodes.
 const replayNodeByteBudgetPercent = 90
 
 // replayNodeByteBudgetBytesOf is the used bytes, singletons included, up to which the index holds ReplayNodes.
@@ -266,10 +266,11 @@ func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts [
 		}
 	}
 	index.replayNodeCreateSkippedAtByteCap = isTruncatedSnapshot
-	// Singletons first: ReplayNodes earlier in the snapshot must not take the singleton reserve.
-	for _, admitsReplayNodes := range []bool{false, true} {
+	// Singletons, then core governance trie nodes, then the other ReplayNodes: a node earlier in the snapshot
+	// must not take the bytes of a contract that a governance relay needs.
+	for _, admissionPhase := range []bootstrapAdmissionPhase{admitSingletons, admitCoreGovernanceReplayNodes, admitOtherReplayNodes} {
 		for contractIndex, contract := range contracts {
-			if _, isReplayNode := contract.replayNodeLocationOf(); isReplayNode != admitsReplayNodes {
+			if bootstrapAdmissionPhaseOf(contract) != admissionPhase {
 				continue
 			}
 			if err := index.insertContractLocked(contract); err != nil {
@@ -322,6 +323,34 @@ func (index *CoreContractIndex) applyTransactionUpdates(offset int64, updates []
 	return nil
 }
 
+// SECURITY: a governance relay needs the covering core governance trie node; app trie growth must not push it out.
+func (index *CoreContractIndex) replayNodeByteBudgetBytesOf(location replayNodeLocation) int64 {
+	if location.namespace.IsCoreGovernanceReplayNamespace() {
+		return index.byteCapBytes
+	}
+	return index.replayNodeByteBudgetBytes
+}
+
+type bootstrapAdmissionPhase int
+
+const (
+	admitSingletons bootstrapAdmissionPhase = iota + 1
+	admitCoreGovernanceReplayNodes
+	admitOtherReplayNodes
+)
+
+func bootstrapAdmissionPhaseOf(contract IndexedCoreContract) bootstrapAdmissionPhase {
+	location, isReplayNode := contract.replayNodeLocationOf()
+	switch {
+	case !isReplayNode:
+		return admitSingletons
+	case location.namespace.IsCoreGovernanceReplayNamespace():
+		return admitCoreGovernanceReplayNodes
+	default:
+		return admitOtherReplayNodes
+	}
+}
+
 func (index *CoreContractIndex) checkAcceptsTransactionsLocked() error {
 	switch index.lifecycle {
 	case indexLifecycleAwaitingBootstrap:
@@ -336,8 +365,9 @@ func (index *CoreContractIndex) checkAcceptsTransactionsLocked() error {
 }
 
 // insertContractLocked refuses a live contract id and makes the index terminal. It ignores a ReplayNode of
-// another consumer. It skips a ReplayNode above the replay node byte budget and keeps the held contracts.
-// A singleton above the byte cap makes the index terminal.
+// another consumer. It skips a ReplayNode above its byte budget and keeps the held contracts: the byte cap for
+// a core governance trie node, the replay node byte budget for another node. A singleton above the byte cap
+// makes the index terminal.
 func (index *CoreContractIndex) insertContractLocked(contract IndexedCoreContract) error {
 	if _, isLive := index.contractsByID[contract.contractID]; isLive {
 		index.lifecycle = indexLifecycleInconsistent
@@ -350,7 +380,7 @@ func (index *CoreContractIndex) insertContractLocked(contract IndexedCoreContrac
 			index.ignoredThirdPartyReplayNodeCreateCount++
 			return nil
 		}
-		if entryBytes > index.replayNodeByteBudgetBytes-index.usedBytes {
+		if entryBytes > index.replayNodeByteBudgetBytesOf(location)-index.usedBytes {
 			index.replayNodeCreateSkippedAtByteCap = true
 			index.skippedReplayNodeCreateCount++
 			return nil
@@ -572,7 +602,7 @@ func (index *CoreContractIndex) LookupClaimedRootsNode(consumer cantonclient.Par
 	if consumer == (cantonclient.PartyID{}) || namespace == (cantonclient.ReplayNamespace{}) {
 		return CoreContractLookupResult{}, errors.New("cantondisclosure: claimed-roots node lookup needs a consumer and a namespace")
 	}
-	if namespace.String() == claimedRootsNamespace {
+	if strings.HasPrefix(namespace.String(), coreReplayNamespacePrefix) {
 		return CoreContractLookupResult{}, ErrReservedReplayNamespace
 	}
 	claimedRootsReplayNamespace, err := cantonclient.ParseReplayNamespace(claimedRootsNamespace)

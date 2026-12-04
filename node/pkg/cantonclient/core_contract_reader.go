@@ -25,8 +25,9 @@ type CoreContractReader interface {
 	ReadPartyIsHosted(ctx context.Context) (bool, error)
 
 	// ReadActiveCoreContracts returns the active disclosed core contracts at activeAtOffset with their created event blobs.
-	// It keeps only the ReplayNodes whose consumer is guardianGovernance. Above replayNodeLimit it keeps the
-	// ReplayNodes within the limit and reports ReplayNodesTruncated.
+	// It keeps only the ReplayNodes whose consumer is guardianGovernance. It keeps each node of the core governance
+	// trie, up to MaxCoreGovernanceReplayNodesPerSnapshot. Above replayNodeLimit it keeps the other ReplayNodes
+	// within the limit and reports ReplayNodesTruncated.
 	ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit ReplayNodeSnapshotLimit) (ActiveCoreContracts, error)
 
 	// SubscribeCoreContractUpdates delivers one CoreContractLedgerAdvance per core contract transaction and per
@@ -78,6 +79,10 @@ func (limit ReplayNodeSnapshotLimit) MaxReplayNodeCount() int { return limit.max
 // MaxChargedBytes is the largest sum of blob bytes plus overhead bytes of the kept ReplayNodes.
 func (limit ReplayNodeSnapshotLimit) MaxChargedBytes() int64 { return limit.maxChargedBytes }
 
+// MaxCoreGovernanceReplayNodesPerSnapshot bounds the core governance trie nodes of one read. One node holds 128
+// digests before a 16-way split, so the bound is far above the governance actions of the guardian set.
+const MaxCoreGovernanceReplayNodesPerSnapshot = 1 << 12
+
 // maxActiveSingletonContractsPerTemplate bounds the kept instances of each singleton template; two show a conflict.
 const maxActiveSingletonContractsPerTemplate = 3
 
@@ -111,6 +116,7 @@ type activeCoreContractCollector struct {
 	contracts                 []CreatedCoreContract
 	keptContractIDs           map[ContractID]bool
 	replayNodeCount           int
+	governanceReplayNodeCount int
 	replayNodeChargedBytes    int64
 	replayNodesTruncated      bool
 	singletonCountsByTemplate map[CoreContractTemplate]int
@@ -169,7 +175,8 @@ func (collector *activeCoreContractCollector) admitReceivedEntry() (entryCeiling
 	return false, nil
 }
 
-// keepActiveContract leaves out a ReplayNode of another consumer, and a ReplayNode above the count or byte limit.
+// keepActiveContract leaves out a ReplayNode of another consumer, and a ReplayNode outside the core governance
+// trie above the count or byte limit. A core governance trie above MaxCoreGovernanceReplayNodesPerSnapshot fails the read.
 func (collector *activeCoreContractCollector) keepActiveContract(contract CreatedCoreContract) error {
 	template := contract.TemplateID().Template()
 	if template == CoreContractTemplateReplayNode {
@@ -182,6 +189,13 @@ func (collector *activeCoreContractCollector) keepActiveContract(contract Create
 		}
 		if replayNodeKey.Consumer() != collector.guardianGovernance {
 			return nil
+		}
+		if replayNodeKey.Namespace().IsCoreGovernanceReplayNamespace() {
+			if collector.governanceReplayNodeCount == MaxCoreGovernanceReplayNodesPerSnapshot {
+				return fmt.Errorf("more than %d core governance replay nodes", MaxCoreGovernanceReplayNodesPerSnapshot)
+			}
+			collector.governanceReplayNodeCount++
+			return collector.appendKeptContract(contract)
 		}
 		// Blob size is bounded by the gRPC message size; the sum stays inside int64.
 		nodeChargedBytes := int64(contract.CreatedEventBlobByteCount()) + collector.replayNodeLimit.overheadBytesPerNode
@@ -199,6 +213,10 @@ func (collector *activeCoreContractCollector) keepActiveContract(contract Create
 		}
 		collector.singletonCountsByTemplate[template]++
 	}
+	return collector.appendKeptContract(contract)
+}
+
+func (collector *activeCoreContractCollector) appendKeptContract(contract CreatedCoreContract) error {
 	if collector.keptContractIDs[contract.ContractID()] {
 		return fmt.Errorf("repeats contract id %s on synchronizer %s", contract.ContractID(), contract.SynchronizerID())
 	}
@@ -216,14 +234,14 @@ func (collector *activeCoreContractCollector) collectedActiveCoreContracts() Act
 	for _, templateCount := range collector.singletonCountsByTemplate {
 		singletonCount += templateCount
 	}
-	if len(collector.contracts) != collector.replayNodeCount+singletonCount {
+	if len(collector.contracts) != collector.replayNodeCount+collector.governanceReplayNodeCount+singletonCount {
 		panic("cantonclient: kept contract count differs from the replay node and singleton counts")
 	}
 	if collector.replayNodeChargedBytes > collector.replayNodeLimit.maxChargedBytes {
 		panic("cantonclient: kept replay node bytes exceed the limit")
 	}
 	isSingletonOnly := collector.isSingletonOnly()
-	if isSingletonOnly && collector.replayNodeCount != 0 {
+	if isSingletonOnly && collector.replayNodeCount+collector.governanceReplayNodeCount != 0 {
 		panic("cantonclient: singleton read kept replay nodes")
 	}
 	for _, contract := range collector.contracts {

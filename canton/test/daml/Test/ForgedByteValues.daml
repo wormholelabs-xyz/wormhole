@@ -16,7 +16,7 @@ import Wormhole.Core.GuardianSet (GuardianSet(..), GuardianSetMember(..))
 import Wormhole.Core.Replay
 import Wormhole.Core.Setup
 import Wormhole.Core.State
-import Test.TestCore (devnetGuardian, devnetGuardianPubKey, govSetFeeVAA, registerEmitter, setupWithPartyLabel)
+import Test.TestCore (devnetGuardian, devnetGuardianPubKey, govSetFeeVAA, registerEmitter, setupWithPartyLabel, trySubmitGovernanceVAAAs)
 import Test.TestReplay (registerReplayRoot)
 
 -- | One value at one ledger boundary.
@@ -24,7 +24,6 @@ data ForgedValueCase
   = CoreStateGovernanceContract EmitterAddress
   | CoreStateGuardianAddress GuardianAddress
   | CoreStateExpiredSetGuardianAddress GuardianAddress
-  | CoreStateConsumedGovernanceDigest VaaDigest
   | CoreStateGuardianPublicKey GuardianPublicKey
   | ParseAndVerifyEncodedVaa EncodedVaa
   | SubmitGovernanceEncodedVaa EncodedVaa
@@ -62,11 +61,11 @@ runForgedValueCase partyLabel forgedCase = do
   Some coreState <- queryContractId guardianGovernance coreStateCid
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
   relayer <- allocateParty ("Relayer" <> partyLabel)
-  -- A governance digest lifts the genesis rule that each guardian holds a key.
-  let coreStateWithSet0Member hasGovernanceHistory set0Member = coreState with
-        guardianSets = Map.fromList [(0, GuardianSet with members = [set0Member], expirationTime = None)]
-        consumedGovernance =
-          if hasGovernanceHistory then Map.singleton (parseHexTextOrAbort (mconcat (replicate 64 "a"))) 0 else Map.empty
+  -- A current index above the genesis index lifts the genesis rule that each guardian holds a key.
+  let currentIndexOf isAfterUpgrade = if isAfterUpgrade then 1 else 0
+      coreStateWithOneMember isAfterUpgrade member = coreState with
+        guardianSetIndex = currentIndexOf isAfterUpgrade
+        guardianSets = Map.fromList [(currentIndexOf isAfterUpgrade, GuardianSet with members = [member], expirationTime = None)]
       createCoreStateWith forgedCoreState =
         trySubmit (actAs guardianGovernance <> actAs coreState.feeRecipient) do createCmd forgedCoreState
       verifyAndConsumeWith encodedVAA = do
@@ -81,35 +80,30 @@ runForgedValueCase partyLabel forgedCase = do
     CoreStateGovernanceContract forgedAddress -> describeSubmitOutcome <$>
       createCoreStateWith (coreState with governanceContract = forgedAddress)
     CoreStateGuardianAddress forgedAddress -> describeSubmitOutcome <$>
-      createCoreStateWith (coreStateWithSet0Member True (GuardianSetMember with address = forgedAddress, publicKey = None))
+      createCoreStateWith (coreStateWithOneMember True (GuardianSetMember with address = forgedAddress, publicKey = None))
     CoreStateGuardianPublicKey forgedKey -> describeSubmitOutcome <$>
-      createCoreStateWith (coreStateWithSet0Member False (GuardianSetMember with address = devnetGuardian, publicKey = Some forgedKey))
+      createCoreStateWith (coreStateWithOneMember False (GuardianSetMember with address = devnetGuardian, publicKey = Some forgedKey))
     CoreStateExpiredSetGuardianAddress forgedAddress -> describeSubmitOutcome <$>
       createCoreStateWith (coreState with
-        consumedGovernance = Map.singleton (parseHexTextOrAbort (mconcat (replicate 64 "a"))) 0
         guardianSetIndex = 1
         guardianSets = Map.fromList
           [ (0, GuardianSet with
               members = [GuardianSetMember with address = forgedAddress, publicKey = None]
               expirationTime = Some (time (date 2026 Jan 1) 0 0 0))
           , (1, GuardianSet with members = [GuardianSetMember with address = devnetGuardian, publicKey = Some devnetGuardianPubKey], expirationTime = None) ])
-    CoreStateConsumedGovernanceDigest forgedDigest -> describeSubmitOutcome <$>
-      createCoreStateWith (coreState with consumedGovernance = Map.singleton forgedDigest 0)
     ParseAndVerifyEncodedVaa forgedVaa -> describeSubmitOutcome <$>
       parseAndVerifyWith forgedVaa
     SubmitGovernanceEncodedVaa forgedVaa -> describeSubmitOutcome <$>
-      trySubmit (actAs relayer <> disclose coreStateDisclosure) do
-        exerciseCmd coreStateCid SubmitGovernanceVAA with
-          submitter = relayer, encodedVAA = forgedVaa
+      trySubmitGovernanceVAAAs guardianGovernance relayer coreStateCid forgedVaa
     VerifyAndConsumeEncodedVaa forgedVaa -> describeSubmitOutcome <$>
       verifyAndConsumeWith forgedVaa
     AttachGuardianPublicKey forgedKey -> do
       unkeyedCoreStateCid <- submit (actAs guardianGovernance <> actAs coreState.feeRecipient) do
-        createCmd (coreStateWithSet0Member True (GuardianSetMember with address = devnetGuardian, publicKey = None))
+        createCmd (coreStateWithOneMember True (GuardianSetMember with address = devnetGuardian, publicKey = None))
       unkeyedDisclosure <- fromSome <$> queryDisclosure guardianGovernance unkeyedCoreStateCid
       describeSubmitOutcome <$> trySubmit (actAs relayer <> disclose unkeyedDisclosure) do
         exerciseCmd unkeyedCoreStateCid AttachGuardianPublicKeys with
-          submitter = relayer, targetGuardianSetIndex = 0, guardianPublicKeys = [forgedKey]
+          submitter = relayer, targetGuardianSetIndex = currentIndexOf True, guardianPublicKeys = [forgedKey]
     PublishMessagePayload forgedPayload -> do
       emitterOwner <- allocateParty ("EmitterOwner" <> partyLabel)
       emitterCid <- registerEmitter guardianGovernance emitterOwner

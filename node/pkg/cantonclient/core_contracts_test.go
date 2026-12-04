@@ -25,7 +25,7 @@ var testCreatedEventBlob = []byte{0x0a, 0x0b, 0x0c}
 
 func testApprovedCorePackages(t *testing.T) ApprovedCorePackages {
 	t.Helper()
-	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.12.6"}]`))
+	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.13.0"}]`))
 	require.NoError(t, err)
 	return approved
 }
@@ -160,7 +160,7 @@ func TestDecodeCreatedReplayNodeKeyEdges(t *testing.T) {
 
 // After party replication, nested ids can name the representative package instead of the template package.
 func TestDecodeReplayNodePrefixOfAnotherApprovedPackage(t *testing.T) {
-	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.12.6"},{"packageId":"` + retiringPinnedPackageID + `","version":"0.12.2"}]`))
+	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.13.0"},{"packageId":"` + retiringPinnedPackageID + `","version":"0.12.2"}]`))
 	require.NoError(t, err)
 	decoder, err := newCoreContractDecoder(governanceReadScope, approved)
 	require.NoError(t, err)
@@ -329,6 +329,7 @@ func TestCoreContractDeclarationsMatchDaml(t *testing.T) {
 	replaySource := readCoreDamlFile(t, "Replay.daml")
 	assert.Contains(t, replaySource, "replayNamespaceMinLength = "+strconv.Itoa(replayNamespaceMinCharacters)+"\n")
 	assert.Contains(t, replaySource, "replayNamespaceMaxLength = "+strconv.Itoa(replayNamespaceMaxCharacters)+"\n")
+	assert.Contains(t, replaySource, "coreGovernanceReplayNamespace = \""+CoreGovernanceReplayNamespace+"\"\n")
 	bytesSource := readCoreDamlFile(t, "Bytes.daml")
 	assert.Contains(t, bytesSource, "data DigestNibblePrefix = DigestNibblePrefix Text")
 	assert.Contains(t, bytesSource, `parseNibbleCountInRange "DigestNibblePrefix" 0 `+strconv.Itoa(maxDigestNibblePrefixNibbles)+"\n")

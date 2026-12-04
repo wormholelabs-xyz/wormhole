@@ -161,28 +161,53 @@ for accept_case in "${ACCEPT_GENESIS_CASES[@]}"; do
 done
 
 readonly CORE_STATE_CID="00c0ffee"
+readonly GOVERNANCE_NODE_CID="00beef01"
 readonly VAA_HEX="010000000001"
 readonly PUBLIC_KEY_HEX="04d4a4629979f0c9fa0f0bb54edf33f87c8c5a1f42c0350a30d68f7e967023e34e495a8ebf5101036d0fd66e3b0a8c7c61b65fceeaf487ab3cd1b5b7b50beb7970"
-# Columns: case | CoreState cid | submitter | VAA hex | expected status | stderr fragment
+# Columns: case | CoreState cid | submitter | VAA hex | governance node cid | expected status | stderr fragment
 readonly RELAY_GOVERNANCE_CASES=(
-  "valid relay|$CORE_STATE_CID|$RELAYER|$VAA_HEX|0|-"
-  "empty VAA|$CORE_STATE_CID|$RELAYER||1|governance VAA is empty"
-  "VAA with an odd hex length|$CORE_STATE_CID|$RELAYER|01000|1|governance VAA is not lowercase hex"
-  "uppercase VAA|$CORE_STATE_CID|$RELAYER|01AB|1|governance VAA is not lowercase hex"
-  "VAA with a 0x prefix|$CORE_STATE_CID|$RELAYER|0x0100|1|governance VAA is not lowercase hex"
-  "empty CoreState cid||$RELAYER|$VAA_HEX|1|CoreState contract id is not"
-  "empty submitter|$CORE_STATE_CID||$VAA_HEX|1|submitter is not"
+  "valid relay|$CORE_STATE_CID|$RELAYER|$VAA_HEX|$GOVERNANCE_NODE_CID|0|-"
+  "empty VAA|$CORE_STATE_CID|$RELAYER||$GOVERNANCE_NODE_CID|1|governance VAA is empty"
+  "VAA with an odd hex length|$CORE_STATE_CID|$RELAYER|01000|$GOVERNANCE_NODE_CID|1|governance VAA is not lowercase hex"
+  "uppercase VAA|$CORE_STATE_CID|$RELAYER|01AB|$GOVERNANCE_NODE_CID|1|governance VAA is not lowercase hex"
+  "VAA with a 0x prefix|$CORE_STATE_CID|$RELAYER|0x0100|$GOVERNANCE_NODE_CID|1|governance VAA is not lowercase hex"
+  "empty CoreState cid||$RELAYER|$VAA_HEX|$GOVERNANCE_NODE_CID|1|CoreState contract id is not"
+  "empty submitter|$CORE_STATE_CID||$VAA_HEX|$GOVERNANCE_NODE_CID|1|submitter is not"
+  "empty governance node cid|$CORE_STATE_CID|$RELAYER|$VAA_HEX||1|governance ReplayNode contract id is not"
+  "governance node cid without 00|$CORE_STATE_CID|$RELAYER|$VAA_HEX|beef01|1|governance ReplayNode contract id is not"
 )
 for relay_case in "${RELAY_GOVERNANCE_CASES[@]}"; do
-  IFS='|' read -r case_name core_state_cid submitter vaa_hex expected_status stderr_fragment <<<"$relay_case"
+  IFS='|' read -r case_name core_state_cid submitter vaa_hex governance_node_cid expected_status stderr_fragment <<<"$relay_case"
   expected_stdout="-"
   if [[ "$expected_status" == 0 ]]; then
-    expected_stdout="$(jq -cn --arg cid "$core_state_cid" --arg submitter "$submitter" --arg vaa "$vaa_hex" \
+    expected_stdout="$(jq -cn --arg cid "$core_state_cid" --arg submitter "$submitter" --arg vaa "$vaa_hex" --arg node "$governance_node_cid" \
       '{ExerciseCommand: {templateId: "#wormhole-core:Wormhole.Core.State:CoreState", contractId: $cid, choice: "SubmitGovernanceVAA",
-        choiceArgument: {submitter: $submitter, encodedVAA: {tag: "EncodedVaa", value: $vaa}}}}')"
+        choiceArgument: {submitter: $submitter, encodedVAA: {tag: "EncodedVaa", value: $vaa}, governanceReplayNodeCid: $node}}}')"
   fi
   check_case "relay_governance_vaa_command: $case_name" "$expected_status" "$expected_stdout" "$stderr_fragment" \
-    relay_governance_vaa_command "$core_state_cid" "$submitter" "$vaa_hex"
+    relay_governance_vaa_command "$core_state_cid" "$submitter" "$vaa_hex" "$governance_node_cid"
+done
+
+DIGEST_STARTING_A="a$(printf '%63s' '' | tr ' ' 0)"
+readonly DIGEST_STARTING_A
+governance_node_event() {
+  jq -cn --arg cid "$1" --arg consumer "$2" --arg gg "$3" --arg namespace "$4" --arg prefix "$5" \
+    '{contractId: $cid, createArgument: {consumer: $consumer, guardianGovernance: $gg, namespace: $namespace, prefix: {value: $prefix}}}'
+}
+# Columns: case | replay node events JSON | digest | expected status | expected stdout | stderr fragment
+readonly COVERING_GOVERNANCE_NODE_CASES=(
+  "root|[$(governance_node_event 00aa "$GG" "$GG" wormhole-core:governance "")]|$DIGEST_STARTING_A|0|00aa|-"
+  "covering child after a split|[$(governance_node_event 00a0 "$GG" "$GG" wormhole-core:governance a),$(governance_node_event 00b0 "$GG" "$GG" wormhole-core:governance b)]|$DIGEST_STARTING_A|0|00a0|-"
+  "only another namespace|[$(governance_node_event 00aa "$GG" "$GG" wormhole-core:replay-roots "")]|$DIGEST_STARTING_A|5|-|expected one covering core governance node, found 0"
+  "another consumer|[$(governance_node_event 00aa "$RELAYER" "$GG" wormhole-core:governance "")]|$DIGEST_STARTING_A|5|-|expected one covering core governance node, found 0"
+  "another guardianGovernance|[$(governance_node_event 00aa "$GG" "$RELAYER" wormhole-core:governance "")]|$DIGEST_STARTING_A|5|-|expected one covering core governance node, found 0"
+  "two covering nodes|[$(governance_node_event 00aa "$GG" "$GG" wormhole-core:governance ""),$(governance_node_event 00a0 "$GG" "$GG" wormhole-core:governance a)]|$DIGEST_STARTING_A|5|-|expected one covering core governance node, found 2"
+  "short digest|[$(governance_node_event 00aa "$GG" "$GG" wormhole-core:governance "")]|abc|1|-|governance VAA digest is not 64 lowercase hex"
+)
+for covering_case in "${COVERING_GOVERNANCE_NODE_CASES[@]}"; do
+  IFS='|' read -r case_name node_events digest_hex expected_status expected_stdout stderr_fragment <<<"$covering_case"
+  check_case "covering_core_governance_node_id: $case_name" "$expected_status" "$expected_stdout" "$stderr_fragment" \
+    covering_core_governance_node_id "$node_events" "$GG" "$digest_hex"
 done
 
 # Columns: case | CoreState cid | submitter | guardian set index | public keys JSON array | expected status | stderr fragment

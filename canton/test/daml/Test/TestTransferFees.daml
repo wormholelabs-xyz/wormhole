@@ -5,11 +5,10 @@ module Test.TestTransferFees where
 import Daml.Script
 import DA.Assert ((===))
 import DA.Foldable (forA_)
-import DA.Map qualified as Map
 import Wormhole.Core.Bytes
 import Wormhole.Core.State
-import Test.TestCore (govTransferFeesVAA, numberCases, setupWithPartyLabel)
-import Test.TestGovernanceBounds (digestOfVAA, readCoreState, timestampOf)
+import Test.TestCore (checkCoreGovernanceTrieRecords, govTransferFeesVAA, numberCases, setupWithPartyLabel, trySubmitGovernanceVAAAs)
+import Test.TestGovernanceBounds (digestOfVAA, readCoreState)
 import Test.TestRedTeamCore (checkAttackFailedWith, submitGovernance, upgradeToSet1)
 
 -- Generated fixtures (CANTON_VECTORGEN=write rewrites these)
@@ -101,7 +100,7 @@ data AcceptedTransferFeesCase = AcceptedTransferFeesCase with
     expectedAmount    : Int
     expectedRecipient : UniversalAddress
 
--- | One authorization with the VAA amount, recipient and digest. 'CoreState' changes only by the recorded digest.
+-- | One authorization with the VAA amount, recipient and digest. 'CoreState' is unchanged; the governance trie records the digest.
 testTransferFeesCreatesOneWithdrawalAuthorization : Script ()
 testTransferFeesCreatesOneWithdrawalAuthorization = do
   let cases =
@@ -117,8 +116,8 @@ testTransferFeesCreatesOneWithdrawalAuthorization = do
     readWithdrawalAuthorizations guardianGovernance >>= (=== [])
     successorCid <- submitGovernance guardianGovernance coreStateCid acceptedCase.encodedVAA
     successor <- readCoreState guardianGovernance successorCid
-    successor === before with
-      consumedGovernance = Map.fromList [(digestOfVAA acceptedCase.encodedVAA, timestampOf acceptedCase.encodedVAA)]
+    successor === before
+    checkCoreGovernanceTrieRecords guardianGovernance (digestOfVAA acceptedCase.encodedVAA)
     checkHasExactlyOneWithdrawalAuthorization acceptedCase.caseName guardianGovernance
       (expectedAuthorizationFor guardianGovernance acceptedCase.expectedAmount acceptedCase.expectedRecipient acceptedCase.encodedVAA)
 
@@ -135,9 +134,7 @@ testTransferFeesRejectedLeavesNoWithdrawalAuthorization = do
   forA_ (numberCases cases) \(caseNumber, (caseName, expectedErrorText, encodedVAA)) -> do
     (guardianGovernance, coreStateCid) <- setupWithPartyLabel ("TransferFeesRejected" <> show caseNumber) None
     before <- readCoreState guardianGovernance coreStateCid
-    submitResult <- trySubmit guardianGovernance do
-      exerciseCmd coreStateCid SubmitGovernanceVAA with
-        submitter = guardianGovernance, encodedVAA
+    submitResult <- trySubmitGovernanceVAAAs guardianGovernance guardianGovernance coreStateCid encodedVAA
     checkAttackFailedWith caseName expectedErrorText submitResult
     after <- readCoreState guardianGovernance coreStateCid
     after === before
@@ -153,17 +150,13 @@ testTransferFeesReplayRejected = do
   transferredCid <- submitGovernance guardianGovernance coreStateCid govTransferFeesVAA
   let expectedAuthorization =
         expectedAuthorizationFor guardianGovernance govTransferFeesAmount govTransferFeesRecipient govTransferFeesVAA
-  replayResult <- trySubmit guardianGovernance do
-    exerciseCmd transferredCid SubmitGovernanceVAA with
-      submitter = guardianGovernance, encodedVAA = govTransferFeesVAA
+  replayResult <- trySubmitGovernanceVAAAs guardianGovernance guardianGovernance transferredCid govTransferFeesVAA
   checkAttackFailedWith "same VAA" governanceErrorActionAlreadyConsumed replayResult
   checkHasExactlyOneWithdrawalAuthorization "same VAA" guardianGovernance expectedAuthorization
 
   set1CoreStateCid <- upgradeToSet1 guardianGovernance transferredCid
   digestOfVAA tfTransferFeesResignedBySet1 === digestOfVAA govTransferFeesVAA
-  resignedResult <- trySubmit guardianGovernance do
-    exerciseCmd set1CoreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance, encodedVAA = tfTransferFeesResignedBySet1
+  resignedResult <- trySubmitGovernanceVAAAs guardianGovernance guardianGovernance set1CoreStateCid tfTransferFeesResignedBySet1
   checkAttackFailedWith "re-signed by set 1" governanceErrorActionAlreadyConsumed resignedResult
   checkHasExactlyOneWithdrawalAuthorization "re-signed by set 1" guardianGovernance expectedAuthorization
 
@@ -175,9 +168,7 @@ testTransferFeesChainZeroReplayRejected = do
   let expectedAuthorization =
         expectedAuthorizationFor guardianGovernance vectorAmount vectorRecipient tfTransferFeesToAllChains
   checkHasExactlyOneWithdrawalAuthorization "chain 0" guardianGovernance expectedAuthorization
-  replayResult <- trySubmit guardianGovernance do
-    exerciseCmd transferredCid SubmitGovernanceVAA with
-      submitter = guardianGovernance, encodedVAA = tfTransferFeesToAllChains
+  replayResult <- trySubmitGovernanceVAAAs guardianGovernance guardianGovernance transferredCid tfTransferFeesToAllChains
   checkAttackFailedWith "chain 0 same VAA" governanceErrorActionAlreadyConsumed replayResult
   checkHasExactlyOneWithdrawalAuthorization "chain 0 same VAA" guardianGovernance expectedAuthorization
 

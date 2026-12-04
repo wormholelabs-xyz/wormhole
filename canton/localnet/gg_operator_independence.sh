@@ -338,13 +338,17 @@ submit_local_expect_rejection sv "oi-consume-again-$run_label" "$(json_array "\"
   "$(verify_and_consume_command "$consumed_node_cid")" "$(verify_and_consume_disclosures)" "digest already consumed"
 pass 11 "rejected: digest already consumed"
 
-# relay <step> <label> <vaa-json>: SubmitGovernanceVAA by GovernanceRelayer. Prints the transaction JSON.
+# relay <step> <label> <vaa-json>: SubmitGovernanceVAA by GovernanceRelayer with the covering core governance node.
+# Prints the transaction JSON.
 relay() {
-  local relay_core_state_cid
+  local relay_core_state_cid relay_governance_node_cid
   relay_core_state_cid="$(core_contract_id coreState)"
+  relay_governance_node_cid="$(core_governance_node_id "$SUBMITTING_VALIDATOR" "$(jq -er .digestHex <<<"$3")")"
   submit_local sv "oi-relay-$2-$run_label" "$(json_array "\"$governance_relayer\"")" \
-    "$(relay_governance_vaa_command "$relay_core_state_cid" "$governance_relayer" "$(jq -er .vaaHex <<<"$3")")" \
-    "$(core_state_disclosures "$(gg_disclosure :Wormhole.Core.State:CoreState "$relay_core_state_cid")" "$relay_core_state_cid")"
+    "$(relay_governance_vaa_command "$relay_core_state_cid" "$governance_relayer" "$(jq -er .vaaHex <<<"$3")" \
+      "$relay_governance_node_cid")" \
+    "$(merged_disclosures "$(core_state_disclosures "$(gg_disclosure :Wormhole.Core.State:CoreState "$relay_core_state_cid")" \
+      "$relay_core_state_cid")" "$(json_array "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$relay_governance_node_cid")")")"
 }
 # check_relay_acting_parties <step> <transaction-json>: the SubmitGovernanceVAA exercise has exactly GovernanceRelayer as actor.
 check_relay_acting_parties() {

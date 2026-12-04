@@ -34,12 +34,11 @@
 -- (EVM @publishMessage@). 'CoreState' holds shared config and governance state.
 module Wormhole.Core.State where
 
-import DA.Action (foldlA, when)
+import DA.Action (foldlA)
 import DA.Map (Map)
 import DA.Map qualified as Map
 import DA.Either (isRight, optionalToEither)
-import DA.Foldable (forA_, minimum, maximum)
-import DA.List (sortOn)
+import DA.Foldable (forA_, maximum)
 import DA.Optional (fromSomeNote, isSome, optionalToList)
 import DA.Set qualified as Set
 import DA.Text qualified as T
@@ -132,13 +131,8 @@ template CoreState
                                             -- guardianGovernance nor feeCustody.
     feeRecipient       : Party              -- feeCustody: quorum party in the guardian namespace,
                                             -- distinct from guardianGovernance. Genesis-fixed.
-    consumedGovernance : Map VaaDigest Int    -- governance-only replay protection: digest ->
-                                            -- VAA body timestamp, seconds. At most
-                                            -- 'maxRetainedGovernanceDigests' entries. App VAAs
-                                            -- use the 'ReplayNode' trie.
-    evictedGovernanceMaxTimestampSeconds : Optional Int
-                                            -- highest timestamp of an evicted digest;
-                                            -- governance VAAs at or below it fail
+    genesisGuardianSetIndex : Int           -- guardian set index of the first genesis;
+                                            -- carried by each re-genesis. Genesis-fixed.
   where
     -- SECURITY: feeRecipient co-signs so 'chargeFee' supplies the receiver
     -- authority without guardianGovernance being an allocation controller.
@@ -155,10 +149,10 @@ template CoreState
       , all checkTimestampFitsUint32 (optionalToList messageFeeGovernanceTimestampSeconds)
       , checkGuardianSetsAreConsistent guardianSetIndex guardianSets
       , checkHexValueIsWellFormed governanceContract
-      , all checkHexValueIsWellFormed (Map.keys consumedGovernance)
       , Map.size guardianSets <= maxStoredGuardianSets
-      , checkConsumedGovernanceIsBounded evictedGovernanceMaxTimestampSeconds consumedGovernance
-      , checkGenesisStateHasEveryGuardianKey evictedGovernanceMaxTimestampSeconds consumedGovernance guardianSets
+      , checkGuardianSetIndexFitsUint32 genesisGuardianSetIndex
+      , guardianSetIndex >= genesisGuardianSetIndex
+      , checkGenesisStateHasEveryGuardianKey genesisGuardianSetIndex guardianSetIndex guardianSets
       ]
 
     -- | Read-only VAA verification against the named, unexpired guardian set (EVM
@@ -224,6 +218,8 @@ template CoreState
         now <- getTime
         vaa <- either assertFail pure (verifyEncoded this encodedVAA now)
         replayNode <- fetch replayNodeCid
+        -- SECURITY: the governance tries take only their governance choices' consumes.
+        assertMsg "replay namespace is reserved for the core" (checkReplayNamespaceIsOutsideTheCore namespace)
         -- SECURITY: the namespace binding isolates a consumer's tries; the
         -- guardianGovernance binding rejects a trie co-signed by a rogue gg.
         assertMsg "replay node consumer mismatch" (replayNode.consumer == consumer)
@@ -233,16 +229,18 @@ template CoreState
         successorNodeCid <- exercise replayNodeCid ConsumeDigest with digest = vaa.hash
         pure (vaa, successorNodeCid)
 
-    -- | Apply a governance VAA. Permissionless: the guardian signatures are the
-    -- authority. A non-stakeholder submitter needs this contract disclosed.
-    choice SubmitGovernanceVAA : ContractId CoreState
+    -- | Apply a governance VAA and record its digest in the core governance replay
+    -- trie. Permissionless: the guardian signatures are the authority. A
+    -- non-stakeholder submitter needs this contract and the covering node disclosed.
+    choice SubmitGovernanceVAA : GovernanceSubmission
       with
-        submitter  : Party
-        encodedVAA : EncodedVaa
+        submitter               : Party
+        encodedVAA              : EncodedVaa
+        governanceReplayNodeCid : ContractId ReplayNode  -- covers the VAA digest in the 'coreGovernanceReplayNamespace' trie
       controller submitter
       do
         checkVaaSubmissionIsWellFormed encodedVAA
-        createGovernanceOutcome this encodedVAA
+        createGovernanceOutcome this encodedVAA governanceReplayNodeCid
 
     -- | Attach guardian public keys to a stored, active set. Permissionless: each
     -- key must derive the address of a member that holds no key. Each call adds
@@ -356,10 +354,18 @@ checkGuardianSetsAreConsistent currentIndex storedSets =
 data GovernanceOutcome = GovernanceOutcome with
     successor     : CoreState
     feeWithdrawal : Optional FeeWithdrawalAuthorization
+    vaaDigest     : VaaDigest  -- recorded in the core governance replay trie
   deriving (Eq, Show)
 
--- | Check a governance VAA against the current set, the governance emitter and
--- replay protection, then compute its effects.
+-- | The 'SubmitGovernanceVAA' result: the successor 'CoreState' and the governance
+-- replay node that now records the VAA digest (the next submit's covering node when it covers that digest).
+data GovernanceSubmission = GovernanceSubmission with
+    coreStateCid     : ContractId CoreState
+    recordingNodeCid : ContractId ReplayNode
+  deriving (Eq, Show)
+
+-- | Check a governance VAA against the current set and the governance emitter,
+-- then compute its effects. Replay protection is 'consumeGovernanceDigest'.
 governanceOutcomeFor : CoreState -> Time -> EncodedVaa -> Either Text GovernanceOutcome
 governanceOutcomeFor before now encodedVAA = do
   let vaa = parseVAA encodedVAA
@@ -369,33 +375,15 @@ governanceOutcomeFor before now encodedVAA = do
   assertMsg "governance: wrong emitter chain" (vaa.emitterChain == before.governanceChainId)
   assertMsg "governance: wrong emitter address"
     (vaa.emitterAddress == before.governanceContract)
-  assertMsg "governance: action already consumed"
-    (not (Map.member vaa.hash before.consumedGovernance))
   let action = parseGovernance vaa.payload
-      isAboveFloor = checkTimestampIsAboveEvictedGovernanceFloor before.evictedGovernanceMaxTimestampSeconds vaa.timestamp
-  -- SECURITY: a GuardianSetUpgrade passes at or below the floor; its replay
-  -- protection is structural (current-set signature, newIndex == current + 1,
-  -- index only rises). Otherwise it could never apply once other chains run set N + 1.
-  assertMsg "governance: VAA timestamp at or below the evicted governance timestamp floor"
-    (isAboveFloor || isGuardianSetUpgrade action)
   applied <- applyGovernance before now vaa.timestamp action
-  let replayRecord =
-        if isAboveFloor
-          then recordGovernanceDigest
-            before.evictedGovernanceMaxTimestampSeconds before.consumedGovernance vaa.hash vaa.timestamp
-          else GovernanceReplayRecord with
-            consumedGovernance = before.consumedGovernance
-            evictedGovernanceMaxTimestampSeconds = before.evictedGovernanceMaxTimestampSeconds
-      successor = applied with
-        consumedGovernance = replayRecord.consumedGovernance
-        evictedGovernanceMaxTimestampSeconds = replayRecord.evictedGovernanceMaxTimestampSeconds
-        guardianSets = pruneStoredGuardianSets now applied.guardianSets
+  let successor = applied with guardianSets = pruneStoredGuardianSets now applied.guardianSets
   checkGovernanceKeepsGenesisFields before successor
   checkOnlySetMessageFeeChangesTheMessageFee before successor action vaa.timestamp
-  checkGovernanceRecordsDigest before successor vaa.hash vaa.timestamp
   checkGovernanceBoundsGuardianSets applied successor now
   pure GovernanceOutcome with
     successor
+    vaaDigest = vaa.hash
     feeWithdrawal = case action of
       TransferFees _ amount recipient -> Some FeeWithdrawalAuthorization with
         guardianGovernance = before.guardianGovernance
@@ -404,13 +392,35 @@ governanceOutcomeFor before now encodedVAA = do
         vaaHash = vaa.hash
       _ -> None
 
--- | Runs inside 'SubmitGovernanceVAA'; the archived contract's signatories authorize both creates.
-createGovernanceOutcome : CoreState -> EncodedVaa -> Update (ContractId CoreState)
-createGovernanceOutcome before encodedVAA = do
+-- | Runs inside 'SubmitGovernanceVAA'; the archived contract's signatories authorize the consume and both creates.
+createGovernanceOutcome : CoreState -> EncodedVaa -> ContractId ReplayNode -> Update GovernanceSubmission
+createGovernanceOutcome before encodedVAA governanceReplayNodeCid = do
   now <- getTime
   outcome <- either assertFail pure (governanceOutcomeFor before now encodedVAA)
+  recordingNodeCid <- consumeGovernanceDigest before.guardianGovernance governanceReplayNodeCid outcome.vaaDigest
   forA_ outcome.feeWithdrawal create
-  create outcome.successor
+  coreStateCid <- create outcome.successor
+  pure GovernanceSubmission with coreStateCid, recordingNodeCid
+
+-- | Records @digest@ in the core governance replay trie of @guardianGovernance@, or fails if it is there.
+--
+-- SECURITY: runs with the 'CoreState' signatories' authority, on the digest of a
+-- current-set governance VAA that 'governanceOutcomeFor' checked. The node pin runs
+-- before the exercise, so this authority never consumes into another trie.
+consumeGovernanceDigest : Party -> ContractId ReplayNode -> VaaDigest -> Update (ContractId ReplayNode)
+consumeGovernanceDigest guardianGovernance governanceReplayNodeCid digest = do
+  governanceNode <- fetch governanceReplayNodeCid
+  assertMsg "governance replay node consumer mismatch" (governanceNode.consumer == guardianGovernance)
+  assertMsg "governance replay node guardianGovernance mismatch" (governanceNode.guardianGovernance == guardianGovernance)
+  assertMsg "governance replay node namespace mismatch" (governanceNode.namespace == coreGovernanceReplayNamespace)
+  assertMsg "governance replay node does not cover the VAA digest"
+    (hexTextOf governanceNode.prefix `T.isPrefixOf` hexTextOf digest)
+  assertMsg "governance: action already consumed" (not (checkReplayNodeRecordsDigest governanceNode digest))
+  recordingNodeCid <- exercise governanceReplayNodeCid ConsumeDigest with digest
+  recordingNode <- fetch recordingNodeCid
+  assertMsg "governance: VAA digest not recorded" (checkReplayNodeRecordsDigest recordingNode digest)
+  assertMsg "governance replay node namespace changed" (recordingNode.namespace == coreGovernanceReplayNamespace)
+  pure recordingNodeCid
 
 checkGovernanceKeepsGenesisFields : CoreState -> CoreState -> Either Text ()
 checkGovernanceKeepsGenesisFields before after = do
@@ -420,6 +430,7 @@ checkGovernanceKeepsGenesisFields before after = do
   assertMsg "governance: governanceContract changed" (after.governanceContract == before.governanceContract)
   assertMsg "governance: feeInstrument changed" (after.feeInstrument == before.feeInstrument)
   assertMsg "governance: feeRecipient changed" (after.feeRecipient == before.feeRecipient)
+  assertMsg "governance: genesisGuardianSetIndex changed" (after.genesisGuardianSetIndex == before.genesisGuardianSetIndex)
 
 -- | Only 'SetMessageFee' changes the message fee and its governance timestamp, and that timestamp only rises.
 checkOnlySetMessageFeeChangesTheMessageFee : CoreState -> CoreState -> GovernanceAction -> Int -> Either Text ()
@@ -434,36 +445,6 @@ checkOnlySetMessageFeeChangesTheMessageFee before after action vaaTimestampSecon
     assertMsg "governance: message fee changed outside SetMessageFee" (after.messageFee == before.messageFee)
     assertMsg "governance: message fee governance timestamp changed outside SetMessageFee"
       (after.messageFeeGovernanceTimestampSeconds == before.messageFeeGovernanceTimestampSeconds)
-
--- | The digest map stays within capacity, the floor only rises, each earlier entry
--- stays or falls to the floor, and the consumed VAA is retained or at or below the
--- floor. A VAA at or below the earlier floor leaves the map unchanged.
-checkGovernanceRecordsDigest : CoreState -> CoreState -> VaaDigest -> Int -> Either Text ()
-checkGovernanceRecordsDigest before after digest timestampSeconds = do
-  let afterFloor = after.evictedGovernanceMaxTimestampSeconds
-      isAboveEarlierFloor =
-        checkTimestampIsAboveEvictedGovernanceFloor before.evictedGovernanceMaxTimestampSeconds timestampSeconds
-  assertMsg "governance: consumed digest map exceeds its capacity"
-    (Map.size after.consumedGovernance <= maxRetainedGovernanceDigests)
-  assertMsg "governance: evicted governance timestamp floor decreased"
-    (afterFloor >= before.evictedGovernanceMaxTimestampSeconds)
-  forA_ (Map.toList before.consumedGovernance) \(retainedDigest, retainedTimestampSeconds) ->
-    assertMsg "governance: retained digest dropped above the evicted governance timestamp floor"
-      (Map.lookup retainedDigest after.consumedGovernance == Some retainedTimestampSeconds
-        || not (checkTimestampIsAboveEvictedGovernanceFloor afterFloor retainedTimestampSeconds))
-  forA_ (Map.toList after.consumedGovernance) \(recordedDigest, recordedTimestampSeconds) ->
-    assertMsg "governance: consumed digest map gained an entry other than the VAA digest"
-      (Map.lookup recordedDigest before.consumedGovernance == Some recordedTimestampSeconds
-        || (recordedDigest == digest && recordedTimestampSeconds == timestampSeconds))
-  if not isAboveEarlierFloor
-    then assertMsg "governance: a VAA at or below the floor must leave the consumed digest map unchanged"
-      (after.consumedGovernance == before.consumedGovernance && afterFloor == before.evictedGovernanceMaxTimestampSeconds)
-    else when (afterFloor == before.evictedGovernanceMaxTimestampSeconds) do
-      assertMsg "governance: consumed digest map must grow by exactly one without an eviction"
-        (Map.size after.consumedGovernance == Map.size before.consumedGovernance + 1)
-  assertMsg "governance: VAA digest not recorded"
-    (Map.lookup digest after.consumedGovernance == Some timestampSeconds
-      || not (checkTimestampIsAboveEvictedGovernanceFloor after.evictedGovernanceMaxTimestampSeconds timestampSeconds))
 
 -- | @applied@ is the state before pruning. Each stored set is within capacity,
 -- active at @now@ and unchanged; each active set among the 'maxStoredGuardianSets'
@@ -486,10 +467,6 @@ checkGovernanceBoundsGuardianSets applied after now = do
 -- Collection bounds
 ----------------------------------------------------------------------
 
--- | Capacity of 'CoreState.consumedGovernance' (~3 KB); every publish discloses the 'CoreState'.
-maxRetainedGovernanceDigests : Int
-maxRetainedGovernanceDigests = 32
-
 -- | @structs.go@: the VAA timestamp is uint32 seconds.
 maxVAATimestampUint32Seconds : Int
 maxVAATimestampUint32Seconds = 4294967295
@@ -503,99 +480,28 @@ checkTimestampIsAfterLastMessageFeeChange lastChangeTimestampSeconds timestampSe
     None -> True
     Some lastSeconds -> timestampSeconds > lastSeconds
 
-checkTimestampIsAboveEvictedGovernanceFloor : Optional Int -> Int -> Bool
-checkTimestampIsAboveEvictedGovernanceFloor evictedMaxTimestampSeconds timestampSeconds =
-  case evictedMaxTimestampSeconds of
-    None -> True
-    Some floorSeconds -> timestampSeconds > floorSeconds
+-- | Genesis requires each guardian public key: while the current index is the
+-- genesis index, each member of each stored set has one. After a GuardianSetUpgrade
+-- a new guardian waits for 'AttachGuardianPublicKeys'.
+checkGenesisStateHasEveryGuardianKey : Int -> Int -> Map Int GuardianSet -> Bool
+checkGenesisStateHasEveryGuardianKey genesisIndex currentIndex storedSets =
+  let checkEveryMemberIsKeyed storedSet = attachedPublicKeyCount storedSet == numGuardians storedSet
+  in currentIndex /= genesisIndex || all checkEveryMemberIsKeyed (Map.values storedSets)
 
--- | 'CoreState' precondition: capacity, uint32 timestamps, each retained timestamp above the floor.
-checkConsumedGovernanceIsBounded : Optional Int -> Map VaaDigest Int -> Bool
-checkConsumedGovernanceIsBounded evictedMaxTimestampSeconds consumed =
-  Map.size consumed <= maxRetainedGovernanceDigests
-    && all checkTimestampFitsUint32 (optionalToList evictedMaxTimestampSeconds)
-    && all checkRetainedTimestamp (Map.values consumed)
-  where
-    checkRetainedTimestamp timestampSeconds =
-      checkTimestampFitsUint32 timestampSeconds
-        && checkTimestampIsAboveEvictedGovernanceFloor evictedMaxTimestampSeconds timestampSeconds
+-- | 'genesisGuardianSetIndex' of a re-genesis: the value every earlier root holds.
+-- Fails on an empty list or when two roots differ.
+tryGenesisGuardianSetIndexForRegenesis : [CoreState] -> Either Text Int
+tryGenesisGuardianSetIndexForRegenesis earlierRoots = case earlierRoots of
+  [] -> Left "regenesis: no earlier CoreState"
+  firstRoot :: laterRoots -> do
+    forA_ laterRoots \root ->
+      assertMsg "regenesis: earlier roots disagree on the genesis guardian set index"
+        (root.genesisGuardianSetIndex == firstRoot.genesisGuardianSetIndex)
+    pure firstRoot.genesisGuardianSetIndex
 
--- | Genesis requires each guardian public key. A state without governance history
--- is genesis plus attaches; after a GuardianSetUpgrade a new guardian waits for 'AttachGuardianPublicKeys'.
-checkGenesisStateHasEveryGuardianKey : Optional Int -> Map VaaDigest Int -> Map Int GuardianSet -> Bool
-checkGenesisStateHasEveryGuardianKey evictedMaxTimestampSeconds consumed storedSets =
-  let hasGovernanceHistory = isSome evictedMaxTimestampSeconds || not (Map.null consumed)
-      checkEveryMemberIsKeyed storedSet = attachedPublicKeyCount storedSet == numGuardians storedSet
-  in hasGovernanceHistory || all checkEveryMemberIsKeyed (Map.values storedSets)
-
--- | Governance replay state after one consumed VAA.
-data GovernanceReplayRecord = GovernanceReplayRecord with
-    consumedGovernance                   : Map VaaDigest Int
-    evictedGovernanceMaxTimestampSeconds : Optional Int
-  deriving (Eq, Show)
-
--- | Inserts the digest. Above capacity, evicts each entry at the lowest timestamp
--- and raises the floor to it.
---
--- SECURITY: each consumed digest stays rejected: retained, or at or below the
--- floor, which only rises. The digest does not commit to the guardian set index,
--- so a re-signed copy keeps its timestamp and fails the floor.
-recordGovernanceDigest : Optional Int -> Map VaaDigest Int -> VaaDigest -> Int -> GovernanceReplayRecord
-recordGovernanceDigest evictedMaxTimestampSeconds consumed digest timestampSeconds =
-  let inserted = Map.insert digest timestampSeconds consumed
-  in if Map.size inserted <= maxRetainedGovernanceDigests
-       then GovernanceReplayRecord with
-         consumedGovernance = inserted
-         evictedGovernanceMaxTimestampSeconds = evictedMaxTimestampSeconds
-       else
-         let oldestTimestampSeconds = minimum (Map.values inserted)
-         in GovernanceReplayRecord with
-              consumedGovernance = Map.filter (> oldestTimestampSeconds) inserted
-              evictedGovernanceMaxTimestampSeconds = Some oldestTimestampSeconds
-
--- | Governance replay state of a re-genesis: the highest earlier floor, then each
--- earlier digest above it in timestamp order via 'recordGovernanceDigest'. Fails on
--- an empty list or a digest with two timestamps; the result is bounded.
-tryGovernanceReplayRecordForRegenesisFromRecords : [GovernanceReplayRecord] -> Either Text GovernanceReplayRecord
-tryGovernanceReplayRecordForRegenesisFromRecords earlierRecords = do
-  assertMsg "regenesis: no earlier governance replay record" (not (null earlierRecords))
-  let earlierFloorSeconds = maximum (map (.evictedGovernanceMaxTimestampSeconds) earlierRecords)
-      earlierEntries = concatMap (\earlierRecord -> Map.toList earlierRecord.consumedGovernance) earlierRecords
-      mergeEntry merged (digest, timestampSeconds) = case Map.lookup digest merged of
-        Some recordedTimestampSeconds | recordedTimestampSeconds /= timestampSeconds ->
-          Left "regenesis: a digest carries two timestamps"
-        _ -> Right (Map.insert digest timestampSeconds merged)
-  mergedEntries <- foldlA mergeEntry Map.empty earlierEntries
-  let entriesByTimestamp = sortOn (\(digest, timestampSeconds) -> (timestampSeconds, digest)) (Map.toList mergedEntries)
-      recordEntry record (digest, timestampSeconds) =
-        if checkTimestampIsAboveEvictedGovernanceFloor record.evictedGovernanceMaxTimestampSeconds timestampSeconds
-          then recordGovernanceDigest record.evictedGovernanceMaxTimestampSeconds record.consumedGovernance digest timestampSeconds
-          else record
-      replayRecord = foldl recordEntry
-        (GovernanceReplayRecord with consumedGovernance = Map.empty, evictedGovernanceMaxTimestampSeconds = earlierFloorSeconds)
-        entriesByTimestamp
-  assertMsg "regenesis: replay record is not bounded"
-    (checkConsumedGovernanceIsBounded replayRecord.evictedGovernanceMaxTimestampSeconds replayRecord.consumedGovernance)
-  pure replayRecord
-
-governanceReplayRecordForRegenesisFromRecords : [GovernanceReplayRecord] -> GovernanceReplayRecord
-governanceReplayRecordForRegenesisFromRecords earlierRecords =
-  either error identity (tryGovernanceReplayRecordForRegenesisFromRecords earlierRecords)
-
--- | 'tryGovernanceReplayRecordForRegenesisFromRecords' over earlier 'CoreState' roots.
-tryGovernanceReplayRecordForRegenesis : [CoreState] -> Either Text GovernanceReplayRecord
-tryGovernanceReplayRecordForRegenesis earlierRoots = do
-  assertMsg "regenesis: no earlier CoreState" (not (null earlierRoots))
-  tryGovernanceReplayRecordForRegenesisFromRecords (map governanceReplayRecordOf earlierRoots)
-
-governanceReplayRecordOf : CoreState -> GovernanceReplayRecord
-governanceReplayRecordOf root = GovernanceReplayRecord with
-  consumedGovernance = root.consumedGovernance
-  evictedGovernanceMaxTimestampSeconds = root.evictedGovernanceMaxTimestampSeconds
-
-governanceReplayRecordForRegenesis : [CoreState] -> GovernanceReplayRecord
-governanceReplayRecordForRegenesis earlierRoots =
-  either error identity (tryGovernanceReplayRecordForRegenesis earlierRoots)
+genesisGuardianSetIndexForRegenesis : [CoreState] -> Int
+genesisGuardianSetIndexForRegenesis earlierRoots =
+  either error identity (tryGenesisGuardianSetIndexForRegenesis earlierRoots)
 
 -- | 'messageFeeGovernanceTimestampSeconds' of a re-genesis: the highest of the earlier roots.
 -- Fails on an empty list.
@@ -843,7 +749,7 @@ template ReplayRootRegistry
           (T.length namespace >= replayNamespaceMinLength)
         assertMsg "replay namespace exceeds 128 chars"
           (T.length namespace <= replayNamespaceMaxLength)
-        assertMsg "replay namespace is reserved for the core" (namespace /= claimedRootsNamespace)
+        assertMsg "replay namespace is reserved for the core" (checkReplayNamespaceIsOutsideTheCore namespace)
         assertMsg "claim fee below minimumClaimFee" (claimFee >= minimumClaimFee)
         claimedRootsNode <- fetch claimedRootsNodeCid
         assertMsg "claimed roots node guardianGovernance mismatch"
