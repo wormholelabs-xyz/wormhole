@@ -51,17 +51,17 @@ func (f *fakeRangeClient) GetLedgerEnd(context.Context) (int64, error) {
 }
 
 // ReadPublishesInRange returns each accepted publish as a transaction of one message.
-func (f *fakeRangeClient) ReadPublishesInRange(_ context.Context, beginExclusive int64, endInclusive int64, tmpl cantonclient.TemplateID, choiceName string) ([]cantonclient.CantonTransactionEvent, error) {
+func (f *fakeRangeClient) ReadPublishesInRange(_ context.Context, beginExclusive int64, endInclusive int64, tmpl cantonclient.TemplateID, choiceName string) ([]cantonclient.CantonTransaction, error) {
 	f.rangeRequests = append(f.rangeRequests, [2]int64{beginExclusive, endInclusive})
 	if choiceName != "PublishMessage" || tmpl.ModuleName != "Wormhole.Core.State" || tmpl.EntityName != "Emitter" {
 		return nil, errors.New("unexpected template filter")
 	}
-	transactions := []cantonclient.CantonTransactionEvent{}
+	transactions := []cantonclient.CantonTransaction{}
 	for _, publish := range f.rangePublishes {
 		inRange := publish.event.ParticipantOffset > beginExclusive && publish.event.ParticipantOffset <= endInclusive
 		verdict := tmpl.AcceptedPackageIDs.VerdictForPublish(publish.executingPackageIDHex, publish.event.RecordTime)
 		if _, accepted := verdict.AcceptedRole(); inRange && accepted {
-			transactions = append(transactions, cantonclient.CantonTransactionEvent{
+			transactions = append(transactions, cantonclient.CantonTransaction{
 				ParticipantOffset: publish.event.ParticipantOffset,
 				UpdateID:          publish.event.UpdateID,
 				EffectiveAt:       publish.event.EffectiveAt,

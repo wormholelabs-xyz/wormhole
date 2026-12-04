@@ -77,12 +77,17 @@ type fakeClient struct {
 	vettedPackageMetadataErr       error
 	vettedPackageMetadataErrByCall map[int]error // keyed by 1-based call number
 	vettedPackageMetadataCalls     int
+	// onListVettedPackageMetadata runs on each ListVettedPackageMetadata call, outside the lock.
+	onListVettedPackageMetadata func()
+
+	participantPrunedUpToInclusive    int64
+	participantPrunedUpToInclusiveErr error
 
 	subCalls   int
 	subBegin   int64                   // beginExclusive of the latest SubscribeUpdates
 	subTmpl    cantonclient.TemplateID // template filter of the latest SubscribeUpdates
 	subChoice  string                  // choice name of the latest SubscribeUpdates
-	out        chan<- cantonclient.CantonTransactionEvent
+	out        chan<- cantonclient.UpdateStreamPosition
 	sub        *cantonclient.Subscription
 	subscribed chan struct{} // signaled on each SubscribeUpdates
 }
@@ -104,7 +109,7 @@ func (f *fakeClient) GetLedgerEnd(_ context.Context) (int64, error) {
 	return f.ledgerEnd, nil
 }
 
-func (f *fakeClient) SubscribeUpdates(_ context.Context, begin int64, tmpl cantonclient.TemplateID, choice string, out chan<- cantonclient.CantonTransactionEvent) (*cantonclient.Subscription, error) {
+func (f *fakeClient) SubscribeUpdates(_ context.Context, begin int64, tmpl cantonclient.TemplateID, choice string, out chan<- cantonclient.UpdateStreamPosition) (*cantonclient.Subscription, error) {
 	f.mu.Lock()
 	f.subCalls++
 	f.subBegin = begin
@@ -141,6 +146,12 @@ func (f *fakeClient) GetTransactionByUpdateID(_ context.Context, updateID canton
 
 func (f *fakeClient) ListVettedPackageMetadata(_ context.Context, packageIDs []cantonclient.PackageID) ([]cantonclient.VettedPackageMetadata, error) {
 	f.mu.Lock()
+	onListVettedPackageMetadata := f.onListVettedPackageMetadata
+	f.mu.Unlock()
+	if onListVettedPackageMetadata != nil {
+		onListVettedPackageMetadata()
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(packageIDs) == 0 {
 		return nil, fmt.Errorf("ListVettedPackageMetadata: no package ids")
@@ -159,7 +170,16 @@ func (f *fakeClient) ListVettedPackageMetadata(_ context.Context, packageIDs []c
 	return f.vettedPackageMetadataResponses[responseIndex], nil
 }
 
-func (f *fakeClient) ReadPublishesInRange(context.Context, int64, int64, cantonclient.TemplateID, string) ([]cantonclient.CantonTransactionEvent, error) {
+func (f *fakeClient) GetParticipantPrunedUpToInclusive(_ context.Context) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.participantPrunedUpToInclusiveErr != nil {
+		return 0, f.participantPrunedUpToInclusiveErr
+	}
+	return f.participantPrunedUpToInclusive, nil
+}
+
+func (f *fakeClient) ReadPublishesInRange(context.Context, int64, int64, cantonclient.TemplateID, string) ([]cantonclient.CantonTransaction, error) {
 	return nil, fmt.Errorf("ReadPublishesInRange: not used by the watcher")
 }
 
@@ -198,17 +218,17 @@ func (f *fakeClient) pushEvent(ev cantonclient.CantonMessageEvent) {
 	f.pushTransaction(transactionOf(ev))
 }
 
-func (f *fakeClient) pushTransaction(transactionEvent cantonclient.CantonTransactionEvent) {
+func (f *fakeClient) pushTransaction(position cantonclient.UpdateStreamPosition) {
 	f.mu.Lock()
 	out := f.out
 	f.mu.Unlock()
-	out <- transactionEvent
+	out <- position
 }
 
 // transactionOf is one transaction of messageEvents, which must share the offset, update id and times of the first.
-func transactionOf(messageEvents ...cantonclient.CantonMessageEvent) cantonclient.CantonTransactionEvent {
+func transactionOf(messageEvents ...cantonclient.CantonMessageEvent) cantonclient.CantonTransaction {
 	first := messageEvents[0]
-	transactionEvent := cantonclient.CantonTransactionEvent{
+	transaction := cantonclient.CantonTransaction{
 		ParticipantOffset: first.ParticipantOffset,
 		UpdateID:          first.UpdateID,
 		EffectiveAt:       first.EffectiveAt,
@@ -218,9 +238,9 @@ func transactionOf(messageEvents ...cantonclient.CantonMessageEvent) cantonclien
 		if messageEvent.ParticipantOffset != first.ParticipantOffset || messageEvent.UpdateID != first.UpdateID {
 			panic("transactionOf: messages of different transactions")
 		}
-		transactionEvent.Messages = append(transactionEvent.Messages, messageEvent.Message)
+		transaction.Messages = append(transaction.Messages, messageEvent.Message)
 	}
-	return transactionEvent
+	return transaction
 }
 
 // processMessageForTest publishes ev with a live context.

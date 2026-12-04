@@ -85,6 +85,22 @@ func (client *grpcClient) GetLedgerEnd(ctx context.Context) (int64, error) {
 	return response.GetOffset(), nil
 }
 
+// GetParticipantPrunedUpToInclusive returns the participant's pruned-up-to offset (StateService.GetLatestPrunedOffsets);
+// 0 when nothing is pruned.
+func (client *grpcClient) GetParticipantPrunedUpToInclusive(ctx context.Context) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, unaryRPCTimeout)
+	defer cancel()
+	response, err := client.state.GetLatestPrunedOffsets(ctx, &apiv2.GetLatestPrunedOffsetsRequest{})
+	if err != nil {
+		return 0, fmt.Errorf("GetLatestPrunedOffsets: %w", err)
+	}
+	prunedUpToInclusive := response.GetParticipantPrunedUpToInclusive()
+	if prunedUpToInclusive < 0 {
+		return 0, fmt.Errorf("GetLatestPrunedOffsets: negative participant pruned offset %d", prunedUpToInclusive)
+	}
+	return prunedUpToInclusive, nil
+}
+
 // maxScannedVettedPackagesEntries bounds the (participant, synchronizer) entries of one ListVettedPackageMetadata call.
 // The server filters after it selects a page, so a page can be empty and still carry a next-page token.
 // No participant filter: it needs GetParticipantId, which requires ParticipantAdmin.
@@ -201,7 +217,7 @@ func (client *grpcClient) updateFormat() *apiv2.UpdateFormat {
 	}
 }
 
-func (client *grpcClient) SubscribeUpdates(ctx context.Context, beginExclusive int64, template TemplateID, choiceName string, eventSink chan<- CantonTransactionEvent) (*Subscription, error) {
+func (client *grpcClient) SubscribeUpdates(ctx context.Context, beginExclusive int64, template TemplateID, choiceName string, positionSink chan<- UpdateStreamPosition) (*Subscription, error) {
 	if beginExclusive < 0 {
 		return nil, fmt.Errorf("GetUpdates: negative begin offset %d", beginExclusive)
 	}
@@ -229,7 +245,7 @@ func (client *grpcClient) SubscribeUpdates(ctx context.Context, beginExclusive i
 				subscription.Fail(fmt.Errorf("GetUpdates stream ended: %w", err))
 				return
 			}
-			event, isStreamPosition, err := client.transactionEventFromUpdate(response, template, choiceName)
+			position, isStreamPosition, err := client.streamPositionFromUpdate(response, template, choiceName)
 			if err != nil {
 				subscription.Fail(err)
 				return
@@ -237,40 +253,44 @@ func (client *grpcClient) SubscribeUpdates(ctx context.Context, beginExclusive i
 			if !isStreamPosition {
 				continue
 			}
-			if err := checkStreamOffsetFollows(previousOffset, event); err != nil {
+			isFresh, err := checkStreamOffsetFollows(previousOffset, position)
+			if err != nil {
 				subscription.Fail(err)
 				return
 			}
-			previousOffset = event.ParticipantOffset
+			if !isFresh {
+				continue
+			}
+			previousOffset = position.StreamOffset()
 			select {
 			case <-streamCtx.Done():
 				return
-			case eventSink <- event: //nolint:channelcheck // A slow consumer blocks the stream; a dropped event would skip a transaction.
+			case positionSink <- position: //nolint:channelcheck // A slow consumer blocks the stream; a dropped position would skip a transaction.
 			}
 		}
 	}()
 	return subscription, nil
 }
 
-// transactionEventFromUpdate maps a transaction or an offset checkpoint to an event; other updates are not stream positions.
-// It parses the update id only of a transaction with a Wormhole message.
-func (client *grpcClient) transactionEventFromUpdate(response *apiv2.GetUpdatesResponse, template TemplateID, choiceName string) (CantonTransactionEvent, bool, error) {
+// streamPositionFromUpdate maps a transaction or an offset checkpoint to a position; other updates are not stream
+// positions. It parses the update id only of a transaction with a Wormhole message.
+func (client *grpcClient) streamPositionFromUpdate(response *apiv2.GetUpdatesResponse, template TemplateID, choiceName string) (position UpdateStreamPosition, isStreamPosition bool, err error) {
 	if checkpoint := response.GetOffsetCheckpoint(); checkpoint != nil {
-		return CantonTransactionEvent{ParticipantOffset: checkpoint.GetOffset()}, true, nil
+		return OffsetCheckpoint{ParticipantOffset: checkpoint.GetOffset()}, true, nil
 	}
 	transaction := response.GetTransaction()
 	if transaction == nil {
-		return CantonTransactionEvent{}, false, nil
+		return nil, false, nil
 	}
 	messages := messagesFromTx(transaction, template, choiceName, client.readScope, client.logger)
 	if len(messages) == 0 {
-		return CantonTransactionEvent{ParticipantOffset: transaction.GetOffset()}, true, nil
+		return TransactionWithoutMessages{ParticipantOffset: transaction.GetOffset()}, true, nil
 	}
 	updateID, err := ParseUpdateID(transaction.GetUpdateId())
 	if err != nil {
-		return CantonTransactionEvent{}, false, fmt.Errorf("GetUpdates: transaction at offset %d: %w", transaction.GetOffset(), err)
+		return nil, false, fmt.Errorf("GetUpdates: transaction at offset %d: %w", transaction.GetOffset(), err)
 	}
-	return CantonTransactionEvent{
+	return CantonTransaction{
 		ParticipantOffset: transaction.GetOffset(),
 		UpdateID:          updateID,
 		EffectiveAt:       protoTime(transaction.GetEffectiveAt()),
@@ -279,31 +299,40 @@ func (client *grpcClient) transactionEventFromUpdate(response *apiv2.GetUpdatesR
 	}, true, nil
 }
 
-// checkStreamOffsetFollows requires a positive offset above previousOffset; an offset-only event may repeat it.
-func checkStreamOffsetFollows(previousOffset int64, event CantonTransactionEvent) error {
-	if event.ParticipantOffset <= 0 {
-		return fmt.Errorf("GetUpdates: stream offset %d is not positive", event.ParticipantOffset)
+// checkStreamOffsetFollows requires a positive offset. A transaction must be above previousOffset. A checkpoint at or
+// below previousOffset is stale: isFresh is false and the stream skips it.
+func checkStreamOffsetFollows(previousOffset int64, position UpdateStreamPosition) (isFresh bool, err error) {
+	offset := position.StreamOffset()
+	if offset <= 0 {
+		return false, fmt.Errorf("GetUpdates: stream offset %d is not positive", offset)
 	}
-	if event.ParticipantOffset < previousOffset {
-		return fmt.Errorf("GetUpdates: stream offset %d precedes the previous offset %d", event.ParticipantOffset, previousOffset)
+	switch position.(type) {
+	case OffsetCheckpoint:
+		return offset > previousOffset, nil
+	case TransactionWithoutMessages, CantonTransaction:
+	default:
+		panic(fmt.Sprintf("cantonclient: offset check of stream position %T", position))
 	}
-	if event.ParticipantOffset == previousOffset && !event.IsOffsetOnly() {
-		return fmt.Errorf("GetUpdates: transaction with messages repeats the previous offset %d", previousOffset)
+	if offset < previousOffset {
+		return false, fmt.Errorf("GetUpdates: stream offset %d precedes the previous offset %d", offset, previousOffset)
 	}
-	return nil
+	if offset == previousOffset {
+		return false, fmt.Errorf("GetUpdates: transaction repeats the previous offset %d", previousOffset)
+	}
+	return true, nil
 }
 
 // maxPublishesPerRange bounds the messages of one ReadPublishesInRange call.
 const maxPublishesPerRange = 100_000
 
-func (client *grpcClient) ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string) ([]CantonTransactionEvent, error) {
+func (client *grpcClient) ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string) ([]CantonTransaction, error) {
 	if beginExclusive < 0 {
 		return nil, fmt.Errorf("GetUpdates: negative begin offset %d", beginExclusive)
 	}
 	if beginExclusive > endInclusive {
 		return nil, fmt.Errorf("GetUpdates: begin offset %d is after end offset %d", beginExclusive, endInclusive)
 	}
-	transactions := []CantonTransactionEvent{}
+	transactions := []CantonTransaction{}
 	if beginExclusive == endInclusive {
 		return transactions, nil
 	}
@@ -334,18 +363,19 @@ func (client *grpcClient) ReadPublishesInRange(ctx context.Context, beginExclusi
 		if transaction.GetOffset() <= beginExclusive || transaction.GetOffset() > endInclusive {
 			return nil, fmt.Errorf("GetUpdates(%d, %d]: transaction at offset %d is beyond the requested range", beginExclusive, endInclusive, transaction.GetOffset())
 		}
-		event, _, err := client.transactionEventFromUpdate(response, template, choiceName)
+		position, _, err := client.streamPositionFromUpdate(response, template, choiceName)
 		if err != nil {
 			return nil, err
 		}
-		if event.IsOffsetOnly() {
+		publishingTransaction, hasMessages := position.(CantonTransaction)
+		if !hasMessages {
 			continue
 		}
-		messageCount += len(event.Messages)
+		messageCount += len(publishingTransaction.Messages)
 		if messageCount > maxPublishesPerRange {
 			return nil, fmt.Errorf("GetUpdates(%d, %d]: more than %d publishes", beginExclusive, endInclusive, maxPublishesPerRange)
 		}
-		transactions = append(transactions, event)
+		transactions = append(transactions, publishingTransaction)
 	}
 }
 

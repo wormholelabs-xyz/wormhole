@@ -1178,9 +1178,13 @@ type CantonClient interface {
     // GetLedgerEnd returns the current participant offset (the "height").
     GetLedgerEnd(ctx context.Context) (int64, error)
 
-    // SubscribeUpdates streams one event per transaction and per offset checkpoint after beginExclusive.
-    // An event holds all Wormhole messages of its transaction, in ledger order.
-    SubscribeUpdates(ctx context.Context, beginExclusive int64, templateID TemplateID, choiceName string, out chan<- CantonTransactionEvent) (Subscription, error)
+    // SubscribeUpdates streams one UpdateStreamPosition per transaction and per offset checkpoint after
+    // beginExclusive: an OffsetCheckpoint, a TransactionWithoutMessages, or a CantonTransaction with all
+    // Wormhole messages of its transaction, in ledger order.
+    SubscribeUpdates(ctx context.Context, beginExclusive int64, templateID TemplateID, choiceName string, out chan<- UpdateStreamPosition) (Subscription, error)
+
+    // GetParticipantPrunedUpToInclusive returns the participant pruned offset (StateService.GetLatestPrunedOffsets).
+    GetParticipantPrunedUpToInclusive(ctx context.Context) (int64, error)
 
     // GetTransactionByUpdateID fetches a single transaction by update id
     // (reobservation), with the same party filter and template filter as SubscribeUpdates.
@@ -1278,14 +1282,21 @@ Resume cursor rules:
 4. The pump stores the transaction offset after the processor accepts the last
    message. After a cancel, the pump does not store the offset.
 5. A transaction without a Wormhole message and an offset checkpoint also move
-   the cursor.
-6. If the participant pruned the cursor offset, the next `Run` starts at the
-   ledger end. The watcher logs an error and increments
-   `wormhole_canton_pruned_resume_offset_resets_total`. Reobservation must
-   recover the messages in the gap.
+   the cursor. The client skips an offset checkpoint at or below the previous
+   offset. A transaction at or below the previous offset stops the stream.
+6. In unsafe dev mode, the gate can drop a message of a role whose package
+   metadata check never passed. Then the cursor stays before that transaction
+   until the next `Run`. The pump continues to publish the later messages.
+7. If the participant pruned the cursor offset, the watcher reads the pruned
+   offset with `StateService.GetLatestPrunedOffsets`. The next `Run` starts
+   after that offset. The watcher logs the skipped offset range at error level.
+   It increments `wormhole_canton_pruned_resume_offset_skips_total` and adds the
+   skipped offset count to `wormhole_canton_pruned_resume_skipped_offsets_total`.
+   Reobservation must recover the messages in the skipped range. If the read
+   fails, the cursor does not move.
 
-The processor drops a second copy of an observation by its digest, so a
-transaction that the pump reads two times is harmless. The cursor is in memory
+The processor handles a second copy of an observation idempotently by its
+digest, so a transaction that the pump reads two times is harmless. The cursor is in memory
 only. After a process restart, the watcher starts at the ledger end, and
 reobservation must recover the messages in the gap.
 

@@ -1564,8 +1564,9 @@ Keep updates longer than the agreed reobservation period.
 
 The watcher keeps its stream resume cursor in memory only.
 After a `guardiand` restart, the watcher starts at the ledger end.
-If the participant pruned the resume cursor, the watcher also starts at the ledger end.
-It then increments `wormhole_canton_pruned_resume_offset_resets_total` and logs an error.
+If the participant pruned the resume cursor, the watcher starts after the participant pruned offset.
+It logs the skipped offset range at error level and increments `wormhole_canton_pruned_resume_offset_skips_total`.
+`wormhole_canton_pruned_resume_skipped_offsets_total` counts the skipped offsets.
 In both cases, request reobservation of the messages in the gap.
 
 **Open item:** the reobservation period.

@@ -114,6 +114,14 @@ var transientEmitterCases = []transientEmitterCase{
 	},
 }
 
+// streamPositionMessages is the messages of a CantonTransaction; nil for another position.
+func streamPositionMessages(position UpdateStreamPosition) []CantonMessage {
+	if transaction, isCantonTransaction := position.(CantonTransaction); isCantonTransaction {
+		return transaction.Messages
+	}
+	return nil
+}
+
 func sequencesOf(messages []CantonMessage) []uint64 {
 	var sequences []uint64
 	for _, message := range messages {
@@ -158,18 +166,18 @@ func TestSubscribeUpdatesOnTransientEmitters(t *testing.T) {
 				return nil, context.Canceled
 			}}
 			client := &grpcClient{update: &fakeUpdateService{stream: stream}, readScope: governanceReadScope, logger: zap.NewNop()}
-			eventSink := make(chan CantonTransactionEvent, 1)
-			subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", eventSink)
+			positionSink := make(chan UpdateStreamPosition, 1)
+			subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", positionSink)
 			require.NoError(t, err)
 			defer subscription.Unsubscribe()
 
-			event := receiveTransactionEvent(t, eventSink)
-			assert.Equal(t, int64(590), event.ParticipantOffset)
-			assert.Equal(t, tc.wantSequences, sequencesOf(event.Messages))
+			position := receiveStreamPosition(t, positionSink)
+			assert.Equal(t, int64(590), position.StreamOffset())
+			assert.Equal(t, tc.wantSequences, sequencesOf(streamPositionMessages(position)))
 			require.Eventually(t, func() bool {
 				return publishWithoutReadPartyStakeholderCount(t)-countBefore == tc.wantDropped
 			}, 2*time.Second, 10*time.Millisecond)
-			assert.Never(t, func() bool { return len(eventSink) > 0 }, 100*time.Millisecond, 10*time.Millisecond)
+			assert.Never(t, func() bool { return len(positionSink) > 0 }, 100*time.Millisecond, 10*time.Millisecond)
 		})
 	}
 }

@@ -219,13 +219,13 @@ func TestSubscribeUpdatesCarriesOffsetIndependentUpdateID(t *testing.T) {
 		streamedTransaction(sampleUpdateIDHex, 590, publishMessageEvent(pinnedPackageID, 5)),
 		streamedTransaction(sampleUpdateIDHex, 762, publishMessageEvent(pinnedPackageID, 5)),
 	))
-	events := make(chan CantonTransactionEvent, 2)
-	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", events)
+	positions := make(chan UpdateStreamPosition, 2)
+	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", positions)
 	require.NoError(t, err)
 	defer subscription.Unsubscribe()
 
-	first := receiveTransactionEvent(t, events)
-	second := receiveTransactionEvent(t, events)
+	first := receiveCantonTransaction(t, positions)
+	second := receiveCantonTransaction(t, positions)
 	assert.Equal(t, int64(590), first.ParticipantOffset)
 	assert.Equal(t, int64(762), second.ParticipantOffset)
 	assert.Equal(t, sampleUpdateIDHex, first.UpdateID.String())
@@ -238,22 +238,22 @@ func TestSubscribeUpdatesFailsOnMalformedUpdateID(t *testing.T) {
 	client := newTestGrpcClient(scriptedStream(release,
 		streamedTransaction("590", 590, publishMessageEvent(pinnedPackageID, 5)),
 	))
-	events := make(chan CantonTransactionEvent, 1)
-	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", events)
+	positions := make(chan UpdateStreamPosition, 1)
+	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", positions)
 	require.NoError(t, err)
 	defer subscription.Unsubscribe()
 
 	select {
 	case streamErr := <-subscription.Err():
 		assert.Contains(t, streamErr.Error(), "update id")
-	case event := <-events:
-		t.Fatalf("event emitted for a malformed update id: %+v", event)
+	case position := <-positions:
+		t.Fatalf("position emitted for a malformed update id: %+v", position)
 	case <-time.After(2 * time.Second):
 		t.Fatal("malformed update id did not fail the subscription")
 	}
 }
 
-// A transaction without Wormhole messages is an offset-only event whatever its update id.
+// A transaction without Wormhole messages is a TransactionWithoutMessages whatever its update id.
 func TestSubscribeUpdatesIgnoresUpdateIDOfUnrelatedTransaction(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
@@ -261,24 +261,33 @@ func TestSubscribeUpdatesIgnoresUpdateIDOfUnrelatedTransaction(t *testing.T) {
 		streamedTransaction("unrelated-update", 1),
 		streamedTransaction(sampleUpdateIDHex, 2, publishMessageEvent(pinnedPackageID, 5)),
 	))
-	events := make(chan CantonTransactionEvent, 2)
-	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", events)
+	positions := make(chan UpdateStreamPosition, 2)
+	subscription, err := client.SubscribeUpdates(context.Background(), 0, pinnedTemplate, "PublishMessage", positions)
 	require.NoError(t, err)
 	defer subscription.Unsubscribe()
 
-	unrelated := receiveTransactionEvent(t, events)
-	assert.Equal(t, CantonTransactionEvent{ParticipantOffset: 1}, unrelated)
-	event := receiveTransactionEvent(t, events)
-	assert.Equal(t, sampleUpdateIDHex, event.UpdateID.String())
+	unrelated := receiveStreamPosition(t, positions)
+	assert.Equal(t, TransactionWithoutMessages{ParticipantOffset: 1}, unrelated)
+	transaction := receiveCantonTransaction(t, positions)
+	assert.Equal(t, sampleUpdateIDHex, transaction.UpdateID.String())
 }
 
-func receiveTransactionEvent(t *testing.T, events <-chan CantonTransactionEvent) CantonTransactionEvent {
+func receiveStreamPosition(t *testing.T, positions <-chan UpdateStreamPosition) UpdateStreamPosition {
 	t.Helper()
 	select {
-	case event := <-events:
-		return event
+	case position := <-positions:
+		return position
 	case <-time.After(2 * time.Second):
-		t.Fatal("no transaction event")
-		return CantonTransactionEvent{}
+		t.Fatal("no stream position")
+		return nil
 	}
+}
+
+// receiveCantonTransaction fails unless the next position is a CantonTransaction.
+func receiveCantonTransaction(t *testing.T, positions <-chan UpdateStreamPosition) CantonTransaction {
+	t.Helper()
+	position := receiveStreamPosition(t, positions)
+	transaction, isCantonTransaction := position.(CantonTransaction)
+	require.True(t, isCantonTransaction, "position %T is not a CantonTransaction", position)
+	return transaction
 }
