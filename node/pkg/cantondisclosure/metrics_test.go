@@ -170,7 +170,7 @@ func TestReadinessFamiliesAgreeWithinOneScrapeDuringTransitions(t *testing.T) {
 
 func TestAllServiceReadinessStatuses(t *testing.T) {
 	require.Equal(t, []ServiceReadinessStatus{
-		"ready", "ready_byte_cap_reached", "ready_entry_ceiling_reached", "bootstrapping", "stream_disconnected", "ledger_lag_above_bound",
+		"ready", "ready_byte_cap_reached", "ready_full_read_ended_early", "bootstrapping", "stream_disconnected", "ledger_lag_above_bound",
 		"read_party_not_hosted", "read_party_hosting_unknown", "read_party_rehosted",
 		"index_singleton_missing", "index_singleton_conflict", "index_inconsistent", "index_resnapshot_difference",
 	}, allServiceReadinessStatuses())

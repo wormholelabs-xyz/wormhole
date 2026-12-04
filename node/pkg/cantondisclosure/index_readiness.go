@@ -28,9 +28,9 @@ const (
 	// IndexReadinessResnapshotDifference: a resnapshot found a stale or missing contract. Every lookup fails
 	// until a replacement index serves.
 	IndexReadinessResnapshotDifference
-	// IndexReadinessEntryCeilingReached: the bootstrap full read ended at its entry ceiling or its deadline. Every lookup
+	// IndexReadinessFullReadEndedEarly: the bootstrap full read ended at its entry ceiling or its deadline. Every lookup
 	// serves; a covering lookup miss is ErrReplayNodeMissAfterEarlyFullReadEnd until a rebuild.
-	IndexReadinessEntryCeilingReached
+	IndexReadinessFullReadEndedEarly
 )
 
 func (readiness IndexReadiness) String() string {
@@ -51,17 +51,17 @@ func (readiness IndexReadiness) String() string {
 		return "inconsistent"
 	case IndexReadinessResnapshotDifference:
 		return "resnapshot_difference"
-	case IndexReadinessEntryCeilingReached:
-		return "entry_ceiling_reached"
+	case IndexReadinessFullReadEndedEarly:
+		return "full_read_ended_early"
 	default:
 		return fmt.Sprintf("unknown_index_readiness_%d", int(readiness))
 	}
 }
 
-// ServesLookups is true for the ready states, IndexReadinessByteCapReached and IndexReadinessEntryCeilingReached.
+// ServesLookups is true for the ready states, IndexReadinessByteCapReached and IndexReadinessFullReadEndedEarly.
 func (readiness IndexReadiness) ServesLookups() bool {
 	switch readiness {
-	case IndexReadinessReady, IndexReadinessReadyNearByteCap, IndexReadinessByteCapReached, IndexReadinessEntryCeilingReached:
+	case IndexReadinessReady, IndexReadinessReadyNearByteCap, IndexReadinessByteCapReached, IndexReadinessFullReadEndedEarly:
 		return true
 	default:
 		return false

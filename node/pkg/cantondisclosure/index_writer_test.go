@@ -1511,15 +1511,16 @@ func TestWriterFollowsTheStreamAfterAnEarlyFullReadEnd(t *testing.T) {
 			timing.ResnapshotInterval = 5 * time.Millisecond
 			byteCapRetriesBefore := rebuildCount(IndexRebuildReasonByteCapRetry)
 			replayNodeLimitRebuildsBefore := rebuildCount(IndexRebuildReasonSnapshotReplayNodeLimit)
+			fullReadCompletedRebuildsBefore := rebuildCount(IndexRebuildReasonFullReadCompleted)
 			truncationsBefore := snapshotTruncationCount(fullReadEnd)
 			served, stop := runTestWriter(t, reader, testLargeIndexByteCap, timing)
-			requireEventuallyServiceStatus(t, served, ServiceReadinessStatusReadyEntryCeilingReached)
+			requireEventuallyServiceStatus(t, served, ServiceReadinessStatusReadyFullReadEndedEarly)
 			status, _ := served.IndexStatus()
-			require.Equal(t, IndexReadinessEntryCeilingReached, status.Readiness)
+			require.Equal(t, IndexReadinessFullReadEndedEarly, status.Readiness)
 			require.True(t, status.BootstrapFullReadEndedEarly)
 			require.False(t, status.ReplayNodeCreateSkippedAtByteCap)
 			require.Equal(t, 1, status.LiveReplayNodeCount)
-			require.Equal(t, truncationsBefore+1, snapshotTruncationCount(fullReadEnd))
+			require.GreaterOrEqual(t, snapshotTruncationCount(fullReadEnd), truncationsBefore+1)
 
 			heldNode, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, "0"+testCoveredDigestHexText[1:]))
 			require.NoError(t, err)
@@ -1537,17 +1538,20 @@ func TestWriterFollowsTheStreamAfterAnEarlyFullReadEnd(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, testContractIDHex(3), recreated.Contract().ContractID().String())
 
-			// Ten resnapshot intervals without a snapshot read or a rebuild.
-			time.Sleep(10 * timing.ResnapshotInterval)
+			// Each resnapshot full read ends early again: no rebuild, and the index keeps the node from the stream.
+			require.Eventually(t, func() bool {
+				snapshotReads, _ := reader.callCounts()
+				return snapshotReads >= 4
+			}, 5*time.Second, time.Millisecond)
 			require.NoError(t, stop())
-			snapshotReads, subscribes := reader.callCounts()
-			require.Equal(t, 1, snapshotReads)
+			_, subscribes := reader.callCounts()
 			require.Equal(t, 1, subscribes)
+			require.Equal(t, fullReadCompletedRebuildsBefore, rebuildCount(IndexRebuildReasonFullReadCompleted))
 			require.Equal(t, byteCapRetriesBefore, rebuildCount(IndexRebuildReasonByteCapRetry))
 			require.Equal(t, replayNodeLimitRebuildsBefore, rebuildCount(IndexRebuildReasonSnapshotReplayNodeLimit))
 			status, _ = served.IndexStatus()
 			require.Equal(t, 2, status.LiveReplayNodeCount)
-			require.Equal(t, IndexReadinessEntryCeilingReached, status.Readiness)
+			require.Equal(t, IndexReadinessFullReadEndedEarly, status.Readiness)
 		})
 	}
 }
@@ -1590,4 +1594,66 @@ func TestWriterKeepsAFullIndexWhenAResnapshotEndsEarly(t *testing.T) {
 			require.Equal(t, 1, subscribes)
 		})
 	}
+}
+
+func TestWriterReplacesAnEarlyEndIndexAfterAResnapshotFullReadCompletes(t *testing.T) {
+	ledger := testDecodingLedger()
+	for _, fullReadEnd := range []cantonclient.ReplayNodeTruncation{cantonclient.ReplayNodeTruncationEntryCeiling, cantonclient.ReplayNodeTruncationFullReadDeadline} {
+		t.Run(fullReadEnd.String(), func(t *testing.T) {
+			fullSnapshot := decodedGenesisSnapshot(t, ledger, decodedReplayNodeEvent(1, "0"), decodedReplayNodeEvent(2, "a"))
+			reader := &fakeCoreContractLedgerReader{
+				ledgerEnd: testBootstrapOffset,
+				snapshotResponses: []fakeSnapshotResponse{
+					{contracts: fullSnapshot, fullReadEntryCount: len(singletonTemplates) + 1, fullReadEnd: fullReadEnd},
+					{contracts: fullSnapshot},
+				},
+			}
+			timing := testWriterTiming()
+			timing.ResnapshotInterval = 5 * time.Millisecond
+			fullReadCompletedRebuildsBefore := rebuildCount(IndexRebuildReasonFullReadCompleted)
+			served, stop := runTestWriter(t, reader, testLargeIndexByteCap, timing)
+			requireEventuallyServiceStatus(t, served, ServiceReadinessStatusReady)
+			status, _ := served.IndexStatus()
+			require.Equal(t, IndexReadinessReady, status.Readiness)
+			require.False(t, status.BootstrapFullReadEndedEarly)
+			require.Equal(t, 2, status.LiveReplayNodeCount)
+			result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+			require.NoError(t, err)
+			require.Equal(t, testContractIDHex(2), result.Contract().ContractID().String())
+			require.NoError(t, stop())
+			require.Equal(t, fullReadCompletedRebuildsBefore+1, rebuildCount(IndexRebuildReasonFullReadCompleted))
+		})
+	}
+}
+
+func TestWriterKeepsTheEarlyEndIndexWhenItsReplacementReadEndsEarly(t *testing.T) {
+	ledger := testDecodingLedger()
+	fullSnapshot := decodedGenesisSnapshot(t, ledger, decodedReplayNodeEvent(1, "0"), decodedReplayNodeEvent(2, "a"))
+	earlyEnd := fakeSnapshotResponse{contracts: fullSnapshot, fullReadEntryCount: len(singletonTemplates) + 1, fullReadEnd: cantonclient.ReplayNodeTruncationFullReadDeadline}
+	reader := &fakeCoreContractLedgerReader{
+		ledgerEnd:         testBootstrapOffset,
+		snapshotResponses: []fakeSnapshotResponse{earlyEnd, {contracts: fullSnapshot}, earlyEnd},
+	}
+	timing := testWriterTiming()
+	timing.ResnapshotInterval = 5 * time.Millisecond
+	buildFailuresBefore := testutil.ToFloat64(indexBuildFailuresCounter)
+	fullReadCompletedRebuildsBefore := rebuildCount(IndexRebuildReasonFullReadCompleted)
+	served, stop := runTestWriter(t, reader, testLargeIndexByteCap, timing)
+	require.Eventually(t, func() bool {
+		snapshotReads, _ := reader.callCounts()
+		return snapshotReads >= 5
+	}, 5*time.Second, time.Millisecond)
+	requireReadinessStaysReadyUntil(t, served, func() bool {
+		snapshotReads, _ := reader.callCounts()
+		return snapshotReads >= 8
+	})
+	require.Equal(t, ServiceReadinessStatusReadyFullReadEndedEarly, served.ServiceReadiness().Status())
+	require.NoError(t, stop())
+	status, _ := served.IndexStatus()
+	require.True(t, status.BootstrapFullReadEndedEarly)
+	require.Equal(t, 1, status.LiveReplayNodeCount)
+	require.Greater(t, testutil.ToFloat64(indexBuildFailuresCounter), buildFailuresBefore)
+	require.Equal(t, fullReadCompletedRebuildsBefore, rebuildCount(IndexRebuildReasonFullReadCompleted))
+	_, subscribes := reader.callCounts()
+	require.Equal(t, 1, subscribes)
 }

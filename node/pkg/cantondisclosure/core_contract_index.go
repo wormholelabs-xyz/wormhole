@@ -139,34 +139,27 @@ func NewCoreContractIndex(guardianGovernance cantonclient.PartyID, byteCapBytes 
 
 // ApplyBootstrapSnapshot applies the active core contracts at offset. Call it once, before ApplyTransaction.
 func (index *CoreContractIndex) ApplyBootstrapSnapshot(offset int64, snapshot []cantonclient.CreatedCoreContract) error {
-	if len(snapshot) > cantonclient.MaxActiveCoreContractsPerSnapshot {
-		return fmt.Errorf("cantondisclosure: bootstrap snapshot of %d contracts exceeds %d", len(snapshot), cantonclient.MaxActiveCoreContractsPerSnapshot)
-	}
-	contracts, err := index.indexedContractsFromSnapshot(snapshot)
-	if err != nil {
-		return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: %w", offset, err)
-	}
-	return index.applyBootstrapSnapshot(offset, contracts, false)
+	return index.applyCreatedBootstrapSnapshot(offset, snapshot, cantonclient.ReplayNodeTruncationNone)
 }
 
 // ApplyTruncatedBootstrapSnapshot applies a snapshot that lacks some guardianGovernance-consumer ReplayNodes.
 // The index starts at IndexReadinessByteCapReached: its ReplayNodes serve, and a covering lookup miss is
 // ErrReplayNodeMissAfterByteCapSkip.
 func (index *CoreContractIndex) ApplyTruncatedBootstrapSnapshot(offset int64, snapshot []cantonclient.CreatedCoreContract) error {
-	if len(snapshot) > cantonclient.MaxActiveCoreContractsPerSnapshot {
-		return fmt.Errorf("cantondisclosure: bootstrap snapshot of %d contracts exceeds %d", len(snapshot), cantonclient.MaxActiveCoreContractsPerSnapshot)
-	}
-	contracts, err := index.indexedContractsFromSnapshot(snapshot)
-	if err != nil {
-		return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: %w", offset, err)
-	}
-	return index.applyBootstrapSnapshot(offset, contracts, true)
+	return index.applyCreatedBootstrapSnapshot(offset, snapshot, cantonclient.ReplayNodeTruncationReplayNodeLimit)
 }
 
 // ApplyEarlyFullReadEndBootstrapSnapshot applies a snapshot whose full read ended at its entry ceiling or deadline.
-// The index starts at IndexReadinessEntryCeilingReached: its ReplayNodes serve, and a covering lookup miss is
+// The index starts at IndexReadinessFullReadEndedEarly: its ReplayNodes serve, and a covering lookup miss is
 // ErrReplayNodeMissAfterEarlyFullReadEnd.
-func (index *CoreContractIndex) ApplyEarlyFullReadEndBootstrapSnapshot(offset int64, snapshot []cantonclient.CreatedCoreContract) error {
+func (index *CoreContractIndex) ApplyEarlyFullReadEndBootstrapSnapshot(offset int64, snapshot []cantonclient.CreatedCoreContract, fullReadEnd cantonclient.ReplayNodeTruncation) error {
+	if !fullReadEnd.EndsTheFullReadEarly() {
+		return fmt.Errorf("cantondisclosure: truncation %s does not end the full read early", fullReadEnd)
+	}
+	return index.applyCreatedBootstrapSnapshot(offset, snapshot, fullReadEnd)
+}
+
+func (index *CoreContractIndex) applyCreatedBootstrapSnapshot(offset int64, snapshot []cantonclient.CreatedCoreContract, replayNodeTruncation cantonclient.ReplayNodeTruncation) error {
 	if len(snapshot) > cantonclient.MaxActiveCoreContractsPerSnapshot {
 		return fmt.Errorf("cantondisclosure: bootstrap snapshot of %d contracts exceeds %d", len(snapshot), cantonclient.MaxActiveCoreContractsPerSnapshot)
 	}
@@ -174,7 +167,7 @@ func (index *CoreContractIndex) ApplyEarlyFullReadEndBootstrapSnapshot(offset in
 	if err != nil {
 		return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: %w", offset, err)
 	}
-	return index.applyBootstrapSnapshotOfFullRead(offset, contracts, false, true)
+	return index.applyBootstrapSnapshot(offset, contracts, replayNodeTruncation)
 }
 
 // ApplyTransaction applies every update of the transaction at offset in one step.
@@ -267,11 +260,13 @@ func (index *CoreContractIndex) checkReplayNodeConsumerIsGuardianGovernance(cont
 	return nil
 }
 
-func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts []IndexedCoreContract, isTruncatedSnapshot bool) error {
-	return index.applyBootstrapSnapshotOfFullRead(offset, contracts, isTruncatedSnapshot, false)
-}
-
-func (index *CoreContractIndex) applyBootstrapSnapshotOfFullRead(offset int64, contracts []IndexedCoreContract, isTruncatedSnapshot bool, fullReadEndedEarly bool) error {
+func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts []IndexedCoreContract, replayNodeTruncation cantonclient.ReplayNodeTruncation) error {
+	switch replayNodeTruncation {
+	case cantonclient.ReplayNodeTruncationNone, cantonclient.ReplayNodeTruncationReplayNodeLimit,
+		cantonclient.ReplayNodeTruncationEntryCeiling, cantonclient.ReplayNodeTruncationFullReadDeadline:
+	default:
+		return fmt.Errorf("cantondisclosure: unknown replay node truncation %s", replayNodeTruncation)
+	}
 	index.mutex.Lock()
 	defer index.mutex.Unlock()
 	if index.lifecycle != indexLifecycleAwaitingBootstrap {
@@ -288,8 +283,8 @@ func (index *CoreContractIndex) applyBootstrapSnapshotOfFullRead(offset int64, c
 			return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: contract %d: %w", offset, contractIndex, err)
 		}
 	}
-	index.replayNodeCreateSkippedAtByteCap = isTruncatedSnapshot
-	index.bootstrapFullReadEndedEarly = fullReadEndedEarly
+	index.replayNodeCreateSkippedAtByteCap = replayNodeTruncation == cantonclient.ReplayNodeTruncationReplayNodeLimit
+	index.bootstrapFullReadEndedEarly = replayNodeTruncation.EndsTheFullReadEarly()
 	// Singletons, then core governance trie nodes, then the other ReplayNodes: a node earlier in the snapshot
 	// must not take the bytes of a contract that a governance relay needs.
 	for _, admissionPhase := range []bootstrapAdmissionPhase{admitSingletons, admitCoreGovernanceReplayNodes, admitOtherReplayNodes} {
@@ -532,7 +527,7 @@ func (index *CoreContractIndex) readinessLocked() IndexReadiness {
 		return IndexReadinessSingletonMissing
 	}
 	if index.bootstrapFullReadEndedEarly {
-		return IndexReadinessEntryCeilingReached
+		return IndexReadinessFullReadEndedEarly
 	}
 	if index.replayNodeCreateSkippedAtByteCap {
 		return IndexReadinessByteCapReached

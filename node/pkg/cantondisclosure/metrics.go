@@ -20,6 +20,8 @@ const (
 	IndexRebuildReasonReconnectsExhausted  IndexRebuildReason = "reconnects_exhausted"
 	IndexRebuildReasonResnapshotDifference IndexRebuildReason = "resnapshot_difference"
 	IndexRebuildReasonByteCapRetry         IndexRebuildReason = "byte_cap_retry"
+	// IndexRebuildReasonFullReadCompleted: a resnapshot full read of an index whose bootstrap full read ended early completed.
+	IndexRebuildReasonFullReadCompleted IndexRebuildReason = "full_read_completed"
 	// IndexRebuildReasonSnapshotReplayNodeLimit: a resnapshot had more ReplayNodes than the byte cap admits.
 	IndexRebuildReasonSnapshotReplayNodeLimit IndexRebuildReason = "snapshot_replay_node_limit"
 	// IndexRebuildReasonReadPartyRehosted: the read party became hosted again after the snapshot of the served index.
@@ -132,7 +134,7 @@ func allServiceReadinessStatuses() []ServiceReadinessStatus {
 	statuses := []ServiceReadinessStatus{
 		ServiceReadinessStatusReady,
 		ServiceReadinessStatusReadyByteCapReached,
-		ServiceReadinessStatusReadyEntryCeilingReached,
+		ServiceReadinessStatusReadyFullReadEndedEarly,
 		ServiceReadinessStatusBootstrapping,
 		ServiceReadinessStatusStreamDisconnected,
 		ServiceReadinessStatusLedgerLagAboveBound,
@@ -194,7 +196,7 @@ var allIndexReadinessValues = [...]IndexReadiness{
 	IndexReadinessByteCapReached,
 	IndexReadinessInconsistent,
 	IndexReadinessResnapshotDifference,
-	IndexReadinessEntryCeilingReached,
+	IndexReadinessFullReadEndedEarly,
 }
 
 func recordSnapshotComparisonMetrics(comparison SnapshotComparison) {

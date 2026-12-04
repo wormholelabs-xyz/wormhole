@@ -35,7 +35,7 @@ func TestSingletonReserveWarningAtEachBuild(t *testing.T) {
 			require.NoError(t, err)
 
 			for buildCount := 1; buildCount <= 2; buildCount++ {
-				built, err := writer.readBootstrappedIndex(context.Background())
+				built, err := writer.readBootstrappedIndex(context.Background(), earlyFullReadEndAccepted)
 				require.NoError(t, err)
 				status := built.index.Status()
 				require.Equal(t, genesisUsedBytes, status.SingletonUsedBytes)
