@@ -75,17 +75,13 @@ checkFailsOnPrecondition caseName submitResult = case submitResult of
 discardResult : Script (Either SubmitError a) -> Script (Either SubmitError ())
 discardResult = fmap (fmap (const ()))
 
+-- | The relayer submits alone with the 'CoreState' and the covering governance node disclosed.
 relayGovernance : CoreBridge -> Party -> ContractId CoreState -> EncodedVaa -> Script (ContractId CoreState)
-relayGovernance bridge relayer coreStateCid encodedVAA = do
-  coreStateDisclosure <- discloseAsGuardianGovernance bridge coreStateCid
-  submit (actAs relayer <> disclose coreStateDisclosure) do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with submitter = relayer, encodedVAA
+relayGovernance bridge = submitGovernanceAs bridge.guardianGovernance
 
 tryRelayGovernance : CoreBridge -> Party -> ContractId CoreState -> EncodedVaa -> Script (Either SubmitError ())
-tryRelayGovernance bridge relayer coreStateCid encodedVAA = do
-  coreStateDisclosure <- discloseAsGuardianGovernance bridge coreStateCid
-  discardResult $ trySubmit (actAs relayer <> disclose coreStateDisclosure) do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with submitter = relayer, encodedVAA
+tryRelayGovernance bridge relayer coreStateCid encodedVAA =
+  discardResult $ trySubmitGovernanceVAAAs bridge.guardianGovernance relayer coreStateCid encodedVAA
 
 registerEmitterAs : CoreBridge -> Party -> Script (ContractId Emitter)
 registerEmitterAs bridge requester = registerEmitter bridge.guardianGovernance requester
@@ -214,9 +210,7 @@ testEachCoreFunctionNeedsOnlyCallerAuthority = do
   feeWithdrawal.amount === transferFeesAmount
   feeWithdrawal.recipient === transferFeesRecipient
   upgradeCoreStateCid <- relayGovernance bridge relayer transferCoreStateCid govContractUpgradeVAA
-  Some upgradeCoreState <- queryContractId guardianGovernance upgradeCoreStateCid
-  assertMsg "ContractUpgrade digest not consumed"
-    (Map.member (parseVAA govContractUpgradeVAA).hash upgradeCoreState.consumedGovernance)
+  checkCoreGovernanceTrieRecords guardianGovernance (parseVAA govContractUpgradeVAA).hash
   upgradedAt <- getTime
   setUpgradeCoreStateCid <- relayGovernance bridge relayer upgradeCoreStateCid govGuardianSetUpgradeVAA
   Some setUpgradeCoreState <- queryContractId guardianGovernance setUpgradeCoreStateCid
@@ -272,11 +266,17 @@ testPartyWithNoRoleHasNoCorePower = do
   coreStateDisclosure <- discloseAsGuardianGovernance bridge bridge.coreStateCid
   registryDisclosure <- discloseAsGuardianGovernance bridge bridge.emitterRegistryCid
   replayRegistryDisclosure <- discloseAsGuardianGovernance bridge bridge.replayRegistryCid
+  (governanceNodeCid, governanceNodeDisclosure) <- coreGovernanceNodeForVaa guardianGovernance govSetFeeVAA
   let asPartyWithNoRole = actAs partyWithNoRole
       allDisclosures = disclose coreStateDisclosure <> disclose registryDisclosure <> disclose replayRegistryDisclosure
+        <> disclose governanceNodeDisclosure
       authorizationAttacks =
         [ ("create CoreState naming the real gg", discardResult $ trySubmit asPartyWithNoRole do
-              createCmd coreState with consumedGovernance = Map.empty)
+              createCmd coreState)
+        , ("create the core governance trie root naming the real gg", discardResult $ trySubmit asPartyWithNoRole do
+              createCmd (mkInitialCoreGovernanceReplayNode guardianGovernance))
+        , ("archive the core governance trie root", discardResult $ trySubmit (asPartyWithNoRole <> allDisclosures) do
+              archiveCmd governanceNodeCid)
         , ("create EmitterRegistry with nextId 0 naming the real gg", discardResult $ trySubmit asPartyWithNoRole do
               createCmd (mkInitialEmitterRegistry (RegistryParties with guardianGovernance = guardianGovernance, onboardingFeeAdmin = partyWithNoRole) minimumRegistrationFee))
         , ("create ReplayRootRegistry naming the real gg", discardResult $ trySubmit asPartyWithNoRole do
@@ -302,7 +302,7 @@ testPartyWithNoRoleHasNoCorePower = do
               exerciseCmd bridge.replayRegistryCid ReplaceReplayRootRegistryFeeAdmin with newOnboardingFeeAdmin = partyWithNoRole)
         , ("SubmitGovernanceVAA with submitter Alice", discardResult $ trySubmit (asPartyWithNoRole <> allDisclosures) do
               exerciseCmd bridge.coreStateCid SubmitGovernanceVAA with
-                submitter = alice, encodedVAA = govSetFeeVAA)
+                submitter = alice, encodedVAA = govSetFeeVAA, governanceReplayNodeCid = governanceNodeCid)
         ]
   forA_ authorizationAttacks \(attackName, attack) -> attack >>= checkFailsOnMissingAuthorization attackName
   applicationVAAResult <- tryRelayGovernance bridge partyWithNoRole bridge.coreStateCid rtAppMessageBySet0
@@ -330,11 +330,11 @@ data SubmissionShape
 testRelayedGovernanceRejectsInvalidVAA : Script ()
 testRelayedGovernanceRejectsInvalidVAA = do
   let unchanged bridge _ = pure bridge.coreStateCid
-      afterSetFee bridge relayer = relayGovernance bridge relayer bridge.coreStateCid govSetFeeVAA
+      afterTransferFees bridge relayer = relayGovernance bridge relayer bridge.coreStateCid govTransferFeesVAA
       afterUpgradeToSet1 bridge _ = upgradeToSet1 bridge.guardianGovernance bridge.coreStateCid
       afterUnkeyedUpgradeToSet1 bridge relayer = relayGovernance bridge relayer bridge.coreStateCid govGuardianSetUpgradeVAA
       cases =
-        [ InvalidGovernanceCase "replay" afterSetFee govSetFeeVAA SubmittedByRelayerWithDisclosure
+        [ InvalidGovernanceCase "replay" afterTransferFees govTransferFeesVAA SubmittedByRelayerWithDisclosure
             "governance: action already consumed"
         , InvalidGovernanceCase "old guardian set" afterUpgradeToSet1 set0SetFeeZeroVAA SubmittedByRelayerWithDisclosure
             "governance: not signed by current guardian set"
@@ -358,18 +358,20 @@ testRelayedGovernanceRejectsInvalidVAA = do
     preparedCid <- invalidCase.prepare bridge relayer
     Some before <- queryContractId bridge.guardianGovernance preparedCid
     preparedDisclosure <- discloseAsGuardianGovernance bridge preparedCid
-    let submitGovernanceAs submitter = discardResult $ trySubmit (actAs relayer <> disclose preparedDisclosure) do
-          exerciseCmd preparedCid SubmitGovernanceVAA with
-            submitter, encodedVAA = invalidCase.encodedVAA
+    (governanceReplayNodeCid, nodeDisclosure) <- coreGovernanceNodeForVaa bridge.guardianGovernance invalidCase.encodedVAA
+    let submitPreparedGovernanceAs submitter =
+          discardResult $ trySubmit (actAs relayer <> disclose preparedDisclosure <> disclose nodeDisclosure) do
+            exerciseCmd preparedCid SubmitGovernanceVAA with
+              submitter, encodedVAA = invalidCase.encodedVAA, governanceReplayNodeCid
     case invalidCase.submission of
       SubmittedByRelayerWithDisclosure ->
-        submitGovernanceAs relayer >>= checkAttackFailedWith invalidCase.caseName invalidCase.expectedText
+        submitPreparedGovernanceAs relayer >>= checkAttackFailedWith invalidCase.caseName invalidCase.expectedText
       SubmittedForAnotherParty ->
-        submitGovernanceAs otherParty >>= checkFailsOnMissingAuthorization invalidCase.caseName
+        submitPreparedGovernanceAs otherParty >>= checkFailsOnMissingAuthorization invalidCase.caseName
       SubmittedWithoutDisclosure -> do
         result <- discardResult $ trySubmit relayer do
           exerciseCmd preparedCid SubmitGovernanceVAA with
-            submitter = relayer, encodedVAA = invalidCase.encodedVAA
+            submitter = relayer, encodedVAA = invalidCase.encodedVAA, governanceReplayNodeCid
         checkFailsOnUnknownContract invalidCase.caseName result
     Some after <- queryContractId bridge.guardianGovernance preparedCid
     after === before

@@ -622,6 +622,12 @@ func TestClaimedRootsNodeLookup(t *testing.T) {
 			nodes:           []testReplayNodeSpecification{{1, testGuardianGovernance, claimedRootsNamespace, ""}},
 			expectedError:   ErrReservedReplayNamespace,
 		},
+		{
+			name:            "core governance namespace",
+			lookupNamespace: cantonclient.CoreGovernanceReplayNamespace,
+			nodes:           []testReplayNodeSpecification{{1, testGuardianGovernance, claimedRootsNamespace, ""}},
+			expectedError:   ErrReservedReplayNamespace,
+		},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {

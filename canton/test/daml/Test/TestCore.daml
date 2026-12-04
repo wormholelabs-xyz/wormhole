@@ -6,6 +6,8 @@ import Daml.Script
 import DA.Assert ((===))
 import DA.Date (Month(Jan), date)
 import DA.Either (isRight)
+import DA.Action (when)
+import DA.Functor (void)
 import DA.Foldable (forA_)
 import DA.Map qualified as Map
 import DA.Optional (fromOptional, fromSome)
@@ -21,7 +23,7 @@ import Wormhole.Core.GuardianSet
 import Wormhole.Core.Replay
 import Wormhole.Core.State
 import Wormhole.Core.Setup
-import Wormhole.Core.VAA ()   -- HasField instances for VAA record-dot access
+import Wormhole.Core.VAA (parseVAA)
 import Test.MockToken (mintAndAllocate)
 
 -- Tilt devnet guardian address.
@@ -98,8 +100,68 @@ setupWithGenesisGuardianSetIndex partyLabel genesisIndex optionalFeeInstrument =
                  feeInstrument feeCustody)
   _ <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
   _ <- submit guardianGovernance do createCmd (mkInitialReplayRootRegistry registryParties minimumClaimFee)
-  _ <- submit guardianGovernance do createCmd (mkInitialClaimedRootsNode guardianGovernance)
+  _ <- submit guardianGovernance do createCmd (mkInitialClaimedRootsNode guardianGovernance [])
+  _ <- submit guardianGovernance do createCmd (mkInitialCoreGovernanceReplayNode guardianGovernance)
   pure (guardianGovernance, coreStateCid)
+
+-- | Disclosure-service simulation: the node of the core governance trie of @guardianGovernance@
+-- that covers @digest@. Creates the root first when the trie has no node (a test 'CoreState'
+-- created without 'setup').
+coreGovernanceNodeCovering : Party -> VaaDigest -> Script (ContractId ReplayNode, Disclosure)
+coreGovernanceNodeCovering guardianGovernance digest = do
+  let isCoreGovernanceNode node =
+        node.consumer == guardianGovernance
+          && node.guardianGovernance == guardianGovernance
+          && node.namespace == coreGovernanceReplayNamespace
+  trieNodes <- filter (isCoreGovernanceNode . snd) <$> query @ReplayNode guardianGovernance
+  when (null trieNodes) do
+    void $ submit guardianGovernance do createCmd (mkInitialCoreGovernanceReplayNode guardianGovernance)
+  nodes <- filter (isCoreGovernanceNode . snd) <$> query @ReplayNode guardianGovernance
+  case filter (\(_, node) -> hexTextOf node.prefix `T.isPrefixOf` hexTextOf digest) nodes of
+    [(nodeCid, _)] -> do
+      nodeDisclosure <- fromSome <$> queryDisclosure guardianGovernance nodeCid
+      pure (nodeCid, nodeDisclosure)
+    coveringNodes -> abort ("expected one covering core governance node, found " <> show (length coveringNodes))
+
+-- | The core governance trie of @guardianGovernance@ records @digest@.
+checkCoreGovernanceTrieRecords : Party -> VaaDigest -> Script ()
+checkCoreGovernanceTrieRecords guardianGovernance digest = do
+  (nodeCid, _) <- coreGovernanceNodeCovering guardianGovernance digest
+  Some node <- queryContractId guardianGovernance nodeCid
+  assertMsg ("core governance trie does not record " <> hexTextOf digest) (checkReplayNodeRecordsDigest node digest)
+
+-- | The core governance node for @encodedVAA@: the root while the trie has one node, so a
+-- malformed VAA reaches the choice; otherwise the node covering the VAA digest.
+coreGovernanceNodeForVaa : Party -> EncodedVaa -> Script (ContractId ReplayNode, Disclosure)
+coreGovernanceNodeForVaa guardianGovernance encodedVAA = do
+  rootCandidate <- coreGovernanceNodeCovering guardianGovernance (parseHexTextOrAbort (mconcat (replicate 64 "0")))
+  Some rootCandidateNode <- queryContractId guardianGovernance (fst rootCandidate)
+  if hexTextOf rootCandidateNode.prefix == ""
+    then pure rootCandidate
+    else coreGovernanceNodeCovering guardianGovernance (parseVAA encodedVAA).hash
+
+-- | 'SubmitGovernanceVAA' as @submitter@ with the 'CoreState' and the core governance node
+-- for the VAA disclosed (fetched as guardianGovernance).
+trySubmitGovernanceVAAAs : Party -> Party -> ContractId CoreState -> EncodedVaa -> Script (Either SubmitError GovernanceSubmission)
+trySubmitGovernanceVAAAs guardianGovernance submitter coreStateCid encodedVAA = do
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  (governanceReplayNodeCid, nodeDisclosure) <- coreGovernanceNodeForVaa guardianGovernance encodedVAA
+  trySubmit (actAs submitter <> disclose coreStateDisclosure <> disclose nodeDisclosure) do
+    exerciseCmd coreStateCid SubmitGovernanceVAA with submitter, encodedVAA, governanceReplayNodeCid
+
+-- | 'trySubmitGovernanceVAAAs' that must commit; returns the successor 'CoreState'.
+submitGovernanceAs : Party -> Party -> ContractId CoreState -> EncodedVaa -> Script (ContractId CoreState)
+submitGovernanceAs guardianGovernance submitter coreStateCid encodedVAA =
+  trySubmitGovernanceVAAAs guardianGovernance submitter coreStateCid encodedVAA >>= \case
+    Right submission -> pure submission.coreStateCid
+    Left submitError -> abort ("governance submit failed: " <> show submitError)
+
+-- | 'trySubmitGovernanceVAAAs' that must fail.
+submitGovernanceMustFailAs : Party -> Party -> ContractId CoreState -> EncodedVaa -> Script ()
+submitGovernanceMustFailAs guardianGovernance submitter coreStateCid encodedVAA =
+  trySubmitGovernanceVAAAs guardianGovernance submitter coreStateCid encodedVAA >>= \case
+    Right _ -> abort "governance submit committed, expected a failure"
+    Left _ -> pure ()
 
 -- | Disclosure-service simulation: the claimed-roots node of @guardianGovernance@ covering
 -- 'claimedRootDigest' of @(consumer, namespace)@.
@@ -179,13 +241,6 @@ publishVia guardianGovernance coreStateCid owner emitterCid nonce payload consis
       coreStateCid = coreStateCid
       payer = owner
       feeAllocation = None
-
--- | Apply a governance VAA as @submitter@; 'CoreState' disclosure comes from guardianGovernance.
-submitGovernanceAs : Party -> Party -> ContractId CoreState -> EncodedVaa -> Script (ContractId CoreState)
-submitGovernanceAs guardianGovernance submitter coreStateCid encodedVAA = do
-  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
-  submit (actAs submitter <> disclose coreStateDisclosure) do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with submitter, encodedVAA
 
 -- | Publishing increments the emitter sequence and yields the expected 'WormholeMessage'; the
 -- second publish uses the successor cid returned by 'PublishMessage'.
@@ -430,21 +485,12 @@ testVerifyVAAResolvesSigningSetByGlobalIndex = do
 testGovernanceFromNonZeroGenesis : Script ()
 testGovernanceFromNonZeroGenesis = do
   (guardianGovernance, coreStateCid) <- setupAtGuardianSetIndex "GovernanceAt7" nonZeroGenesisGuardianSetIndex
-  submitMustFail guardianGovernance do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance
-      encodedVAA = govGuardianSetUpgradeVAA
-  feeCoreStateCid <- submit guardianGovernance do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance
-      encodedVAA = govSetFeeVAASignedBySet7
+  submitGovernanceMustFailAs guardianGovernance guardianGovernance coreStateCid govGuardianSetUpgradeVAA
+  feeCoreStateCid <- submitGovernanceAs guardianGovernance guardianGovernance coreStateCid govSetFeeVAASignedBySet7
   Some feeState <- queryContractId guardianGovernance feeCoreStateCid
   feeState.messageFee === 1000
   upgradedAt <- getTime
-  upgradedCoreStateCid <- submit guardianGovernance do
-    exerciseCmd feeCoreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance
-      encodedVAA = govGuardianSetUpgrade7To8VAA
+  upgradedCoreStateCid <- submitGovernanceAs guardianGovernance guardianGovernance feeCoreStateCid govGuardianSetUpgrade7To8VAA
   Some upgradedState <- queryContractId guardianGovernance upgradedCoreStateCid
   upgradedState.guardianSetIndex === 8
   Map.keys upgradedState.guardianSets === [7, 8]
@@ -503,10 +549,10 @@ tryCreateCoreStateWithGuardianSets partyLabel currentIndex storedSets = do
                        GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]
                        feeInstrument feeCustody
   trySubmit (actAs guardianGovernance <> actAs feeCustody) do
-    -- A governance digest lifts the genesis key rule, so each row tests the set rules alone.
+    -- Genesis index 0: a current index above it lifts the genesis key rule, so each row tests the set rules alone.
     createCmd genesisState with
       guardianSetIndex = currentIndex, guardianSets = storedSets
-      consumedGovernance = Map.singleton (parseHexTextOrAbort (mconcat (replicate 64 "a"))) 0
+      genesisGuardianSetIndex = 0
 
 -- | The 'CoreState' template precondition rejects each malformed guardian set map.
 testCoreStatePreconditionRejectsMalformedGuardianSets : Script ()
@@ -675,14 +721,8 @@ testGovernanceSetMessageFee = do
 testGovernanceReplayRejected : Script ()
 testGovernanceReplayRejected = do
   (guardianGovernance, coreStateCid) <- setup
-  newCoreStateCid <- submit guardianGovernance do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance
-      encodedVAA = govSetFeeVAA
-  submitMustFail guardianGovernance do
-    exerciseCmd newCoreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance
-      encodedVAA = govSetFeeVAA
+  newCoreStateCid <- submitGovernanceAs guardianGovernance guardianGovernance coreStateCid govSetFeeVAA
+  submitGovernanceMustFailAs guardianGovernance guardianGovernance newCoreStateCid govSetFeeVAA
 
 -- | GuardianSetUpgrade(0 -> 1) to deterministic devnet key 1, signed by set 0.
 -- Generated by node/hack/canton_localnet_vaa (-kind guardian-set-upgrade -sequence 2).
@@ -720,10 +760,7 @@ testGuardianSetUpgradeExpiry : Script ()
 testGuardianSetUpgradeExpiry = do
   (guardianGovernance, coreStateCid) <- setup
   upgradedAt <- getTime
-  newCoreStateCid <- submit guardianGovernance do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance
-      encodedVAA = govGuardianSetUpgradeVAA
+  newCoreStateCid <- submitGovernanceAs guardianGovernance guardianGovernance coreStateCid govGuardianSetUpgradeVAA
   Some coreState <- queryContractId guardianGovernance newCoreStateCid
   coreState.guardianSetIndex === 1
   guardianAddressesOf (fromSome (Map.lookup 1 coreState.guardianSets)) === [devnetGuardianSet1Key]
@@ -740,10 +777,7 @@ testGuardianSetUpgradeExpiry = do
   set1Vaa.guardianSetIndex === 1
   set0Vaa <- submit guardianGovernance do verifyWith govSetFeeVAA
   set0Vaa.guardianSetIndex === 0
-  submitMustFail guardianGovernance do
-    exerciseCmd attachedCoreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance
-      encodedVAA = set0SetFeeZeroVAA
+  submitGovernanceMustFailAs guardianGovernance guardianGovernance attachedCoreStateCid set0SetFeeZeroVAA
   -- EVM boundary in whole seconds: accepted through the last microsecond of the expiry second.
   passTime (seconds guardianSetExpirySeconds)
   getTime >>= (=== addRelTime upgradedAt (seconds guardianSetExpirySeconds))

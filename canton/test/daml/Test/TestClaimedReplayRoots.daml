@@ -47,17 +47,19 @@ testClaimedRootDigestIsInjectiveOnPairs = do
   length digests === length pairs
   unique digests === True
 
--- | Genesis creates one empty claimed-roots root for guardianGovernance.
+-- | Genesis creates one claimed-roots root for guardianGovernance that records only the core governance pair.
 testGenesisCreatesOneClaimedRootsNode : Script ()
 testGenesisCreatesOneClaimedRootsNode = do
   (guardianGovernance, _) <- setup
   nodes <- query @ReplayNode guardianGovernance
   case filter (\(_, node) -> node.namespace == claimedRootsNamespace) nodes of
     [(_, claimedRootsNode)] -> do
-      claimedRootsNode === mkInitialClaimedRootsNode guardianGovernance
+      claimedRootsNode === mkInitialClaimedRootsNode guardianGovernance []
       claimedRootsNode.consumer === guardianGovernance
       hexTextOf claimedRootsNode.prefix === ""
-      Set.size claimedRootsNode.consumed === 0
+      Set.size claimedRootsNode.consumed === 1
+      assertMsg "records the core governance pair"
+        (checkReplayNodeRecordsDigest claimedRootsNode (claimedRootDigest guardianGovernance coreGovernanceReplayNamespace))
     claimedRootsNodes -> abort ("expected one claimed-roots node, found " <> show (length claimedRootsNodes))
 
 data ClaimantRole = ClaimByIntegrator | ClaimByGuardianGovernance
@@ -174,9 +176,9 @@ testClaimReplayRootOncePerPair = do
     createCmd ReplayNode with
       consumer = integrator, guardianGovernance, namespace = claimedRootsNamespace
       prefix = parseHexTextOrAbort "", consumed = Set.empty
-  _ <- submit rogueGovernance do createCmd (mkInitialClaimedRootsNode rogueGovernance)
+  _ <- submit rogueGovernance do createCmd (mkInitialClaimedRootsNode rogueGovernance [])
   _ <- submit (actAs guardianGovernance <> actAs rogueGovernance) do
-    createCmd (mkInitialClaimedRootsNode guardianGovernance) with guardianGovernance = rogueGovernance
+    createCmd (mkInitialClaimedRootsNode guardianGovernance []) with guardianGovernance = rogueGovernance
   let fixture = ClaimFixture with guardianGovernance, integrator, rogueGovernance
   forA_ claimRootCases \claimCase -> do
     let consumer = case claimCase.claimant of
@@ -234,16 +236,13 @@ testSameGuardianGovernanceRegenesisReusesClaimedRootsTree = do
     Right _ -> pure ()
   Some firstCoreState <- queryContractId guardianGovernance firstCoreStateCid
   [(firstRegistryCid, firstRegistry)] <- query @ReplayRootRegistry guardianGovernance
-  let replayRecord = governanceReplayRecordForRegenesis [firstCoreState]
-      regenesisSets = guardianSetsForRegenesis [firstCoreState]
+  let regenesisSets = guardianSetsForRegenesis [firstCoreState]
   submit (actAs guardianGovernance <> actAs firstCoreState.feeRecipient) do archiveCmd firstCoreStateCid
   submit guardianGovernance do archiveCmd firstRegistryCid
   _ <- submit (actAs guardianGovernance <> actAs firstCoreState.feeRecipient) do
     createCmd firstCoreState with
       guardianSetIndex = regenesisSets.guardianSetIndex
       guardianSets = regenesisSets.guardianSets
-      consumedGovernance = replayRecord.consumedGovernance
-      evictedGovernanceMaxTimestampSeconds = replayRecord.evictedGovernanceMaxTimestampSeconds
   _ <- submit guardianGovernance do
     createCmd (mkInitialReplayRootRegistry
       (RegistryParties with guardianGovernance, onboardingFeeAdmin = firstRegistry.onboardingFeeAdmin) minimumClaimFee)

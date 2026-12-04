@@ -28,8 +28,6 @@ readonly FORGED_VALUE_CASES=(
   "CoreState guardian public key tag 00|CoreStateGuardianPublicKey|GuardianPublicKey|00${DEVNET_PUBLIC_KEY_HEX:2}|$PRECONDITION_FRAGMENT"
   "CoreState guardian public key uppercase|CoreStateGuardianPublicKey|GuardianPublicKey|${DEVNET_PUBLIC_KEY_HEX^^}|$PRECONDITION_FRAGMENT"
   "CoreState guardian public key valid|CoreStateGuardianPublicKey|GuardianPublicKey|$DEVNET_PUBLIC_KEY_HEX|accepted"
-  "CoreState consumed digest odd length|CoreStateConsumedGovernanceDigest|VaaDigest|${VALID_DIGEST_HEX:1}|$PRECONDITION_FRAGMENT"
-  "CoreState consumed digest valid|CoreStateConsumedGovernanceDigest|VaaDigest|$VALID_DIGEST_HEX|accepted"
   "ParseAndVerifyVAA uppercase VAA|ParseAndVerifyEncodedVaa|EncodedVaa|${VALID_DIGEST_HEX^^}${VALID_DIGEST_HEX^^}|encodedVAA is not a well-formed EncodedVaa"
   "ParseAndVerifyVAA 0x VAA|ParseAndVerifyEncodedVaa|EncodedVaa|0x${VALID_DIGEST_HEX}${VALID_DIGEST_HEX}|encodedVAA is not a well-formed EncodedVaa"
   "SubmitGovernanceVAA odd-length VAA|SubmitGovernanceEncodedVaa|EncodedVaa|${VALID_DIGEST_HEX}${VALID_DIGEST_HEX}0|encodedVAA is not a well-formed EncodedVaa"

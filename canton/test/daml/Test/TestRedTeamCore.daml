@@ -27,7 +27,7 @@ import Wormhole.Core.VAA (VAA)
 import Test.MockToken
 import Test.TestCore
   ( claimedRootsNodeCovering, devnetGenesisGuardian, govSetFeeVAA, payOnboardingFee, publishVia, registerEmitter
-  , registerEmitterPaidBy, setup, setupWithInstrument )
+  , registerEmitterPaidBy, setup, setupWithInstrument, submitGovernanceAs, trySubmitGovernanceVAAAs )
 
 -- Generated fixtures (CANTON_VECTORGEN=write rewrites these)
 
@@ -152,15 +152,14 @@ checkNoAttackAccepted : Text -> [Text] -> Script ()
 checkNoAttackAccepted finding acceptedAttacks =
   assertMsg (finding <> ": attacks accepted: " <> show acceptedAttacks) (null acceptedAttacks)
 
+-- | Governance submit as guardianGovernance, which also reads the covering governance node.
 submitGovernance : Party -> ContractId CoreState -> EncodedVaa -> Script (ContractId CoreState)
-submitGovernance submitter coreStateCid encodedVAA = submit submitter do
-  exerciseCmd coreStateCid SubmitGovernanceVAA with submitter, encodedVAA
+submitGovernance guardianGovernance = submitGovernanceAs guardianGovernance guardianGovernance
 
 checkGovernanceRejectedWith : Text -> Text -> Party -> ContractId CoreState -> EncodedVaa -> Script ()
-checkGovernanceRejectedWith attack expectedSubstring submitter coreStateCid encodedVAA = do
-  submitResult <- trySubmit submitter do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with submitter, encodedVAA
-  checkAttackFailedWith attack expectedSubstring submitResult
+checkGovernanceRejectedWith attack expectedSubstring guardianGovernance coreStateCid encodedVAA =
+  trySubmitGovernanceVAAAs guardianGovernance guardianGovernance coreStateCid encodedVAA
+    >>= checkAttackFailedWith attack expectedSubstring
 
 verifyVAA : Party -> ContractId CoreState -> EncodedVaa -> Script VAA
 verifyVAA verifier coreStateCid encodedVAA = submit verifier do
@@ -365,13 +364,9 @@ testRedTeamA9MalformedGovernancePayloads = do
 testRedTeamA9GovernancePayloadExactLength : Script ()
 testRedTeamA9GovernancePayloadExactLength = do
   (setFeeGovernance, setFeeCoreStateCid) <- setup
-  setFeeResult <- trySubmit setFeeGovernance do
-    exerciseCmd setFeeCoreStateCid SubmitGovernanceVAA with
-      submitter = setFeeGovernance, encodedVAA = rtSetMessageFeeTrailingByte
+  setFeeResult <- trySubmitGovernanceVAAAs setFeeGovernance setFeeGovernance setFeeCoreStateCid rtSetMessageFeeTrailingByte
   (upgradeGovernance, upgradeCoreStateCid) <- setup
-  upgradeResult <- trySubmit upgradeGovernance do
-    exerciseCmd upgradeCoreStateCid SubmitGovernanceVAA with
-      submitter = upgradeGovernance, encodedVAA = rtGuardianSetUpgradeTrailingByte
+  upgradeResult <- trySubmitGovernanceVAAAs upgradeGovernance upgradeGovernance upgradeCoreStateCid rtGuardianSetUpgradeTrailingByte
   checkNoAttackAccepted "A9 governance payload with a trailing byte"
     ([ "SetMessageFee" | isAttackAccepted setFeeResult ] <> [ "GuardianSetUpgrade" | isAttackAccepted upgradeResult ])
 
@@ -1003,7 +998,7 @@ testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter = do
       guardianGovernanceEmitterCid <- registerEmitterPaidBy guardianGovernance guardianGovernance unrelatedPayer
       replayRootRegistryCid <- submit guardianGovernance do
         createCmd (mkInitialReplayRootRegistry registryParties (feeDueAtChargePoint ChargeOnClaimReplayRoot))
-      claimedRootsNodeCid <- submit guardianGovernance do createCmd (mkInitialClaimedRootsNode guardianGovernance)
+      claimedRootsNodeCid <- submit guardianGovernance do createCmd (mkInitialClaimedRootsNode guardianGovernance [])
       forgedPublishAllocation <- allocateWithFeeRegistryAttack guardianGovernance unrelatedPayer feeCustody
         guardianGovernanceInstrument (feeToDecimal (feeDueAtChargePoint ChargeOnClaimReplayRoot))
         PublishOnEmitter with

@@ -13,7 +13,7 @@ import Wormhole.Core.Fees (feeToDecimal, emptyExtraArgs)
 import Wormhole.Core.Setup
 import Wormhole.Core.State
 import Test.MockToken
-import Test.TestCore (claimedRootsNodeCovering, devnetGenesisGuardian, govSetFeeVAA, payOnboardingFee, registerEmitter, setupWithInstrument)
+import Test.TestCore (claimedRootsNodeCovering, devnetGenesisGuardian, govSetFeeVAA, payOnboardingFee, registerEmitter, setupWithInstrument, submitGovernanceAs)
 import Wormhole.Core.Bytes
 
 -- | Bridge with a mock fee instrument; govSetFeeVAA sets messageFee = 1000 when submitted.
@@ -46,10 +46,7 @@ testMessageFeeLifecycle = do
   msg0.sequence === 0
 
   -- Governance raises the fee to 1000.
-  coreStateCid' <- submit guardianGovernance do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance
-      encodedVAA = govSetFeeVAA
+  coreStateCid' <- submitGovernanceAs guardianGovernance guardianGovernance coreStateCid govSetFeeVAA
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid'
   let emId1 = emitterCidAfterFirstPublish
 
@@ -90,10 +87,7 @@ testFeeValidationMatrix = do
   alice <- allocateParty "MatrixAlice"
   mallory <- allocateParty "MatrixMallory"
   emitterCid <- registerEmitter guardianGovernance alice
-  coreStateCid' <- submit guardianGovernance do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance
-      encodedVAA = govSetFeeVAA
+  coreStateCid' <- submitGovernanceAs guardianGovernance guardianGovernance coreStateCid govSetFeeVAA
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid'
   now <- getTime
   let publishWith feePay = exerciseCmd emitterCid PublishMessage with
@@ -171,10 +165,7 @@ testOverpayTransfersWholeAmount = do
   (guardianGovernance, mockAdmin, coreStateCid, mockFeeInstrument, feeRecipient) <- setupFees
   alice <- allocateParty "OverpayAlice"
   emitterCid <- registerEmitter guardianGovernance alice
-  coreStateCid' <- submit guardianGovernance do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance
-      encodedVAA = govSetFeeVAA
+  coreStateCid' <- submitGovernanceAs guardianGovernance guardianGovernance coreStateCid govSetFeeVAA
   coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid'
   feePay <- mintAndAllocate mockAdmin alice feeRecipient mockFeeInstrument (feeToDecimal (2 * mockFee))
   _ <- submit (actAs alice <> disclose coreStateDisclosure) do
@@ -335,10 +326,7 @@ testClaimFee = do
 testNoSpuriousWithdrawalAuthorization : Script ()
 testNoSpuriousWithdrawalAuthorization = do
   (guardianGovernance, _, coreStateCid, _, _) <- setupFees
-  _ <- submit guardianGovernance do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with
-      submitter = guardianGovernance
-      encodedVAA = govSetFeeVAA
+  _ <- submitGovernanceAs guardianGovernance guardianGovernance coreStateCid govSetFeeVAA
   auths <- query @FeeWithdrawalAuthorization guardianGovernance
   auths === []
 
@@ -359,10 +347,7 @@ testPublishPinsGuardianGovernance = do
   fakeCoreStateCid <- submit (actAs rogueGov <> actAs rogueFeeCustody) do
     createCmd (mkInitialCoreState rogueGov solanaGovernanceChainId
                  defaultGovernanceContract (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]) mockFeeInstrument rogueFeeCustody)
-  fakeCoreStateCid' <- submit rogueGov do
-    exerciseCmd fakeCoreStateCid SubmitGovernanceVAA with
-      submitter = rogueGov
-      encodedVAA = govSetFeeVAA
+  fakeCoreStateCid' <- submitGovernanceAs rogueGov rogueGov fakeCoreStateCid govSetFeeVAA
   fakeDisclosure <- fromSome <$> queryDisclosure rogueGov fakeCoreStateCid'
   feePay <- mintAndAllocate mockAdmin alice rogueFeeCustody mockFeeInstrument (feeToDecimal mockFee)
   submitResult <- trySubmit (actAs alice <> disclose fakeDisclosure) do
