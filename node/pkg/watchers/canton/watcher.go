@@ -554,6 +554,13 @@ func (e *Watcher) Run(ctx context.Context) error {
 	if e.packageMetadataRecheckInterval <= 0 {
 		return fmt.Errorf("canton: the package metadata recheck interval must be positive")
 	}
+	// Redundant with Create; covers a Watcher literal.
+	if e.processorGuardianSet == nil && !e.unsafeDevMode {
+		return fmt.Errorf("canton: the processor guardian set must be set outside unsafe dev mode")
+	}
+	if e.processorGuardianSetPollInterval <= 0 {
+		return fmt.Errorf("canton: the processor guardian set poll interval must be positive")
+	}
 
 	p2p.DefaultRegistry.SetNetworkStats(vaa.ChainIDCanton, &gossipv1.Heartbeat_Network{
 		ContractAddress: e.heartbeatContractAddress(),
@@ -569,6 +576,12 @@ func (e *Watcher) Run(ctx context.Context) error {
 		zap.Bool("unsafeDevMode", e.unsafeDevMode),
 	)
 	reportAcceptedPackageIDs(logger, e.acceptedPackageIDs, time.Now())
+
+	// SECURITY: the processor drops observations until it has a guardian set, and the cursor would pass them (F-33).
+	// Assumes setC never carries nil: the processor stores a nil set in p.gs but not in its guardian set state.
+	if err := e.waitForProcessorGuardianSet(ctx, logger); err != nil {
+		return err
+	}
 
 	// Local client: each supervisor restart dials a fresh connection and the
 	// goroutines below cannot see a closed client at shutdown.
@@ -670,6 +683,40 @@ func (e *Watcher) Run(ctx context.Context) error {
 		return ctx.Err()
 	case err := <-errC:
 		return err
+	}
+}
+
+// processorGuardianSetWaitLogInterval is the period of the log line while Run waits for the processor guardian set.
+const processorGuardianSetWaitLogInterval = 30 * time.Second
+
+// waitForProcessorGuardianSet returns nil once the processor has a guardian set, or ctx.Err().
+// Unbounded by design: the watcher must not stream before the processor accepts observations.
+func (e *Watcher) waitForProcessorGuardianSet(ctx context.Context, logger *zap.Logger) error {
+	if e.processorGuardianSet == nil {
+		if !e.unsafeDevMode {
+			panic("canton: nil processor guardian set outside unsafe dev mode")
+		}
+		return nil
+	}
+	if e.processorGuardianSet.Get() != nil {
+		return nil
+	}
+	logger.Info("waiting for the processor guardian set before the update stream starts")
+	pollTicker := time.NewTicker(e.processorGuardianSetPollInterval)
+	defer pollTicker.Stop()
+	logTicker := time.NewTicker(processorGuardianSetWaitLogInterval)
+	defer logTicker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-logTicker.C:
+			logger.Info("still waiting for the processor guardian set before the update stream starts")
+		case <-pollTicker.C:
+			if e.processorGuardianSet.Get() != nil {
+				return nil
+			}
+		}
 	}
 }
 
