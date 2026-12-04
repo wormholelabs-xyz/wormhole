@@ -77,6 +77,11 @@ type fakeClient struct {
 	vettedPackageMetadataErr       error
 	vettedPackageMetadataErrByCall map[int]error // keyed by 1-based call number
 	vettedPackageMetadataCalls     int
+	// onListVettedPackageMetadata runs on each ListVettedPackageMetadata call, outside the lock.
+	onListVettedPackageMetadata func()
+
+	participantPrunedUpToInclusive    int64
+	participantPrunedUpToInclusiveErr error
 
 	subCalls   int
 	subBegin   int64                   // beginExclusive of the latest SubscribeUpdates
@@ -141,6 +146,12 @@ func (f *fakeClient) GetTransactionByUpdateID(_ context.Context, updateID canton
 
 func (f *fakeClient) ListVettedPackageMetadata(_ context.Context, packageIDs []cantonclient.PackageID) ([]cantonclient.VettedPackageMetadata, error) {
 	f.mu.Lock()
+	onListVettedPackageMetadata := f.onListVettedPackageMetadata
+	f.mu.Unlock()
+	if onListVettedPackageMetadata != nil {
+		onListVettedPackageMetadata()
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(packageIDs) == 0 {
 		return nil, fmt.Errorf("ListVettedPackageMetadata: no package ids")
@@ -157,6 +168,15 @@ func (f *fakeClient) ListVettedPackageMetadata(_ context.Context, packageIDs []c
 	}
 	responseIndex := min(f.vettedPackageMetadataCalls, len(f.vettedPackageMetadataResponses)) - 1
 	return f.vettedPackageMetadataResponses[responseIndex], nil
+}
+
+func (f *fakeClient) GetParticipantPrunedUpToInclusive(_ context.Context) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.participantPrunedUpToInclusiveErr != nil {
+		return 0, f.participantPrunedUpToInclusiveErr
+	}
+	return f.participantPrunedUpToInclusive, nil
 }
 
 func (f *fakeClient) ReadPublishesInRange(context.Context, int64, int64, cantonclient.TemplateID, string) ([]cantonclient.CantonTransactionEvent, error) {

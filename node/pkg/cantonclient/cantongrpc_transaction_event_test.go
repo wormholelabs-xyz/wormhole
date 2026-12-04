@@ -35,7 +35,10 @@ func TestSubscribeUpdatesEmitsOneEventPerStreamPosition(t *testing.T) {
 		{name: "transaction with three messages", responses: []*apiv2.GetUpdatesResponse{threeMessages}, wantOffsets: []int64{11}, wantSequences: [][]uint64{{5, 6, 7}}},
 		{name: "transaction without a message", responses: []*apiv2.GetUpdatesResponse{streamedTransaction(otherUpdateIDHex, 12)}, wantOffsets: []int64{12}, wantSequences: [][]uint64{nil}},
 		{name: "offset checkpoint", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(13)}, wantOffsets: []int64{13}, wantSequences: [][]uint64{nil}},
-		{name: "checkpoint at the offset of the previous transaction", responses: []*apiv2.GetUpdatesResponse{threeMessages, streamedOffsetCheckpoint(11)}, wantOffsets: []int64{11, 11}, wantSequences: [][]uint64{{5, 6, 7}, nil}},
+		{name: "checkpoint at the offset of the previous transaction is skipped", responses: []*apiv2.GetUpdatesResponse{threeMessages, streamedOffsetCheckpoint(11), streamedOffsetCheckpoint(12)}, wantOffsets: []int64{11, 12}, wantSequences: [][]uint64{{5, 6, 7}, nil}},
+		{name: "checkpoint below the begin offset is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(9), streamedOffsetCheckpoint(13)}, wantOffsets: []int64{13}, wantSequences: [][]uint64{nil}},
+		{name: "checkpoint at the begin offset is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(10), streamedOffsetCheckpoint(13)}, wantOffsets: []int64{13}, wantSequences: [][]uint64{nil}},
+		{name: "checkpoint below the previous checkpoint is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(13), streamedOffsetCheckpoint(12), streamedTransaction(sampleUpdateIDHex, 14, publishMessageEvent(pinnedPackageID, 5))}, wantOffsets: []int64{13, 14}, wantSequences: [][]uint64{nil, {5}}},
 		{name: "reassignment is not a stream position", responses: []*apiv2.GetUpdatesResponse{streamedReassignment(14), streamedOffsetCheckpoint(15)}, wantOffsets: []int64{15}, wantSequences: [][]uint64{nil}},
 	}
 	for _, tc := range cases {
@@ -72,10 +75,12 @@ func TestSubscribeUpdatesFailsOnOutOfOrderOffset(t *testing.T) {
 		responses []*apiv2.GetUpdatesResponse
 		wantErr   string
 	}{
-		{name: "checkpoint below the begin offset", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(9)}, wantErr: "precedes"},
 		{name: "zero checkpoint offset", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(0)}, wantErr: "not positive"},
 		{name: "transaction below the previous offset", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(12), streamedTransaction(sampleUpdateIDHex, 11, publishMessageEvent(pinnedPackageID, 5))}, wantErr: "precedes"},
 		{name: "transaction with messages at the previous offset", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(12), streamedTransaction(sampleUpdateIDHex, 12, publishMessageEvent(pinnedPackageID, 5))}, wantErr: "repeats"},
+		{name: "transaction without a message at the previous offset", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(12), streamedTransaction(otherUpdateIDHex, 12)}, wantErr: "repeats"},
+		{name: "transaction without a message at the begin offset", responses: []*apiv2.GetUpdatesResponse{streamedTransaction(otherUpdateIDHex, 10)}, wantErr: "repeats"},
+		{name: "transaction without a message below the begin offset", responses: []*apiv2.GetUpdatesResponse{streamedTransaction(otherUpdateIDHex, 9)}, wantErr: "precedes"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

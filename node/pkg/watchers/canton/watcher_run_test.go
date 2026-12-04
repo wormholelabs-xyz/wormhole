@@ -309,7 +309,7 @@ func TestRunGatesPublishOnPackageMetadata(t *testing.T) {
 		{name: "not vetted current emits", responses: [][]cantonclient.VettedPackageMetadata{{}}, event: eventWithRole(100, cantonclient.AcceptedPackageRoleCurrent), wantSubscribe: true, wantEmitted: true},
 		{name: "not vetted retiring with verified current emits", responses: [][]cantonclient.VettedPackageMetadata{{testCurrentVerifiedMetadata}}, event: eventWithRole(100, cantonclient.AcceptedPackageRoleRetiring), wantSubscribe: true, wantEmitted: true},
 		{name: "dev mode not vetted then verified on demand emits", unsafeDevMode: true, responses: [][]cantonclient.VettedPackageMetadata{{}, {testCurrentVerifiedMetadata}}, event: eventWithRole(100, cantonclient.AcceptedPackageRoleCurrent), wantSubscribe: true, wantEmitted: true},
-		{name: "dev mode never verified retiring drops without a rewind", unsafeDevMode: true, responses: [][]cantonclient.VettedPackageMetadata{{testCurrentVerifiedMetadata}}, event: eventWithRole(100, cantonclient.AcceptedPackageRoleRetiring), wantSubscribe: true},
+		{name: "dev mode never verified retiring drops without a pump restart", unsafeDevMode: true, responses: [][]cantonclient.VettedPackageMetadata{{testCurrentVerifiedMetadata}}, event: eventWithRole(100, cantonclient.AcceptedPackageRoleRetiring), wantSubscribe: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
