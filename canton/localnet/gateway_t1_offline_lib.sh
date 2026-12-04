@@ -12,6 +12,10 @@ readonly CORE_DISCLOSURE_AUTH_PROXY_PORT=7662
 readonly CORE_DISCLOSURE_LISTEN_ADDRESS="127.0.0.1:7660"
 readonly CORE_DISCLOSURE_STATUS_ADDRESS="127.0.0.1:7661"
 readonly CORE_DISCLOSURE_URL="https://$CORE_DISCLOSURE_PROXY_CONTAINER:$CORE_DISCLOSURE_PROXY_PORT"
+# Wormhole.Ntt.Ledger.maxTrackedCustodyHoldings of ntt 0.9.0.
+readonly MAX_TRACKED_CUSTODY_HOLDINGS=8
+# Role prefix of the NTT disclosure service (f0caeaf4 or later) for each holding a LockedLedger tracks.
+readonly TRACKED_CUSTODY_HOLDING_ROLE_PREFIX="tracked custody Holding "
 
 # check_core_disclosure_url <url>: the rules of checkCoreDisclosureURL of the NTT disclosure service. An absolute URL
 # with a host and no userinfo, query or fragment; https, or http to a loopback IP address.
@@ -124,6 +128,56 @@ await_command_succeeds() {
   done
   echo "await_command_succeeds: '$*' fails after $max_polls polls" >&2
   return 1
+}
+
+# tracked_custody_holding_cids <release-flow-json>: JSON array of the contract ids of the roles
+# "tracked custody Holding 0" to "tracked custody Holding <n-1>", in index order. Release spends all of them.
+tracked_custody_holding_cids() {
+  local release_flow="$1" unreadable_roles tracked_count holding_cids
+  if ! jq -e 'type == "object" and (.disclosures | type == "array")' <<<"$release_flow" > /dev/null 2>&1; then
+    echo "release set is not a flow set with a disclosures array: '${release_flow:0:200}'" >&2
+    return 1
+  fi
+  unreadable_roles="$(jq -r --arg prefix "$TRACKED_CUSTODY_HOLDING_ROLE_PREFIX" \
+    '[(.missing // [])[] | .role | select(startswith($prefix))] | join(", ")' <<<"$release_flow")"
+  if [[ -n "$unreadable_roles" ]]; then
+    echo "release set has unreadable tracked custody holdings: $unreadable_roles" >&2
+    return 1
+  fi
+  tracked_count="$(jq -r --arg prefix "$TRACKED_CUSTODY_HOLDING_ROLE_PREFIX" \
+    '[.disclosures[] | select(.role | startswith($prefix))] | length' <<<"$release_flow")"
+  if (( tracked_count == 0 )); then
+    if jq -e '[.disclosures[] | select(.role == "custody pot Holding")] | length > 0' <<<"$release_flow" > /dev/null; then
+      echo "release set has the role 'custody pot Holding' of an older disclosure service; use an image from NTT f0caeaf4 or later" >&2
+    else
+      echo "release set has no tracked custody Holding role: $(jq -c '[.disclosures[].role]' <<<"$release_flow")" >&2
+    fi
+    return 1
+  fi
+  if (( tracked_count > MAX_TRACKED_CUSTODY_HOLDINGS )); then
+    echo "release set has $tracked_count tracked custody holdings, at most $MAX_TRACKED_CUSTODY_HOLDINGS" >&2
+    return 1
+  fi
+  if ! jq -e --arg prefix "$TRACKED_CUSTODY_HOLDING_ROLE_PREFIX" '[.disclosures[] | .role | select(startswith($prefix))
+      | ltrimstr($prefix)] as $indices
+      | ($indices | all(test("^(0|[1-9][0-9]*)$"))) and (($indices | map(tonumber) | sort) == [range(0; $indices | length)])' \
+      <<<"$release_flow" > /dev/null; then
+    echo "release set tracked custody Holding indices are not exactly 0 to $((tracked_count - 1)):" \
+      "$(jq -c '[.disclosures[].role]' <<<"$release_flow")" >&2
+    return 1
+  fi
+  holding_cids="$(jq -c --arg prefix "$TRACKED_CUSTODY_HOLDING_ROLE_PREFIX" '[.disclosures[]
+      | select(.role | startswith($prefix)) | {index: (.role | ltrimstr($prefix) | tonumber), contractId}]
+    | sort_by(.index) | map(.contractId)' <<<"$release_flow")"
+  if ! jq -e 'all(type == "string" and test("^00[0-9a-f]+$"))' <<<"$holding_cids" > /dev/null; then
+    echo "release set tracked custody Holding is not a contract id: $holding_cids" >&2
+    return 1
+  fi
+  if [[ "$(jq length <<<"$holding_cids")" != "$tracked_count" ]]; then
+    echo "tracked_custody_holding_cids: $(jq length <<<"$holding_cids") contract ids for $tracked_count roles" >&2
+    return 1
+  fi
+  echo "$holding_cids"
 }
 
 # gateway_container_names: the T1 containers, the gateway before the proxies that it reaches.
