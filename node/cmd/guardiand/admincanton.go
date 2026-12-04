@@ -1,10 +1,13 @@
 package guardiand
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -26,6 +29,7 @@ var (
 	cantonListPublishesRPC                *string
 	cantonListPublishesReadAsParty        *string
 	cantonListPublishesFromOffset         *int64
+	cantonListPublishesToOffset           *int64
 	cantonListPublishesExecutingPackageID *string
 	cantonListPublishesAuthTokenURL       *string
 	cantonListPublishesAuthClientID       *string
@@ -34,7 +38,7 @@ var (
 )
 
 // AdminClientCantonListPublishesCmd lists the PublishMessage exercises of one
-// core package id in (fromOffset, ledger end] for old-core message recovery
+// core package id in (fromOffset, toOffset or ledger end] for old-core message recovery
 // (canton/README.md section 7.5).
 var AdminClientCantonListPublishesCmd = &cobra.Command{
 	Use:   "canton-list-publishes",
@@ -48,6 +52,7 @@ func init() {
 	cantonListPublishesRPC = flags.String("cantonRPC", "", "Canton Ledger API v2 gRPC endpoint (host:port)")
 	cantonListPublishesReadAsParty = flags.String("cantonReadAsParty", "", "guardianGovernance party id to read as (<hint>::1220<64 lowercase hex>)")
 	cantonListPublishesFromOffset = flags.Int64("fromOffset", -1, "Exclusive participant offset to start after (the offset recorded at step 1 of the upgrade)")
+	cantonListPublishesToOffset = flags.Int64("toOffset", 0, "Optional inclusive participant offset to end at, at most the ledger end (default: the ledger end at the start)")
 	cantonListPublishesExecutingPackageID = flags.String("executingPackageID", "", "wormhole-core package id (64 lowercase hex) whose publishes to list")
 	cantonListPublishesAuthTokenURL = flags.String("cantonAuthTokenURL", "", "OAuth2 token endpoint (https only); the client secret is read from GUARDIAND_CANTONAUTHCLIENTSECRET")
 	cantonListPublishesAuthClientID = flags.String("cantonAuthClientID", "", "OAuth2 client id")
@@ -72,10 +77,46 @@ type cantonPublishRecord struct {
 	TxID              string `json:"txId"`
 }
 
-// cantonPublishListing is the publishes the watcher accepts, and the count of skipped foreign-registrar publishes.
-type cantonPublishListing struct {
-	Records                      []cantonPublishRecord
-	SkippedForeignRegistrarCount int
+// cantonPublishListingSummary is the last output line of a run.
+// On an incomplete run, ListedThroughOffset is the offset of the last whole transaction written: the next --fromOffset.
+type cantonPublishListingSummary struct {
+	ListedThroughOffset          int64 `json:"listedThroughOffset"`
+	ListingEndOffset             int64 `json:"listingEndOffset"`
+	LedgerEnd                    int64 `json:"ledgerEnd"`
+	IsComplete                   bool  `json:"isComplete"`
+	RecordCount                  int   `json:"recordCount"`
+	SkippedForeignRegistrarCount int   `json:"skippedForeignRegistrarCount"`
+}
+
+type cantonPublishListingSummaryLine struct {
+	Summary cantonPublishListingSummary `json:"summary"`
+}
+
+// cantonListingEndOffset is the inclusive end of a listing: an explicit --toOffset, or the ledger end at the start.
+type cantonListingEndOffset struct {
+	toOffset      int64
+	toOffsetIsSet bool
+}
+
+func parseCantonListingEndOffset(toOffsetIsSet bool, toOffset int64) (cantonListingEndOffset, error) {
+	if !toOffsetIsSet {
+		return cantonListingEndOffset{}, nil
+	}
+	if toOffset < 0 {
+		return cantonListingEndOffset{}, fmt.Errorf("--toOffset %d is negative", toOffset)
+	}
+	return cantonListingEndOffset{toOffset: toOffset, toOffsetIsSet: true}, nil
+}
+
+// resolveAgainstLedgerEnd returns the inclusive end offset, at most ledgerEnd.
+func (listingEnd cantonListingEndOffset) resolveAgainstLedgerEnd(ledgerEnd int64) (int64, error) {
+	if !listingEnd.toOffsetIsSet {
+		return ledgerEnd, nil
+	}
+	if listingEnd.toOffset > ledgerEnd {
+		return 0, fmt.Errorf("--toOffset %d is after the ledger end %d", listingEnd.toOffset, ledgerEnd)
+	}
+	return listingEnd.toOffset, nil
 }
 
 // parseListPublishesReadScope requires a guardianGovernance party.
@@ -83,43 +124,70 @@ func parseListPublishesReadScope(readAsParty string) (cantonclient.ReadScope, er
 	return cantonclient.ParseReadScope(readAsParty, false)
 }
 
-// listCantonPublishes reads (fromOffset, ledger end] with the watcher's
-// message filter pinned to executingPackageIDHex only.
+// listCantonPublishes streams (fromOffset, listing end] with the watcher's message filter pinned to
+// executingPackageIDHex only. It writes the record lines of each transaction in one Write, then one summary line.
+// The summary is written once the read starts; a failed read writes an incomplete summary.
 // SECURITY: canton.CheckRegistrarIsReadAsParty is the watcher's registrar check; a skipped record has no reobservation.
-func listCantonPublishes(ctx context.Context, client cantonclient.CantonClient, readScope cantonclient.ReadScope, fromOffset int64, executingPackageIDHex string) (cantonPublishListing, error) {
+func listCantonPublishes(ctx context.Context, client cantonclient.CantonPublishRangeReader, readScope cantonclient.ReadScope, fromOffset int64, listingEnd cantonListingEndOffset, executingPackageIDHex string, output io.Writer) error {
 	if err := readScope.CheckWasConstructed(); err != nil {
-		return cantonPublishListing{}, err
+		return err
 	}
 	if fromOffset < 0 {
-		return cantonPublishListing{}, fmt.Errorf("--fromOffset %d is negative", fromOffset)
+		return fmt.Errorf("--fromOffset %d is negative", fromOffset)
 	}
 	executingPackageIDs, err := cantonclient.ParseAcceptedPackageIDs(cantonclient.CurrentPackageConfig{PackageIDHex: executingPackageIDHex}, cantonclient.RetiringPackageConfig{}, time.Now())
 	if err != nil {
-		return cantonPublishListing{}, err
+		return err
 	}
 	ledgerEnd, err := client.GetLedgerEnd(ctx)
 	if err != nil {
-		return cantonPublishListing{}, err
+		return err
 	}
-	if fromOffset > ledgerEnd {
-		return cantonPublishListing{}, fmt.Errorf("--fromOffset %d is after the ledger end %d", fromOffset, ledgerEnd)
-	}
-	transactions, err := client.ReadPublishesInRange(ctx, fromOffset, ledgerEnd, canton.PublishMessageTemplateID(executingPackageIDs), canton.PublishMessageChoice)
+	listingEndOffset, err := listingEnd.resolveAgainstLedgerEnd(ledgerEnd)
 	if err != nil {
-		return cantonPublishListing{}, err
+		return err
 	}
-	var events []cantonclient.CantonMessageEvent
-	for _, transaction := range transactions {
-		events = append(events, transaction.MessageEvents()...)
+	if fromOffset > listingEndOffset {
+		return fmt.Errorf("--fromOffset %d is after the listing end %d", fromOffset, listingEndOffset)
 	}
-	listing := cantonPublishListing{Records: make([]cantonPublishRecord, 0, len(events))}
+	summary := cantonPublishListingSummary{
+		ListedThroughOffset: fromOffset,
+		ListingEndOffset:    listingEndOffset,
+		LedgerEnd:           ledgerEnd,
+	}
+	readErr := client.VisitPublishesInRange(ctx, fromOffset, listingEndOffset, canton.PublishMessageTemplateID(executingPackageIDs), canton.PublishMessageChoice, func(transaction cantonclient.CantonTransaction) error {
+		return writeTransactionPublishRecords(transaction, readScope, listingEndOffset, &summary, output)
+	})
+	if readErr == nil {
+		summary.ListedThroughOffset = listingEndOffset
+		summary.IsComplete = true
+	}
+	if err := json.NewEncoder(output).Encode(cantonPublishListingSummaryLine{Summary: summary}); err != nil {
+		return errors.Join(readErr, fmt.Errorf("write summary: %w", err))
+	}
+	return readErr
+}
+
+// writeTransactionPublishRecords writes the record lines of one transaction in one Write, then advances summary.
+func writeTransactionPublishRecords(transaction cantonclient.CantonTransaction, readScope cantonclient.ReadScope, listingEndOffset int64, summary *cantonPublishListingSummary, output io.Writer) error {
+	if transaction.ParticipantOffset <= summary.ListedThroughOffset {
+		return fmt.Errorf("transaction offset %d is not after the listed offset %d", transaction.ParticipantOffset, summary.ListedThroughOffset)
+	}
+	if transaction.ParticipantOffset > listingEndOffset {
+		return fmt.Errorf("transaction offset %d is after the listing end %d", transaction.ParticipantOffset, listingEndOffset)
+	}
+	var transactionLines bytes.Buffer
+	encoder := json.NewEncoder(&transactionLines)
+	events := transaction.MessageEvents()
+	recordCount := 0
+	skippedForeignRegistrarCount := 0
 	for _, event := range events {
 		if canton.CheckRegistrarIsReadAsParty(event.Message.Registrar, readScope) != nil {
-			listing.SkippedForeignRegistrarCount++
+			skippedForeignRegistrarCount++
 			continue
 		}
 		emitterAddress := canton.DeriveEmitterAddress(event.Message.Registrar, event.Message.Owner, event.Message.EmitterID)
-		listing.Records = append(listing.Records, cantonPublishRecord{
+		if err := encoder.Encode(cantonPublishRecord{
 			ParticipantOffset: event.ParticipantOffset,
 			UpdateID:          event.UpdateID.String(),
 			RecordTime:        event.RecordTime.UTC().Format(time.RFC3339Nano),
@@ -127,12 +195,23 @@ func listCantonPublishes(ctx context.Context, client cantonclient.CantonClient, 
 			EmitterAddress:    hex.EncodeToString(emitterAddress[:]),
 			Sequence:          event.Message.Sequence,
 			TxID:              hex.EncodeToString(event.UpdateID.TxID()),
-		})
+		}); err != nil {
+			return err
+		}
+		recordCount++
 	}
-	if len(listing.Records)+listing.SkippedForeignRegistrarCount != len(events) {
+	if recordCount+skippedForeignRegistrarCount != len(events) {
 		panic("canton-list-publishes: listed and skipped records do not add up to the read publishes")
 	}
-	return listing, nil
+	if transactionLines.Len() > 0 {
+		if _, err := output.Write(transactionLines.Bytes()); err != nil {
+			return fmt.Errorf("write records: %w", err)
+		}
+	}
+	summary.ListedThroughOffset = transaction.ParticipantOffset
+	summary.RecordCount += recordCount
+	summary.SkippedForeignRegistrarCount += skippedForeignRegistrarCount
+	return nil
 }
 
 // cantonOAuthFlags are the raw OAuth inputs of canton-list-publishes and canton-disclosure-service.
@@ -179,6 +258,10 @@ func runCantonListPublishes(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("--cantonReadAsParty: %w", err)
 	}
+	listingEnd, err := parseCantonListingEndOffset(cmd.Flags().Changed("toOffset"), *cantonListPublishesToOffset)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), cantonListPublishesTimeout)
 	defer cancel()
 
@@ -199,24 +282,11 @@ func runCantonListPublishes(cmd *cobra.Command, _ []string) error {
 	if oauthClientCredentials != nil {
 		dialOpts = append(dialOpts, cantonclient.NewOAuthDialOption(ctx, *oauthClientCredentials))
 	}
-	client, err := cantonclient.NewCantonGrpcClient(*cantonListPublishesRPC, readScope, zap.NewNop(), transportCreds, dialOpts...)
+	client, err := cantonclient.NewCantonPublishRangeReader(*cantonListPublishesRPC, readScope, zap.NewNop(), transportCreds, dialOpts...)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 
-	listing, err := listCantonPublishes(ctx, client, readScope, *cantonListPublishesFromOffset, *cantonListPublishesExecutingPackageID)
-	if err != nil {
-		return err
-	}
-	encoder := json.NewEncoder(cmd.OutOrStdout())
-	for _, record := range listing.Records {
-		if err := encoder.Encode(record); err != nil {
-			return err
-		}
-	}
-	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "skipped %d publishes whose registrar is not the read-as party\n", listing.SkippedForeignRegistrarCount); err != nil {
-		return err
-	}
-	return nil
+	return listCantonPublishes(ctx, client, readScope, *cantonListPublishesFromOffset, listingEnd, *cantonListPublishesExecutingPackageID, cmd.OutOrStdout())
 }

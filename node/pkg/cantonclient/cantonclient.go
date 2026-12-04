@@ -169,13 +169,23 @@ type CantonClient interface {
 	// SubscribeUpdates (UpdateService.GetUpdateById).
 	GetTransactionByUpdateID(ctx context.Context, updateID UpdateID, template TemplateID, choiceName string) (CantonTransaction, error)
 
-	// ReadPublishesInRange returns every transaction with a message in (beginExclusive, endInclusive], filtered
-	// like SubscribeUpdates; bounded by maxPublishesPerRange messages.
-	ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string) ([]CantonTransaction, error)
-
 	// ListVettedPackageMetadata returns the vetting entries of packageIDs on every synchronizer
 	// of the participant (PackageService.ListVettedPackages).
 	ListVettedPackageMetadata(ctx context.Context, packageIDs []PackageID) ([]VettedPackageMetadata, error)
+
+	// Close releases the underlying gRPC connection.
+	Close() error
+}
+
+// CantonPublishRangeReader is the admin-side range read of the Canton Ledger API.
+type CantonPublishRangeReader interface {
+	// GetLedgerEnd returns the current participant offset (StateService.GetLedgerEnd).
+	GetLedgerEnd(ctx context.Context) (int64, error)
+
+	// VisitPublishesInRange calls visitTransaction for each transaction with a message in (beginExclusive, endInclusive],
+	// in offset order, filtered like CantonClient.SubscribeUpdates (UpdateService.GetUpdates).
+	// A visitTransaction error stops the read, cancels the stream, and is returned wrapped.
+	VisitPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string, visitTransaction func(CantonTransaction) error) error
 
 	// Close releases the underlying gRPC connection.
 	Close() error

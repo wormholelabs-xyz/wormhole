@@ -34,6 +34,20 @@ const maxLedgerUpdateBytes = 64 << 20
 // transportCreds nil selects TLS; pass insecure credentials only for a plaintext dev-mode participant.
 // SECURITY: transport is explicit because dial options cannot be inspected; inferring it from opts could dial without TLS.
 func NewCantonGrpcClient(rpc string, readScope ReadScope, logger *zap.Logger, transportCreds credentials.TransportCredentials, opts ...grpc.DialOption) (CantonClient, error) {
+	return newGrpcClient(rpc, readScope, logger, transportCreds, opts...)
+}
+
+// NewCantonPublishRangeReader dials the Ledger API like NewCantonGrpcClient.
+func NewCantonPublishRangeReader(rpc string, readScope ReadScope, logger *zap.Logger, transportCreds credentials.TransportCredentials, opts ...grpc.DialOption) (CantonPublishRangeReader, error) {
+	return newGrpcClient(rpc, readScope, logger, transportCreds, opts...)
+}
+
+var (
+	_ CantonClient             = (*grpcClient)(nil)
+	_ CantonPublishRangeReader = (*grpcClient)(nil)
+)
+
+func newGrpcClient(rpc string, readScope ReadScope, logger *zap.Logger, transportCreds credentials.TransportCredentials, opts ...grpc.DialOption) (*grpcClient, error) {
 	if err := readScope.CheckWasConstructed(); err != nil {
 		return nil, err
 	}
@@ -322,19 +336,16 @@ func checkStreamOffsetFollows(previousOffset int64, position UpdateStreamPositio
 	return true, nil
 }
 
-// maxPublishesPerRange bounds the messages of one ReadPublishesInRange call.
-const maxPublishesPerRange = 100_000
-
-func (client *grpcClient) ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string) ([]CantonTransaction, error) {
+// VisitPublishesInRange keeps no transaction after its visit; memory is one received update (maxLedgerUpdateBytes).
+func (client *grpcClient) VisitPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string, visitTransaction func(CantonTransaction) error) error {
 	if beginExclusive < 0 {
-		return nil, fmt.Errorf("GetUpdates: negative begin offset %d", beginExclusive)
+		return fmt.Errorf("GetUpdates: negative begin offset %d", beginExclusive)
 	}
 	if beginExclusive > endInclusive {
-		return nil, fmt.Errorf("GetUpdates: begin offset %d is after end offset %d", beginExclusive, endInclusive)
+		return fmt.Errorf("GetUpdates: begin offset %d is after end offset %d", beginExclusive, endInclusive)
 	}
-	transactions := []CantonTransaction{}
 	if beginExclusive == endInclusive {
-		return transactions, nil
+		return nil
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -344,38 +355,41 @@ func (client *grpcClient) ReadPublishesInRange(ctx context.Context, beginExclusi
 		UpdateFormat:   client.updateFormat(),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("GetUpdates: %w", err)
+		return fmt.Errorf("GetUpdates: %w", err)
 	}
-	messageCount := 0
 	// The participant ends the stream after endInclusive.
 	for {
 		response, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
-			return transactions, nil
+			return nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("GetUpdates(%d, %d]: %w", beginExclusive, endInclusive, err)
+			return fmt.Errorf("GetUpdates(%d, %d]: %w", beginExclusive, endInclusive, err)
 		}
 		transaction := response.GetTransaction()
 		if transaction == nil {
 			continue
 		}
 		if transaction.GetOffset() <= beginExclusive || transaction.GetOffset() > endInclusive {
-			return nil, fmt.Errorf("GetUpdates(%d, %d]: transaction at offset %d is beyond the requested range", beginExclusive, endInclusive, transaction.GetOffset())
+			return fmt.Errorf("GetUpdates(%d, %d]: transaction at offset %d is beyond the requested range", beginExclusive, endInclusive, transaction.GetOffset())
 		}
 		position, _, err := client.streamPositionFromUpdate(response, template, choiceName)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		publishingTransaction, hasMessages := position.(CantonTransaction)
-		if !hasMessages {
+		switch typedPosition := position.(type) {
+		case TransactionWithoutMessages:
 			continue
+		case CantonTransaction:
+			if typedPosition.ParticipantOffset != transaction.GetOffset() {
+				panic("VisitPublishesInRange: position offset differs from the transaction offset")
+			}
+			if err := visitTransaction(typedPosition); err != nil {
+				return fmt.Errorf("GetUpdates(%d, %d]: visit of offset %d: %w", beginExclusive, endInclusive, typedPosition.ParticipantOffset, err)
+			}
+		default:
+			panic(fmt.Sprintf("VisitPublishesInRange: transaction mapped to stream position %T", position))
 		}
-		messageCount += len(publishingTransaction.Messages)
-		if messageCount > maxPublishesPerRange {
-			return nil, fmt.Errorf("GetUpdates(%d, %d]: more than %d publishes", beginExclusive, endInclusive, maxPublishesPerRange)
-		}
-		transactions = append(transactions, publishingTransaction)
 	}
 }
 
