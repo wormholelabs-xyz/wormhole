@@ -1418,6 +1418,13 @@ A lookup that finds no covering node gives 503, not 404.
 At each `--resnapshotInterval`, the service builds a new index and tries again.
 To serve all nodes again, increase `--indexByteCapBytes`.
 
+The status `ready_entry_ceiling_reached` gives 200. In this state, the snapshot read of the index stopped early.
+The read stops at 2^25 entries or after 15 minutes. The `ReplayNode` contracts of other consumers are in this count.
+The index keeps the `gg` nodes that it received before the stop, and it gets new nodes from the update stream.
+A lookup that finds no covering node gives 503, not 404.
+The service does no periodic snapshot of this index and no byte cap retry. A new snapshot also stops early.
+The metric `wormhole_canton_disclosure_snapshot_replay_node_truncations_total` shows the cause in the `cause` label.
+
 The service builds a new index in the background after these causes (the `reason` label of `wormhole_canton_disclosure_index_rebuilds_total`):
 
 - `byte_cap_retry`: a byte cap retry.
@@ -1465,6 +1472,8 @@ After one second without a 503 of that cause, the next request writes the last s
 | - | - |
 | `wormhole_canton_disclosure_service_readiness{status="ready"}` | The value is 0 for 1 minute. The `status` label with the value 1 shows the `/v1/readyz` status. |
 | `wormhole_canton_disclosure_index_readiness{readiness="byte_cap_reached"}` | The value is 1. |
+| `wormhole_canton_disclosure_index_readiness{readiness="entry_ceiling_reached"}` | The value is 1. The snapshot read stopped early. |
+| `wormhole_canton_disclosure_snapshot_replay_node_truncations_total` | The value increases. The `cause` label is `replay_node_limit`, `entry_ceiling` or `full_read_deadline`. |
 | `wormhole_canton_disclosure_index_used_bytes` | The value is more than 80 % of `wormhole_canton_disclosure_index_byte_cap_bytes`. |
 | `wormhole_canton_disclosure_ledger_lag_seconds` | The value is more than `--ledgerLagBound`. |
 | `wormhole_canton_disclosure_stream_connected` | The value is 0 for 1 minute. |
