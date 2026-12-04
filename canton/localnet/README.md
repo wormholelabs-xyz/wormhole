@@ -742,7 +742,7 @@ The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`
 Set `NTT_REPO_DIR` to the root of that checkout.
 The default is `../ntt`, next to this repository.
 `ntt_lib.sh` pins the package IDs of `wormhole-core` 0.13.0, `ntt` 0.10.0, `wormhole-genesis` 0.6.0 and `token-cip0056` 0.2.0.
-`ntt` 0.9.x is not upgrade-compatible with 0.7.x. Use participants that have no earlier `ntt` package.
+`ntt` 0.10.0 is not upgrade-compatible with earlier `ntt` versions. Use participants that have no earlier `ntt` package.
 The party address tag is `wormhole:v1`. `Transfer` takes `expectedManagerAddress` and `expectedRecipientManagerAddress`.
 `Release` reads the custody holdings that the `LockedLedger` tracks.
 The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.13.0.

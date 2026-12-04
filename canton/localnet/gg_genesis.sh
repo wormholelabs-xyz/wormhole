@@ -146,6 +146,9 @@ genesis_governance_replay_node_cids="$(jq -ec --arg cid "$offer_cid" '[.events[]
   || fail "AcceptGenesis of a first genesis returned no governance replay trie roots"
 jq -e --arg claimed "$genesis_claimed_roots_node_cid" --arg core "$(jq -r .core <<<"$genesis_governance_replay_node_cids")" \
   --arg ntt "$(jq -r .ntt <<<"$genesis_governance_replay_node_cids")" --arg gg "$GG_PARTY" \
+  --arg rootIdentity "$(jq -er '[.events[] | .CreatedEvent? // empty | select(.templateId | endswith(":Wormhole.Ntt.Governance:NttGovernance"))
+    | .createArgument.rootIdentity | if type == "object" then .value else . end]
+    | if length == 1 then .[0] else error("expected one created NttGovernance") end' <<<"$accept_transaction")" \
   --arg claimedNamespace "$CLAIMED_ROOTS_NAMESPACE" --arg coreNamespace "$CORE_GOVERNANCE_REPLAY_NAMESPACE" \
   '[.events[] | .CreatedEvent? // empty | select(.templateId | endswith(":Wormhole.Core.Replay:ReplayNode"))]
    | length == 3
@@ -153,7 +156,7 @@ jq -e --arg claimed "$genesis_claimed_roots_node_cid" --arg core "$(jq -r .core 
        and .createArgument.guardianGovernance == $gg and .createArgument.prefix.value == "")
      and ([.[] | select(.contractId == $claimed and .createArgument.namespace == $claimedNamespace)] | length == 1)
      and ([.[] | select(.contractId == $core and .createArgument.namespace == $coreNamespace)] | length == 1)
-     and ([.[] | select(.contractId == $ntt and (.createArgument.namespace | startswith("ntt-governance:")))] | length == 1)' \
+     and ([.[] | select(.contractId == $ntt and .createArgument.namespace == "ntt-governance:" + $rootIdentity)] | length == 1)' \
   <<<"$accept_transaction" > /dev/null \
   || fail "the ReplayNode roots of AcceptGenesis are not the claimed-roots tree and the two governance tries of guardianGovernance"
 jq -n --arg coreState "$(created_contract_id "$accept_transaction" ":Wormhole.Core.State:CoreState")" \

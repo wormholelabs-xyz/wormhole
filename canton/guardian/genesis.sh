@@ -70,9 +70,9 @@ check_no_roots() {
     count="$(gg_contracts "$template" | jq length)"
     [[ "$count" -eq 0 ]] || die "your participant shows $count active ${template##*:} of guardianGovernance: a genesis ran before. Do not sign."
   done
-  count="$(gg_contracts "$REPLAY_NODE_TEMPLATE" | jq --arg gg "$GG_PARTY" --arg namespace "$CLAIMED_ROOTS_NAMESPACE" \
-    '[.[] | select(.createArgument.consumer == $gg and .createArgument.namespace == $namespace)] | length')"
-  [[ "$count" -eq 0 ]] || die "your participant shows $count claimed-roots ReplayNode of guardianGovernance: a genesis ran before. Do not sign."
+  count="$(gg_contracts "$REPLAY_NODE_TEMPLATE" | jq --arg gg "$GG_PARTY" \
+    '[.[] | select(.createArgument.consumer == $gg)] | length')"
+  [[ "$count" -eq 0 ]] || die "your participant shows $count ReplayNode of the consumer guardianGovernance: a genesis ran before. Do not sign."
   echo "PASS: no bridge root contract of guardianGovernance exists"
 }
 
@@ -230,7 +230,9 @@ case "$step" in
     # one_contract <template-id> <jq-filter of the created events> <expected sorted signatories as a JSON array>
     one_contract() {
       local contracts contract
-      contracts="$(gg_contracts "$1" | jq -c --arg gg "$GG_PARTY" --arg namespace "$CLAIMED_ROOTS_NAMESPACE" "[.[] | select($2)]")"
+      contracts="$(gg_contracts "$1" | jq -c --arg gg "$GG_PARTY" --arg namespace "$CLAIMED_ROOTS_NAMESPACE" \
+        --arg coreGovernanceNamespace "$CORE_GOVERNANCE_REPLAY_NAMESPACE" \
+        --arg nttGovernanceNamespace "${NTT_GOVERNANCE_REPLAY_NAMESPACE_PREFIX}${NTT_ROOT_IDENTITY_HEX:-}" "[.[] | select($2)]")"
       contract="$(jq -ec 'if length == 1 then .[0] else error("found \(length)") end' <<<"$contracts")" ||
         die "your participant does not show exactly one ${1##*:} of guardianGovernance"
       [[ "$(jq -c '.signatories | sort' <<<"$contract")" == "$3" ]] ||
@@ -244,13 +246,19 @@ case "$step" in
     ntt_governance="$(one_contract "$NTT_GOVERNANCE_TEMPLATE" 'true' "$(jq -nc --arg gg "$GG_PARTY" --arg ntt "$NTT_CUSTODY_PARTY" '[$gg, $ntt] | sort')")"
     coin_factory="$(one_contract "$COIN_FACTORY_TEMPLATE" '.createArgument.admin == $gg' "$gg_only")"
     claimed_roots_node="$(one_contract "$REPLAY_NODE_TEMPLATE" '.createArgument.consumer == $gg and .createArgument.namespace == $namespace' "$gg_only")"
+    core_governance_replay_node="$(one_contract "$REPLAY_NODE_TEMPLATE" \
+      '.createArgument.consumer == $gg and .createArgument.namespace == $coreGovernanceNamespace and .createArgument.prefix.value == ""' "$gg_only")"
+    NTT_ROOT_IDENTITY_HEX="$(jq -er '.createArgument.rootIdentity.value' <<<"$ntt_governance")" ||
+      die "NttGovernance has no rootIdentity"
+    ntt_governance_replay_node="$(one_contract "$REPLAY_NODE_TEMPLATE" \
+      '.createArgument.consumer == $gg and .createArgument.namespace == $nttGovernanceNamespace and .createArgument.prefix.value == ""' "$gg_only")"
     [[ "$(jq -r .createArgument.nextId <<<"$emitter_registry")" == "0" ]] || die "EmitterRegistry has nextId $(jq -r .createArgument.nextId <<<"$emitter_registry"), expected 0"
     [[ "$(jq -r .createArgument.feeRecipient <<<"$core_state")" == "$FEE_CUSTODY_PARTY" ]] || die "the CoreState fee recipient is not feeCustody"
-    echo "PASS: one CoreState, EmitterRegistry (nextId 0), ReplayRootRegistry, NttGovernance, CoinFactory and claimed-roots ReplayNode, with the expected signatories"
+    echo "PASS: one CoreState, EmitterRegistry (nextId 0), ReplayRootRegistry, NttGovernance, CoinFactory, claimed-roots ReplayNode and two governance trie roots, with the expected signatories"
     if [[ -f "$WORK_DIR/genesis-signed.json" ]]; then
       operator="$(jq -r .operator "$WORK_DIR/genesis-signed.json")"
       jq -e --arg operator "$operator" 'all(.[]; ((.signatories + (.observers // [])) | index($operator)) == null)' \
-        <<<"$(jq -sc . <<<"$core_state$emitter_registry$replay_root_registry$ntt_governance$coin_factory$claimed_roots_node")" > /dev/null ||
+        <<<"$(jq -sc . <<<"$core_state$emitter_registry$replay_root_registry$ntt_governance$coin_factory$claimed_roots_node$core_governance_replay_node$ntt_governance_replay_node")" > /dev/null ||
         die "the operator $operator is a signatory or an observer of a bridge root contract"
       echo "PASS: the operator is a signatory or an observer of none of them"
     else

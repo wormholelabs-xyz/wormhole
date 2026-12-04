@@ -12,6 +12,11 @@ readonly NTT_GOVERNANCE_TEMPLATE="#ntt:Wormhole.Ntt.Governance:NttGovernance"
 readonly COIN_FACTORY_TEMPLATE="#token-cip0056:Token.CIP0056.CoinFactory:CoinFactory"
 # Wormhole.Core.Replay.claimedRootsNamespace: the namespace of the guardianGovernance claimed-roots tree.
 readonly CLAIMED_ROOTS_NAMESPACE="wormhole-core:replay-roots"
+# Wormhole.Core.Replay.coreGovernanceReplayNamespace and the prefix of Wormhole.Ntt.Governance.nttGovernanceReplayNamespaceFor.
+# shellcheck disable=SC2034 # used by the scripts that source this file
+readonly CORE_GOVERNANCE_REPLAY_NAMESPACE="wormhole-core:governance"
+# shellcheck disable=SC2034
+readonly NTT_GOVERNANCE_REPLAY_NAMESPACE_PREFIX="ntt-governance:"
 # The Wormhole governance emitter: chain 1 (Solana), address 0x04. The ledger accepts any other value.
 readonly GOVERNANCE_CHAIN_ID="1"
 readonly GOVERNANCE_CONTRACT="0000000000000000000000000000000000000000000000000000000000000004"
