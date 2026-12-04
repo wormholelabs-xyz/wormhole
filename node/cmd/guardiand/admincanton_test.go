@@ -1,9 +1,12 @@
 package guardiand
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,40 +40,61 @@ type rangePublish struct {
 	event                 cantonclient.CantonMessageEvent
 }
 
-// fakeRangeClient serves ReadPublishesInRange from rangePublishes, filtered by the template like the gRPC client.
+// fakeRangeClient visits rangePublishes grouped by offset, filtered by the template like the gRPC client.
 type fakeRangeClient struct {
-	cantonclient.CantonClient
-	ledgerEnd      int64
-	ledgerEndErr   error
-	rangePublishes []rangePublish
-	rangeRequests  [][2]int64
+	ledgerEnd                  int64
+	ledgerEndErr               error
+	rangePublishes             []rangePublish
+	streamErrAfterTransactions int
+	streamErr                  error
+	rangeRequests              [][2]int64
 }
 
 func (f *fakeRangeClient) GetLedgerEnd(context.Context) (int64, error) {
 	return f.ledgerEnd, f.ledgerEndErr
 }
 
-// ReadPublishesInRange returns each accepted publish as a transaction of one message.
-func (f *fakeRangeClient) ReadPublishesInRange(_ context.Context, beginExclusive int64, endInclusive int64, tmpl cantonclient.TemplateID, choiceName string) ([]cantonclient.CantonTransactionEvent, error) {
+func (f *fakeRangeClient) Close() error { return nil }
+
+// VisitPublishesInRange visits one transaction per offset with the accepted publishes at that offset.
+// A set streamErr ends the read after streamErrAfterTransactions visits.
+func (f *fakeRangeClient) VisitPublishesInRange(_ context.Context, beginExclusive int64, endInclusive int64, tmpl cantonclient.TemplateID, choiceName string, visitTransaction func(cantonclient.CantonTransactionEvent) error) error {
 	f.rangeRequests = append(f.rangeRequests, [2]int64{beginExclusive, endInclusive})
 	if choiceName != "PublishMessage" || tmpl.ModuleName != "Wormhole.Core.State" || tmpl.EntityName != "Emitter" {
-		return nil, errors.New("unexpected template filter")
+		return errors.New("unexpected template filter")
 	}
 	transactions := []cantonclient.CantonTransactionEvent{}
 	for _, publish := range f.rangePublishes {
 		inRange := publish.event.ParticipantOffset > beginExclusive && publish.event.ParticipantOffset <= endInclusive
 		verdict := tmpl.AcceptedPackageIDs.VerdictForPublish(publish.executingPackageIDHex, publish.event.RecordTime)
-		if _, accepted := verdict.AcceptedRole(); inRange && accepted {
-			transactions = append(transactions, cantonclient.CantonTransactionEvent{
-				ParticipantOffset: publish.event.ParticipantOffset,
-				UpdateID:          publish.event.UpdateID,
-				EffectiveAt:       publish.event.EffectiveAt,
-				RecordTime:        publish.event.RecordTime,
-				Messages:          []cantonclient.CantonMessage{publish.event.Message},
-			})
+		if _, accepted := verdict.AcceptedRole(); !inRange || !accepted {
+			continue
+		}
+		lastIndex := len(transactions) - 1
+		if lastIndex >= 0 && transactions[lastIndex].ParticipantOffset == publish.event.ParticipantOffset {
+			transactions[lastIndex].Messages = append(transactions[lastIndex].Messages, publish.event.Message)
+			continue
+		}
+		transactions = append(transactions, cantonclient.CantonTransactionEvent{
+			ParticipantOffset: publish.event.ParticipantOffset,
+			UpdateID:          publish.event.UpdateID,
+			EffectiveAt:       publish.event.EffectiveAt,
+			RecordTime:        publish.event.RecordTime,
+			Messages:          []cantonclient.CantonMessage{publish.event.Message},
+		})
+	}
+	for transactionIndex, transaction := range transactions {
+		if f.streamErr != nil && transactionIndex == f.streamErrAfterTransactions {
+			return f.streamErr
+		}
+		if err := visitTransaction(transaction); err != nil {
+			return err
 		}
 	}
-	return transactions, nil
+	if f.streamErr != nil && len(transactions) == f.streamErrAfterTransactions {
+		return f.streamErr
+	}
+	return nil
 }
 
 func listedPublish(executingPackageIDHex string, participantOffset int64, sequence uint64) rangePublish {
@@ -96,6 +120,55 @@ func listedPublish(executingPackageIDHex string, participantOffset int64, sequen
 	}
 }
 
+func foreignRegistrarPublish(participantOffset int64, sequence uint64) rangePublish {
+	publish := listedPublish(listedPackageIDHex, participantOffset, sequence)
+	publish.event.Message.Registrar = foreignRegistrar
+	return publish
+}
+
+// parsedListingOutput is the record lines and the final summary line of one canton-list-publishes run.
+type parsedListingOutput struct {
+	records []cantonPublishRecord
+	summary cantonPublishListingSummary
+}
+
+// parseListingOutput requires record lines followed by exactly one summary line.
+func parseListingOutput(t *testing.T, output string) parsedListingOutput {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(output, "\n"), "\n")
+	require.NotEmpty(t, lines)
+	parsed := parsedListingOutput{records: []cantonPublishRecord{}}
+	for _, line := range lines[:len(lines)-1] {
+		require.False(t, strings.HasPrefix(line, `{"summary":`), "summary line before the last line")
+		decoder := json.NewDecoder(strings.NewReader(line))
+		decoder.DisallowUnknownFields()
+		var record cantonPublishRecord
+		require.NoError(t, decoder.Decode(&record))
+		parsed.records = append(parsed.records, record)
+	}
+	summaryDecoder := json.NewDecoder(strings.NewReader(lines[len(lines)-1]))
+	summaryDecoder.DisallowUnknownFields()
+	var summaryLine cantonPublishListingSummaryLine
+	require.NoError(t, summaryDecoder.Decode(&summaryLine))
+	parsed.summary = summaryLine.Summary
+	return parsed
+}
+
+func sequencesOfRecords(records []cantonPublishRecord) []uint64 {
+	sequences := make([]uint64, 0, len(records))
+	for _, record := range records {
+		sequences = append(sequences, record.Sequence)
+	}
+	return sequences
+}
+
+func mustParseListingEndOffset(t *testing.T, toOffsetIsSet bool, toOffset int64) cantonListingEndOffset {
+	t.Helper()
+	listingEnd, err := parseCantonListingEndOffset(toOffsetIsSet, toOffset)
+	require.NoError(t, err)
+	return listingEnd
+}
+
 func TestListPublishesFiltersByExecutingPackage(t *testing.T) {
 	ledger := []rangePublish{
 		listedPublish(listedPackageIDHex, 5, 1),
@@ -110,6 +183,8 @@ func TestListPublishesFiltersByExecutingPackage(t *testing.T) {
 		name               string
 		executingPackageID string
 		fromOffset         int64
+		toOffsetIsSet      bool
+		toOffset           int64
 		ledgerEnd          int64
 		ledgerEndErr       error
 		wantSequences      []uint64
@@ -120,7 +195,12 @@ func TestListPublishesFiltersByExecutingPackage(t *testing.T) {
 		{name: "other id", executingPackageID: otherPackageIDHex, fromOffset: 0, ledgerEnd: 20, wantSequences: []uint64{2}, wantRange: [2]int64{0, 20}},
 		{name: "from offset excludes earlier publishes", executingPackageID: listedPackageIDHex, fromOffset: 5, ledgerEnd: 20, wantSequences: []uint64{3}, wantRange: [2]int64{5, 20}},
 		{name: "empty range", executingPackageID: listedPackageIDHex, fromOffset: 20, ledgerEnd: 20, wantSequences: []uint64{}, wantRange: [2]int64{20, 20}},
-		{name: "from offset after ledger end", executingPackageID: listedPackageIDHex, fromOffset: 21, ledgerEnd: 20, wantErr: "after the ledger end"},
+		{name: "to offset excludes later publishes", executingPackageID: listedPackageIDHex, fromOffset: 0, toOffsetIsSet: true, toOffset: 8, ledgerEnd: 20, wantSequences: []uint64{1}, wantRange: [2]int64{0, 8}},
+		{name: "to offset at the ledger end", executingPackageID: listedPackageIDHex, fromOffset: 0, toOffsetIsSet: true, toOffset: 20, ledgerEnd: 20, wantSequences: []uint64{1, 3}, wantRange: [2]int64{0, 20}},
+		{name: "to offset equal to from offset", executingPackageID: listedPackageIDHex, fromOffset: 9, toOffsetIsSet: true, toOffset: 9, ledgerEnd: 20, wantSequences: []uint64{}, wantRange: [2]int64{9, 9}},
+		{name: "to offset above the ledger end", executingPackageID: listedPackageIDHex, fromOffset: 0, toOffsetIsSet: true, toOffset: 21, ledgerEnd: 20, wantErr: "--toOffset 21 is after the ledger end 20"},
+		{name: "to offset before from offset", executingPackageID: listedPackageIDHex, fromOffset: 9, toOffsetIsSet: true, toOffset: 8, ledgerEnd: 20, wantErr: "--fromOffset 9 is after the listing end 8"},
+		{name: "from offset after ledger end", executingPackageID: listedPackageIDHex, fromOffset: 21, ledgerEnd: 20, wantErr: "--fromOffset 21 is after the listing end 20"},
 		{name: "negative from offset", executingPackageID: listedPackageIDHex, fromOffset: -1, ledgerEnd: 20, wantErr: "negative"},
 		{name: "malformed package id", executingPackageID: "pkg", fromOffset: 0, ledgerEnd: 20, wantErr: "64 lowercase hex"},
 		{name: "ledger end error", executingPackageID: listedPackageIDHex, fromOffset: 0, ledgerEndErr: errors.New("unavailable"), wantErr: "unavailable"},
@@ -128,66 +208,223 @@ func TestListPublishesFiltersByExecutingPackage(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &fakeRangeClient{ledgerEnd: tc.ledgerEnd, ledgerEndErr: tc.ledgerEndErr, rangePublishes: ledger}
+			var output bytes.Buffer
 
-			listing, err := listCantonPublishes(context.Background(), client, listedReadScope(t), tc.fromOffset, tc.executingPackageID)
+			err := listCantonPublishes(context.Background(), client, listedReadScope(t), tc.fromOffset, mustParseListingEndOffset(t, tc.toOffsetIsSet, tc.toOffset), tc.executingPackageID, &output)
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
-				assert.Equal(t, cantonPublishListing{}, listing)
+				assert.Empty(t, output.String(), "a run that fails before the read writes no line")
 				assert.Empty(t, client.rangeRequests)
 				return
 			}
 			require.NoError(t, err)
-			assert.Zero(t, listing.SkippedForeignRegistrarCount)
-			records := listing.Records
+			parsed := parseListingOutput(t, output.String())
 			assert.Equal(t, [][2]int64{tc.wantRange}, client.rangeRequests)
-			sequences := make([]uint64, 0, len(records))
-			for _, record := range records {
-				sequences = append(sequences, record.Sequence)
+			for _, record := range parsed.records {
 				assert.Equal(t, uint16(vaa.ChainIDCanton), record.EmitterChain)
 				assert.Equal(t, hex.EncodeToString(wantEmitterAddress[:]), record.EmitterAddress)
 				assert.Equal(t, listedUpdateIDHex, record.UpdateID)
 				assert.Equal(t, hex.EncodeToString(updateID.TxID()), record.TxID)
 				assert.Equal(t, "2026-11-17T09:00:01Z", record.RecordTime)
 			}
-			assert.Equal(t, tc.wantSequences, sequences)
+			assert.Equal(t, tc.wantSequences, sequencesOfRecords(parsed.records))
+			assert.Equal(t, cantonPublishListingSummary{
+				ListedThroughOffset:          tc.wantRange[1],
+				ListingEndOffset:             tc.wantRange[1],
+				LedgerEnd:                    tc.ledgerEnd,
+				IsComplete:                   true,
+				RecordCount:                  len(tc.wantSequences),
+				SkippedForeignRegistrarCount: 0,
+			}, parsed.summary)
 		})
 	}
 }
 
 func TestListPublishesSkipsForeignRegistrar(t *testing.T) {
-	foreignPublish := listedPublish(listedPackageIDHex, 6, 2)
-	foreignPublish.event.Message.Registrar = foreignRegistrar
-	ledger := []rangePublish{listedPublish(listedPackageIDHex, 5, 1), foreignPublish}
 	cases := []struct {
 		name                             string
 		readScope                        cantonclient.ReadScope
+		ledger                           []rangePublish
 		wantSequences                    []uint64
 		wantSkippedForeignRegistrarCount int
 		wantErr                          string
 	}{
-		{name: "guardianGovernance read scope", readScope: listedReadScope(t), wantSequences: []uint64{1}, wantSkippedForeignRegistrarCount: 1},
-		{name: "zero read scope", readScope: cantonclient.ReadScope{}, wantErr: "not constructed"},
+		{name: "guardianGovernance read scope", readScope: listedReadScope(t), ledger: []rangePublish{listedPublish(listedPackageIDHex, 5, 1), foreignRegistrarPublish(6, 2)}, wantSequences: []uint64{1}, wantSkippedForeignRegistrarCount: 1},
+		{name: "foreign publish in a listed transaction", readScope: listedReadScope(t), ledger: []rangePublish{listedPublish(listedPackageIDHex, 5, 1), foreignRegistrarPublish(5, 2)}, wantSequences: []uint64{1}, wantSkippedForeignRegistrarCount: 1},
+		{name: "only foreign-registrar publishes", readScope: listedReadScope(t), ledger: []rangePublish{foreignRegistrarPublish(5, 1), foreignRegistrarPublish(6, 2)}, wantSequences: []uint64{}, wantSkippedForeignRegistrarCount: 2},
+		{name: "zero read scope", readScope: cantonclient.ReadScope{}, ledger: []rangePublish{listedPublish(listedPackageIDHex, 5, 1)}, wantErr: "not constructed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			client := &fakeRangeClient{ledgerEnd: 20, rangePublishes: ledger}
+			client := &fakeRangeClient{ledgerEnd: 20, rangePublishes: tc.ledger}
+			var output bytes.Buffer
 
-			listing, err := listCantonPublishes(context.Background(), client, tc.readScope, 0, listedPackageIDHex)
+			err := listCantonPublishes(context.Background(), client, tc.readScope, 0, mustParseListingEndOffset(t, false, 0), listedPackageIDHex, &output)
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
-				assert.Equal(t, cantonPublishListing{}, listing)
+				assert.Empty(t, output.String())
 				assert.Empty(t, client.rangeRequests)
 				return
 			}
 			require.NoError(t, err)
-			sequences := make([]uint64, 0, len(listing.Records))
-			for _, record := range listing.Records {
-				sequences = append(sequences, record.Sequence)
+			parsed := parseListingOutput(t, output.String())
+			assert.Equal(t, tc.wantSequences, sequencesOfRecords(parsed.records))
+			assert.True(t, parsed.summary.IsComplete)
+			assert.Equal(t, int64(20), parsed.summary.ListedThroughOffset)
+			assert.Equal(t, len(tc.wantSequences), parsed.summary.RecordCount)
+			assert.Equal(t, tc.wantSkippedForeignRegistrarCount, parsed.summary.SkippedForeignRegistrarCount)
+		})
+	}
+}
+
+func TestListPublishesStreamsMoreThanTheFormerCap(t *testing.T) {
+	const publishCount = 100_001
+	ledger := make([]rangePublish, 0, publishCount)
+	for offset := int64(1); offset <= publishCount; offset++ {
+		ledger = append(ledger, listedPublish(listedPackageIDHex, offset, uint64(offset)))
+	}
+	client := &fakeRangeClient{ledgerEnd: publishCount, rangePublishes: ledger}
+	var output bytes.Buffer
+
+	err := listCantonPublishes(context.Background(), client, listedReadScope(t), 0, mustParseListingEndOffset(t, false, 0), listedPackageIDHex, &output)
+
+	require.NoError(t, err)
+	parsed := parseListingOutput(t, output.String())
+	require.Len(t, parsed.records, publishCount)
+	assert.Equal(t, uint64(1), parsed.records[0].Sequence)
+	assert.Equal(t, uint64(publishCount), parsed.records[publishCount-1].Sequence)
+	assert.Equal(t, cantonPublishListingSummary{
+		ListedThroughOffset: publishCount,
+		ListingEndOffset:    publishCount,
+		LedgerEnd:           publishCount,
+		IsComplete:          true,
+		RecordCount:         publishCount,
+	}, parsed.summary)
+}
+
+// failingWriter fails its failingWriteNumber-th Write and accepts every other Write.
+type failingWriter struct {
+	failingWriteNumber int
+	writeCount         int
+	written            bytes.Buffer
+}
+
+var errStdoutClosed = errors.New("stdout closed")
+
+func (w *failingWriter) Write(line []byte) (int, error) {
+	w.writeCount++
+	if w.writeCount == w.failingWriteNumber {
+		return 0, errStdoutClosed
+	}
+	return w.written.Write(line)
+}
+
+func TestListPublishesStopsWithAnIncompleteSummary(t *testing.T) {
+	// Two publishes per transaction at offsets 2, 4, 6, 8, 10.
+	ledger := []rangePublish{}
+	for transactionNumber := int64(1); transactionNumber <= 5; transactionNumber++ {
+		offset := 2 * transactionNumber
+		ledger = append(ledger, listedPublish(listedPackageIDHex, offset, uint64(2*transactionNumber-1)), listedPublish(listedPackageIDHex, offset, uint64(2*transactionNumber)))
+	}
+	cases := []struct {
+		name                       string
+		streamErrAfterTransactions int
+		streamErr                  error
+		failingWriteNumber         int
+		wantSequences              []uint64
+		wantListedThroughOffset    int64
+		wantErr                    error
+	}{
+		{name: "deadline after transaction 3", streamErrAfterTransactions: 3, streamErr: context.DeadlineExceeded, wantSequences: []uint64{1, 2, 3, 4, 5, 6}, wantListedThroughOffset: 6, wantErr: context.DeadlineExceeded},
+		{name: "deadline before the first transaction", streamErrAfterTransactions: 0, streamErr: context.DeadlineExceeded, wantSequences: []uint64{}, wantListedThroughOffset: 1, wantErr: context.DeadlineExceeded},
+		{name: "deadline after the last transaction", streamErrAfterTransactions: 5, streamErr: context.DeadlineExceeded, wantSequences: []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, wantListedThroughOffset: 10, wantErr: context.DeadlineExceeded},
+		{name: "write error at transaction 2", failingWriteNumber: 2, wantSequences: []uint64{1, 2}, wantListedThroughOffset: 2, wantErr: errStdoutClosed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeRangeClient{ledgerEnd: 12, rangePublishes: ledger, streamErrAfterTransactions: tc.streamErrAfterTransactions, streamErr: tc.streamErr}
+			output := &failingWriter{failingWriteNumber: tc.failingWriteNumber}
+
+			err := listCantonPublishes(context.Background(), client, listedReadScope(t), 1, mustParseListingEndOffset(t, false, 0), listedPackageIDHex, output)
+
+			require.ErrorIs(t, err, tc.wantErr)
+			parsed := parseListingOutput(t, output.written.String())
+			assert.Equal(t, tc.wantSequences, sequencesOfRecords(parsed.records), "only whole transactions are written")
+			assert.Equal(t, cantonPublishListingSummary{
+				ListedThroughOffset: tc.wantListedThroughOffset,
+				ListingEndOffset:    12,
+				LedgerEnd:           12,
+				IsComplete:          false,
+				RecordCount:         len(tc.wantSequences),
+			}, parsed.summary)
+		})
+	}
+}
+
+func TestListPublishesRerunFromTheListedThroughOffsetHasNoGapAndNoDuplicate(t *testing.T) {
+	ledger := []rangePublish{}
+	for transactionNumber := int64(1); transactionNumber <= 5; transactionNumber++ {
+		offset := 2 * transactionNumber
+		ledger = append(ledger, listedPublish(listedPackageIDHex, offset, uint64(2*transactionNumber-1)), listedPublish(listedPackageIDHex, offset, uint64(2*transactionNumber)))
+	}
+	interruptedClient := &fakeRangeClient{ledgerEnd: 10, rangePublishes: ledger, streamErrAfterTransactions: 2, streamErr: context.DeadlineExceeded}
+	var interruptedOutput bytes.Buffer
+	interruptedErr := listCantonPublishes(context.Background(), interruptedClient, listedReadScope(t), 0, mustParseListingEndOffset(t, true, 10), listedPackageIDHex, &interruptedOutput)
+	require.ErrorIs(t, interruptedErr, context.DeadlineExceeded)
+	interrupted := parseListingOutput(t, interruptedOutput.String())
+	require.False(t, interrupted.summary.IsComplete)
+	require.Equal(t, int64(4), interrupted.summary.ListedThroughOffset)
+
+	rerunClient := &fakeRangeClient{ledgerEnd: 30, rangePublishes: ledger}
+	var rerunOutput bytes.Buffer
+	rerunErr := listCantonPublishes(context.Background(), rerunClient, listedReadScope(t), interrupted.summary.ListedThroughOffset, mustParseListingEndOffset(t, true, 10), listedPackageIDHex, &rerunOutput)
+	require.NoError(t, rerunErr)
+	rerun := parseListingOutput(t, rerunOutput.String())
+
+	assert.True(t, rerun.summary.IsComplete)
+	assert.Equal(t, int64(10), rerun.summary.ListedThroughOffset)
+	assert.Equal(t, int64(30), rerun.summary.LedgerEnd)
+	assert.Equal(t, []uint64{1, 2, 3, 4}, sequencesOfRecords(interrupted.records))
+	assert.Equal(t, []uint64{5, 6, 7, 8, 9, 10}, sequencesOfRecords(rerun.records))
+}
+
+func TestParseCantonListingEndOffset(t *testing.T) {
+	cases := []struct {
+		name          string
+		toOffsetIsSet bool
+		toOffset      int64
+		ledgerEnd     int64
+		wantEndOffset int64
+		wantParseErr  string
+		wantEndErr    string
+	}{
+		{name: "unset lists to the ledger end", ledgerEnd: 20, wantEndOffset: 20},
+		{name: "unset ignores the flag default", toOffset: -1, ledgerEnd: 20, wantEndOffset: 20},
+		{name: "zero to offset", toOffsetIsSet: true, toOffset: 0, ledgerEnd: 20, wantEndOffset: 0},
+		{name: "to offset below the ledger end", toOffsetIsSet: true, toOffset: 7, ledgerEnd: 20, wantEndOffset: 7},
+		{name: "to offset at the ledger end", toOffsetIsSet: true, toOffset: 20, ledgerEnd: 20, wantEndOffset: 20},
+		{name: "to offset above the ledger end", toOffsetIsSet: true, toOffset: 21, ledgerEnd: 20, wantEndErr: "after the ledger end"},
+		{name: "negative to offset", toOffsetIsSet: true, toOffset: -1, wantParseErr: "--toOffset -1 is negative"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			listingEnd, err := parseCantonListingEndOffset(tc.toOffsetIsSet, tc.toOffset)
+			if tc.wantParseErr != "" {
+				require.ErrorContains(t, err, tc.wantParseErr)
+				return
 			}
-			assert.Equal(t, tc.wantSequences, sequences)
-			assert.Equal(t, tc.wantSkippedForeignRegistrarCount, listing.SkippedForeignRegistrarCount)
+			require.NoError(t, err)
+
+			endOffset, err := listingEnd.resolveAgainstLedgerEnd(tc.ledgerEnd)
+
+			if tc.wantEndErr != "" {
+				require.ErrorContains(t, err, tc.wantEndErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantEndOffset, endOffset)
 		})
 	}
 }
