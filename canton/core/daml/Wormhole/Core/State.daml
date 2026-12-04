@@ -839,3 +839,18 @@ template Emitter
           nonce
           consistencyLevel
           payload)
+
+    -- | Archives the emitter for good; only the owner acts.
+    --
+    -- SECURITY: emitter permanence rests on 'EmitterRegistry.nextId', which only increases: each
+    -- registration issues a new id, so a new address. A direct create needs guardianGovernance,
+    -- and 'PublishMessage' needs this live contract.
+    choice RetireEmitter : ()
+      with
+        emitterAddressToRetire : EmitterAddress  -- must equal emitterAddress; retirement cannot be undone
+      controller owner
+      do
+        assertMsg "RetireEmitter address mismatch" (emitterAddressToRetire == emitterAddress)
+        assertMsg "RetireEmitter emitter address is not the derived address"
+          (emitterAddress == emitterAddressFor guardianGovernance owner emitterId)
+        pure ()

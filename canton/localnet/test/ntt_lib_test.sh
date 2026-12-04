@@ -344,8 +344,10 @@ pinned_ntt_version="$(sed -nE 's/^readonly NTT_VERSION="\$\{NTT_PIN_VERSION:-([0
 pinned_ntt_package_id="$(ntt_pinned_package_id "$pinned_ntt_version")" || failure_count=$((failure_count + 1))
 pinned_genesis_package_id="$(pinned_value_in_ntt_lib WORMHOLE_GENESIS_PACKAGE_ID)" || failure_count=$((failure_count + 1))
 pinned_genesis_version="$(pinned_value_in_ntt_lib WORMHOLE_GENESIS_VERSION)" || failure_count=$((failure_count + 1))
-check_case "pinned core id is the SDK 3.7.3 0.13.0 build 2b142817" 0 - - \
-  test "$pinned_core_package_id" == "2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f"
+check_case "pinned core id is the SDK 3.7.3 0.14.0 build 019a56e7" 0 - - \
+  test "$pinned_core_package_id" == "019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a"
+check_case "pinned core id is not the replaced SDK 3.7.3 0.13.0 build 2b142817" 0 - - \
+  test "$pinned_core_package_id" != "2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f"
 check_case "pinned core id is not the replaced SDK 3.7.3 0.12.6 build 929e95ce" 0 - - \
   test "$pinned_core_package_id" != "929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee"
 check_case "pinned core id is not the replaced SDK 3.7.3 0.12.5 build f70f3e6a" 0 - - \
@@ -370,7 +372,7 @@ check_case "pinned core id is not the replaced SDK 3.7.3 0.9.0 build a562ac78" 0
   test "$pinned_core_package_id" != "a562ac78ce2617dda9dc1ccd8c7500b4e523ff7ae1d216e28f8836b1fb264034"
 check_case "pinned core id is not the replaced SDK 3.5.1 0.9.0 build bba94798" 0 - - \
   test "$pinned_core_package_id" != "bba94798a73c0fafadd836ec6754cab75205cb09556d13263813151bd748006a"
-check_case "pinned core version" 0 - - test "$pinned_core_version" == "0.13.0"
+check_case "pinned core version" 0 - - test "$pinned_core_version" == "0.14.0"
 check_case "pinned core id is not the replaced first 0.9.0 build dd75f777" 0 - - \
   test "$pinned_core_package_id" != "dd75f77780f2b93e5a30f12a04f54f9e4577c12ebcaf1720a413f09cc229af1d"
 check_case "pinned core id is not the replaced second 0.9.0 build ec382591" 0 - - \

@@ -6,9 +6,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/gg_lib.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_offline_lib.sh"
 
 # Package pins of the NTT run. ntt_upload_dars.sh checks each DAR against them with ==.
-# wormhole-core 0.13.0 (Daml SDK 3.7.3): the LocalNet core DAR, the core DALF of the NTT DAR and the watcher filter.
-readonly WORMHOLE_CORE_VERSION="0.13.0"
-readonly WORMHOLE_CORE_PACKAGE_ID="2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f"
+# wormhole-core 0.14.0 (Daml SDK 3.7.3): the LocalNet core DAR, the core DALF of the NTT DAR and the watcher filter.
+# ntt 0.10.0 and wormhole-genesis 0.6.0 call 0.13.0; the NTT run fails ntt_upload_dars.sh until both are rebuilt on 0.14.0.
+readonly WORMHOLE_CORE_VERSION="0.14.0"
+readonly WORMHOLE_CORE_PACKAGE_ID="019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a"
 # NTT_PIN_VERSION selects one entry of ntt_pinned_package_id.
 readonly NTT_VERSION="${NTT_PIN_VERSION:-0.10.0}"
 NTT_PACKAGE_ID="$(ntt_pinned_package_id "$NTT_VERSION")" || exit 1

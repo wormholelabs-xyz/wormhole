@@ -303,6 +303,10 @@ template Emitter
                                 -- identity outside RegisterEmitter (A14-2)
     ensure emitterId >= 0 && emitterId <= maxEmitterId
       && sequence >= 0 && sequence <= maxEmitterSequence
+    -- choice PublishMessage : (ContractId Emitter, WormholeMessage)  -- below
+    -- choice RetireEmitter : ()
+    --   with emitterAddressToRetire : EmitterAddress  -- must equal emitterAddress
+    --   controller owner -- archives the Emitter; creates nothing
 ```
 
 `RegisterEmitter` copies the registry's `guardianGovernance` onto the created
@@ -393,6 +397,14 @@ choice PublishMessage : (ContractId Emitter, WormholeMessage)
     --      payload, consistencyLevel} -- watcher derives the address
     pure result
 ```
+
+**Emitter retirement.** The owner archives an `Emitter` with `RetireEmitter`.
+The owner names the address in `emitterAddressToRetire`. The choice aborts unless it is the stored address.
+Retirement is permanent. Only the owner is a controller, so `guardianGovernance` cannot retire the emitter of another owner.
+`RetireEmitter` creates no record. The registry `nextId` only increases, so each later registration gets a new id and a new address.
+A direct create of an `Emitter` needs the `guardianGovernance` signature, and `PublishMessage` needs the live `Emitter`.
+Thus the retired address and its sequence stay retired. Only the guardian threshold can create that address again (A14-2, A14-3).
+The watcher reads only `PublishMessage` exercises, so a retirement makes no message.
 
 The choice's **exercise result** is `(ContractId Emitter, WormholeMessage)` —
 the sequence-bumped successor cid paired with the message. The choice
@@ -896,7 +908,7 @@ disclosure blob) for X". The complete inventory it must serve:
 | `ReplayNode`                             | (consumer, namespace, prefix covering digest) | every `VerifyAndConsumeVAA` / integrator redeem; `ClaimReplayRoot` (claimed-roots tree) | yes for non-stakeholders (e.g. end users); the consumer itself only needs the cid | every consume under that node                              |
 | `EmitterRegistry`                        | guardianGovernance                 | `RegisterEmitter`, `SetRegistrationFee`                                | yes — the requester or the onboarding fee admin submits                           | per emitter registration and per fee or admin change       |
 | `ReplayRootRegistry`                     | guardianGovernance                 | `ClaimReplayRoot`, `SetClaimFee`                                       | yes — the consumer or the onboarding fee admin submits (cacheable blob)           | only on fee or admin change                                |
-| `Emitter`                                | (guardianGovernance, owner, emitterId) | `PublishMessage`                                                   | no — owner submits, own ACS (but see `CoreState` row)                             | per publish                                                |
+| `Emitter`                                | (guardianGovernance, owner, emitterId) | `PublishMessage`, `RetireEmitter`                                  | no — owner submits, own ACS (but see `CoreState` row)                             | per publish                                                |
 | token-registry context                   | the fee instrument's registry      | any fee'd choice (§4.2): `ExtraArgs` + registry disclosures            | yes — from the REGISTRY'S own CIP-0056 OpenAPI, not this service                  | registry-defined                                           |
 | app contracts (e.g. `ExampleIntegrator`) | app-defined                        | the app's own choices                                                  | app's concern (its users are observers)                                           | app-defined                                                |
 
@@ -1378,7 +1390,11 @@ The `canton-list-publishes` admin command accepts the same `--cantonAuthAudience
 
 In one package line, `core/daml.yaml` sets `upgrades:` to the vendored DAR of the previous release.
 `damlc` then rejects a build that is not a valid smart contract upgrade (SCU) of it.
-The 0.13.0 main package id is `2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f` (Daml SDK 3.7.3).
+The 0.14.0 main package id is `019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a` (Daml SDK 3.7.3).
+Version 0.14.0 adds `Emitter.RetireEmitter` (§4.2). The other templates and choices are those of 0.13.0.
+No participant outside LocalNet vetted 0.13.0.
+
+The 0.13.0 main package id was `2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f` (Daml SDK 3.7.3).
 0.13.0 records governance digests in the core governance trie (§4.4).
 It removes `consumedGovernance`, `evictedGovernanceMaxTimestampSeconds` and the re-genesis replay merge.
 It adds `genesisGuardianSetIndex`.
@@ -1454,8 +1470,8 @@ No participant outside LocalNet vetted 0.7.0, 0.8.0, 0.8.1, 0.8.2, 0.8.3 or 0.9.
 0.8.0, 0.8.1 and 0.8.2 are withdrawn: their fee registry code runs with the authority of `guardianGovernance` (`REDTEAM.md`, F1-core).
 0.8.3 (`9d546b11014d1272be6b09a0ff9f6204a3401333829531d360e20fabd1b4163d`, and the first build
 `b5613c61c1aac18db84a87e2eb13cde6d544dd953d10c40de0440747e92a7e69`) is withdrawn: the operator signs its core contracts.
-`node/pkg/cantonclient/approved_core_packages.json` approves only 0.13.0.
-A test rejects the 0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.9.0, 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.12.3, 0.12.4, 0.12.5 and 0.12.6 package ids.
+`node/pkg/cantonclient/approved_core_packages.json` approves only 0.14.0.
+A test rejects the 0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.9.0, 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.12.3, 0.12.4, 0.12.5, 0.12.6 and 0.13.0 package ids.
 [A14_EMITTER_ID_UNIQUENESS.md](A14_EMITTER_ID_UNIQUENESS.md) gives the deployment, the scan, and the integrator cutover.
 The procedure below applies only to a non-breaking version: a valid SCU upgrade of the previous release.
 

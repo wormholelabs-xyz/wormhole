@@ -98,6 +98,10 @@ Publish, observation, verification, replay protection, registration, claims, gov
 This includes a lock/unlock deployment that its admin registered alone.
 Thus a `gg`-owned emitter does not show that the guardians approved the deployment.
 
+The owner of an `Emitter` retires it with `RetireEmitter`. Only the owner is a controller.
+Thus `gg` cannot retire the emitter of another owner. A retirement of a `gg`-owned emitter is a `gg` ceremony.
+A retired address never comes back: each registration takes a new id from `EmitterRegistry`.
+
 ### 2.1 Why the hosting permission is a MainNet gate
 
 A host at `Submission` permission can submit a transaction for `gg` alone.
@@ -503,10 +507,10 @@ Version 0.8.3 adds `feeCustody` as a signatory of `CoreState`.
 Thus a 0.7.0 `CoreState`, `EmitterRegistry` or `Emitter` cannot run under 0.8.3 or a later version.
 Versions 0.8.0, 0.8.1 and 0.8.2 are withdrawn: their fee registry code runs with the authority of `gg`.
 Version 0.8.3 is withdrawn: the operator signs its core contracts.
-The current version is 0.13.0.
+The current version is 0.14.0.
 No deployment of an earlier version exists outside LocalNet.
-Thus a deployment of 0.13.0 starts from a first genesis (Section 7.2).
-The approved list of `guardiand` contains only 0.13.0.
+Thus a deployment of 0.14.0 starts from a first genesis (Section 7.2).
+The approved list of `guardiand` contains only 0.14.0.
 
 The watcher accepts a `PublishMessage` only from the package ID in `--cantonPackageID`.
 An `ExercisedEvent` carries the package ID of the package that executes the choice.
@@ -834,9 +838,9 @@ Use this procedure for each `gg` signing ceremony.
 ### 7.2 Genesis acceptance
 
 A deployment of `wormhole-core` starts from a first genesis or from a re-genesis.
-The current version is 0.13.0. No deployment of an earlier version exists outside LocalNet.
-Thus a deployment of 0.13.0 starts from a first genesis.
-Contracts of an earlier version do not move to 0.13.0.
+The current version is 0.14.0. No deployment of an earlier version exists outside LocalNet.
+Thus a deployment of 0.14.0 starts from a first genesis.
+Contracts of an earlier version do not move to 0.14.0.
 For the reason, refer to [`A14_EMITTER_ID_UNIQUENESS.md`](../canton/A14_EMITTER_ID_UNIQUENESS.md).
 
 The operator does the deployment work.
