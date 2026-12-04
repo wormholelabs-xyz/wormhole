@@ -181,6 +181,12 @@ type Watcher struct {
 	// cantonClient nil means not injected; Run then creates a gRPC client.
 	cantonClient cantonclient.CantonClient
 
+	// processorGuardianSet nil skips the wait for the processor guardian set; Run allows nil in unsafe dev mode only.
+	processorGuardianSet ProcessorGuardianSetReader
+
+	// processorGuardianSetPollInterval is the poll period of the wait for the processor guardian set.
+	processorGuardianSetPollInterval time.Duration
+
 	// extraLedgerDialOpts are passed to the gRPC client Run creates. Integration
 	// tests set a stream interceptor here to observe the production client.
 	extraLedgerDialOpts []grpc.DialOption
@@ -320,6 +326,9 @@ func checkReadScopeAllowed(readScope cantonclient.ReadScope, unsafeDevMode bool)
 // defaultPackageMetadataRecheckInterval is the vetting metadata recheck period in production.
 const defaultPackageMetadataRecheckInterval = 60 * time.Second
 
+// defaultProcessorGuardianSetPollInterval is the poll period of the wait for the processor guardian set in production.
+const defaultProcessorGuardianSetPollInterval = time.Second
+
 // NewWatcher creates a new Canton watcher. Outside unsafe dev mode every
 // pinned core package must be in the approved list compiled into guardiand.
 func NewWatcher(
@@ -355,16 +364,17 @@ func newWatcherWithApprovedList(
 		return nil, err
 	}
 	return &Watcher{
-		cantonRPC:                      cantonRPC,
-		acceptedPackageIDs:             acceptedPackageIDs,
-		readScope:                      readScope,
-		oauthClientCredentials:         oauthClientCredentials,
-		unsafeDevMode:                  unsafeDevMode,
-		msgChan:                        msgC,
-		obsvReqC:                       obsvReqC,
-		readinessSync:                  common.MustConvertChainIdToReadinessSyncing(vaa.ChainIDCanton),
-		packageMetadataRecheckInterval: defaultPackageMetadataRecheckInterval,
-		approvedCorePackages:           approvedCorePackages,
+		cantonRPC:                        cantonRPC,
+		acceptedPackageIDs:               acceptedPackageIDs,
+		readScope:                        readScope,
+		oauthClientCredentials:           oauthClientCredentials,
+		unsafeDevMode:                    unsafeDevMode,
+		msgChan:                          msgC,
+		obsvReqC:                         obsvReqC,
+		readinessSync:                    common.MustConvertChainIdToReadinessSyncing(vaa.ChainIDCanton),
+		packageMetadataRecheckInterval:   defaultPackageMetadataRecheckInterval,
+		processorGuardianSetPollInterval: defaultProcessorGuardianSetPollInterval,
+		approvedCorePackages:             approvedCorePackages,
 	}, nil
 }
 
