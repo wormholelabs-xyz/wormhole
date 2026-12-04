@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Table test of check_first_genesis_parameters in genesis_lib.sh: the onboarding fee bounds and the message fee
-# governance timestamp of a first genesis.
+# Table test of check_first_genesis_parameters in genesis_lib.sh: the onboarding fee bounds and form, and the message
+# fee governance timestamp of a first genesis.
 # Needs bash and jq.
 # Usage: canton/guardian/test/genesis_lib_test.sh
 set -uo pipefail
@@ -66,6 +66,38 @@ for fee_case in "${FEE_CASES[@]}"; do
     failure_count=$((failure_count + 1))
   fi
 done
+# Each fee JSON value goes into registrationFee, then into replayRootClaimFee. The other fee stays "1".
+# Columns: case | onboarding fee as JSON | expected status
+readonly ONBOARDING_FEE_FORM_CASES=(
+  'empty string|""|1'
+  'non-digit string|"abc"|1'
+  'zero|"0"|1'
+  'leading zero|"01"|1'
+  'JSON number 1|1|1'
+  'exponent form|"1e16"|1'
+  'sign|"+1"|1'
+  'one|"1"|0'
+  '16 digits|"9999999999999999"|0'
+  '10^16|"10000000000000000"|0'
+  '10^16 + 1|"10000000000000001"|1'
+  '17 digits above 10^16|"99999999999999999"|1'
+  '10^17|"100000000000000000"|1'
+)
+for form_case in "${ONBOARDING_FEE_FORM_CASES[@]}"; do
+  IFS='|' read -r case_name fee_json expected_status <<<"$form_case"
+  for fee_field in registrationFee replayRootClaimFee; do
+    parameters="$(first_genesis_parameters_with_fees 0 1 1 | jq -cS --arg field "$fee_field" --argjson fee "$fee_json" \
+      '.[$field] = $fee')"
+    actual_status=0
+    ( check_first_genesis_parameters "$parameters" ) > /dev/null 2>&1 || actual_status=$?
+    if [[ "$actual_status" == "$expected_status" ]]; then
+      echo "ok: $fee_field $case_name"
+    else
+      echo "FAIL: $fee_field $case_name: status $actual_status, expected $expected_status" >&2
+      failure_count=$((failure_count + 1))
+    fi
+  done
+done
 # The JSON API returns a None field that is not last in its record as null, so a first genesis has the timestamp null.
 # Columns: case | jq update of valid parameters | expected status | stderr fragment
 readonly MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES=(
@@ -90,5 +122,5 @@ for timestamp_case in "${MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]}"; do
     echo "ok: $case_name"
   fi
 done
-echo "$(( ${#FEE_CASES[@]} + ${#MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]} )) cases, $failure_count failed"
+echo "$(( ${#FEE_CASES[@]} + 2 * ${#ONBOARDING_FEE_FORM_CASES[@]} + ${#MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]} )) cases, $failure_count failed"
 (( failure_count == 0 ))
