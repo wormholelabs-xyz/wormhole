@@ -172,6 +172,10 @@ var (
 		Name: "wormhole_canton_disclosure_resnapshot_failures_total",
 		Help: "Periodic snapshots that failed to read or compare",
 	})
+	snapshotReplayNodeTruncationsCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "wormhole_canton_disclosure_snapshot_replay_node_truncations_total",
+		Help: "Snapshot reads that left out guardianGovernance ReplayNodes, by cause",
+	}, []string{"cause"})
 	ledgerEndReadFailuresCounter = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "wormhole_canton_disclosure_ledger_end_read_failures_total",
 		Help: "Failed ledger end reads of the lag measurement",

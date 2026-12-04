@@ -28,6 +28,9 @@ const (
 	// IndexReadinessResnapshotDifference: a resnapshot found a stale or missing contract. Every lookup fails
 	// until a replacement index serves.
 	IndexReadinessResnapshotDifference
+	// IndexReadinessEntryCeilingReached: the bootstrap full read ended at its entry ceiling or its deadline. Every lookup
+	// serves; a covering lookup miss is ErrReplayNodeMissAfterEarlyFullReadEnd until a rebuild.
+	IndexReadinessEntryCeilingReached
 )
 
 func (readiness IndexReadiness) String() string {
@@ -48,6 +51,8 @@ func (readiness IndexReadiness) String() string {
 		return "inconsistent"
 	case IndexReadinessResnapshotDifference:
 		return "resnapshot_difference"
+	case IndexReadinessEntryCeilingReached:
+		return "entry_ceiling_reached"
 	default:
 		return fmt.Sprintf("unknown_index_readiness_%d", int(readiness))
 	}
@@ -59,22 +64,24 @@ func (readiness IndexReadiness) ServesLookups() bool {
 }
 
 var (
-	ErrIndexNotReady                    = errors.New("cantondisclosure: core contract index is not ready")
-	ErrIndexNotBootstrapped             = errors.New("cantondisclosure: core contract index has no bootstrap snapshot")
-	ErrIndexAlreadyBootstrapped         = errors.New("cantondisclosure: core contract index already has a bootstrap snapshot")
-	ErrIndexInconsistent                = errors.New("cantondisclosure: update contradicts the core contract index")
-	ErrOffsetNotIncreasing              = errors.New("cantondisclosure: transaction offset does not increase")
-	ErrTransactionUpdateCount           = errors.New("cantondisclosure: transaction update count is out of range")
-	ErrDuplicateCreate                  = errors.New("cantondisclosure: contract id is already live")
-	ErrByteCapExceeded                  = errors.New("cantondisclosure: core contract index byte cap exceeded")
-	ErrNoCoveringReplayNode             = errors.New("cantondisclosure: no live replay node covers the digest")
-	ErrMultipleCoveringReplayNodes      = errors.New("cantondisclosure: more than one live replay node covers the digest")
-	ErrReservedReplayNamespace          = errors.New("cantondisclosure: replay namespace is reserved for the core")
-	ErrSnapshotOffsetMismatch           = errors.New("cantondisclosure: snapshot offset is not the index offset")
-	ErrSnapshotRepeatsContractID        = errors.New("cantondisclosure: snapshot repeats a contract id")
-	ErrReplayNodeCreateSkippedAtByteCap = errors.New("cantondisclosure: index skipped a replay node create at the byte cap")
-	ErrReplayConsumerNotServed          = errors.New("cantondisclosure: the index holds only the replay nodes of guardianGovernance")
-	ErrReplayNodeMissAfterByteCapSkip   = errors.New("cantondisclosure: no held replay node covers the digest, and the index skipped a replay node at the byte cap")
+	ErrIndexNotReady                       = errors.New("cantondisclosure: core contract index is not ready")
+	ErrIndexNotBootstrapped                = errors.New("cantondisclosure: core contract index has no bootstrap snapshot")
+	ErrIndexAlreadyBootstrapped            = errors.New("cantondisclosure: core contract index already has a bootstrap snapshot")
+	ErrIndexInconsistent                   = errors.New("cantondisclosure: update contradicts the core contract index")
+	ErrOffsetNotIncreasing                 = errors.New("cantondisclosure: transaction offset does not increase")
+	ErrTransactionUpdateCount              = errors.New("cantondisclosure: transaction update count is out of range")
+	ErrDuplicateCreate                     = errors.New("cantondisclosure: contract id is already live")
+	ErrByteCapExceeded                     = errors.New("cantondisclosure: core contract index byte cap exceeded")
+	ErrNoCoveringReplayNode                = errors.New("cantondisclosure: no live replay node covers the digest")
+	ErrMultipleCoveringReplayNodes         = errors.New("cantondisclosure: more than one live replay node covers the digest")
+	ErrReservedReplayNamespace             = errors.New("cantondisclosure: replay namespace is reserved for the core")
+	ErrSnapshotOffsetMismatch              = errors.New("cantondisclosure: snapshot offset is not the index offset")
+	ErrSnapshotRepeatsContractID           = errors.New("cantondisclosure: snapshot repeats a contract id")
+	ErrReplayNodeCreateSkippedAtByteCap    = errors.New("cantondisclosure: index skipped a replay node create at the byte cap")
+	ErrReplayConsumerNotServed             = errors.New("cantondisclosure: the index holds only the replay nodes of guardianGovernance")
+	ErrReplayNodeMissAfterByteCapSkip      = errors.New("cantondisclosure: no held replay node covers the digest, and the index skipped a replay node at the byte cap")
+	ErrBootstrapFullReadEndedEarly         = errors.New("cantondisclosure: the bootstrap full read of the index ended at its entry ceiling or deadline")
+	ErrReplayNodeMissAfterEarlyFullReadEnd = errors.New("cantondisclosure: no held replay node covers the digest, and the bootstrap full read ended at its entry ceiling or deadline")
 )
 
 // IndexNotReadyError is returned by every lookup while the readiness does not serve lookups.

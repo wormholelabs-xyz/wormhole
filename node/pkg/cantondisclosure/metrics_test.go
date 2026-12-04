@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/certusone/wormhole/node/pkg/cantonclient"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 )
@@ -92,6 +94,7 @@ func TestEachMetricsRegistryGathersEveryDisclosureMetric(t *testing.T) {
 	served, _ := newTestServedIndex(t)
 	indexRebuildsCounter.WithLabelValues(string(IndexRebuildReasonByteCapRetry)).Add(0)
 	resnapshotDifferencesCounter.WithLabelValues(SnapshotDifferenceStaleInIndex.String()).Add(0)
+	snapshotReplayNodeTruncationsCounter.WithLabelValues(cantonclient.ReplayNodeTruncationEntryCeiling.String()).Add(0)
 	expectedNames := []string{
 		"wormhole_canton_disclosure_index_used_bytes", "wormhole_canton_disclosure_index_byte_cap_bytes", "wormhole_canton_disclosure_index_offset",
 		"wormhole_canton_disclosure_index_live_contracts", "wormhole_canton_disclosure_index_ignored_unknown_archives",
@@ -102,7 +105,7 @@ func TestEachMetricsRegistryGathersEveryDisclosureMetric(t *testing.T) {
 		"wormhole_canton_disclosure_read_party_hosting_read_failures_total", "wormhole_canton_disclosure_index_rebuilds_total",
 		"wormhole_canton_disclosure_index_build_failures_total", "wormhole_canton_disclosure_stream_reconnects_total",
 		"wormhole_canton_disclosure_resnapshot_differences_total", "wormhole_canton_disclosure_resnapshot_failures_total",
-		"wormhole_canton_disclosure_ledger_end_read_failures_total",
+		"wormhole_canton_disclosure_ledger_end_read_failures_total", "wormhole_canton_disclosure_snapshot_replay_node_truncations_total",
 	}
 	for registryIndex := 0; registryIndex < 2; registryIndex++ {
 		metricFamilies, err := newTestMetricsRegistry(t, served).Gather()
@@ -167,7 +170,7 @@ func TestReadinessFamiliesAgreeWithinOneScrapeDuringTransitions(t *testing.T) {
 
 func TestAllServiceReadinessStatuses(t *testing.T) {
 	require.Equal(t, []ServiceReadinessStatus{
-		"ready", "ready_byte_cap_reached", "bootstrapping", "stream_disconnected", "ledger_lag_above_bound",
+		"ready", "ready_byte_cap_reached", "ready_entry_ceiling_reached", "bootstrapping", "stream_disconnected", "ledger_lag_above_bound",
 		"read_party_not_hosted", "read_party_hosting_unknown", "read_party_rehosted",
 		"index_singleton_missing", "index_singleton_conflict", "index_inconsistent", "index_resnapshot_difference",
 	}, allServiceReadinessStatuses())

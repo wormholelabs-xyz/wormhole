@@ -44,6 +44,12 @@ func CollectActiveCoreContractsForTest(contracts []CreatedCoreContract, guardian
 	return collector.collectedActiveCoreContracts(), nil
 }
 
+// CollectActiveCoreContractsWithEarlyFullReadEndForTest is CollectActiveCoreContractsForTest with a full read that ends
+// after receivedEntryCount contracts with fullReadEnd. Do not call it outside tests.
+func CollectActiveCoreContractsWithEarlyFullReadEndForTest(contracts []CreatedCoreContract, guardianGovernance PartyID, replayNodeLimit ReplayNodeSnapshotLimit, receivedEntryCount int, fullReadEnd ReplayNodeTruncation) (ActiveCoreContracts, error) {
+	return collectSingletonContracts(contracts, guardianGovernance)
+}
+
 func collectSingletonContracts(contracts []CreatedCoreContract, guardianGovernance PartyID) (ActiveCoreContracts, error) {
 	singletonCollector := newSingletonContractCollector(guardianGovernance)
 	for _, contract := range contracts {

@@ -47,10 +47,12 @@ type ServiceReadinessStatus string
 const (
 	ServiceReadinessStatusReady               ServiceReadinessStatus = "ready"
 	ServiceReadinessStatusReadyByteCapReached ServiceReadinessStatus = "ready_byte_cap_reached"
-	ServiceReadinessStatusBootstrapping       ServiceReadinessStatus = "bootstrapping"
-	ServiceReadinessStatusStreamDisconnected  ServiceReadinessStatus = "stream_disconnected"
-	ServiceReadinessStatusLedgerLagAboveBound ServiceReadinessStatus = "ledger_lag_above_bound"
-	ServiceReadinessStatusReadPartyNotHosted  ServiceReadinessStatus = "read_party_not_hosted"
+	// ServiceReadinessStatusReadyEntryCeilingReached: ready with IndexReadinessEntryCeilingReached.
+	ServiceReadinessStatusReadyEntryCeilingReached ServiceReadinessStatus = "ready_entry_ceiling_reached"
+	ServiceReadinessStatusBootstrapping            ServiceReadinessStatus = "bootstrapping"
+	ServiceReadinessStatusStreamDisconnected       ServiceReadinessStatus = "stream_disconnected"
+	ServiceReadinessStatusLedgerLagAboveBound      ServiceReadinessStatus = "ledger_lag_above_bound"
+	ServiceReadinessStatusReadPartyNotHosted       ServiceReadinessStatus = "read_party_not_hosted"
 	// ServiceReadinessStatusReadPartyHostingUnknown: the last successful hosting read is older than the ledger lag bound.
 	ServiceReadinessStatusReadPartyHostingUnknown ServiceReadinessStatus = "read_party_hosting_unknown"
 	// ServiceReadinessStatusReadPartyRehosted: the read party is hosted again, or hosted after an unknown hosting, and a
