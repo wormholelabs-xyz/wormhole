@@ -89,7 +89,7 @@ disclosure_service_arguments() {
     "${@:6}"
 }
 
-# check_core_disclosure_readyz <http-status> <body>: HTTP 200 with status ready or ready_byte_cap_reached.
+# check_core_disclosure_readyz <http-status> <body>: HTTP 200 with status ready, ready_byte_cap_reached or ready_full_read_ended_early.
 check_core_disclosure_readyz() {
   local http_status="$1" response_body="$2" readiness_status
   if ! readiness_status="$(jq -er '.status | strings' <<<"$response_body" 2> /dev/null)"; then
@@ -101,7 +101,7 @@ check_core_disclosure_readyz() {
     return 1
   fi
   case "$readiness_status" in
-    ready | ready_byte_cap_reached) return 0 ;;
+    ready | ready_byte_cap_reached | ready_full_read_ended_early) return 0 ;;
     *)
       echo "core disclosure /v1/readyz: HTTP 200 with status $readiness_status" >&2
       return 1

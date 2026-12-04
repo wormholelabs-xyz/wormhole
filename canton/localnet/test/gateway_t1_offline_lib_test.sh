@@ -124,6 +124,7 @@ while IFS='|' read -r case_name http_status response_body expected_status stderr
 done <<'EOF_TABLE'
 200 ready|200|{"status":"ready"}|0|-
 200 ready_byte_cap_reached|200|{"status":"ready_byte_cap_reached"}|0|-
+200 ready_full_read_ended_early|200|{"status":"ready_full_read_ended_early"}|0|-
 503 bootstrapping|503|{"status":"bootstrapping"}|1|bootstrapping
 503 read_party_not_hosted|503|{"status":"read_party_not_hosted"}|1|read_party_not_hosted
 no answer|000||1|HTTP 000

@@ -141,7 +141,7 @@ func (emptyLedgerReader) GetLedgerEnd(context.Context) (int64, error) { return 5
 
 func (emptyLedgerReader) ReadPartyIsHosted(context.Context) (bool, error) { return true, nil }
 
-func (emptyLedgerReader) ReadActiveCoreContracts(context.Context, int64, cantonclient.ReplayNodeSnapshotLimit) (cantonclient.ActiveCoreContracts, error) {
+func (emptyLedgerReader) ReadActiveCoreContracts(context.Context, int64, cantonclient.ReplayNodeSnapshotLimit, cantonclient.ActiveCoreContractReadTimeouts) (cantonclient.ActiveCoreContracts, error) {
 	return cantonclient.ActiveCoreContracts{}, nil
 }
 

@@ -47,10 +47,12 @@ type ServiceReadinessStatus string
 const (
 	ServiceReadinessStatusReady               ServiceReadinessStatus = "ready"
 	ServiceReadinessStatusReadyByteCapReached ServiceReadinessStatus = "ready_byte_cap_reached"
-	ServiceReadinessStatusBootstrapping       ServiceReadinessStatus = "bootstrapping"
-	ServiceReadinessStatusStreamDisconnected  ServiceReadinessStatus = "stream_disconnected"
-	ServiceReadinessStatusLedgerLagAboveBound ServiceReadinessStatus = "ledger_lag_above_bound"
-	ServiceReadinessStatusReadPartyNotHosted  ServiceReadinessStatus = "read_party_not_hosted"
+	// ServiceReadinessStatusReadyFullReadEndedEarly: ready with IndexReadinessFullReadEndedEarly.
+	ServiceReadinessStatusReadyFullReadEndedEarly ServiceReadinessStatus = "ready_full_read_ended_early"
+	ServiceReadinessStatusBootstrapping           ServiceReadinessStatus = "bootstrapping"
+	ServiceReadinessStatusStreamDisconnected      ServiceReadinessStatus = "stream_disconnected"
+	ServiceReadinessStatusLedgerLagAboveBound     ServiceReadinessStatus = "ledger_lag_above_bound"
+	ServiceReadinessStatusReadPartyNotHosted      ServiceReadinessStatus = "read_party_not_hosted"
 	// ServiceReadinessStatusReadPartyHostingUnknown: the last successful hosting read is older than the ledger lag bound.
 	ServiceReadinessStatusReadPartyHostingUnknown ServiceReadinessStatus = "read_party_hosting_unknown"
 	// ServiceReadinessStatusReadPartyRehosted: the read party is hosted again, or hosted after an unknown hosting, and a
@@ -107,15 +109,22 @@ func (readiness ServiceReadiness) Status() ServiceReadinessStatus {
 		return ServiceReadinessStatus(serviceReadinessStatusIndexPrefix + readiness.IndexReadiness.String())
 	case readiness.IndexReadiness == IndexReadinessByteCapReached:
 		return ServiceReadinessStatusReadyByteCapReached
+	case readiness.IndexReadiness == IndexReadinessFullReadEndedEarly:
+		return ServiceReadinessStatusReadyFullReadEndedEarly
 	default:
 		return ServiceReadinessStatusReady
 	}
 }
 
-// IsReady is true for ServiceReadinessStatusReady and ServiceReadinessStatusReadyByteCapReached.
+// IsReady is true for ServiceReadinessStatusReady, ServiceReadinessStatusReadyByteCapReached and
+// ServiceReadinessStatusReadyFullReadEndedEarly.
 func (readiness ServiceReadiness) IsReady() bool {
-	status := readiness.Status()
-	return status == ServiceReadinessStatusReady || status == ServiceReadinessStatusReadyByteCapReached
+	switch readiness.Status() {
+	case ServiceReadinessStatusReady, ServiceReadinessStatusReadyByteCapReached, ServiceReadinessStatusReadyFullReadEndedEarly:
+		return true
+	default:
+		return false
+	}
 }
 
 // observedLedgerEnd is a ledger end and the time the writer read it.

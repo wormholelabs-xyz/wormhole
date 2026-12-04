@@ -1,6 +1,8 @@
 package cantonclient
 
 import (
+	"fmt"
+
 	apiv2 "github.com/certusone/wormhole/node/pkg/cantonclient/proto/gen/com/daml/ledger/api/v2"
 )
 
@@ -35,13 +37,42 @@ func CollectActiveCoreContractsForTest(contracts []CreatedCoreContract, guardian
 			return ActiveCoreContracts{}, err
 		}
 		if entryCeilingReached {
-			return collectSingletonContracts(contracts, guardianGovernance)
+			return joinWithSingletonContracts(contracts, guardianGovernance, replayNodeLimit, collector, ReplayNodeTruncationEntryCeiling)
 		}
 		if err := collector.keepActiveContract(contract); err != nil {
 			return ActiveCoreContracts{}, err
 		}
 	}
 	return collector.collectedActiveCoreContracts(), nil
+}
+
+// CollectActiveCoreContractsWithEarlyFullReadEndForTest is CollectActiveCoreContractsForTest with a full read that ends
+// after receivedEntryCount contracts with fullReadEnd. Do not call it outside tests.
+func CollectActiveCoreContractsWithEarlyFullReadEndForTest(contracts []CreatedCoreContract, guardianGovernance PartyID, replayNodeLimit ReplayNodeSnapshotLimit, receivedEntryCount int, fullReadEnd ReplayNodeTruncation) (ActiveCoreContracts, error) {
+	if receivedEntryCount < 0 || receivedEntryCount > len(contracts) {
+		return ActiveCoreContracts{}, fmt.Errorf("received entry count %d is outside [0, %d]", receivedEntryCount, len(contracts))
+	}
+	collector, err := newActiveCoreContractCollector(guardianGovernance, replayNodeLimit, maxReceivedEntriesPerFullRead)
+	if err != nil {
+		return ActiveCoreContracts{}, err
+	}
+	for _, contract := range contracts[:receivedEntryCount] {
+		if _, err := collector.admitReceivedEntry(); err != nil {
+			return ActiveCoreContracts{}, err
+		}
+		if err := collector.keepActiveContract(contract); err != nil {
+			return ActiveCoreContracts{}, err
+		}
+	}
+	return joinWithSingletonContracts(contracts, guardianGovernance, replayNodeLimit, collector, fullReadEnd)
+}
+
+func joinWithSingletonContracts(contracts []CreatedCoreContract, guardianGovernance PartyID, replayNodeLimit ReplayNodeSnapshotLimit, collector *activeCoreContractCollector, fullReadEnd ReplayNodeTruncation) (ActiveCoreContracts, error) {
+	singletonSnapshot, err := collectSingletonContracts(contracts, guardianGovernance)
+	if err != nil {
+		return ActiveCoreContracts{}, err
+	}
+	return joinTruncatedSnapshot(guardianGovernance, replayNodeLimit, collector.collectedReplayNodes(), singletonSnapshot, fullReadEnd)
 }
 
 func collectSingletonContracts(contracts []CreatedCoreContract, guardianGovernance PartyID) (ActiveCoreContracts, error) {

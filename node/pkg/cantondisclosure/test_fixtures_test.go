@@ -121,7 +121,7 @@ func newBootstrappedTestIndex(t *testing.T, byteCapBytes int64, contracts ...Ind
 	t.Helper()
 	index := newTestIndex(t, byteCapBytes)
 	snapshot := append(testGenesisSingletons(t), contracts...)
-	require.NoError(t, index.applyBootstrapSnapshot(testBootstrapOffset, snapshot, false))
+	require.NoError(t, index.applyBootstrapSnapshot(testBootstrapOffset, snapshot, cantonclient.ReplayNodeTruncationNone))
 	return index
 }
 
