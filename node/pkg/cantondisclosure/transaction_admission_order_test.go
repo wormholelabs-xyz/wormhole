@@ -146,3 +146,25 @@ func TestCoreGovernanceReplayNodeCreatesApplyBeforeAppNodeCreatesInOneTransactio
 		})
 	}
 }
+
+func TestCreateAndArchiveOfOneContractInOneTransactionMakesIndexInconsistent(t *testing.T) {
+	node := newTestReplayNodeContract(t, 801, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	testCases := []struct {
+		name    string
+		updates []coreContractIndexUpdate
+	}{
+		{name: "create, then archive", updates: []coreContractIndexUpdate{createdIndexUpdate(node), archivedIndexUpdate(node)}},
+		{name: "archive, then create", updates: []coreContractIndexUpdate{archivedIndexUpdate(node), createdIndexUpdate(node)}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			index := newBootstrappedTestIndex(t, testLargeIndexByteCap)
+			err := index.applyTransactionUpdates(testBootstrapOffset+1, testCase.updates)
+			require.ErrorIs(t, err, ErrIndexInconsistent)
+			status := index.Status()
+			require.Equal(t, IndexReadinessInconsistent, status.Readiness)
+			require.Equal(t, testBootstrapOffset, status.Offset)
+			require.Equal(t, 0, status.LiveReplayNodeCount)
+		})
+	}
+}
