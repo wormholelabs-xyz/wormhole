@@ -1113,6 +1113,7 @@ The change stays until you reset LocalNet.
 | D8 | After a restart, the service gives the same answers. Each answer has a contract ID. |
 | D9 | With a byte cap that holds only the singletons, `/v1/readyz` gives `ready_byte_cap_reached`. The singleton routes give 200. The index skips each claimed-roots node, thus `/v1/claimed-roots-node` gives 503. |
 | D10 | `/v1/replay-node` for the integrator, a consumer other than `guardianGovernance`, gives 404. The body has the fixed message `the service serves only guardianGovernance replay nodes; read your replay nodes from your own participant`. The service does not index the tries of other consumers. |
+| D11 | `GovernanceRelayer` relays `SetMessageFee` VAAs with the current fee. Each relay uses the `CoreState` and the covering core governance node of the service. The relays continue until the core governance trie of `guardianGovernance` splits, then 8 more relays occur. At each relay, `/v1/replay-node` gives the covering node that the ledger shows. After the split, it does not give the archived root. The row is `NOT_TESTED` if the trie split before the run. After this row, the trie stays split until you reset LocalNet. |
 
 The evidence is in `../localnet-state/evidence/disclosure-service/<subcommand>-<UTC time>/`.
 `results.jsonl` has one line for each check row. The other files contain the measurements and the service logs.

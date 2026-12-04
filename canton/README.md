@@ -996,6 +996,7 @@ If the index is not ready, the answer is 503.
 The index has a byte cap (`--indexByteCapBytes`, default 4 GiB). The cap applies to the blob bytes plus 1536 bytes for each contract.
 The `ReplayNode` contracts can use 90 % of the cap. The remaining 10 % is a reserve for the singletons.
 If a `ReplayNode` create does not fit, the index skips it. The nodes that the index holds continue to serve.
+In each transaction, the index applies the archives first. Then it applies the singleton creates, the core governance trie node creates and the other `ReplayNode` creates, in that order.
 After a skip, a lookup that finds no covering node gives 503, because the skipped node can cover the digest.
 `/v1/readyz` gives 200 with the status `ready_byte_cap_reached`.
 At each `--resnapshotInterval`, the service builds a new index, and serves all nodes again if they fit.

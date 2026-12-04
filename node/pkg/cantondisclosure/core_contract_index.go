@@ -161,10 +161,13 @@ func (index *CoreContractIndex) ApplyTruncatedBootstrapSnapshot(offset int64, sn
 // ApplyTransaction applies every update of the transaction at offset in one step.
 // offset must exceed the index offset, and every update must carry offset.
 //
-// SECURITY: a duplicate create, an archive whose template differs from the live
-// entry, or a singleton above the byte cap makes the index terminal (inconsistent),
-// and every lookup then fails. A ReplayNode create above the replay node byte budget
-// is skipped; the held contracts keep serving.
+// The archives apply first, then the creates in the bootstrap admission order.
+//
+// SECURITY: a duplicate create, a create of a contract that the same transaction
+// archives, an archive whose template differs from the live entry, or a singleton
+// above the byte cap makes the index terminal (inconsistent), and every lookup then
+// fails. A ReplayNode create above the replay node byte budget is skipped; the held
+// contracts keep serving.
 func (index *CoreContractIndex) ApplyTransaction(offset int64, updates []cantonclient.CoreContractUpdate) error {
 	if len(updates) < 1 || len(updates) > maxCoreContractUpdatesPerTransaction {
 		return fmt.Errorf("%w: %d updates at offset %d, expected [1, %d]", ErrTransactionUpdateCount, len(updates), offset, maxCoreContractUpdatesPerTransaction)
@@ -302,21 +305,47 @@ func (index *CoreContractIndex) applyTransactionUpdates(offset int64, updates []
 	if len(updates) < 1 || len(updates) > maxCoreContractUpdatesPerTransaction {
 		return fmt.Errorf("%w: %d updates at offset %d, expected [1, %d]", ErrTransactionUpdateCount, len(updates), offset, maxCoreContractUpdatesPerTransaction)
 	}
+	archivedContractIDs := make(map[cantonclient.ContractID]struct{}, len(updates))
 	for updateIndex, update := range updates {
 		if update.kind != cantonclient.CoreContractUpdateKindCreated && update.kind != cantonclient.CoreContractUpdateKindArchived {
 			return fmt.Errorf("cantondisclosure: transaction at offset %d: update %d has unknown kind %d", offset, updateIndex, int(update.kind))
 		}
-	}
-	for updateIndex, update := range updates {
-		var err error
-		if update.kind == cantonclient.CoreContractUpdateKindCreated {
-			err = index.insertContractLocked(update.created)
-		} else {
-			err = index.removeArchivedContractLocked(update.archived)
+		if update.kind == cantonclient.CoreContractUpdateKindArchived {
+			archivedContractIDs[update.archived.contractID] = struct{}{}
 		}
-		if err != nil {
+	}
+	// SECURITY: the reordering below needs disjoint create and archive sets, which an ACS_DELTA transaction has.
+	for updateIndex, update := range updates {
+		if _, isArchived := archivedContractIDs[update.created.contractID]; update.kind == cantonclient.CoreContractUpdateKindCreated && isArchived {
+			index.lifecycle = indexLifecycleInconsistent
+			return fmt.Errorf("%w: transaction at offset %d: update %d creates %s, which the transaction archives", ErrIndexInconsistent, offset, updateIndex, update.created.contractID)
+		}
+	}
+	// SECURITY: archives free bytes first; then creates in the bootstrap admission order, so that a replay node
+	// create cannot take the bytes of a singleton or a core governance trie node of the same transaction.
+	appliedUpdateCount := 0
+	for updateIndex, update := range updates {
+		if update.kind != cantonclient.CoreContractUpdateKindArchived {
+			continue
+		}
+		if err := index.removeArchivedContractLocked(update.archived); err != nil {
 			return fmt.Errorf("cantondisclosure: transaction at offset %d: update %d: %w", offset, updateIndex, err)
 		}
+		appliedUpdateCount++
+	}
+	for _, admissionPhase := range []bootstrapAdmissionPhase{admitSingletons, admitCoreGovernanceReplayNodes, admitOtherReplayNodes} {
+		for updateIndex, update := range updates {
+			if update.kind != cantonclient.CoreContractUpdateKindCreated || bootstrapAdmissionPhaseOf(update.created) != admissionPhase {
+				continue
+			}
+			if err := index.insertContractLocked(update.created); err != nil {
+				return fmt.Errorf("cantondisclosure: transaction at offset %d: update %d: %w", offset, updateIndex, err)
+			}
+			appliedUpdateCount++
+		}
+	}
+	if appliedUpdateCount != len(updates) {
+		panic(fmt.Sprintf("cantondisclosure: applied %d of %d transaction updates", appliedUpdateCount, len(updates)))
 	}
 	index.offset = offset
 	index.checkInvariantsLocked()
