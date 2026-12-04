@@ -375,7 +375,7 @@ func TestReadyzStates(t *testing.T) {
 		{name: "ready", mutate: func(*ServiceReadiness) {}, expectedStatus: http.StatusOK, expectedBody: `{"status":"ready"}`},
 		{name: "ready near the byte cap", mutate: func(readiness *ServiceReadiness) { readiness.IndexReadiness = IndexReadinessReadyNearByteCap }, expectedStatus: http.StatusOK, expectedBody: `{"status":"ready"}`},
 		{name: "byte cap reached", mutate: func(readiness *ServiceReadiness) { readiness.IndexReadiness = IndexReadinessByteCapReached }, expectedStatus: http.StatusOK, expectedBody: `{"status":"ready_byte_cap_reached"}`},
-		{name: "entry ceiling reached", mutate: func(readiness *ServiceReadiness) { readiness.IndexReadiness = IndexReadinessEntryCeilingReached }, expectedStatus: http.StatusOK, expectedBody: `{"status":"ready_entry_ceiling_reached"}`},
+		{name: "entry ceiling reached", mutate: func(readiness *ServiceReadiness) { readiness.IndexReadiness = IndexReadinessFullReadEndedEarly }, expectedStatus: http.StatusOK, expectedBody: `{"status":"ready_full_read_ended_early"}`},
 		{name: "bootstrapping", mutate: func(readiness *ServiceReadiness) { *readiness = ServiceReadiness{} }, expectedStatus: http.StatusServiceUnavailable, expectedBody: `{"status":"bootstrapping"}`},
 		{name: "stream disconnected", mutate: func(readiness *ServiceReadiness) { readiness.StreamConnected = false }, expectedStatus: http.StatusServiceUnavailable, expectedBody: `{"status":"stream_disconnected"}`},
 		{name: "lag at the bound", mutate: func(readiness *ServiceReadiness) { readiness.LedgerLag = time.Minute }, expectedStatus: http.StatusOK, expectedBody: `{"status":"ready"}`},
@@ -604,7 +604,7 @@ func TestHandlerWithAServedIndexAfterAnEarlyFullReadEnd(t *testing.T) {
 	served, clock := newTestServedIndex(t)
 	ledger := testDecodingLedger()
 	index := newTestIndex(t, testLargeIndexByteCap)
-	require.NoError(t, index.ApplyEarlyFullReadEndBootstrapSnapshot(testBootstrapOffset, decodedGenesisSnapshot(t, ledger, decodedReplayNodeEvent(1, "0"))))
+	require.NoError(t, index.ApplyEarlyFullReadEndBootstrapSnapshot(testBootstrapOffset, decodedGenesisSnapshot(t, ledger, decodedReplayNodeEvent(1, "0")), cantonclient.ReplayNodeTruncationFullReadDeadline))
 	swapTestIndex(served, index, clock)
 	served.setStreamConnected(true)
 	handler := newTestHTTPHandler(t, served, 4)
@@ -632,5 +632,5 @@ func TestHandlerWithAServedIndexAfterAnEarlyFullReadEnd(t *testing.T) {
 	}
 	readyz := serveTestRequest(handler, http.MethodGet, RoutePathReadyz)
 	require.Equal(t, http.StatusOK, readyz.Code)
-	require.JSONEq(t, `{"status":"ready_entry_ceiling_reached"}`, readyz.Body.String())
+	require.JSONEq(t, `{"status":"ready_full_read_ended_early"}`, readyz.Body.String())
 }

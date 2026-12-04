@@ -271,7 +271,7 @@ func TestServiceReadinessStates(t *testing.T) {
 			name: "singleton missing",
 			prepare: func(t *testing.T, served *ServedIndex, clock *testClock) {
 				index := newTestIndex(t, testLargeIndexByteCap)
-				require.NoError(t, index.applyBootstrapSnapshot(testBootstrapOffset, nil, false))
+				require.NoError(t, index.applyBootstrapSnapshot(testBootstrapOffset, nil, cantonclient.ReplayNodeTruncationNone))
 				swapTestIndex(served, index, clock)
 				served.setStreamConnected(true)
 				served.recordLedgerEnd(testBootstrapOffset, clock.current)
@@ -405,7 +405,7 @@ func TestServedIndexSwapServesTheNewIndex(t *testing.T) {
 
 	replacement := newTestIndex(t, testLargeIndexByteCap)
 	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
-	require.NoError(t, replacement.applyBootstrapSnapshot(testBootstrapOffset+7, append(testGenesisSingletons(t), node), false))
+	require.NoError(t, replacement.applyBootstrapSnapshot(testBootstrapOffset+7, append(testGenesisSingletons(t), node), cantonclient.ReplayNodeTruncationNone))
 	swapTestIndex(served, replacement, clock)
 	result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.NoError(t, err)

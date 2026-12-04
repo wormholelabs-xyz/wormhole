@@ -208,7 +208,7 @@ func TestIndexReadinessServesLookups(t *testing.T) {
 		{readiness: IndexReadinessByteCapReached, servesLookups: true},
 		{readiness: IndexReadinessInconsistent},
 		{readiness: IndexReadinessResnapshotDifference},
-		{readiness: IndexReadinessEntryCeilingReached, servesLookups: true},
+		{readiness: IndexReadinessFullReadEndedEarly, servesLookups: true},
 		{readiness: IndexReadiness(0)},
 	}
 	for _, testCase := range testCases {
@@ -312,7 +312,7 @@ func TestBootstrapSnapshotAdmitsSingletonsBeforeReplayNodes(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			index := newTestIndex(t, testCase.byteCapBytes)
-			err := index.applyBootstrapSnapshot(testBootstrapOffset, testCase.snapshot(), false)
+			err := index.applyBootstrapSnapshot(testBootstrapOffset, testCase.snapshot(), cantonclient.ReplayNodeTruncationNone)
 			if testCase.expectedError != nil {
 				require.ErrorIs(t, err, testCase.expectedError)
 				return
@@ -341,29 +341,36 @@ func TestEarlyFullReadEndBootstrapSnapshot(t *testing.T) {
 	thirdPartyNode.ConsumerText = testConsumer
 	testCases := []struct {
 		name                    string
+		fullReadEnd             cantonclient.ReplayNodeTruncation
 		byteCapBytes            int64
 		snapshot                func(t *testing.T) []cantonclient.CreatedCoreContract
 		expectedLiveReplayNodes int
 		expectedSkippedAtCap    bool
 		expectedErrorText       string
 	}{
-		{name: "singletons", byteCapBytes: testLargeIndexByteCap, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract { return decodedGenesisSnapshot(t, ledger) }},
-		{name: "a replay node", byteCapBytes: testLargeIndexByteCap, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
+		{name: "singletons", fullReadEnd: cantonclient.ReplayNodeTruncationEntryCeiling, byteCapBytes: testLargeIndexByteCap, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract { return decodedGenesisSnapshot(t, ledger) }},
+		{name: "a replay node", fullReadEnd: cantonclient.ReplayNodeTruncationFullReadDeadline, byteCapBytes: testLargeIndexByteCap, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
 			return decodedGenesisSnapshot(t, ledger, decodedReplayNodeEvent(1, "a"))
 		}, expectedLiveReplayNodes: 1},
-		{name: "a replay node above the byte cap", byteCapBytes: 20_000, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
+		{name: "a replay node above the byte cap", fullReadEnd: cantonclient.ReplayNodeTruncationEntryCeiling, byteCapBytes: 20_000, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
 			oversizedNode := decodedReplayNodeEvent(1, "a")
 			oversizedNode.CreatedEventBlob = testBlob(1, 20_000)
 			return decodedGenesisSnapshot(t, ledger, oversizedNode)
 		}, expectedSkippedAtCap: true},
-		{name: "a third-party replay node", byteCapBytes: testLargeIndexByteCap, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
+		{name: "a third-party replay node", fullReadEnd: cantonclient.ReplayNodeTruncationEntryCeiling, byteCapBytes: testLargeIndexByteCap, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
 			return decodedGenesisSnapshot(t, ledger, thirdPartyNode)
 		}, expectedErrorText: "the index holds only the replay nodes of guardianGovernance"},
+		{name: "no truncation", fullReadEnd: cantonclient.ReplayNodeTruncationNone, byteCapBytes: testLargeIndexByteCap, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
+			return decodedGenesisSnapshot(t, ledger)
+		}, expectedErrorText: "truncation none does not end the full read early"},
+		{name: "replay node limit truncation", fullReadEnd: cantonclient.ReplayNodeTruncationReplayNodeLimit, byteCapBytes: testLargeIndexByteCap, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
+			return decodedGenesisSnapshot(t, ledger)
+		}, expectedErrorText: "truncation replay_node_limit does not end the full read early"},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			index := newTestIndex(t, testCase.byteCapBytes)
-			err := index.ApplyEarlyFullReadEndBootstrapSnapshot(testBootstrapOffset, testCase.snapshot(t))
+			err := index.ApplyEarlyFullReadEndBootstrapSnapshot(testBootstrapOffset, testCase.snapshot(t), testCase.fullReadEnd)
 			if testCase.expectedErrorText != "" {
 				require.ErrorContains(t, err, testCase.expectedErrorText)
 				require.Equal(t, IndexReadinessBootstrapping, index.Status().Readiness)
@@ -372,7 +379,7 @@ func TestEarlyFullReadEndBootstrapSnapshot(t *testing.T) {
 			}
 			require.NoError(t, err)
 			status := index.Status()
-			require.Equal(t, IndexReadinessEntryCeilingReached, status.Readiness)
+			require.Equal(t, IndexReadinessFullReadEndedEarly, status.Readiness)
 			require.True(t, status.BootstrapFullReadEndedEarly)
 			require.Equal(t, testCase.expectedSkippedAtCap, status.ReplayNodeCreateSkippedAtByteCap)
 			require.Equal(t, testBootstrapOffset, status.Offset)
@@ -391,7 +398,7 @@ func TestEarlyFullReadEndBootstrapSnapshot(t *testing.T) {
 			result, err := index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, "b"+testCoveredDigestHexText[1:]))
 			require.NoError(t, err)
 			require.Equal(t, testContractIDHex(2), result.Contract().ContractID().String())
-			require.Equal(t, IndexReadinessEntryCeilingReached, index.Status().Readiness)
+			require.Equal(t, IndexReadinessFullReadEndedEarly, index.Status().Readiness)
 		})
 	}
 }

@@ -271,7 +271,7 @@ func (writer *CoreContractIndexWriter) Run(ctx context.Context) error {
 		}
 		replacement = outcome.replacement
 		indexRebuildsCounter.WithLabelValues(string(outcome.rebuildReason)).Inc()
-		if outcome.rebuildReason == IndexRebuildReasonByteCapRetry || time.Since(followStartedAt) >= writer.timing.StableFollowDuration {
+		if outcome.rebuildReason == IndexRebuildReasonByteCapRetry || outcome.rebuildReason == IndexRebuildReasonFullReadCompleted || time.Since(followStartedAt) >= writer.timing.StableFollowDuration {
 			consecutiveUnstableBuilds = 0
 		} else {
 			consecutiveUnstableBuilds++
@@ -344,10 +344,35 @@ func (writer *CoreContractIndexWriter) recordReadPartyHostingAndCaptureRehostCou
 	return writer.served.currentReadPartyRehostCount(), nil
 }
 
+// errReplacementFullReadEndedEarly: a replacement of an index that serves lookups read a snapshot whose full read ended early.
+var errReplacementFullReadEndedEarly = errors.New("cantondisclosure: replacement snapshot full read ended early")
+
+// earlyFullReadEndAcceptance says whether a build accepts a snapshot whose full read ended early.
+type earlyFullReadEndAcceptance int
+
+const (
+	earlyFullReadEndAccepted earlyFullReadEndAcceptance = iota + 1
+	// earlyFullReadEndRefused: the build replaces an index that serves lookups, and must not serve fewer nodes.
+	earlyFullReadEndRefused
+)
+
+// earlyFullReadEndAcceptanceOf refuses an early full read end for the replacements of an index that keeps serving.
+func earlyFullReadEndAcceptanceOf(reason IndexRebuildReason) earlyFullReadEndAcceptance {
+	switch reason {
+	case IndexRebuildReasonByteCapRetry, IndexRebuildReasonSnapshotReplayNodeLimit, IndexRebuildReasonFullReadCompleted:
+		return earlyFullReadEndRefused
+	default:
+		return earlyFullReadEndAccepted
+	}
+}
+
 // readBootstrappedIndex bootstraps a new index from the active contracts at the ledger end. The caller serves it.
 // The hosting read and the count capture come first, under hostingReadMutex: a re-hosting during the snapshot read
 // then raises the count above the captured one.
-func (writer *CoreContractIndexWriter) readBootstrappedIndex(ctx context.Context) (followedIndex, error) {
+func (writer *CoreContractIndexWriter) readBootstrappedIndex(ctx context.Context, earlyFullReadEnd earlyFullReadEndAcceptance) (followedIndex, error) {
+	if earlyFullReadEnd != earlyFullReadEndAccepted && earlyFullReadEnd != earlyFullReadEndRefused {
+		panic(fmt.Sprintf("cantondisclosure: unknown early full read end acceptance %d", int(earlyFullReadEnd)))
+	}
 	readPartyRehostCount, err := writer.recordReadPartyHostingAndCaptureRehostCount(ctx)
 	if err != nil {
 		return followedIndex{}, err
@@ -357,16 +382,19 @@ func (writer *CoreContractIndexWriter) readBootstrappedIndex(ctx context.Context
 		return followedIndex{}, err
 	}
 	ledgerEnd := bootstrapLedgerEnd.offset
-	// snapshotReadTimeouts bound the read.
 	snapshot, err := writer.reader.ReadActiveCoreContracts(ctx, ledgerEnd, writer.snapshotReplayNodeLimit, writer.snapshotReadTimeouts)
 	if err != nil {
 		return followedIndex{}, err
+	}
+	replayNodeTruncation := snapshot.ReplayNodeTruncation()
+	if replayNodeTruncation.EndsTheFullReadEarly() && earlyFullReadEnd == earlyFullReadEndRefused {
+		snapshotReplayNodeTruncationsCounter.WithLabelValues(replayNodeTruncation.String()).Inc()
+		return followedIndex{}, fmt.Errorf("%w at offset %d: %s", errReplacementFullReadEndedEarly, ledgerEnd, replayNodeTruncation)
 	}
 	index, err := NewCoreContractIndex(writer.guardianGovernance, writer.byteCapBytes)
 	if err != nil {
 		return followedIndex{}, err
 	}
-	replayNodeTruncation := snapshot.ReplayNodeTruncation()
 	switch {
 	case replayNodeTruncation == cantonclient.ReplayNodeTruncationNone:
 		err = index.ApplyBootstrapSnapshot(ledgerEnd, snapshot.Contracts())
@@ -376,8 +404,8 @@ func (writer *CoreContractIndexWriter) readBootstrappedIndex(ctx context.Context
 		err = index.ApplyTruncatedBootstrapSnapshot(ledgerEnd, snapshot.Contracts())
 	case replayNodeTruncation.EndsTheFullReadEarly():
 		snapshotReplayNodeTruncationsCounter.WithLabelValues(replayNodeTruncation.String()).Inc()
-		writer.logger.Warn("snapshot full read ended early; the index keeps the guardianGovernance ReplayNodes received before and follows the update stream without a resnapshot; a miss of a left-out node answers 503", zap.Int64("offset", ledgerEnd), zap.String("cause", replayNodeTruncation.String()))
-		err = index.ApplyEarlyFullReadEndBootstrapSnapshot(ledgerEnd, snapshot.Contracts())
+		writer.logger.Warn("snapshot full read ended early; the index keeps the guardianGovernance ReplayNodes received before and follows the update stream; a miss of a left-out node answers 503 until a resnapshot full read completes", zap.Int64("offset", ledgerEnd), zap.String("cause", replayNodeTruncation.String()))
+		err = index.ApplyEarlyFullReadEndBootstrapSnapshot(ledgerEnd, snapshot.Contracts(), replayNodeTruncation)
 	default:
 		panic(fmt.Sprintf("cantondisclosure: unknown replay node truncation %s", replayNodeTruncation))
 	}
@@ -401,7 +429,7 @@ func (writer *CoreContractIndexWriter) readBootstrappedIndex(ctx context.Context
 
 // buildAndSwapIndex bootstraps a new index and serves it at once. The ledger end is at or above every served offset.
 func (writer *CoreContractIndexWriter) buildAndSwapIndex(ctx context.Context) (followedIndex, error) {
-	built, err := writer.readBootstrappedIndex(ctx)
+	built, err := writer.readBootstrappedIndex(ctx, earlyFullReadEndAccepted)
 	if err != nil {
 		return followedIndex{}, err
 	}
@@ -686,7 +714,7 @@ func (session *ledgerFollowSession) startReplacementBuild(ctx context.Context, r
 	writer := session.writer
 	go func() {
 		defer close(build.done)
-		replacement, err := writer.readBootstrappedIndex(buildCtx)
+		replacement, err := writer.readBootstrappedIndex(buildCtx, earlyFullReadEndAcceptanceOf(reason))
 		if err == nil {
 			replacement.swapPending = true
 			err = writer.catchUpReplacementIndex(buildCtx, replacement.index)
@@ -806,17 +834,14 @@ func (writer *CoreContractIndexWriter) logReadPartyHostingTransition(transition 
 // resnapshotAndCompare reads the active contracts at the index offset and compares them with the index.
 // Applies wait meanwhile. A non-empty reason requests a replacement build. A stale or missing contract
 // suspends every lookup of index until the replacement serves.
-// SECURITY: an index whose bootstrap full read ended early, and a resnapshot whose full read ends early, neither read
-// nor rebuild: a new snapshot ends early again and lacks the nodes that the index learned from the update stream.
+// SECURITY: a resnapshot whose full read ends early does not rebuild: its snapshot can lack nodes that the index
+// learned from the update stream. An index whose bootstrap full read ended early rebuilds after a resnapshot full read
+// completes, and refuses a replacement whose full read ends early.
 func (writer *CoreContractIndexWriter) resnapshotAndCompare(ctx context.Context, index *CoreContractIndex) (IndexRebuildReason, error) {
 	indexStatus := index.Status()
-	if indexStatus.BootstrapFullReadEndedEarly {
-		return "", nil
-	}
-	if indexStatus.ReplayNodeCreateSkippedAtByteCap {
+	if indexStatus.ReplayNodeCreateSkippedAtByteCap && !indexStatus.BootstrapFullReadEndedEarly {
 		return IndexRebuildReasonByteCapRetry, nil
 	}
-	// snapshotReadTimeouts bound the read.
 	snapshot, err := writer.reader.ReadActiveCoreContracts(ctx, indexStatus.Offset, writer.snapshotReplayNodeLimit, writer.snapshotReadTimeouts)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -834,6 +859,9 @@ func (writer *CoreContractIndexWriter) resnapshotAndCompare(ctx context.Context,
 		snapshotReplayNodeTruncationsCounter.WithLabelValues(replayNodeTruncation.String()).Inc()
 		writer.logger.Warn("resnapshot full read ended early; the index keeps following the update stream without a comparison", zap.Int64("indexOffset", indexStatus.Offset), zap.String("cause", replayNodeTruncation.String()))
 		return "", nil
+	}
+	if indexStatus.BootstrapFullReadEndedEarly {
+		return IndexRebuildReasonFullReadCompleted, nil
 	}
 	if snapshot.ReplayNodesTruncated() {
 		snapshotReplayNodeTruncationsCounter.WithLabelValues(replayNodeTruncation.String()).Inc()

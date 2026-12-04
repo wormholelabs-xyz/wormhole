@@ -410,6 +410,7 @@ func TestReadActiveCoreContractsFailsWithoutAFullReadEndOrASingletonReread(t *te
 		singletonWaitsForDeadline bool
 		singletonFinalErr         error
 		cancelParentAfter         time.Duration
+		parentTimeout             time.Duration
 		wantErr                   string
 	}{
 		{
@@ -436,6 +437,14 @@ func TestReadActiveCoreContractsFailsWithoutAFullReadEndOrASingletonReread(t *te
 			wantErr:                   "GetActiveContracts(5): rpc error: code = Canceled",
 		},
 		{
+			name:                      "parent context deadline before the full read deadline",
+			fullResponses:             []*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1)},
+			fullReadWaitsForStreamEnd: true,
+			maxFullReadEntryCount:     maxReceivedEntriesPerFullRead,
+			parentTimeout:             10 * time.Millisecond,
+			wantErr:                   "GetActiveContracts(5): rpc error: code = DeadlineExceeded",
+		},
+		{
 			name:                  "full read stream error",
 			fullResponses:         []*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1)},
 			fullReadFinalErr:      status.Error(codes.Unavailable, "participant down"),
@@ -453,12 +462,16 @@ func TestReadActiveCoreContractsFailsWithoutAFullReadEndOrASingletonReread(t *te
 				responses: singletonSnapshotResponses()[:1], waitsForStreamEnd: tc.singletonWaitsForDeadline, finalErr: tc.singletonFinalErr,
 			}
 			fullReadTimeout := 50 * time.Millisecond
-			if tc.cancelParentAfter > 0 {
+			if tc.cancelParentAfter > 0 || tc.parentTimeout > 0 {
 				fullReadTimeout = time.Minute
+			}
+			parentTimeout := 10 * time.Second
+			if tc.parentTimeout > 0 {
+				parentTimeout = tc.parentTimeout
 			}
 			readTimeouts, err := NewActiveCoreContractReadTimeouts(fullReadTimeout, 50*time.Millisecond)
 			require.NoError(t, err)
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), parentTimeout)
 			defer cancel()
 			if tc.cancelParentAfter > 0 {
 				time.AfterFunc(tc.cancelParentAfter, cancel)
