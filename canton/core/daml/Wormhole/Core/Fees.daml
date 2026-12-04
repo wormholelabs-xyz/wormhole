@@ -1,0 +1,124 @@
+-- | Fee collection via the CIP-0056 V1 token standard.
+--
+-- A fee is charged by executing a payer-supplied 'Allocation' with
+-- @executor = sender = payer@ and @receiver = feeRecipient@. The receiver's
+-- authority comes from the 'CoreState' signature, so every charge routes
+-- through 'ChargeMessageFee' / 'ChargeFee' there; this holds only if 'CoreState' is authentic.
+--
+-- SECURITY: the registry's execute body runs with the authority of the
+-- controllers and the allocation signatories (including the instrument admin).
+-- 'chargeFee' exercises it inside 'FeeChargeAuthorityScope', so the controllers it can
+-- satisfy are the payer and the fee recipient, whatever the view names.
+-- Callers pin 'GetGuardianGovernance' before charging, so a shadow CoreState
+-- cannot redirect fees.
+--
+-- Allocation views are forgeable; authenticity is the instrument admin's
+-- signature on the allocation ('chargeFee').
+--
+-- Fees are 'Int's in 10^-10 token units, the last digit of 'Decimal'.
+module Wormhole.Core.Fees where
+
+import DA.List (dedupSort)
+import DA.Optional (isNone)
+import Splice.Api.Token.MetadataV1
+import Splice.Api.Token.HoldingV1
+import Splice.Api.Token.AllocationV1
+
+-- | Exact: 10^-10 is the least significant digit of 'Decimal', so the division never rounds.
+feeToDecimal : Int -> Decimal
+feeToDecimal feeUnits = intToDecimal feeUnits / 10000000000.0
+
+-- | 'ExtraArgs' for registries whose execute-transfer needs no context.
+emptyExtraArgs : ExtraArgs
+emptyExtraArgs = ExtraArgs with context = emptyChoiceContext, meta = emptyMetadata
+
+-- | The parties of one fee charge; a record so 'Party' arguments cannot be swapped.
+data FeeChargeParties = FeeChargeParties with
+    guardianGovernance : Party
+    feeRecipient       : Party
+    payer              : Party
+  deriving (Eq, Show)
+
+-- | SECURITY: the registry body runs with the authority of the controllers and the
+-- instrument admin. The payer, the receiver and the instrument admin may not be
+-- guardianGovernance; the instrument admin may not be the receiver.
+checkFeeRegistryGetsNoPrivilegedAuthority : FeeChargeParties -> InstrumentId -> Update ()
+checkFeeRegistryGetsNoPrivilegedAuthority parties instrument = do
+  assertMsg "fee payer must not be guardianGovernance" (parties.payer /= parties.guardianGovernance)
+  assertMsg "fee recipient must not be guardianGovernance" (parties.feeRecipient /= parties.guardianGovernance)
+  assertMsg "fee instrument admin must not be guardianGovernance" (instrument.admin /= parties.guardianGovernance)
+  assertMsg "fee instrument admin must not be feeCustody" (instrument.admin /= parties.feeRecipient)
+
+-- | Validate and execute a fee allocation; call only from 'CoreState' choices.
+--
+--   * @feeUnits <= 0@: the allocation must be 'None', so funds not owed are never
+--     consumed; a stranded allocation stays recoverable by the payer via @Allocation_Withdraw@.
+--   * @feeUnits > 0@: after 'checkFeeRegistryGetsNoPrivilegedAuthority', the
+--     allocation leg must pay at least the fee, in the fee instrument, to the
+--     fee recipient, from the payer, executed by the payer, signed by the
+--     instrument admin. At a message fee of 0 no registry code runs, so a privileged payer stays valid.
+--     The ENTIRE leg amount transfers; overpayment is not refunded.
+--   * A spent allocation fails activeness on reuse.
+--   * @settleBefore@ is not checked: that is the registry's contract, and a time read would burden the publish path.
+--     The execute result is not inspected: the admin signature already authenticates the implementation.
+chargeFee
+  :  FeeChargeParties
+  -> InstrumentId                                 -- ^ configured fee instrument
+  -> Int                                          -- ^ fee due, 10^-10 units
+  -> Optional (ContractId Allocation, ExtraArgs)  -- ^ the payer's fee allocation
+  -> Update ()
+chargeFee parties instrument feeUnits maybeFeeAllocation
+  | feeUnits <= 0 = assertMsg "no fee due: do not attach a fee allocation" (isNone maybeFeeAllocation)
+  | otherwise = case maybeFeeAllocation of
+      None -> abort "fee required: attach a fee allocation"
+      Some (allocationCid, extraArgs) -> do
+        checkFeeRegistryGetsNoPrivilegedAuthority parties instrument
+        -- the payer (the leg sender) is a stakeholder of its allocation: authorized fetch, no disclosure needed
+        allocation <- fetch allocationCid
+        let allocationSpec = (view allocation).allocation
+            leg = allocationSpec.transferLeg
+        assertMsg "fee allocation pays the wrong receiver" (leg.receiver == parties.feeRecipient)
+        assertMsg "fee allocation uses the wrong instrument" (leg.instrumentId == instrument)
+        assertMsg "fee allocation amount below the fee" (leg.amount >= feeToDecimal feeUnits)
+        -- redundant with Daml authorization; independent of the interface controller expression
+        assertMsg "fee allocation not sent by the payer" (leg.sender == parties.payer)
+        assertMsg "fee allocation executor is not the payer" (allocationSpec.settlement.executor == parties.payer)
+        -- authenticity pin: views are forgeable, the admin signature is not
+        assertMsg "fee allocation not signed by the instrument admin"
+          (instrument.admin `elem` signatory allocation)
+        createAndExercise
+          (FeeChargeAuthorityScope with feeChargeParties = parties, allocationCid, extraArgs)
+          ExecuteFeeAllocation
+
+-- | One fee charge. The allocation's execute body gets the authority of the payer and the
+-- fee recipient as controllers, plus the allocation signatories (the instrument admin).
+template FeeChargeAuthorityScope
+  with
+    feeChargeParties : FeeChargeParties
+    allocationCid    : ContractId Allocation
+    extraArgs        : ExtraArgs
+  where
+    signatory feeChargeParties.payer, feeChargeParties.feeRecipient
+    ensure feeChargeParties.payer /= feeChargeParties.guardianGovernance
+        && feeChargeParties.feeRecipient /= feeChargeParties.guardianGovernance
+
+    choice ExecuteFeeAllocation : ()
+      controller feeChargeParties.payer
+      do
+        allocation <- fetch allocationCid
+        checkFeeAllocationControllersAreExactly feeChargeParties (view allocation).allocation
+        _ <- exercise allocationCid Allocation_ExecuteTransfer with extraArgs
+        pure ()
+
+-- | The 'Allocation_ExecuteTransfer' controllers (executor, sender, receiver) are exactly
+-- the payer and the fee recipient.
+checkFeeAllocationControllersAreExactly : FeeChargeParties -> AllocationSpecification -> Update ()
+checkFeeAllocationControllersAreExactly parties allocationSpec = do
+  let allocationControllers = dedupSort
+        [ allocationSpec.settlement.executor
+        , allocationSpec.transferLeg.sender
+        , allocationSpec.transferLeg.receiver ]
+  assertMsg "fee allocation controllers include guardianGovernance"
+    (parties.guardianGovernance `notElem` allocationControllers)
+  assertMsg "fee allocation controllers are not exactly the payer and the fee recipient"
+    (allocationControllers == dedupSort [parties.payer, parties.feeRecipient])

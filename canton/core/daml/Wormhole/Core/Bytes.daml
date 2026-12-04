@@ -1,0 +1,380 @@
+-- | Constrained byte-string and nibble-string types for the core bridge.
+--
+-- Each type wraps unprefixed lowercase hex with exactly one valid form per
+-- value (the @DA.Crypto.Text@ builtins take lowercase hex). Widths follow
+-- @sdk/vaa/structs.go@ and @sdk/vaa/payloads.go@.
+--
+-- SECURITY: the export list keeps each constructor private, and the types are
+-- positional, so record update does not compile in another package. The Ledger
+-- API sends arbitrary values: every template @ensure@ and choice re-checks its
+-- byte-typed fields with 'checkHexValueIsWellFormed'.
+--
+-- Offsets and lengths in the 'HexBytes' helpers are in bytes.
+module Wormhole.Core.Bytes
+  ( HexEncodedValue (..)
+  , HexEncodedBytes
+  , HexBytes
+  , EncodedVaa
+  , MessagePayload
+  , VaaDigest
+  , VaaSequence
+  , EmitterAddress
+  , UniversalAddress
+  , GuardianAddress
+  , GuardianPublicKey
+  , EcdsaSignatureR
+  , EcdsaSignatureS
+  , DigestNibblePrefix
+  , DigestNibbleSuffix
+  , parseHexTextOrAbort
+  , checkHexValueIsWellFormed
+  , hexBytesOf
+  , parseHexBytesAs
+  , parseHexBytesAsOrAbort
+  , minimumEncodedVaaBytes
+  , byteLength
+  , sliceBytes
+  , sliceFrom
+  , bytesToInt
+  , tryBytesToInt
+  , intToHexByte
+  , intToBytesN
+  , leftPadTo
+  , stripLeadingZeroBytes
+  , highBitSet
+  , keccak256Bytes
+  , utf8Bytes
+  , nibbleCountOfPrefix
+  , nibbleCountOfSuffix
+  , LenPrefixed
+  , unLenPrefixed
+  , lenPrefixed
+  , DomainTag (..)
+  , RegistrarText (..)
+  , OwnerText (..)
+  , RegistryId (..)
+  , derivedAddressFromText
+  , derivedAddress
+  ) where
+
+import DA.Crypto.Text (keccak256, toHex)
+import DA.Text qualified as T
+
+-- | Lowercase hex text with one exact valid form; 'parseHexText' builds a value.
+class HexEncodedValue a where
+  hexTextOf : a -> Text
+  parseHexText : Text -> Either Text a
+
+-- | A 'HexEncodedValue' of whole bytes (even hex length), convertible to 'HexBytes'.
+class HexEncodedValue a => HexEncodedBytes a
+
+parseHexTextOrAbort : HexEncodedValue a => Text -> a
+parseHexTextOrAbort hexText = either error identity (parseHexText hexText)
+
+-- | Re-check of a value from the Ledger API against its constructor rule.
+checkHexValueIsWellFormed : (HexEncodedValue a, Eq a) => a -> Bool
+checkHexValueIsWellFormed hexValue = parseHexText (hexTextOf hexValue) == Right hexValue
+
+hexBytesOf : HexEncodedBytes a => a -> HexBytes
+hexBytesOf byteValue = HexBytes (hexTextOf byteValue)
+
+parseHexBytesAs : HexEncodedBytes a => HexBytes -> Either Text a
+parseHexBytesAs (HexBytes hexText) = parseHexText hexText
+
+parseHexBytesAsOrAbort : HexEncodedBytes a => HexBytes -> a
+parseHexBytesAsOrAbort (HexBytes hexText) = parseHexTextOrAbort hexText
+
+----------------------------------------------------------------------
+-- Constructor rules
+----------------------------------------------------------------------
+
+checkIsLowercaseHex : Text -> Bool
+checkIsLowercaseHex hexText = all isLowercaseHexDigit (T.toCodePoints hexText)
+  where
+    isLowercaseHexDigit codePoint =
+      (codePoint >= codePoint0 && codePoint <= codePoint9) || (codePoint >= codePointA && codePoint <= codePointF)
+    [codePoint0, codePoint9, codePointA, codePointF] = T.toCodePoints "09af"
+
+parseLowercaseHexNibbles : Text -> Text -> Either Text Text
+parseLowercaseHexNibbles typeName hexText
+  | not (checkIsLowercaseHex hexText) = Left (typeName <> ": not lowercase hex")
+  | otherwise = Right hexText
+
+parseLowercaseHexBytes : Text -> Text -> Either Text Text
+parseLowercaseHexBytes typeName hexText = do
+  nibbles <- parseLowercaseHexNibbles typeName hexText
+  if T.length nibbles % 2 /= 0
+    then Left (typeName <> ": odd hex length " <> show (T.length nibbles))
+    else Right nibbles
+
+parseExactByteWidthHex : Text -> Int -> Text -> Either Text Text
+parseExactByteWidthHex typeName expectedBytes hexText = do
+  byteHex <- parseLowercaseHexBytes typeName hexText
+  if T.length byteHex == expectedBytes * 2
+    then Right byteHex
+    else Left (typeName <> ": expected " <> show expectedBytes <> " bytes, got "
+      <> show (T.length byteHex) <> " hex characters")
+
+parseNibbleCountInRange : Text -> Int -> Int -> Text -> Either Text Text
+parseNibbleCountInRange typeName minimumNibbles maximumNibbles hexText = do
+  nibbles <- parseLowercaseHexNibbles typeName hexText
+  if T.length nibbles >= minimumNibbles && T.length nibbles <= maximumNibbles
+    then Right nibbles
+    else Left (typeName <> ": expected " <> show minimumNibbles <> " to " <> show maximumNibbles
+      <> " nibbles, got " <> show (T.length nibbles))
+
+----------------------------------------------------------------------
+-- Types
+----------------------------------------------------------------------
+
+-- | Any whole number of bytes, 0 included.
+data HexBytes = HexBytes Text deriving (Eq, Ord, Show)
+instance HexEncodedValue HexBytes where
+  hexTextOf (HexBytes hexText) = hexText
+  parseHexText = fmap HexBytes . parseLowercaseHexBytes "HexBytes"
+instance HexEncodedBytes HexBytes
+
+-- | Concatenation keeps lowercase hex and an even length.
+instance Semigroup HexBytes where
+  HexBytes leftHex <> HexBytes rightHex = HexBytes (leftHex <> rightHex)
+instance Monoid HexBytes where
+  mempty = HexBytes ""
+
+-- | Header with zero signatures (1 + 4 + 1) plus the fixed body (4 + 4 + 2 + 32 + 8 + 1).
+minimumEncodedVaaBytes : Int
+minimumEncodedVaaBytes = 57
+
+-- | A signed VAA as submitted: at least 'minimumEncodedVaaBytes'. 'parseVAA' checks the structure.
+data EncodedVaa = EncodedVaa Text deriving (Eq, Ord, Show)
+instance HexEncodedValue EncodedVaa where
+  hexTextOf (EncodedVaa hexText) = hexText
+  parseHexText hexText = do
+    byteHex <- parseLowercaseHexBytes "EncodedVaa" hexText
+    if T.length byteHex >= minimumEncodedVaaBytes * 2
+      then Right (EncodedVaa byteHex)
+      else Left ("EncodedVaa: expected at least " <> show minimumEncodedVaaBytes <> " bytes, got "
+        <> show (T.length byteHex) <> " hex characters")
+instance HexEncodedBytes EncodedVaa
+
+-- | A VAA payload and a 'WormholeMessage' payload, 0 or more bytes.
+data MessagePayload = MessagePayload Text deriving (Eq, Ord, Show)
+instance HexEncodedValue MessagePayload where
+  hexTextOf (MessagePayload hexText) = hexText
+  parseHexText = fmap MessagePayload . parseLowercaseHexBytes "MessagePayload"
+instance HexEncodedBytes MessagePayload
+
+-- | @keccak256(keccak256(body))@, 32 bytes (@structs.go@ @SigningDigest@).
+data VaaDigest = VaaDigest Text deriving (Eq, Ord, Show)
+instance HexEncodedValue VaaDigest where
+  hexTextOf (VaaDigest hexText) = hexText
+  parseHexText = fmap VaaDigest . parseExactByteWidthHex "VaaDigest" 32
+instance HexEncodedBytes VaaDigest
+
+-- | The uint64 sequence of a VAA as 8 big-endian bytes (@structs.go@ @Sequence@).
+-- Governance sequences are random, so values of 2^63 or more are common.
+data VaaSequence = VaaSequence Text deriving (Eq, Ord, Show)
+instance HexEncodedValue VaaSequence where
+  hexTextOf (VaaSequence hexText) = hexText
+  parseHexText = fmap VaaSequence . parseExactByteWidthHex "VaaSequence" 8
+instance HexEncodedBytes VaaSequence
+
+-- | The 32-byte emitter address of a VAA (@structs.go@ @Address@).
+data EmitterAddress = EmitterAddress Text deriving (Eq, Ord, Show)
+instance HexEncodedValue EmitterAddress where
+  hexTextOf (EmitterAddress hexText) = hexText
+  parseHexText = fmap EmitterAddress . parseExactByteWidthHex "EmitterAddress" 32
+instance HexEncodedBytes EmitterAddress
+
+-- | A 32-byte address on any chain: ContractUpgrade @NewContract@ and TransferFees @Recipient@.
+data UniversalAddress = UniversalAddress Text deriving (Eq, Ord, Show)
+instance HexEncodedValue UniversalAddress where
+  hexTextOf (UniversalAddress hexText) = hexText
+  parseHexText = fmap UniversalAddress . parseExactByteWidthHex "UniversalAddress" 32
+instance HexEncodedBytes UniversalAddress
+
+-- | A 20-byte Ethereum-style guardian address (@BodyGuardianSetUpdate.Keys@).
+data GuardianAddress = GuardianAddress Text deriving (Eq, Ord, Show)
+instance HexEncodedValue GuardianAddress where
+  hexTextOf (GuardianAddress hexText) = hexText
+  parseHexText = fmap GuardianAddress . parseExactByteWidthHex "GuardianAddress" 20
+instance HexEncodedBytes GuardianAddress
+
+-- | An uncompressed secp256k1 public key: 65 bytes, @04 ‖ X ‖ Y@.
+data GuardianPublicKey = GuardianPublicKey Text deriving (Eq, Ord, Show)
+instance HexEncodedValue GuardianPublicKey where
+  hexTextOf (GuardianPublicKey hexText) = hexText
+  parseHexText hexText = do
+    keyHex <- parseExactByteWidthHex "GuardianPublicKey" 65 hexText
+    if T.take 2 keyHex == "04"
+      then Right (GuardianPublicKey keyHex)
+      else Left "GuardianPublicKey: first byte must be 04 (uncompressed point)"
+instance HexEncodedBytes GuardianPublicKey
+
+-- | The 32-byte ECDSA @r@ of a guardian signature.
+data EcdsaSignatureR = EcdsaSignatureR Text deriving (Eq, Ord, Show)
+instance HexEncodedValue EcdsaSignatureR where
+  hexTextOf (EcdsaSignatureR hexText) = hexText
+  parseHexText = fmap EcdsaSignatureR . parseExactByteWidthHex "EcdsaSignatureR" 32
+instance HexEncodedBytes EcdsaSignatureR
+
+-- | The 32-byte ECDSA @s@ of a guardian signature.
+data EcdsaSignatureS = EcdsaSignatureS Text deriving (Eq, Ord, Show)
+instance HexEncodedValue EcdsaSignatureS where
+  hexTextOf (EcdsaSignatureS hexText) = hexText
+  parseHexText = fmap EcdsaSignatureS . parseExactByteWidthHex "EcdsaSignatureS" 32
+instance HexEncodedBytes EcdsaSignatureS
+
+-- | The prefix of a replay trie node: 0 to 63 nibbles of a 'VaaDigest'.
+data DigestNibblePrefix = DigestNibblePrefix Text deriving (Eq, Ord, Show)
+instance HexEncodedValue DigestNibblePrefix where
+  hexTextOf (DigestNibblePrefix hexText) = hexText
+  parseHexText = fmap DigestNibblePrefix . parseNibbleCountInRange "DigestNibblePrefix" 0 63
+
+-- | A consumed digest suffix under a trie node prefix: 1 to 64 nibbles.
+data DigestNibbleSuffix = DigestNibbleSuffix Text deriving (Eq, Ord, Show)
+instance HexEncodedValue DigestNibbleSuffix where
+  hexTextOf (DigestNibbleSuffix hexText) = hexText
+  parseHexText = fmap DigestNibbleSuffix . parseNibbleCountInRange "DigestNibbleSuffix" 1 64
+
+nibbleCountOfPrefix : DigestNibblePrefix -> Int
+nibbleCountOfPrefix (DigestNibblePrefix hexText) = T.length hexText
+
+nibbleCountOfSuffix : DigestNibbleSuffix -> Int
+nibbleCountOfSuffix (DigestNibbleSuffix hexText) = T.length hexText
+
+----------------------------------------------------------------------
+-- HexBytes helpers
+----------------------------------------------------------------------
+
+byteLength : HexBytes -> Int
+byteLength (HexBytes hexText) = T.length hexText / 2
+
+-- | @sliceBytes startByte lengthBytes bytes@; fails if the slice runs past the end.
+sliceBytes : Int -> Int -> HexBytes -> HexBytes
+sliceBytes startByte lengthBytes (HexBytes hexText)
+  | startByte < 0 || lengthBytes < 0 =
+      error ("sliceBytes: negative offset or length (" <> show startByte <> ", " <> show lengthBytes <> ")")
+  | T.length hexText < (startByte + lengthBytes) * 2 =
+      error ("sliceBytes: out of range (need " <> show ((startByte + lengthBytes) * 2) <> " hex chars, have "
+        <> show (T.length hexText) <> ")")
+  | otherwise = HexBytes (T.substring (startByte * 2) (lengthBytes * 2) hexText)
+
+-- | Bytes from @startByte@ (inclusive) to the end.
+sliceFrom : Int -> HexBytes -> HexBytes
+sliceFrom startByte hexBytes = sliceBytes startByte (byteLength hexBytes - startByte) hexBytes
+
+-- | Code-point arithmetic: a @where@-bound lookup table is rebuilt per nibble under strict evaluation.
+hexDigitValue : Int -> Int
+hexDigitValue codePoint
+  | codePoint >= codePoint0 && codePoint <= codePoint9 = codePoint - codePoint0
+  | codePoint >= codePointA && codePoint <= codePointF = codePoint - codePointA + 10
+  | otherwise = error ("invalid hex digit: " <> T.fromCodePoints [codePoint])
+  where
+    [codePoint0, codePoint9, codePointA, codePointF] = T.toCodePoints "09af"
+
+-- | Widest input of 'bytesToInt': 8 bytes, with the top bit clear (Daml 'Int' is signed 64-bit).
+maximumIntBytes : Int
+maximumIntBytes = 8
+
+-- | Big-endian bytes as an 'Int'. Fails on more than 8 bytes, or on 8 bytes with the top bit set.
+tryBytesToInt : HexBytes -> Either Text Int
+tryBytesToInt hexBytes@(HexBytes hexText)
+  | byteLength hexBytes > maximumIntBytes =
+      Left ("bytesToInt: " <> show (byteLength hexBytes) <> " bytes, at most " <> show maximumIntBytes)
+  | byteLength hexBytes == maximumIntBytes && highBitSet hexBytes =
+      Left "bytesToInt: 8 bytes with the top bit set exceed the Int range"
+  | otherwise =
+      Right (foldl (\accumulated codePoint -> accumulated * 16 + hexDigitValue codePoint) 0 (T.toCodePoints hexText))
+
+bytesToInt : HexBytes -> Int
+bytesToInt hexBytes = either error identity (tryBytesToInt hexBytes)
+
+hexDigitCharOf : Int -> Text
+hexDigitCharOf nibble
+  | 0 <= nibble && nibble <= 15 = T.substring nibble 1 "0123456789abcdef"
+  | otherwise = error ("hexChar: out of range: " <> show nibble)
+
+-- | One byte value (0..255) as one byte.
+intToHexByte : Int -> HexBytes
+intToHexByte byteValue =
+  if byteValue < 0 || byteValue > 255
+    then error ("intToHexByte: out of range: " <> show byteValue)
+    else HexBytes (hexDigitCharOf (byteValue / 16) <> hexDigitCharOf (byteValue % 16))
+
+-- | A non-negative 'Int' as exactly @widthBytes@ big-endian bytes; fails on a negative argument or overflow.
+intToBytesN : Int -> Int -> HexBytes
+intToBytesN nonNegativeValue widthBytes
+  | widthBytes < 0 = error ("intToBytesN: negative width: " <> show widthBytes)
+  | nonNegativeValue < 0 = error ("intToBytesN: negative value: " <> show nonNegativeValue)
+  | widthBytes == 0 =
+      if nonNegativeValue == 0 then HexBytes "" else error ("intToBytesN: value does not fit in the requested width")
+  | otherwise = intToBytesN (nonNegativeValue / 256) (widthBytes - 1) <> intToHexByte (nonNegativeValue % 256)
+
+-- | Left-pads with zero bytes to @widthBytes@; a wider value is unchanged.
+leftPadTo : Int -> HexBytes -> HexBytes
+leftPadTo widthBytes hexBytes =
+  let currentBytes = byteLength hexBytes
+  in if currentBytes >= widthBytes
+       then hexBytes
+       else HexBytes (mconcat (replicate (widthBytes - currentBytes) "00")) <> hexBytes
+
+-- | Drops leading zero bytes, keeping at least one.
+stripLeadingZeroBytes : HexBytes -> HexBytes
+stripLeadingZeroBytes hexBytes@(HexBytes hexText)
+  | byteLength hexBytes <= 1 = hexBytes
+  | otherwise =
+      let zeroBytes = T.length (T.takeWhile (== "0") hexText) / 2
+      in sliceFrom (min zeroBytes (byteLength hexBytes - 1)) hexBytes
+
+-- | True if the top bit of the first byte is set.
+highBitSet : HexBytes -> Bool
+highBitSet (HexBytes hexText) = case T.toCodePoints (T.take 1 hexText) of
+  codePoint :: _ -> hexDigitValue codePoint >= 8
+  [] -> False
+
+-- | Wraps the @keccak256@ builtin; asserts a non-empty input and a 32-byte result.
+keccak256Bytes : HexBytes -> HexBytes
+keccak256Bytes (HexBytes hexText)
+  | T.length hexText == 0 = error "keccak256Bytes: empty input"
+  | otherwise = case parseExactByteWidthHex "keccak256 result" 32 (keccak256 hexText) of
+      Right digestHex -> HexBytes digestHex
+      Left parseError -> error parseError
+
+utf8Bytes : Text -> HexBytes
+utf8Bytes text = parseHexTextOrAbort (toHex text)
+
+----------------------------------------------------------------------
+-- Registry identity addresses
+----------------------------------------------------------------------
+
+-- | A 4-byte big-endian length followed by the bytes; a distinct type keeps the
+-- address preimage injective ("ab"‖"c" vs "a"‖"bc").
+data LenPrefixed = LenPrefixed HexBytes
+  deriving (Eq, Show)
+
+unLenPrefixed : LenPrefixed -> HexBytes
+unLenPrefixed (LenPrefixed prefixedBytes) = prefixedBytes
+
+lenPrefixed : HexBytes -> LenPrefixed
+lenPrefixed hexBytes = LenPrefixed (intToBytesN (byteLength hexBytes) 4 <> hexBytes)
+
+-- | Typed preimage inputs so 'derivedAddressFromText' arguments cannot be transposed.
+data DomainTag     = DomainTag     Text deriving (Eq, Show)
+data RegistrarText = RegistrarText Text deriving (Eq, Show)
+data OwnerText     = OwnerText     Text deriving (Eq, Show)
+data RegistryId    = RegistryId    Int  deriving (Eq, Show)
+
+-- | Registry address: @keccak256( utf8(tag) ‖ lp(utf8(registrar)) ‖ lp(utf8(owner)) ‖ uint64be(id) )@,
+-- @lp@ = 'lenPrefixed'. The Go watcher recomputes it; a shared test vector pins the encoding.
+derivedAddressFromText : DomainTag -> RegistrarText -> OwnerText -> RegistryId -> HexBytes
+derivedAddressFromText (DomainTag domainTag) (RegistrarText registrarText) (OwnerText ownerText) (RegistryId registryId) =
+  keccak256Bytes (utf8Bytes domainTag
+    <> unLenPrefixed (lenPrefixed (utf8Bytes registrarText))
+    <> unLenPrefixed (lenPrefixed (utf8Bytes ownerText))
+    <> intToBytesN registryId 8)
+
+-- | Address of identity @(registrar, owner, id)@ under @domainTag@. The @owner@ is
+-- in the preimage, so a compromised registrar yields only a different address.
+derivedAddress : DomainTag -> Party -> Party -> RegistryId -> HexBytes
+derivedAddress domainTag registrar owner registryId =
+  derivedAddressFromText domainTag (RegistrarText (partyToText registrar)) (OwnerText (partyToText owner)) registryId

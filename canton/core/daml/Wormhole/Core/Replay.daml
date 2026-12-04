@@ -1,0 +1,172 @@
+-- | Per-consumer replay protection: a prefix trie of consumed VAA digests, one
+-- contract per node. A trie is scoped by (consumer, namespace): @consumer@ carries
+-- the authority and @namespace@ lets one consumer keep many independent tries.
+-- Integrators (token bridge, NTT) consume app VAAs; core governance consumes into
+-- 'coreGovernanceReplayNamespace' and NTT governance into its own gg-scoped trie.
+-- Each consumed digest stays recorded for the lifetime of the trie.
+--
+-- Absence is proved without contract keys: on Daml-LF 2.3 a key lookup
+-- resolves against the submitter's readers and no confirmer re-checks a negative result.
+--
+-- TRIE: a 'ReplayNode' holds a hex @prefix@ and the consumed digest suffixes
+-- under it (a digest is 64 nibbles; a node at depth d stores (64 - d)-nibble
+-- suffixes). A trie starts as one root (empty prefix). When a node holds
+-- 'replayNodeSplitThreshold' entries, the next consume splits it into 16 children, one
+-- per first nibble, empty ones included.
+-- INVARIANT: the active nodes of a consumer partition the digest space; each
+-- digest has exactly one covering node.
+--
+-- SOUNDNESS: absence is a positive statement about one named contract: fetch
+-- the covering node, check the suffix is absent. 'ConsumeDigest' is consuming,
+-- so every confirmer validates activeness and a stale cid aborts. Archiving a
+-- node bricks its subspace (fail-closed).
+--
+-- Node re-creation is the replay vector. @guardianGovernance@ co-signs every
+-- node (inherited from the 'ReplayRootRegistry' at the root and from the
+-- archived parent at splits), and a claim needs the consumer's authority, so
+-- nobody can archive, re-create or fork another party's scope. A second root
+-- for one (consumer, namespace) fails: 'ClaimReplayRoot' consumes
+-- 'claimedRootDigest' in the claimed-roots tree (namespace
+-- 'claimedRootsNamespace', consumer guardianGovernance).
+-- When @consumer == guardianGovernance@ (NTT), guardianGovernance alone signs.
+--
+-- GROWTH: 'ConsumeDigest' needs the consumer and guardianGovernance. In the core,
+-- only 'VerifyAndConsumeVAA' (a verified VAA digest), 'ClaimReplayRoot' (the
+-- claim digest) and 'SubmitGovernanceVAA' (a current-set governance VAA digest)
+-- supply guardianGovernance authority, so each consume costs a verified VAA or a
+-- claim fee. Do not exercise 'ConsumeDigest' from another body that holds
+-- guardianGovernance authority (NTT choices hold it).
+--
+-- RESERVED: the core owns each namespace with prefix 'coreReplayNamespacePrefix';
+-- 'VerifyAndConsumeVAA' and 'ClaimReplayRoot' reject them. Genesis records the claim
+-- digest of each governance namespace in the claimed-roots tree, so no second root exists.
+--
+-- OFF-LEDGER: a disclosure service locates the covering node by
+-- (consumer, namespace, prefix); it is untrusted, a wrong node only fails.
+-- RETRY: racing consumes on one node conflict and one commits; re-resolve the
+-- covering node and resubmit. A blind retry of a committed consume fails the membership check.
+module Wormhole.Core.Replay where
+
+import DA.Map qualified as Map
+import DA.Optional (fromOptional)
+import DA.Set (Set)
+import DA.Set qualified as Set
+import DA.Text qualified as T
+import Wormhole.Core.Bytes
+
+-- | Node capacity of every trie: bounds the node payload (~8.5 KB), the per-consume
+-- write (~4 KB) and the split's 16 creates (~15 KB) below Canton's request caps.
+replayNodeSplitThreshold : Int
+replayNodeSplitThreshold = 128
+
+-- | Namespace length bounds; an empty namespace would let two apps share one trie.
+replayNamespaceMinLength : Int
+replayNamespaceMinLength = 1
+
+replayNamespaceMaxLength : Int
+replayNamespaceMaxLength = 128
+
+-- | One trie node: the consumed digest suffixes under @prefix@ (partition invariant in the module header).
+-- guardianGovernance co-signs every node, so every guardian participant sees it; a node holds digests of public VAAs.
+template ReplayNode
+  with
+    consumer           : Party  -- integrator scope party; bears the replay risk
+    guardianGovernance : Party  -- co-signs: the consumer alone cannot archive or re-create
+    namespace      : Text     -- opaque sub-scope: one consumer, many tries; 1..128 chars
+    prefix         : DigestNibblePrefix         -- "" at the root
+    consumed       : Set DigestNibbleSuffix     -- each exactly (64 − |prefix|) nibbles
+  where
+    signatory consumer, guardianGovernance
+    -- Shape invariants only; not a trust boundary (signatories can sign a well-formed shadow node).
+    -- The namespace is copied into all 16 children, hence the upper bound.
+    -- @size consumed@ may exceed 'replayNodeSplitThreshold': a split can yield an over-full child.
+    ensure T.length namespace >= replayNamespaceMinLength
+        && T.length namespace <= replayNamespaceMaxLength
+        && checkHexValueIsWellFormed prefix
+        && all (\suffix -> checkHexValueIsWellFormed suffix
+                  && nibbleCountOfSuffix suffix == digestNibbleCount - nibbleCountOfPrefix prefix)
+               (Set.toList consumed)
+
+    -- | Record @digest@ as consumed, or fail if it already was. Returns the node
+    -- now holding the digest: the recreated node, or on a split the covering child.
+    -- Chain a second consume on the returned cid.
+    --
+    -- SECURITY: guardianGovernance is a controller, so a consumer alone cannot grow
+    -- guardianGovernance's active contract set (module header, GROWTH).
+    choice ConsumeDigest : ContractId ReplayNode
+      with
+        digest : VaaDigest
+      controller consumer, guardianGovernance
+      do
+        -- membership is exact-text
+        assertMsg "digest is not a well-formed VaaDigest" (checkHexValueIsWellFormed digest)
+        let digestHex = hexTextOf digest
+            prefixHex = hexTextOf prefix
+        -- distinct from the replay failure: callers re-resolve here, drop the VAA there
+        assertMsg "replay node does not cover digest" (prefixHex `T.isPrefixOf` digestHex)
+        let suffix = parseHexTextOrAbort @DigestNibbleSuffix (T.drop (T.length prefixHex) digestHex)
+        -- SECURITY: the replay check precedes the split; a duplicate insert would be a silent no-op.
+        assertMsg "digest already consumed" (not (Set.member suffix consumed))
+        if Set.size consumed < replayNodeSplitThreshold || nibbleCountOfPrefix prefix == maximumPrefixNibbles
+          -- depth-63 nodes hold at most 16 single-nibble suffixes; children would be unrepresentable depth-64 nodes
+          then create this with consumed = Set.insert suffix consumed
+          else do
+            -- all 16 children, empty ones included, so every subspace keeps a covering node
+            let addToBucket buckets suffixToBucket =
+                  let suffixHex = hexTextOf suffixToBucket
+                  in Map.insertWith Set.union (T.take 1 suffixHex)
+                       (Set.singleton (parseHexTextOrAbort @DigestNibbleSuffix (T.drop 1 suffixHex))) buckets
+                bucketsByNibble = addToBucket (foldl addToBucket Map.empty (Set.toList consumed)) suffix
+                createChild nibble = create this with
+                  prefix = parseHexTextOrAbort (prefixHex <> nibble)
+                  consumed = fromOptional Set.empty (Map.lookup nibble bucketsByNibble)
+            childCids <- forA (T.explode "0123456789abcdef") (\nibble -> (,) nibble <$> createChild nibble)
+            case lookup (T.take 1 (hexTextOf suffix)) childCids of
+              Some childCid -> pure childCid
+              None -> abort "unreachable: split lost the covering child"
+
+-- | Prefix of every core-owned namespace.
+coreReplayNamespacePrefix : Text
+coreReplayNamespacePrefix = "wormhole-core:"
+
+-- | Namespace of the claimed-roots tree (one per guardianGovernance, @consumer == guardianGovernance@); claims of it fail.
+claimedRootsNamespace : Text
+claimedRootsNamespace = "wormhole-core:replay-roots"
+
+-- | Namespace of the core governance trie (one per guardianGovernance, @consumer == guardianGovernance@).
+coreGovernanceReplayNamespace : Text
+coreGovernanceReplayNamespace = "wormhole-core:governance"
+
+checkReplayNamespaceIsOutsideTheCore : Text -> Bool
+checkReplayNamespaceIsOutsideTheCore namespace = not (coreReplayNamespacePrefix `T.isPrefixOf` namespace)
+
+claimedRootDomainTag : Text
+claimedRootDomainTag = "wormhole-core:replay-root-claim"
+
+-- | Key of @(consumer, namespace)@ in the claimed-roots tree:
+-- @keccak256( utf8(tag) ‖ lp(utf8(consumer)) ‖ lp(utf8(namespace)) )@, with @lp@ = 'lenPrefixed' (injective over pairs).
+claimedRootDigest : Party -> Text -> VaaDigest
+claimedRootDigest consumer namespace
+  | T.length namespace < replayNamespaceMinLength = error "claimedRootDigest: empty namespace"
+  | otherwise =
+      let digest = parseHexBytesAsOrAbort @VaaDigest (keccak256Bytes
+            (utf8Bytes claimedRootDomainTag
+              <> unLenPrefixed (lenPrefixed (utf8Bytes (partyToText consumer)))
+              <> unLenPrefixed (lenPrefixed (utf8Bytes namespace))))
+      in if checkHexValueIsWellFormed digest then digest else error "claimedRootDigest: malformed digest"
+
+checkReplayNodeRecordsDigest : ReplayNode -> VaaDigest -> Bool
+checkReplayNodeRecordsDigest node digest =
+  let digestHex = hexTextOf digest
+      prefixHex = hexTextOf node.prefix
+  in prefixHex `T.isPrefixOf` digestHex
+       && Set.member (parseHexTextOrAbort @DigestNibbleSuffix (T.drop (T.length prefixHex) digestHex)) node.consumed
+
+-- | Nibbles in a 'VaaDigest'.
+digestNibbleCount : Int
+digestNibbleCount = 64
+
+-- | Deepest node prefix.
+maximumPrefixNibbles : Int
+maximumPrefixNibbles = 63
+

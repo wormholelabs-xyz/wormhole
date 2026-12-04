@@ -1,0 +1,856 @@
+-- | The core-bridge state singleton, emitter registration and message
+-- publishing. Mirrors @Implementation.sol@, @State.sol@ and @Governance.sol@.
+--
+-- The core contract is one long-lived 'CoreState', archived and recreated on
+-- every governance transition.
+--
+-- No contract keys: on Daml-LF 2.3 keys are non-unique and a negative lookup
+-- fails open (see 'Wormhole.Core.Replay'). Contracts are addressed by
+-- contract-id. Stakeholders resolve current cids from their own ACS;
+-- non-stakeholders receive cids with disclosures from the off-ledger disclosure
+-- service (README §4.7). Any guardian participant serves each disclosure.
+--
+-- SECURITY: authenticity is checked on the payload, not the resolution path.
+-- A 'CoreState' whose @guardianGovernance@ is the known anchor is authentic,
+-- since signatories cannot be forged. 'PublishMessage', 'RegisterEmitter' and
+-- 'ClaimReplayRoot' compare 'GetGuardianGovernance' against the
+-- @guardianGovernance@ committed on the emitter or registry before charging.
+--
+-- Invariants:
+--
+--   * 'CoreState' is a singleton signed by @guardianGovernance@ and
+--     @feeRecipient@ (feeCustody). guardianGovernance is a decentralized-namespace
+--     external party under a k-of-n threshold of guardian keys, rotated at the
+--     topology layer. It signs only at genesis; transitions ('SubmitGovernanceVAA')
+--     inherit its authority from the archived contract. "Exactly one" is
+--     behavioral; the guardian-set contents are anchored by its signature.
+--   * Emitter identity is cryptographic: the 32-byte address is
+--     @keccak256(tag ‖ registrar ‖ owner ‖ id)@ ('emitterAddressFor'), the
+--     registrar is guardianGovernance and the @owner@ co-signs, so a contract
+--     with an existing emitter's address needs the owner's signature. Guardians
+--     verify this by replay.
+--
+-- Sequence numbers live in each 'Emitter', so publishing is permissionless
+-- (EVM @publishMessage@). 'CoreState' holds shared config and governance state.
+module Wormhole.Core.State where
+
+import DA.Action (foldlA)
+import DA.Map (Map)
+import DA.Map qualified as Map
+import DA.Either (isRight, optionalToEither)
+import DA.Foldable (forA_, maximum)
+import DA.Optional (fromSomeNote, isSome, optionalToList)
+import DA.Set qualified as Set
+import DA.Text qualified as T
+import DA.Time (addRelTime, seconds)
+import Splice.Api.Token.MetadataV1 (ExtraArgs)
+import Splice.Api.Token.HoldingV1 (InstrumentId)
+import Splice.Api.Token.AllocationV1 (Allocation)
+import Wormhole.Core.Bytes
+import Wormhole.Core.Fees
+import Wormhole.Core.GuardianSet
+import Wormhole.Core.Governance
+import Wormhole.Core.Replay
+import Wormhole.Core.VAA
+
+-- | The 'PublishMessage' result, read by the guardian watcher from
+-- @ExercisedEvent.exercise_result@ (EVM @LogMessagePublished@). Do not change its shape.
+--
+-- It carries the emitter identity components instead of a 32-byte sender; the
+-- watcher derives the address ('emitterAddressFor') and does not trust the
+-- on-ledger value. The watcher takes the timestamp from the ledger effective time.
+data WormholeMessage = WormholeMessage with
+    registrar        : Party     -- guardianGovernance, the registry signatory; address input
+    owner            : Party     -- the emitting party; address input
+    emitterId        : Int       -- registry-allocated; address input
+    sequence         : Int       -- uint64
+    nonce            : Int       -- uint32
+    consistencyLevel : Int       -- uint8
+    payload          : MessagePayload
+  deriving (Eq, Show)
+
+-- | Wire ranges of 'WormholeMessage' fields; the watcher drops a message outside them
+-- (@cantongrpc.go@ @decodeWormholeMessage@).
+maxNonceUint32 : Int
+maxNonceUint32 = 4294967295
+
+maxConsistencyLevelUint8 : Int
+maxConsistencyLevelUint8 = 255
+
+-- | 2^53 - 1: exact in JSON doubles.
+maxEmitterId : Int
+maxEmitterId = 9007199254740991
+
+-- | One below Int max, so @sequence + 1@ cannot overflow.
+maxEmitterSequence : Int
+maxEmitterSequence = 9223372036854775806
+
+-- | Bound of the registration and claim fees: 10^6 fee-instrument units, in 10^-10 units.
+maxOnboardingFee : Int
+maxOnboardingFee = 10000000000000000
+
+-- | Floor of 'EmitterRegistry.registrationFee', in 10^-10 units. Genesis sets the real fee.
+-- SECURITY: each registration contends on the registry and adds an 'Emitter'; the fee bounds that cost.
+minimumRegistrationFee : Int
+minimumRegistrationFee = 1
+
+-- | Floor of 'ReplayRootRegistry.claimFee', in 10^-10 units. Genesis sets the real fee.
+-- SECURITY: each claim contends on the claimed-roots tree and adds a 'ReplayNode'; the fee bounds that cost.
+minimumClaimFee : Int
+minimumClaimFee = 1
+
+----------------------------------------------------------------------
+-- Core state singleton
+----------------------------------------------------------------------
+
+-- | Shared core of 'ParseAndVerifyVAA' and 'VerifyAndConsumeVAA': verifies
+-- against the guardian set the VAA names (an unexpired non-current set is
+-- accepted). 'governanceOutcomeFor' uses the current set only.
+verifyEncoded : CoreState -> EncodedVaa -> Time -> Either Text VAA
+verifyEncoded coreState encodedVAA now =
+  let vaa = parseVAA encodedVAA
+      signingSet = fromSomeNote "unknown guardian set index" (Map.lookup vaa.guardianSetIndex coreState.guardianSets)
+  in verifyVAA signingSet vaa now >> pure vaa
+
+template CoreState
+  with
+    guardianGovernance : Party              -- guardians' governance anchor (threshold party)
+    chainId            : Int                -- 75 (Canton)
+    governanceChainId  : Int                -- 1 (Solana)
+    governanceContract : EmitterAddress     -- governance emitter address
+    guardianSetIndex   : Int                -- index of the current set
+    guardianSets       : Map Int GuardianSet
+    messageFee         : Int                -- per-publish fee, 10^-10 feeInstrument
+                                            -- units; governance-set via SetMessageFee
+    messageFeeGovernanceTimestampSeconds : Optional Int
+                                            -- VAA timestamp of the last applied SetMessageFee;
+                                            -- a SetMessageFee at or below it fails
+    feeInstrument      : InstrumentId       -- CIP-0056 instrument fees are paid in (CC on
+                                            -- mainnet). Genesis-fixed: no governance action
+                                            -- covers it. Its admin is neither
+                                            -- guardianGovernance nor feeCustody.
+    feeRecipient       : Party              -- feeCustody: quorum party in the guardian namespace,
+                                            -- distinct from guardianGovernance. Genesis-fixed.
+    genesisGuardianSetIndex : Int           -- guardian set index of the first genesis;
+                                            -- carried by each re-genesis. Genesis-fixed.
+  where
+    -- SECURITY: feeRecipient co-signs so 'chargeFee' supplies the receiver
+    -- authority without guardianGovernance being an allocation controller.
+    signatory guardianGovernance, feeRecipient
+
+    -- SECURITY: the registry body runs with the authority of the receiver and the
+    -- instrument admin; neither may be guardianGovernance, and the admin may not
+    -- be the receiver. 'chargeFee' repeats each rule.
+    ensure and
+      [ feeRecipient /= guardianGovernance
+      , feeInstrument.admin /= guardianGovernance
+      , feeInstrument.admin /= feeRecipient
+      , messageFee >= 0
+      , all checkTimestampFitsUint32 (optionalToList messageFeeGovernanceTimestampSeconds)
+      , checkGuardianSetsAreConsistent guardianSetIndex guardianSets
+      , checkHexValueIsWellFormed governanceContract
+      , Map.size guardianSets <= maxStoredGuardianSets
+      , checkGuardianSetIndexFitsUint32 genesisGuardianSetIndex
+      , guardianSetIndex >= genesisGuardianSetIndex
+      , checkGenesisStateHasEveryGuardianKey genesisGuardianSetIndex guardianSetIndex guardianSets
+      ]
+
+    -- | Read-only VAA verification against the named, unexpired guardian set (EVM
+    -- @parseAndVerifyVM@). @verifier@ is the sole controller; a non-stakeholder
+    -- needs 'CoreState' disclosed.
+    nonconsuming choice ParseAndVerifyVAA : VAA
+      with
+        verifier   : Party
+        encodedVAA : EncodedVaa
+      controller verifier
+      do
+        checkVaaSubmissionIsWellFormed encodedVAA
+        now <- getTime
+        either assertFail pure (verifyEncoded this encodedVAA now)
+
+    -- | The @guardianGovernance@ anchor of this 'CoreState': the caller-side
+    -- authenticity pin. A plain @fetch@ needs a stakeholder, so third parties
+    -- exercise this choice; a shadow 'CoreState' returns its own rogue gg and fails the pin.
+    nonconsuming choice GetGuardianGovernance : Party
+      with
+        reader : Party
+      controller reader
+      do pure guardianGovernance
+
+    -- | Charge the per-publish 'messageFee'. Returns guardianGovernance for the caller's
+    -- post-charge pin. Runs here because the receiver authority comes from @feeRecipient@'s signature.
+    -- A racing governance transition fails activeness transiently; re-resolve and retry.
+    nonconsuming choice ChargeMessageFee : Party
+      with
+        payer         : Party
+        feeAllocation : Optional (ContractId Allocation, ExtraArgs)
+      controller payer
+      do
+        let parties = FeeChargeParties with guardianGovernance, feeRecipient, payer
+        chargeFee parties feeInstrument messageFee feeAllocation
+        pure guardianGovernance
+
+    -- | Charge a caller-specified amount (registry onboarding fees); authority and pin as 'ChargeMessageFee'.
+    nonconsuming choice ChargeFee : Party
+      with
+        payer         : Party
+        fee           : Int  -- 10^-10 feeInstrument units
+        feeAllocation : Optional (ContractId Allocation, ExtraArgs)
+      controller payer
+      do
+        let parties = FeeChargeParties with guardianGovernance, feeRecipient, payer
+        chargeFee parties feeInstrument fee feeAllocation
+        pure guardianGovernance
+
+    -- | Verify a VAA and record its consumption in the @consumer@ and @namespace@
+    -- replay trie, in one transaction with the action the VAA authorizes.
+    -- @replayNodeCid@ is the covering node resolved off-ledger; a stale or wrong
+    -- node only fails the transaction.
+    nonconsuming choice VerifyAndConsumeVAA : (VAA, ContractId ReplayNode)
+      with
+        encodedVAA    : EncodedVaa
+        consumer      : Party
+        namespace     : Text
+        replayNodeCid : ContractId ReplayNode
+      controller consumer
+      do
+        checkVaaSubmissionIsWellFormed encodedVAA
+        now <- getTime
+        vaa <- either assertFail pure (verifyEncoded this encodedVAA now)
+        replayNode <- fetch replayNodeCid
+        -- SECURITY: the governance tries take only their governance choices' consumes.
+        assertMsg "replay namespace is reserved for the core" (checkReplayNamespaceIsOutsideTheCore namespace)
+        -- SECURITY: the namespace binding isolates a consumer's tries; the
+        -- guardianGovernance binding rejects a trie co-signed by a rogue gg.
+        assertMsg "replay node consumer mismatch" (replayNode.consumer == consumer)
+        assertMsg "replay node namespace mismatch" (replayNode.namespace == namespace)
+        assertMsg "replay node guardianGovernance mismatch" (replayNode.guardianGovernance == guardianGovernance)
+        -- guardianGovernance authority comes from this contract's signature
+        successorNodeCid <- exercise replayNodeCid ConsumeDigest with digest = vaa.hash
+        pure (vaa, successorNodeCid)
+
+    -- | Apply a governance VAA and record its digest in the core governance replay
+    -- trie. Permissionless: the guardian signatures are the authority. A
+    -- non-stakeholder submitter needs this contract and the covering node disclosed.
+    choice SubmitGovernanceVAA : GovernanceSubmission
+      with
+        submitter               : Party
+        encodedVAA              : EncodedVaa
+        governanceReplayNodeCid : ContractId ReplayNode  -- covers the VAA digest in the 'coreGovernanceReplayNamespace' trie
+      controller submitter
+      do
+        checkVaaSubmissionIsWellFormed encodedVAA
+        createGovernanceOutcome this encodedVAA governanceReplayNodeCid
+
+    -- | Attach guardian public keys to a stored, active set. Permissionless: each
+    -- key must derive the address of a member that holds no key. Each call adds
+    -- at least one key, so a set takes at most 'numGuardians' rewrites.
+    choice AttachGuardianPublicKeys : ContractId CoreState
+      with
+        submitter              : Party
+        targetGuardianSetIndex : Int
+        guardianPublicKeys     : [GuardianPublicKey]
+      controller submitter
+      do
+        assertMsg "attach: more than 255 public keys" (length guardianPublicKeys <= maxGuardiansPerSet)
+        assertMsg "guardianPublicKeys holds a malformed GuardianPublicKey"
+          (all checkHexValueIsWellFormed guardianPublicKeys)
+        now <- getTime
+        successor <- either assertFail pure
+          (coreStateWithAttachedGuardianPublicKeys this now targetGuardianSetIndex guardianPublicKeys)
+        create successor
+
+checkVaaSubmissionIsWellFormed : EncodedVaa -> Update ()
+checkVaaSubmissionIsWellFormed encodedVAA =
+  assertMsg "encodedVAA is not a well-formed EncodedVaa" (checkHexValueIsWellFormed encodedVAA)
+
+coreStateWithAttachedGuardianPublicKeys : CoreState -> Time -> Int -> [GuardianPublicKey] -> Either Text CoreState
+coreStateWithAttachedGuardianPublicKeys before now targetGuardianSetIndex publicKeys = do
+  targetSet <- optionalToEither ("attach: unknown guardian set index " <> show targetGuardianSetIndex)
+    (Map.lookup targetGuardianSetIndex before.guardianSets)
+  assertMsg ("attach: guardian set " <> show targetGuardianSetIndex <> " has expired") (isActiveAt targetSet now)
+  attachedSet <- attachGuardianPublicKeysToSet targetGuardianSetIndex publicKeys targetSet
+  let after = before with guardianSets = Map.insert targetGuardianSetIndex attachedSet before.guardianSets
+  checkAttachChangesOnlyTargetSetKeys before after targetGuardianSetIndex (length publicKeys)
+  pure after
+
+checkAttachChangesOnlyTargetSetKeys : CoreState -> CoreState -> Int -> Int -> Either Text ()
+checkAttachChangesOnlyTargetSetKeys before after targetGuardianSetIndex keyCount = do
+  assertMsg "attach: a field other than guardianSets changed" ((after with guardianSets = before.guardianSets) == before)
+  assertMsg "attach: stored set indices changed" (Map.keys after.guardianSets == Map.keys before.guardianSets)
+  assertMsg "attach: a set other than the target changed"
+    (Map.delete targetGuardianSetIndex after.guardianSets == Map.delete targetGuardianSetIndex before.guardianSets)
+  case (Map.lookup targetGuardianSetIndex before.guardianSets, Map.lookup targetGuardianSetIndex after.guardianSets) of
+    (Some targetBefore, Some targetAfter) -> do
+      assertMsg "attach: target set addresses changed" (guardianAddressesOf targetAfter == guardianAddressesOf targetBefore)
+      assertMsg "attach: target set expiry changed" (targetAfter.expirationTime == targetBefore.expirationTime)
+      assertMsg "attach: attached key count must grow by exactly the submitted count"
+        (attachedPublicKeyCount targetAfter == attachedPublicKeyCount targetBefore + keyCount)
+    _ -> Left "attach: target set missing"
+
+----------------------------------------------------------------------
+-- Governance application (pure helpers in the Either Text monad)
+----------------------------------------------------------------------
+
+-- | Dispatch a parsed governance action, recreating 'CoreState'. @vaaTimestampSeconds@ is the VAA body timestamp.
+applyGovernance : CoreState -> Time -> Int -> GovernanceAction -> Either Text CoreState
+applyGovernance coreState now vaaTimestampSeconds action = case action of
+  GuardianSetUpgrade chain newIndex newKeys -> do
+    assertMsg "guardianSetUpgrade: wrong target chain" (chain == coreState.chainId || chain == 0)
+    assertMsg "guardianSetUpgrade: index must be current + 1" (newIndex == coreState.guardianSetIndex + 1)
+    checkGuardianAddressesAreWellFormed newKeys
+    -- expire the current set in place, then install the new one; a live CoreState always has a current set
+    let expiry = Some (addRelTime now (seconds guardianSetExpirySeconds))
+        expireCurrent maybeCurrentSet = case maybeCurrentSet of
+          Some currentSet -> Some currentSet with expirationTime = expiry
+          None    -> error "no current guardian set"
+        newSet = GuardianSet with
+          members = guardianSetMembersWithKnownKeys (Map.values coreState.guardianSets) newKeys
+          expirationTime = None
+    assertMsg "guardianSetUpgrade: new set addresses differ from the VAA" (guardianAddressesOf newSet == newKeys)
+    checkGuardianSetMembersAreWellFormed newSet.members
+    pure coreState with
+      guardianSetIndex = newIndex
+      guardianSets = Map.insert newIndex newSet (Map.alter expireCurrent coreState.guardianSetIndex coreState.guardianSets)
+
+  SetMessageFee chain fee -> do
+    assertMsg "setMessageFee: wrong target chain" (chain == coreState.chainId)
+    -- SECURITY: governance sequences are random; the VAA timestamp orders fee changes.
+    assertMsg "setMessageFee: VAA timestamp is not after the last applied message fee change"
+      (checkTimestampIsAfterLastMessageFeeChange coreState.messageFeeGovernanceTimestampSeconds vaaTimestampSeconds)
+    pure coreState with
+      messageFee = fee
+      messageFeeGovernanceTimestampSeconds = Some vaaTimestampSeconds
+
+  TransferFees chain _amount _recipient -> do
+    -- chain 0 as on EVM, Solana and CosmWasm cores
+    assertMsg "transferFees: wrong target chain" (chain == coreState.chainId || chain == 0)
+    -- fees settle at charge time; the caller mints the 'FeeWithdrawalAuthorization'
+    pure coreState
+
+  ContractUpgrade chain _newContract -> do
+    assertMsg "contractUpgrade: wrong target chain" (chain == coreState.chainId)
+    -- a Daml package upgrade that each participant vets out of band
+    pure coreState
+
+-- | The current set exists and never expires, each other set has a lower index and
+-- an expiry, each set passes 'checkGuardianSetMembersAreWellFormed', each index fits uint32.
+checkGuardianSetsAreConsistent : Int -> Map Int GuardianSet -> Bool
+checkGuardianSetsAreConsistent currentIndex storedSets =
+  checkGuardianSetIndexFitsUint32 currentIndex
+    && checkCurrentSetNeverExpires
+    && all checkStoredSet (Map.toList storedSets)
+  where
+    checkCurrentSetNeverExpires = case Map.lookup currentIndex storedSets of
+      Some currentSet -> currentSet.expirationTime == None
+      None -> False
+    checkStoredSet (storedIndex, storedSet) =
+      checkGuardianSetIndexFitsUint32 storedIndex
+        && storedIndex <= currentIndex
+        && (storedIndex == currentIndex || isSome storedSet.expirationTime)
+        && isRight (checkGuardianSetMembersAreWellFormed storedSet.members)
+
+-- | Ledger effects of one governance VAA.
+data GovernanceOutcome = GovernanceOutcome with
+    successor     : CoreState
+    feeWithdrawal : Optional FeeWithdrawalAuthorization
+    vaaDigest     : VaaDigest  -- recorded in the core governance replay trie
+  deriving (Eq, Show)
+
+-- | The 'SubmitGovernanceVAA' result: the successor 'CoreState' and the governance
+-- replay node that now records the VAA digest (the next submit's covering node when it covers that digest).
+data GovernanceSubmission = GovernanceSubmission with
+    coreStateCid     : ContractId CoreState
+    recordingNodeCid : ContractId ReplayNode
+  deriving (Eq, Show)
+
+-- | Check a governance VAA against the current set and the governance emitter,
+-- then compute its effects. Replay protection is 'consumeGovernanceDigest'.
+governanceOutcomeFor : CoreState -> Time -> EncodedVaa -> Either Text GovernanceOutcome
+governanceOutcomeFor before now encodedVAA = do
+  let vaa = parseVAA encodedVAA
+  assertMsg "governance: not signed by current guardian set"
+    (vaa.guardianSetIndex == before.guardianSetIndex)
+  verifyVAA (currentGuardianSetOf before) vaa now
+  assertMsg "governance: wrong emitter chain" (vaa.emitterChain == before.governanceChainId)
+  assertMsg "governance: wrong emitter address"
+    (vaa.emitterAddress == before.governanceContract)
+  let action = parseGovernance vaa.payload
+  applied <- applyGovernance before now vaa.timestamp action
+  let successor = applied with guardianSets = pruneStoredGuardianSets now applied.guardianSets
+  checkGovernanceKeepsGenesisFields before successor
+  checkOnlySetMessageFeeChangesTheMessageFee before successor action vaa.timestamp
+  checkGovernanceBoundsGuardianSets applied successor now
+  pure GovernanceOutcome with
+    successor
+    vaaDigest = vaa.hash
+    feeWithdrawal = case action of
+      TransferFees _ amount recipient -> Some FeeWithdrawalAuthorization with
+        guardianGovernance = before.guardianGovernance
+        amount
+        recipient
+        vaaHash = vaa.hash
+      _ -> None
+
+-- | Runs inside 'SubmitGovernanceVAA'; the archived contract's signatories authorize the consume and both creates.
+createGovernanceOutcome : CoreState -> EncodedVaa -> ContractId ReplayNode -> Update GovernanceSubmission
+createGovernanceOutcome before encodedVAA governanceReplayNodeCid = do
+  now <- getTime
+  outcome <- either assertFail pure (governanceOutcomeFor before now encodedVAA)
+  recordingNodeCid <- consumeGovernanceDigest before.guardianGovernance governanceReplayNodeCid outcome.vaaDigest
+  forA_ outcome.feeWithdrawal create
+  coreStateCid <- create outcome.successor
+  pure GovernanceSubmission with coreStateCid, recordingNodeCid
+
+-- | Records @digest@ in the core governance replay trie of @guardianGovernance@, or fails if it is there.
+--
+-- SECURITY: runs with the 'CoreState' signatories' authority, on the digest of a
+-- current-set governance VAA that 'governanceOutcomeFor' checked. The node pin runs
+-- before the exercise, so this authority never consumes into another trie.
+consumeGovernanceDigest : Party -> ContractId ReplayNode -> VaaDigest -> Update (ContractId ReplayNode)
+consumeGovernanceDigest guardianGovernance governanceReplayNodeCid digest = do
+  governanceNode <- fetch governanceReplayNodeCid
+  assertMsg "governance replay node consumer mismatch" (governanceNode.consumer == guardianGovernance)
+  assertMsg "governance replay node guardianGovernance mismatch" (governanceNode.guardianGovernance == guardianGovernance)
+  assertMsg "governance replay node namespace mismatch" (governanceNode.namespace == coreGovernanceReplayNamespace)
+  assertMsg "governance replay node does not cover the VAA digest"
+    (hexTextOf governanceNode.prefix `T.isPrefixOf` hexTextOf digest)
+  assertMsg "governance: action already consumed" (not (checkReplayNodeRecordsDigest governanceNode digest))
+  recordingNodeCid <- exercise governanceReplayNodeCid ConsumeDigest with digest
+  recordingNode <- fetch recordingNodeCid
+  assertMsg "governance: VAA digest not recorded" (checkReplayNodeRecordsDigest recordingNode digest)
+  assertMsg "governance replay node namespace changed" (recordingNode.namespace == coreGovernanceReplayNamespace)
+  pure recordingNodeCid
+
+checkGovernanceKeepsGenesisFields : CoreState -> CoreState -> Either Text ()
+checkGovernanceKeepsGenesisFields before after = do
+  assertMsg "governance: guardianGovernance changed" (after.guardianGovernance == before.guardianGovernance)
+  assertMsg "governance: chainId changed" (after.chainId == before.chainId)
+  assertMsg "governance: governanceChainId changed" (after.governanceChainId == before.governanceChainId)
+  assertMsg "governance: governanceContract changed" (after.governanceContract == before.governanceContract)
+  assertMsg "governance: feeInstrument changed" (after.feeInstrument == before.feeInstrument)
+  assertMsg "governance: feeRecipient changed" (after.feeRecipient == before.feeRecipient)
+  assertMsg "governance: genesisGuardianSetIndex changed" (after.genesisGuardianSetIndex == before.genesisGuardianSetIndex)
+
+-- | Only 'SetMessageFee' changes the message fee and its governance timestamp, and that timestamp only rises.
+checkOnlySetMessageFeeChangesTheMessageFee : CoreState -> CoreState -> GovernanceAction -> Int -> Either Text ()
+checkOnlySetMessageFeeChangesTheMessageFee before after action vaaTimestampSeconds = case action of
+  SetMessageFee _ fee -> do
+    assertMsg "governance: SetMessageFee did not set the fee" (after.messageFee == fee)
+    assertMsg "governance: SetMessageFee did not record the VAA timestamp"
+      (after.messageFeeGovernanceTimestampSeconds == Some vaaTimestampSeconds)
+    assertMsg "governance: message fee governance timestamp did not rise"
+      (after.messageFeeGovernanceTimestampSeconds > before.messageFeeGovernanceTimestampSeconds)
+  _ -> do
+    assertMsg "governance: message fee changed outside SetMessageFee" (after.messageFee == before.messageFee)
+    assertMsg "governance: message fee governance timestamp changed outside SetMessageFee"
+      (after.messageFeeGovernanceTimestampSeconds == before.messageFeeGovernanceTimestampSeconds)
+
+-- | @applied@ is the state before pruning. Each stored set is within capacity,
+-- active at @now@ and unchanged; each active set among the 'maxStoredGuardianSets'
+-- highest indices stays.
+checkGovernanceBoundsGuardianSets : CoreState -> CoreState -> Time -> Either Text ()
+checkGovernanceBoundsGuardianSets applied after now = do
+  assertMsg "governance: stored guardian sets exceed their capacity"
+    (Map.size after.guardianSets <= maxStoredGuardianSets)
+  forA_ (Map.toList after.guardianSets) \(storedIndex, storedSet) -> do
+    assertMsg "governance: stored guardian set expired" (isActiveAt storedSet now)
+    assertMsg "governance: stored guardian set not in the applied state"
+      (Map.lookup storedIndex applied.guardianSets == Some storedSet)
+  let activeAppliedSets = filter (\(_, appliedSet) -> isActiveAt appliedSet now) (Map.toList applied.guardianSets)
+      highestActiveAppliedSets = drop (max 0 (length activeAppliedSets - maxStoredGuardianSets)) activeAppliedSets
+  forA_ highestActiveAppliedSets \(appliedIndex, appliedSet) ->
+    assertMsg "governance: stored guardian set dropped while active and within capacity"
+      (Map.lookup appliedIndex after.guardianSets == Some appliedSet)
+
+----------------------------------------------------------------------
+-- Collection bounds
+----------------------------------------------------------------------
+
+-- | @structs.go@: the VAA timestamp is uint32 seconds.
+maxVAATimestampUint32Seconds : Int
+maxVAATimestampUint32Seconds = 4294967295
+
+checkTimestampFitsUint32 : Int -> Bool
+checkTimestampFitsUint32 timestampSeconds = timestampSeconds >= 0 && timestampSeconds <= maxVAATimestampUint32Seconds
+
+checkTimestampIsAfterLastMessageFeeChange : Optional Int -> Int -> Bool
+checkTimestampIsAfterLastMessageFeeChange lastChangeTimestampSeconds timestampSeconds =
+  case lastChangeTimestampSeconds of
+    None -> True
+    Some lastSeconds -> timestampSeconds > lastSeconds
+
+-- | Genesis requires each guardian public key: while the current index is the
+-- genesis index, each member of each stored set has one. After a GuardianSetUpgrade
+-- a new guardian waits for 'AttachGuardianPublicKeys'.
+checkGenesisStateHasEveryGuardianKey : Int -> Int -> Map Int GuardianSet -> Bool
+checkGenesisStateHasEveryGuardianKey genesisIndex currentIndex storedSets =
+  let checkEveryMemberIsKeyed storedSet = attachedPublicKeyCount storedSet == numGuardians storedSet
+  in currentIndex /= genesisIndex || all checkEveryMemberIsKeyed (Map.values storedSets)
+
+-- | 'genesisGuardianSetIndex' of a re-genesis: the value every earlier root holds.
+-- Fails on an empty list or when two roots differ.
+tryGenesisGuardianSetIndexForRegenesis : [CoreState] -> Either Text Int
+tryGenesisGuardianSetIndexForRegenesis earlierRoots = case earlierRoots of
+  [] -> Left "regenesis: no earlier CoreState"
+  firstRoot :: laterRoots -> do
+    forA_ laterRoots \root ->
+      assertMsg "regenesis: earlier roots disagree on the genesis guardian set index"
+        (root.genesisGuardianSetIndex == firstRoot.genesisGuardianSetIndex)
+    pure firstRoot.genesisGuardianSetIndex
+
+genesisGuardianSetIndexForRegenesis : [CoreState] -> Int
+genesisGuardianSetIndexForRegenesis earlierRoots =
+  either error identity (tryGenesisGuardianSetIndexForRegenesis earlierRoots)
+
+-- | 'messageFeeGovernanceTimestampSeconds' of a re-genesis: the highest of the earlier roots.
+-- Fails on an empty list.
+tryMessageFeeGovernanceTimestampForRegenesis : [CoreState] -> Either Text (Optional Int)
+tryMessageFeeGovernanceTimestampForRegenesis earlierRoots = do
+  assertMsg "regenesis: no earlier CoreState" (not (null earlierRoots))
+  let carriedTimestampSeconds = maximum (map (.messageFeeGovernanceTimestampSeconds) earlierRoots)
+  forA_ earlierRoots \root ->
+    assertMsg "regenesis: message fee governance timestamp below an earlier root"
+      (carriedTimestampSeconds >= root.messageFeeGovernanceTimestampSeconds)
+  pure carriedTimestampSeconds
+
+messageFeeGovernanceTimestampForRegenesis : [CoreState] -> Optional Int
+messageFeeGovernanceTimestampForRegenesis earlierRoots =
+  either error identity (tryMessageFeeGovernanceTimestampForRegenesis earlierRoots)
+
+-- | Guardian set state of a re-genesis 'CoreState'.
+data RegenesisGuardianSets = RegenesisGuardianSets with
+    guardianSetIndex : Int
+    guardianSets     : Map Int GuardianSet
+  deriving (Eq, Show)
+
+-- | The index and stored sets of the earlier root with the highest index. Each
+-- member takes the key any earlier root holds for its address. Fails on an empty
+-- list or when two roots store different addresses at one index.
+tryGuardianSetsForRegenesis : [CoreState] -> Either Text RegenesisGuardianSets
+tryGuardianSetsForRegenesis earlierRoots = do
+  assertMsg "regenesis: no earlier CoreState" (not (null earlierRoots))
+  let storedEntries = concatMap (\root -> Map.toList root.guardianSets) earlierRoots
+      mergeAddresses merged (storedIndex, storedSet) = case Map.lookup storedIndex merged of
+        Some recordedAddresses | recordedAddresses /= guardianAddressesOf storedSet ->
+          Left ("regenesis: earlier roots disagree on the guardian set addresses at index " <> show storedIndex)
+        _ -> Right (Map.insert storedIndex (guardianAddressesOf storedSet) merged)
+  _ <- foldlA mergeAddresses Map.empty storedEntries
+  highestRoot <- case earlierRoots of
+    firstRoot :: laterRoots -> Right (foldl
+      (\highest root -> if root.guardianSetIndex > highest.guardianSetIndex then root else highest)
+      firstRoot laterRoots)
+    [] -> Left "regenesis: no earlier CoreState"
+  let earlierSets = map snd storedEntries
+      withKnownKeys storedSet =
+        storedSet with members = guardianSetMembersWithKnownKeys earlierSets (guardianAddressesOf storedSet)
+      regenesisSets = fmap withKnownKeys highestRoot.guardianSets
+  assertMsg "regenesis: guardian set indices changed" (Map.keys regenesisSets == Map.keys highestRoot.guardianSets)
+  forA_ (Map.values regenesisSets) \regenesisSet -> checkGuardianSetMembersAreWellFormed regenesisSet.members
+  pure RegenesisGuardianSets with
+    guardianSetIndex = highestRoot.guardianSetIndex
+    guardianSets = regenesisSets
+
+guardianSetsForRegenesis : [CoreState] -> RegenesisGuardianSets
+guardianSetsForRegenesis earlierRoots = either error identity (tryGuardianSetsForRegenesis earlierRoots)
+
+-- | Drops each set not active at @now@, then the lowest indices above 'maxStoredGuardianSets'.
+--
+-- SECURITY: an inactive set stays inactive at each later ledger time (causal
+-- monotonicity), and evicting an unexpired set only removes signers. The current
+-- set has the highest index and no expiry, so it stays.
+pruneStoredGuardianSets : Time -> Map Int GuardianSet -> Map Int GuardianSet
+pruneStoredGuardianSets now storedSets =
+  let activeSets = Map.toList (Map.filter (`isActiveAt` now) storedSets)
+      excessSetCount = max 0 (length activeSets - maxStoredGuardianSets)
+  in Map.fromList (drop excessSetCount activeSets)
+
+currentGuardianSetOf : CoreState -> GuardianSet
+currentGuardianSetOf coreState =
+  fromSomeNote "no current guardian set" (Map.lookup coreState.guardianSetIndex coreState.guardianSets)
+
+-- | Guardian authorization of a TransferFees action: move @amount@ of accrued fees
+-- to @recipient@ (the VAA's 32-byte address; the custody layer maps it to a Canton party).
+-- Fees sit in feeCustody's holdings, so the transfer is a guardian ceremony of two
+-- prepared transactions: archive this contract (actAs guardianGovernance), then
+-- transfer (actAs feeCustody). One archive backs at most one transfer.
+template FeeWithdrawalAuthorization
+  with
+    guardianGovernance : Party
+    amount             : Int               -- 10^-10 feeInstrument units
+    recipient          : UniversalAddress  -- Wormhole-format recipient from the VAA
+    vaaHash            : VaaDigest         -- provenance: the authorizing VAA's digest
+  where
+    signatory guardianGovernance
+    ensure checkHexValueIsWellFormed recipient && checkHexValueIsWellFormed vaaHash
+
+----------------------------------------------------------------------
+-- Emitter registration & message publishing
+----------------------------------------------------------------------
+
+-- | Domain-separation tag of emitter addresses; the Go watcher (@watcher.go@ @emitterAddressTag@) must match it exactly.
+emitterAddressTag : Text
+emitterAddressTag = "wormhole:emitter:v1"
+
+emitterAddressFor : Party -> Party -> Int -> EmitterAddress
+emitterAddressFor registrar owner emitterId =
+  parseHexBytesAsOrAbort (derivedAddress (DomainTag emitterAddressTag) registrar owner (RegistryId emitterId))
+
+-- | Allocates increasing emitter ids; one registry per guardianGovernance, created at genesis.
+--
+-- SECURITY: guardianGovernance is the sole signatory, so only the guardian
+-- threshold can create or archive a registry or lower @nextId@.
+template EmitterRegistry
+  with
+    guardianGovernance : Party  -- signatory; pinned in RegisterEmitter's fee charge
+    onboardingFeeAdmin : Party  -- controller of SetRegistrationFee
+    registrationFee    : Int    -- 10^-10 feeInstrument units; minimumRegistrationFee .. maxOnboardingFee
+    nextId             : Int
+  where
+    signatory guardianGovernance
+    -- @nextId == maxEmitterId + 1@ is an exhausted registry: its next
+    -- registration fails on the 'Emitter' ensure.
+    ensure nextId >= 0 && nextId <= maxEmitterId + 1
+      && registrationFee >= minimumRegistrationFee && registrationFee <= maxOnboardingFee
+
+    -- | Re-prices registration within minimumRegistrationFee .. maxOnboardingFee; no governance VAA covers it.
+    choice SetRegistrationFee : ContractId EmitterRegistry
+      with
+        newRegistrationFee : Int
+      controller onboardingFeeAdmin
+      do
+        assertMsg "registration fee below minimumRegistrationFee" (newRegistrationFee >= minimumRegistrationFee)
+        assertMsg "registration fee exceeds maxOnboardingFee" (newRegistrationFee <= maxOnboardingFee)
+        successor <- create this with registrationFee = newRegistrationFee
+        successorRegistry <- fetch successor
+        assertMsg "SetRegistrationFee did not set the fee" (successorRegistry.registrationFee == newRegistrationFee)
+        assertMsg "SetRegistrationFee changed nextId" (successorRegistry.nextId == nextId)
+        assertMsg "SetRegistrationFee changed the admin" (successorRegistry.onboardingFeeAdmin == onboardingFeeAdmin)
+        assertMsg "SetRegistrationFee changed guardianGovernance" (successorRegistry.guardianGovernance == guardianGovernance)
+        pure successor
+
+    -- | Emergency ceremony: replaces the fee admin; the core VAA set has no admin action.
+    choice ReplaceEmitterRegistryFeeAdmin : ContractId EmitterRegistry
+      with
+        newOnboardingFeeAdmin : Party
+      controller guardianGovernance
+      do
+        successor <- create this with onboardingFeeAdmin = newOnboardingFeeAdmin
+        successorRegistry <- fetch successor
+        assertMsg "ReplaceEmitterRegistryFeeAdmin did not set the admin"
+          (successorRegistry.onboardingFeeAdmin == newOnboardingFeeAdmin)
+        assertMsg "ReplaceEmitterRegistryFeeAdmin changed nextId" (successorRegistry.nextId == nextId)
+        assertMsg "ReplaceEmitterRegistryFeeAdmin changed the registration fee"
+          (successorRegistry.registrationFee == registrationFee)
+        assertMsg "ReplaceEmitterRegistryFeeAdmin changed guardianGovernance"
+          (successorRegistry.guardianGovernance == guardianGovernance)
+        pure successor
+
+    -- | Permissionless registration: allocates the next id and creates the co-signed
+    -- 'Emitter'. The requester needs this registry and the 'CoreState' disclosed (README §4.7),
+    -- and a fee allocation of at least @registrationFee@ (README §4.2).
+    -- Consuming: racing registrations contend; the loser re-resolves and retries.
+    --
+    -- @payer@ funds the fee and co-controls, as in 'PublishMessage'. A direct registrant is
+    -- its own payer; a delegated one (NTT @RegisterManager@) lets the admin pay, not the registering party.
+    choice RegisterEmitter : (ContractId EmitterRegistry, ContractId Emitter)
+      with
+        requester     : Party
+        payer         : Party  -- funds registrationFee; = requester for a direct registration
+        coreStateCid  : ContractId CoreState
+        feeAllocation : (ContractId Allocation, ExtraArgs)
+        expectedGuardianGovernance : Party  -- aborts unless it is this registry's guardianGovernance (README §4.7)
+      controller requester, payer
+      do
+        assertMsg "registry guardianGovernance mismatch" (expectedGuardianGovernance == guardianGovernance)
+        assertMsg "registration fee below minimumRegistrationFee" (registrationFee >= minimumRegistrationFee)
+        -- SECURITY: the gg pin runs before the charge, so a shadow CoreState cannot redirect the fee
+        coreStateGovernance <- exercise coreStateCid GetGuardianGovernance with reader = requester
+        assertMsg "core state guardianGovernance mismatch" (coreStateGovernance == guardianGovernance)
+        chargedGovernance <- exercise coreStateCid ChargeFee with
+          payer
+          fee = registrationFee
+          feeAllocation = Some feeAllocation
+        assertMsg "core state guardianGovernance mismatch after charge" (chargedGovernance == guardianGovernance)
+        successorRegistryCid <- create this with nextId = nextId + 1
+        emitter <- create Emitter with
+          guardianGovernance
+          owner = requester
+          emitterId = nextId
+          emitterAddress = emitterAddressFor guardianGovernance requester nextId
+          sequence = 0
+        pure (successorRegistryCid, emitter)
+
+-- | Hands out replay-trie roots. A stateless anchor whose nonconsuming claim lends
+-- guardianGovernance's inherited co-signature to consumer-submitted claims (as
+-- 'RegisterEmitter'); its disclosure is cacheable until 'SetClaimFee' or
+-- 'ReplaceReplayRootRegistryFeeAdmin'. One per guardianGovernance, created at genesis
+-- ('mkInitialReplayRootRegistry'). It lives here because the claim fee is charged
+-- through 'CoreState', which references 'ReplayNode' (import cycle otherwise).
+--
+-- One root per (consumer, namespace): a claim consumes 'claimedRootDigest' in the
+-- claimed-roots tree, so a repeated pair fails with @digest already consumed@.
+-- A claim needs the consumer's authority.
+template ReplayRootRegistry
+  with
+    guardianGovernance : Party  -- signatory; pinned in ClaimReplayRoot's fee charge
+    onboardingFeeAdmin : Party  -- controller of SetClaimFee
+    claimFee           : Int    -- 10^-10 feeInstrument units; minimumClaimFee .. maxOnboardingFee
+  where
+    signatory guardianGovernance
+    ensure claimFee >= minimumClaimFee && claimFee <= maxOnboardingFee
+
+    -- | Re-prices root claims within minimumClaimFee .. maxOnboardingFee.
+    choice SetClaimFee : ContractId ReplayRootRegistry
+      with
+        newClaimFee : Int
+      controller onboardingFeeAdmin
+      do
+        assertMsg "claim fee below minimumClaimFee" (newClaimFee >= minimumClaimFee)
+        assertMsg "claim fee exceeds maxOnboardingFee" (newClaimFee <= maxOnboardingFee)
+        successor <- create this with claimFee = newClaimFee
+        successorRegistry <- fetch successor
+        assertMsg "SetClaimFee did not set the fee" (successorRegistry.claimFee == newClaimFee)
+        assertMsg "SetClaimFee changed the admin" (successorRegistry.onboardingFeeAdmin == onboardingFeeAdmin)
+        assertMsg "SetClaimFee changed guardianGovernance" (successorRegistry.guardianGovernance == guardianGovernance)
+        pure successor
+
+    -- | Emergency ceremony: replaces the fee admin; the core VAA set has no admin action.
+    choice ReplaceReplayRootRegistryFeeAdmin : ContractId ReplayRootRegistry
+      with
+        newOnboardingFeeAdmin : Party
+      controller guardianGovernance
+      do
+        successor <- create this with onboardingFeeAdmin = newOnboardingFeeAdmin
+        successorRegistry <- fetch successor
+        assertMsg "ReplaceReplayRootRegistryFeeAdmin did not set the admin"
+          (successorRegistry.onboardingFeeAdmin == newOnboardingFeeAdmin)
+        assertMsg "ReplaceReplayRootRegistryFeeAdmin changed the claim fee" (successorRegistry.claimFee == claimFee)
+        assertMsg "ReplaceReplayRootRegistryFeeAdmin changed guardianGovernance"
+          (successorRegistry.guardianGovernance == guardianGovernance)
+        pure successor
+
+    -- | Claims the root of a (consumer, namespace) replay trie. @payer@ funds the
+    -- fee and co-controls, as in 'RegisterEmitter'; a direct claimant is its own payer.
+    nonconsuming choice ClaimReplayRoot : ContractId ReplayNode
+      with
+        consumer       : Party
+        namespace      : Text -- opaque sub-scope of @consumer@
+        payer          : Party  -- funds claimFee; = consumer for a direct claim
+        coreStateCid   : ContractId CoreState
+        feeAllocation  : (ContractId Allocation, ExtraArgs)
+        expectedGuardianGovernance : Party  -- aborts unless it is this registry's guardianGovernance
+        claimedRootsNodeCid : ContractId ReplayNode  -- covers 'claimedRootDigest' of the pair
+      controller consumer, payer
+      do
+        assertMsg "replay root registry guardianGovernance mismatch"
+          (expectedGuardianGovernance == guardianGovernance)
+        assertMsg "replay namespace must not be empty"
+          (T.length namespace >= replayNamespaceMinLength)
+        assertMsg "replay namespace exceeds 128 chars"
+          (T.length namespace <= replayNamespaceMaxLength)
+        assertMsg "replay namespace is reserved for the core" (checkReplayNamespaceIsOutsideTheCore namespace)
+        assertMsg "claim fee below minimumClaimFee" (claimFee >= minimumClaimFee)
+        claimedRootsNode <- fetch claimedRootsNodeCid
+        assertMsg "claimed roots node guardianGovernance mismatch"
+          (claimedRootsNode.guardianGovernance == guardianGovernance)
+        assertMsg "claimed roots node consumer mismatch" (claimedRootsNode.consumer == guardianGovernance)
+        assertMsg "claimed roots node namespace mismatch" (claimedRootsNode.namespace == claimedRootsNamespace)
+        -- runs with the registry's guardianGovernance authority; consumer == guardianGovernance in this tree
+        let pairDigest = claimedRootDigest consumer namespace
+        recordingNodeCid <- exercise claimedRootsNodeCid ConsumeDigest with digest = pairDigest
+        recordingNode <- fetch recordingNodeCid
+        assertMsg "claimed roots tree did not record the pair" (checkReplayNodeRecordsDigest recordingNode pairDigest)
+        assertMsg "claimed roots tree changed namespace" (recordingNode.namespace == claimedRootsNamespace)
+        -- SECURITY: the gg pin runs before the charge, so a shadow CoreState cannot redirect the fee (README §4.2)
+        coreStateGovernance <- exercise coreStateCid GetGuardianGovernance with reader = consumer
+        assertMsg "core state guardianGovernance mismatch" (coreStateGovernance == guardianGovernance)
+        chargedGovernance <- exercise coreStateCid ChargeFee with
+          payer
+          fee = claimFee
+          feeAllocation = Some feeAllocation
+        assertMsg "core state guardianGovernance mismatch after charge" (chargedGovernance == guardianGovernance)
+        create ReplayNode with
+          consumer
+          guardianGovernance
+          namespace
+          prefix = parseHexTextOrAbort ""
+          consumed = Set.empty
+
+-- | A registered emitter: the per-emitter sequence counter (Sui @EmitterCap@).
+template Emitter
+  with
+    guardianGovernance : Party  -- co-signer and registrar; pinned in PublishMessage
+    owner              : Party
+    emitterId          : Int      -- registry-allocated
+    emitterAddress     : EmitterAddress  -- emitterAddressFor guardianGovernance owner emitterId
+    sequence           : Int      -- next sequence to assign
+  where
+    -- SECURITY: the owner co-signs, so only the owner's authority creates a contract
+    -- with its derived address (guardians verify by replay). guardianGovernance
+    -- co-signs, so the owner cannot create a second 'Emitter' of an issued identity
+    -- outside 'RegisterEmitter'. Guardian participants host guardianGovernance, so
+    -- they are stakeholders of each PublishMessage; the watcher drops a publish
+    -- whose read-as party is not one.
+    signatory owner, guardianGovernance
+    ensure emitterId >= 0 && emitterId <= maxEmitterId
+      && sequence >= 0 && sequence <= maxEmitterSequence
+      && checkHexValueIsWellFormed emitterAddress
+
+    -- | Publish a Wormhole message (@Implementation.publishMessage@). Returns the
+    -- sequence-bumped successor 'Emitter' and the 'WormholeMessage' the watcher observes.
+    --
+    -- 'messageFee' is charged through the referenced 'CoreState', whose
+    -- @guardianGovernance@ is pinned before and after the charge. The CoreState
+    -- reference is required even at fee 0 (pass @feeAllocation = None@); a
+    -- governance action invalidates its cid transiently, so re-resolve and retry.
+    --
+    -- @payer@ funds the fee and co-controls the publish. A direct publisher is its own payer;
+    -- an app publishing for a user (NTT @Transfer@) needs the payer's authority, since 'ChargeMessageFee' draws its funds.
+    choice PublishMessage : (ContractId Emitter, WormholeMessage)
+      with
+        nonce            : Int
+        payload          : MessagePayload
+        consistencyLevel : Int
+        coreStateCid     : ContractId CoreState
+        payer            : Party   -- funds 'messageFee'; = owner for a direct publish
+        feeAllocation    : Optional (ContractId Allocation, ExtraArgs)
+      controller owner, payer
+      do
+        -- before the charge: a message the watcher drops must not consume a sequence or a fee
+        assertMsg "payload is not a well-formed MessagePayload" (checkHexValueIsWellFormed payload)
+        assertMsg "nonce is negative" (nonce >= 0)
+        assertMsg "nonce exceeds uint32" (nonce <= maxNonceUint32)
+        assertMsg "consistency level is negative" (consistencyLevel >= 0)
+        assertMsg "consistency level exceeds uint8" (consistencyLevel <= maxConsistencyLevelUint8)
+        -- SECURITY: pin the anchor before charging; guardianGovernance decides where the fee lands
+        coreStateGovernance <- exercise coreStateCid GetGuardianGovernance with reader = payer
+        assertMsg "core state guardianGovernance mismatch" (coreStateGovernance == guardianGovernance)
+        chargedGovernance <- exercise coreStateCid ChargeMessageFee with
+          payer
+          feeAllocation
+        assertMsg "core state guardianGovernance mismatch after charge" (chargedGovernance == guardianGovernance)
+        successorEmitterCid <- create this with sequence = sequence + 1
+        pure (successorEmitterCid, WormholeMessage with
+          registrar = guardianGovernance
+          owner
+          emitterId
+          sequence
+          nonce
+          consistencyLevel
+          payload)
+
+    -- | Archives the emitter for good; only the owner acts.
+    --
+    -- SECURITY: emitter permanence rests on 'EmitterRegistry.nextId', which only increases: each
+    -- registration issues a new id, so a new address. A direct create needs guardianGovernance,
+    -- and 'PublishMessage' needs this live contract.
+    choice RetireEmitter : ()
+      with
+        emitterAddressToRetire : EmitterAddress  -- must equal emitterAddress; retirement cannot be undone
+      controller owner
+      do
+        assertMsg "RetireEmitter address mismatch" (emitterAddressToRetire == emitterAddress)
+        assertMsg "RetireEmitter emitter address is not the derived address"
+          (emitterAddress == emitterAddressFor guardianGovernance owner emitterId)
+        pure ()
