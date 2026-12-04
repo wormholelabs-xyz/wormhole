@@ -128,8 +128,10 @@ run_review() {
     def expect(condition; text): if condition then empty else text end;
     # ledger_value: a Ledger API value of the prepared transaction in the form of the JSON Ledger API.
     def ledger_value:
-      if has("record") then [(.record.fields // [])[] | select(.value | (has("optional") and (.optional | has("value") | not)) | not)
-          | {key: .label, value: (.value | ledger_value)}] | from_entries
+      # The JSON Ledger API omits only the trailing None fields of a record; a None before another field is null.
+      if has("record") then (.record.fields // [])
+          | until(length == 0 or (.[-1].value | has("optional") and (.optional | has("value") | not) | not); .[:-1])
+          | map({key: .label, value: (.value | ledger_value)}) | from_entries
       elif has("variant") then {tag: .variant.constructor, value: (.variant.value | ledger_value)}
       elif has("list") then [(.list.elements // [])[] | ledger_value]
       elif has("optional") then (if .optional | has("value") then .optional.value | ledger_value else null end)
