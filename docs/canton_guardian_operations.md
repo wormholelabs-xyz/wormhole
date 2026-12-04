@@ -786,7 +786,7 @@ Thus a new core package name also needs a `guardiand` release.
 Only `SubmitGovernanceVAA` on the active `CoreState` creates a `FeeWithdrawalAuthorization` from a `TransferFees` VAA.
 The re-genesis archives the old `CoreState` in the `AcceptGenesis` transaction.
 After that transaction, the old core version creates no `FeeWithdrawalAuthorization`.
-The re-genesis also carries the governance replay record of the old `CoreState`.
+The re-genesis keeps the core governance replay trie of the old `CoreState`.
 Thus the new `CoreState` rejects each `TransferFees` VAA that the old `CoreState` consumed.
 A governance VAA on the old `CoreState` after the agreement of the parameters makes `AcceptGenesis` fail. Then agree new parameters.
 
@@ -876,9 +876,10 @@ Check the offer:
    The `wormhole-core` registries reject an onboarding fee of 0.
 9. For a first genesis, make sure that `genesisKind` is `FirstGenesis`.
 10. For a first genesis, make sure that `firstEmitterId` and `firstNttManagerId` are 0.
-11. For a first genesis, make sure that `coreGovernanceReplayRecord` and `nttGovernanceReplayRecord` are empty.
-    Each `consumedGovernance` map has no entry. No record has `evictedGovernanceMaxTimestampSeconds`.
-    The `CoreState` precondition requires a key for each guardian only without governance history.
+11. For a first genesis, make sure that `messageFeeGovernanceTimestampSeconds` is `null`.
+    The `CoreState` precondition requires a key for each guardian only at the genesis guardian set index.
+12. Make sure that no earlier genesis of `gg` exists: your participant shows no `CoreState` and no `ReplayNode` of `gg`.
+    A second first genesis of one `gg` makes a second set of governance replay tries.
 
 Check the prepared transaction:
 
@@ -898,8 +899,10 @@ After genesis:
 3. Make sure that your participant shows exactly one `ReplayRootRegistry`. Its only signatory is `gg`.
 4. Make sure that your participant shows exactly one `NttGovernance`. Its signatories are `gg` and `nttCustody`.
 5. Make sure that your participant shows exactly one `CoinFactory` with the admin `gg`.
-   Make sure that your participant shows exactly one `ReplayNode` with the consumer `gg` and the namespace `wormhole-core:replay-roots`.
-   This node is the root of the `gg` claimed-roots tree. `AcceptGenesis` returns it as `claimedRootsNodeCid`.
+   Make sure that your participant shows exactly three `ReplayNode` contracts with the consumer `gg`. Each has the prefix `""`:
+   - namespace `wormhole-core:replay-roots`: the root of the `gg` claimed-roots tree (`claimedRootsNodeCid`);
+   - namespace `wormhole-core:governance`: the root of the core governance trie (`coreGovernanceReplayNodeCid`);
+   - namespace `ntt-governance:<rootIdentity>`: the root of the NTT governance trie (`nttGovernanceReplayNodeCid`).
    Record the `rootIdentity` of the `NttGovernance`. Compare it with the value that each other guardian records.
 6. Make sure that the operator is a signatory or an observer of none of these contracts.
 7. Run [`emitter_id_scan.sh`](../canton/tools/emitter_id_scan.sh) with begin offset 0 and `EXPECT_ACTIVE_REGISTRIES=1`.
@@ -912,7 +915,7 @@ If `AcceptGenesis` fails, no root exists and the offer stays active. Do the cere
 If the parameters are incorrect, ask the operator to withdraw the offer (`WithdrawGenesisOffer`) and to make a new offer.
 
 A re-genesis replaces the roots of an earlier genesis (`genesisKind` `ReGenesisReplacing`).
-Its parameters carry the earlier governance replay records and the earlier next IDs.
+Its parameters carry the earlier next IDs. It keeps the earlier claimed-roots tree and both governance replay tries.
 The new `NttGovernance` keeps the `rootIdentity` of the earlier root.
 Use the genesis procedure of the NTT repository (`canton/README.md`) for a re-genesis.
 Before the unvet of the old core version, do the fee withdrawal steps of Section 6.8.

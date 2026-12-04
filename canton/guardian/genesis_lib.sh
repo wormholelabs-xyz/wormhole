@@ -50,9 +50,9 @@ check_first_genesis_parameters() {
     --arg chain "$GOVERNANCE_CHAIN_ID" --arg contract "$GOVERNANCE_CONTRACT" '
     def expect(condition; text): if condition then empty else text end;
     def party: type == "string" and test("^[A-Za-z][A-Za-z0-9_-]*::1220[0-9a-f]{64}$");
-    expect(keys == ["coreGovernanceReplayRecord", "feeCustody", "feeInstrument", "firstEmitterId", "firstNttManagerId",
+    expect(keys == ["feeCustody", "feeInstrument", "firstEmitterId", "firstNttManagerId",
         "genesisGuardianSet", "genesisKind", "governanceChainId", "governanceContract", "guardianGovernance",
-        "initialMessageFee", "messageFeeGovernanceTimestampSeconds", "nttCustody", "nttGovernanceReplayRecord", "onboardingFeeAdmin", "registrationFee",
+        "initialMessageFee", "messageFeeGovernanceTimestampSeconds", "nttCustody", "onboardingFeeAdmin", "registrationFee",
         "replayRootClaimFee"]; "the parameters have the keys \(keys | join(","))"),
     expect(.messageFeeGovernanceTimestampSeconds == null;
       "messageFeeGovernanceTimestampSeconds is \(.messageFeeGovernanceTimestampSeconds | tojson), expected null"),
@@ -70,8 +70,6 @@ check_first_genesis_parameters() {
     expect(.feeInstrument.admin != $gg and .feeInstrument.admin != $fee; "the feeInstrument admin is guardianGovernance or feeCustody"),
     expect(.genesisKind == {tag: "FirstGenesis", value: {}}; "genesisKind is \(.genesisKind | tojson), expected FirstGenesis"),
     expect(.firstEmitterId == "0" and .firstNttManagerId == "0"; "firstEmitterId or firstNttManagerId is not 0"),
-    expect(.coreGovernanceReplayRecord == {consumedGovernance: []} and .nttGovernanceReplayRecord == {consumedGovernance: []};
-      "a governance replay record is not empty"),
     expect(.genesisGuardianSet | type == "object" and keys == ["guardianSetIndex", "guardians"]
         and (.guardianSetIndex | type == "string" and test("^(0|[1-9][0-9]{0,9})$"))
         and (.guardians | type == "array" and length >= 1 and length <= 255)
