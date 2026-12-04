@@ -396,6 +396,13 @@ func TestRunReobservationLeavesResumeCursor(t *testing.T) {
 }
 
 func TestStreamResumeCursor(t *testing.T) {
+	t.Run("the zero cursor resumes at the ledger end", func(t *testing.T) {
+		var cursor streamResumeCursor
+		storedOffset, isSet := cursor.storedOffset()
+		assert.False(t, isSet)
+		assert.Equal(t, int64(0), storedOffset)
+		assert.Equal(t, resumeAtLedgerEnd{}, cursor.positionLocked())
+	})
 	t.Run("claim stores the ledger end once", func(t *testing.T) {
 		var cursor streamResumeCursor
 		firstRunID, beginExclusive, isResumed := cursor.claimForRun(77)
@@ -429,8 +436,7 @@ func TestStreamResumeCursor(t *testing.T) {
 		wantPanicText string
 	}{
 		{name: "negative stored offset", cursorAction: func(cursor *streamResumeCursor) {
-			cursor.offset = -1
-			cursor.isSet = true
+			cursor.position = resumeAfterOffset{beginExclusive: -1}
 			cursor.claimForRun(10)
 		}, wantPanicText: "canton: negative resume offset"},
 		{name: "negative ledger end", cursorAction: func(cursor *streamResumeCursor) { cursor.claimForRun(-1) }, wantPanicText: "canton: negative ledger end -1"},
