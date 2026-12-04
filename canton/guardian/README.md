@@ -77,7 +77,7 @@ Do not run the party setup, the vetting or the genesis in a synchronizer upgrade
 | 11 | You | `./genesis.sh review <parameters.json> <request.json>` | Your console decodes the transaction and calculates its hash. Signs nothing. |
 | 12 | You | `./genesis.sh sign <parameters.json> <request.json>` | `genesis-response.json`: your owner signature. Send it before the execution time. |
 | 13 | Coordinator | `./genesis_coordinator.sh execute <request.json> <response.json>...` | Genesis is committed. Needs `k` responses or more, from any of the guardians. |
-| 14 | You | `./genesis.sh verify <parameters.json>` | The six bridge root contracts, the `rootIdentity` record and the emitter id scan. |
+| 14 | You | `./genesis.sh verify <parameters.json>` | The eight bridge root contracts, the `rootIdentity` record and the emitter id scan. |
 | 15 | You | `./vet_packages.sh unvet-genesis` | `wormhole-genesis` is not vetted any more. |
 | 16 | You | `./watcher_user.sh flags` | The `guardiand` flags of the Canton watcher for your participant. |
 
@@ -121,7 +121,7 @@ the three hosting transactions too. The creation of the namespace needs every ow
 hash function of the Canton release of your jar. It does not ask a participant for the hash. It stops unless the
 transaction has one root action, the consuming choice `AcceptGenesis` on the offer that your participant shows, with
 your agreed parameters as its argument, the three parties as its actors, only allowlist packages, and exactly the
-six root contracts as its creates, none with the operator as a stakeholder. You sign one hash. One owner signature
+eight root contracts as its creates (three of them `ReplayNode` roots), none with the operator as a stakeholder. You sign one hash. One owner signature
 covers the three parties, because they have the same owner keys, and the coordinator needs `k` such signatures.
 
 `AcceptGenesis` reads the ledger time. Thus the prepared transaction has one fixed ledger time, and the synchronizer

@@ -326,8 +326,10 @@ Keep the logs as the evidence of each run.
    Then two owner keys for each of `guardianGovernance`, `feeCustody` and `nttCustody` sign one `AcceptGenesis`.
    It creates `CoreState`, `EmitterRegistry`, `ReplayRootRegistry`, `NttGovernance` and the `guardianGovernance`
    `CoinFactory`, and archives the offer. `feeRecipient` is `feeCustody`.
-   It also creates the root `ReplayNode` of the `guardianGovernance` claimed-roots tree (`claimedRootsNodeCid`).
-   The script writes the root contract IDs to `../localnet-state/core-contracts.json` (key `claimedRootsNode` for that node).
+   It also creates three root `ReplayNode` contracts of `guardianGovernance`: the claimed-roots tree (`claimedRootsNodeCid`),
+   the core governance trie (`coreGovernanceReplayNodeCid`) and the NTT governance trie (`nttGovernanceReplayNodeCid`).
+   The script writes the root contract IDs to `../localnet-state/core-contracts.json`
+   (keys `claimedRootsNode`, `coreGovernanceReplayNode` and `nttGovernanceReplayNode`).
    Then it creates the Ledger API user `wormhole-watcher` on each participant.
    This user has only the right `CanReadAs(guardianGovernance)`.
    `canton/tools/emitter_id_scan.sh` needs a token of this user on each participant that it reads.
@@ -735,15 +737,15 @@ after the `nttCustody` change.
 ## NTT end-to-end run
 
 These scripts run the Wormhole NTT layer on LocalNet.
-The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `71631caf`
+The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `816b1ed1`
 (`NTT_PINNED_COMMIT` in `ntt_offline_lib.sh`).
 Set `NTT_REPO_DIR` to the root of that checkout.
 The default is `../ntt`, next to this repository.
-`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.12.6, `ntt` 0.9.1, `wormhole-genesis` 0.5.1 and `token-cip0056` 0.2.0.
-`ntt` 0.9.x is not upgrade-compatible with 0.7.x. Use participants that have no earlier `ntt` package.
+`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.13.0, `ntt` 0.10.0, `wormhole-genesis` 0.6.0 and `token-cip0056` 0.2.0.
+`ntt` 0.10.0 is not upgrade-compatible with earlier `ntt` versions. Use participants that have no earlier `ntt` package.
 The party address tag is `wormhole:v1`. `Transfer` takes `expectedManagerAddress` and `expectedRecipientManagerAddress`.
 `Release` reads the custody holdings that the `LockedLedger` tracks.
-The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.12.6.
+The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.13.0.
 `ntt_upload_dars.sh` stops if a DAR has a different package ID.
 `ntt_pinned_package_id` in `ntt_offline_lib.sh` holds the package ID of each `ntt` version.
 `nttCustody` is a signatory of `NttGovernance` and `NttManager`.
@@ -774,7 +776,7 @@ To run one step only, use the step script. Run the steps in the sequence of the 
 
 | Step | Script | Result |
 | --- | --- | --- |
-| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.12.6. |
+| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.13.0. |
 | 2 | `ntt_governance.sh` | One `NttGovernance` root and one `CoinFactory` exist. The script records the `rootIdentity` of the root. |
 | 3 | `ntt_watcher.sh start` | The watcher harness reads `app-provider`. |
 | 4 | `ntt_burn_mint.sh` | A relayer mints 2.5 tokens to a user. The user burns 1.0 token. |

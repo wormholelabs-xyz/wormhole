@@ -27,13 +27,13 @@ first_genesis_parameters_with_fees() {
     --arg admin "$ONBOARDING_FEE_ADMIN" --arg instrumentAdmin "$INSTRUMENT_ADMIN" --arg contract "$GOVERNANCE_CONTRACT" \
     --arg address "$GUARDIAN_ADDRESS" --arg publicKey "$GUARDIAN_PUBLIC_KEY" \
     --arg messageFee "$1" --arg registrationFee "$2" --arg claimFee "$3" '{
-      coreGovernanceReplayRecord: {consumedGovernance: []}, feeCustody: $fee,
+      feeCustody: $fee,
       feeInstrument: {admin: $instrumentAdmin, id: "Amulet"}, firstEmitterId: "0", firstNttManagerId: "0",
       genesisGuardianSet: {guardianSetIndex: "0", guardians: [{address: {tag: "GuardianAddress", value: $address},
         publicKey: {tag: "GuardianPublicKey", value: $publicKey}}]},
       genesisKind: {tag: "FirstGenesis", value: {}}, governanceChainId: "1",
       governanceContract: {tag: "EmitterAddress", value: $contract}, guardianGovernance: $gg,
-      initialMessageFee: $messageFee, messageFeeGovernanceTimestampSeconds: null, nttCustody: $ntt, nttGovernanceReplayRecord: {consumedGovernance: []},
+      initialMessageFee: $messageFee, messageFeeGovernanceTimestampSeconds: null, nttCustody: $ntt,
       onboardingFeeAdmin: $admin, registrationFee: $registrationFee, replayRootClaimFee: $claimFee}'
 }
 

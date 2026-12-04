@@ -425,7 +425,7 @@ The script refuses to sign unless all of this holds:
 1. The parameters name your three parties, zero fees and a first genesis, and the governance emitter is the standard Wormhole one: chain 1, address `0000000000000000000000000000000000000000000000000000000000000004`. The ledger accepts any other value.
 2. Your participant shows no existing bridge root contract of `guardianGovernance`. The ledger cannot detect a second genesis.
 3. Your participant shows exactly one genesis offer, and its parameters equal your file.
-4. The prepared transaction contains only `AcceptGenesis` on that offer, with your parameters, the three parties as actors and only packages from the published list. It creates exactly the six bridge root contracts, and the operator is a stakeholder of none.
+4. The prepared transaction contains only `AcceptGenesis` on that offer, with your parameters, the three parties as actors and only packages from the published list. It creates exactly the eight bridge root contracts, and the operator is a stakeholder of none.
 5. The hash that your own console calculates from the transaction equals the hash in the request.
 
 **The signing window is fixed.** `AcceptGenesis` reads the ledger time, so the network accepts the signed transaction only within about one minute of one execution time, which Wormhole Labs sets up to 23 hours ahead when it prepares the request. `review` prints that time. Send your response before it. If the time is missed, Wormhole Labs prepares a new request and every guardian signs again.
