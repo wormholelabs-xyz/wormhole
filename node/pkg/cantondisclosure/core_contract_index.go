@@ -81,6 +81,8 @@ type IndexStatus struct {
 	ReplayNodeCreateSkippedAtByteCap    bool
 	// SkippedReplayNodeCreateCount counts the guardianGovernance-consumer ReplayNode creates skipped at the byte budget.
 	SkippedReplayNodeCreateCount uint64
+	// BootstrapFullReadEndedEarly: the bootstrap snapshot came from a full read that ended at its entry ceiling or deadline.
+	BootstrapFullReadEndedEarly bool
 	// IgnoredThirdPartyReplayNodeCreateCount counts the ReplayNode creates of other consumers.
 	IgnoredThirdPartyReplayNodeCreateCount uint64
 	// SingletonUsedBytes is the share of UsedBytes that the singletons use.
@@ -156,6 +158,13 @@ func (index *CoreContractIndex) ApplyTruncatedBootstrapSnapshot(offset int64, sn
 		return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: %w", offset, err)
 	}
 	return index.applyBootstrapSnapshot(offset, contracts, true)
+}
+
+// ApplyEarlyFullReadEndBootstrapSnapshot applies a snapshot whose full read ended at its entry ceiling or deadline.
+// The index starts at IndexReadinessEntryCeilingReached: its ReplayNodes serve, and a covering lookup miss is
+// ErrReplayNodeMissAfterEarlyFullReadEnd.
+func (index *CoreContractIndex) ApplyEarlyFullReadEndBootstrapSnapshot(offset int64, snapshot []cantonclient.CreatedCoreContract) error {
+	return index.ApplyTruncatedBootstrapSnapshot(offset, snapshot)
 }
 
 // ApplyTransaction applies every update of the transaction at offset in one step.

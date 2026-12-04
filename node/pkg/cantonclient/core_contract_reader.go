@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -27,8 +28,9 @@ type CoreContractReader interface {
 	// ReadActiveCoreContracts returns the active disclosed core contracts at activeAtOffset with their created event blobs.
 	// It keeps only the ReplayNodes whose consumer is guardianGovernance. It keeps each node of the core governance
 	// trie, up to MaxCoreGovernanceReplayNodesPerSnapshot. Above replayNodeLimit it keeps the other ReplayNodes
-	// within the limit and reports ReplayNodesTruncated.
-	ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit ReplayNodeSnapshotLimit) (ActiveCoreContracts, error)
+	// within the limit and reports ReplayNodeTruncationReplayNodeLimit. A full read that ends at its entry ceiling
+	// or its deadline keeps the ReplayNodes received before, rereads the singletons and reports that cause.
+	ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit ReplayNodeSnapshotLimit, readTimeouts ActiveCoreContractReadTimeouts) (ActiveCoreContracts, error)
 
 	// SubscribeCoreContractUpdates delivers one CoreContractLedgerAdvance per core contract transaction and per
 	// offset checkpoint after beginExclusive, in ledger order with strictly increasing offsets (ACS_DELTA shape).
@@ -89,11 +91,64 @@ const maxActiveSingletonContractsPerTemplate = 3
 // maxActiveSingletonContractsPerSnapshot bounds the singleton entries of one read.
 const maxActiveSingletonContractsPerSnapshot = maxActiveSingletonContractsPerTemplate * len(singletonCoreContractTemplates)
 
-// ActiveCoreContracts is the active core contracts at one offset. With ReplayNodesTruncated, it lacks
-// some guardianGovernance-consumer ReplayNodes.
+// ReplayNodeTruncation is the cause of a snapshot that lacks some guardianGovernance-consumer ReplayNodes.
+type ReplayNodeTruncation int
+
+const (
+	ReplayNodeTruncationNone ReplayNodeTruncation = iota
+	// ReplayNodeTruncationReplayNodeLimit: the full read had more ReplayNodes than its ReplayNodeSnapshotLimit.
+	ReplayNodeTruncationReplayNodeLimit
+	// ReplayNodeTruncationEntryCeiling: the full read reached its entry ceiling.
+	ReplayNodeTruncationEntryCeiling
+	// ReplayNodeTruncationFullReadDeadline: the full read reached its deadline.
+	ReplayNodeTruncationFullReadDeadline
+)
+
+func (truncation ReplayNodeTruncation) String() string {
+	switch truncation {
+	case ReplayNodeTruncationNone:
+		return "none"
+	case ReplayNodeTruncationReplayNodeLimit:
+		return "replay_node_limit"
+	case ReplayNodeTruncationEntryCeiling:
+		return "entry_ceiling"
+	case ReplayNodeTruncationFullReadDeadline:
+		return "full_read_deadline"
+	default:
+		return fmt.Sprintf("unknown_replay_node_truncation_%d", int(truncation))
+	}
+}
+
+// EndsTheFullReadEarly is true for the entry ceiling and the full read deadline: the full read did not receive every entry.
+func (truncation ReplayNodeTruncation) EndsTheFullReadEarly() bool {
+	return truncation == ReplayNodeTruncationEntryCeiling || truncation == ReplayNodeTruncationFullReadDeadline
+}
+
+// maxActiveCoreContractReadTimeout bounds each timeout of an ActiveCoreContractReadTimeouts.
+const maxActiveCoreContractReadTimeout = time.Hour
+
+// ActiveCoreContractReadTimeouts bounds the full read and the singleton reread of one ReadActiveCoreContracts call.
+type ActiveCoreContractReadTimeouts struct {
+	fullRead        time.Duration
+	singletonReread time.Duration
+}
+
+// NewActiveCoreContractReadTimeouts requires each timeout in (0, 1h].
+func NewActiveCoreContractReadTimeouts(fullRead time.Duration, singletonReread time.Duration) (ActiveCoreContractReadTimeouts, error) {
+	if fullRead <= 0 || fullRead > maxActiveCoreContractReadTimeout {
+		return ActiveCoreContractReadTimeouts{}, fmt.Errorf("full read timeout %s is outside (0, %s]", fullRead, maxActiveCoreContractReadTimeout)
+	}
+	if singletonReread <= 0 || singletonReread > maxActiveCoreContractReadTimeout {
+		return ActiveCoreContractReadTimeouts{}, fmt.Errorf("singleton reread timeout %s is outside (0, %s]", singletonReread, maxActiveCoreContractReadTimeout)
+	}
+	return ActiveCoreContractReadTimeouts{fullRead: fullRead, singletonReread: singletonReread}, nil
+}
+
+// ActiveCoreContracts is the active core contracts at one offset. A truncation other than ReplayNodeTruncationNone
+// means it lacks some guardianGovernance-consumer ReplayNodes.
 type ActiveCoreContracts struct {
 	contracts            []CreatedCoreContract
-	replayNodesTruncated bool
+	replayNodeTruncation ReplayNodeTruncation
 }
 
 // Contracts is a copy of the kept contracts in snapshot order.
@@ -103,7 +158,12 @@ func (snapshot ActiveCoreContracts) Contracts() []CreatedCoreContract {
 
 // ReplayNodesTruncated is true when the snapshot had more guardianGovernance-consumer ReplayNodes than it keeps.
 func (snapshot ActiveCoreContracts) ReplayNodesTruncated() bool {
-	return snapshot.replayNodesTruncated
+	return snapshot.replayNodeTruncation != ReplayNodeTruncationNone
+}
+
+// ReplayNodeTruncation is the cause of ReplayNodesTruncated.
+func (snapshot ActiveCoreContracts) ReplayNodeTruncation() ReplayNodeTruncation {
+	return snapshot.replayNodeTruncation
 }
 
 // activeCoreContractCollector keeps the guardianGovernance-consumer ReplayNodes within replayNodeLimit and at most
@@ -249,7 +309,11 @@ func (collector *activeCoreContractCollector) collectedActiveCoreContracts() Act
 			panic("cantonclient: collector kept a replay node of another consumer")
 		}
 	}
-	return ActiveCoreContracts{contracts: collector.contracts, replayNodesTruncated: isSingletonOnly || collector.replayNodesTruncated}
+	replayNodeTruncation := ReplayNodeTruncationNone
+	if isSingletonOnly || collector.replayNodesTruncated {
+		replayNodeTruncation = ReplayNodeTruncationReplayNodeLimit
+	}
+	return ActiveCoreContracts{contracts: collector.contracts, replayNodeTruncation: replayNodeTruncation}
 }
 
 // corePackageNameReference is the package-name reference that template filters require.
@@ -418,7 +482,7 @@ func (decoder coreContractDecoder) eventFormatForTemplates(templates []CoreContr
 
 // ReadActiveCoreContracts reads every disclosed core contract; above its full read entry ceiling it rereads
 // the singletons alone at the same offset.
-func (reader *grpcCoreContractReader) ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit ReplayNodeSnapshotLimit) (ActiveCoreContracts, error) {
+func (reader *grpcCoreContractReader) ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit ReplayNodeSnapshotLimit, readTimeouts ActiveCoreContractReadTimeouts) (ActiveCoreContracts, error) {
 	if activeAtOffset < 0 {
 		return ActiveCoreContracts{}, fmt.Errorf("GetActiveContracts: negative offset %d", activeAtOffset)
 	}
@@ -442,6 +506,12 @@ func (reader *grpcCoreContractReader) ReadActiveCoreContracts(ctx context.Contex
 		panic("cantonclient: singleton read did not report truncated replay nodes")
 	}
 	return snapshot, nil
+}
+
+// joinTruncatedSnapshot is the snapshot of a full read that ended early: replayNodes from the full read and every
+// contract of singletonSnapshot.
+func joinTruncatedSnapshot(guardianGovernance PartyID, replayNodeLimit ReplayNodeSnapshotLimit, replayNodes []CreatedCoreContract, singletonSnapshot ActiveCoreContracts, replayNodeTruncation ReplayNodeTruncation) (ActiveCoreContracts, error) {
+	return ActiveCoreContracts{}, errors.New("not implemented")
 }
 
 // receiveActiveCoreContracts feeds one GetActiveContracts stream into collector until io.EOF or the entry ceiling of a full read.

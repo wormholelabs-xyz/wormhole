@@ -19,7 +19,7 @@ import (
 type CoreContractLedgerReader interface {
 	GetLedgerEnd(ctx context.Context) (int64, error)
 	ReadPartyIsHosted(ctx context.Context) (bool, error)
-	ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit cantonclient.ReplayNodeSnapshotLimit) (cantonclient.ActiveCoreContracts, error)
+	ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit cantonclient.ReplayNodeSnapshotLimit, readTimeouts cantonclient.ActiveCoreContractReadTimeouts) (cantonclient.ActiveCoreContracts, error)
 	SubscribeCoreContractUpdates(ctx context.Context, beginExclusive int64, out chan<- cantonclient.CoreContractLedgerAdvance) (*cantonclient.Subscription, error)
 }
 
@@ -43,7 +43,10 @@ const ProductionResnapshotInterval = time.Hour
 type IndexWriterTiming struct {
 	LedgerEndPollInterval time.Duration
 	ResnapshotInterval    time.Duration
-	SnapshotReadTimeout   time.Duration
+	// SnapshotReadTimeout bounds the full read of a snapshot and the catch-up of a replacement index.
+	SnapshotReadTimeout time.Duration
+	// SnapshotSingletonRereadTimeout bounds the singleton reread after a full read that ended early.
+	SnapshotSingletonRereadTimeout time.Duration
 
 	ReconnectInitialDelay           time.Duration
 	ReconnectMaxDelay               time.Duration
@@ -65,6 +68,7 @@ func ProductionIndexWriterTiming(resnapshotInterval time.Duration) IndexWriterTi
 		LedgerEndPollInterval:           ProductionLedgerEndPollInterval,
 		ResnapshotInterval:              resnapshotInterval,
 		SnapshotReadTimeout:             15 * time.Minute,
+		SnapshotSingletonRereadTimeout:  time.Minute,
 		ReconnectInitialDelay:           500 * time.Millisecond,
 		ReconnectMaxDelay:               30 * time.Second,
 		MaxConsecutiveReconnectAttempts: 8,
@@ -92,6 +96,7 @@ func (timing IndexWriterTiming) check() error {
 		{"ledger end poll interval", timing.LedgerEndPollInterval},
 		{"resnapshot interval", timing.ResnapshotInterval},
 		{"snapshot read timeout", timing.SnapshotReadTimeout},
+		{"snapshot singleton reread timeout", timing.SnapshotSingletonRereadTimeout},
 		{"reconnect initial delay", timing.ReconnectInitialDelay},
 		{"reconnect maximum delay", timing.ReconnectMaxDelay},
 		{"rebuild initial delay", timing.RebuildInitialDelay},
@@ -150,6 +155,7 @@ type CoreContractIndexWriter struct {
 	byteCapBytes       int64
 	// snapshotReplayNodeLimit charges each ReplayNode as the index does, so a snapshot holds at most the replay node byte budget.
 	snapshotReplayNodeLimit cantonclient.ReplayNodeSnapshotLimit
+	snapshotReadTimeouts    cantonclient.ActiveCoreContractReadTimeouts
 	timing                  IndexWriterTiming
 	logger                  *zap.Logger
 	// hostingReadMutex orders the hosting reads: each holds it from its RPC through its record, so the records follow
@@ -176,8 +182,13 @@ func NewCoreContractIndexWriter(reader CoreContractLedgerReader, served *ServedI
 	if err != nil {
 		return nil, fmt.Errorf("cantondisclosure: snapshot replay node limit: %w", err)
 	}
+	snapshotReadTimeouts, err := cantonclient.NewActiveCoreContractReadTimeouts(timing.SnapshotReadTimeout, timing.SnapshotSingletonRereadTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("cantondisclosure: snapshot read timeouts: %w", err)
+	}
 	return &CoreContractIndexWriter{
 		reader:                  reader,
+		snapshotReadTimeouts:    snapshotReadTimeouts,
 		served:                  served,
 		guardianGovernance:      guardianGovernance,
 		byteCapBytes:            byteCapBytes,
@@ -348,7 +359,7 @@ func (writer *CoreContractIndexWriter) readBootstrappedIndex(ctx context.Context
 	ledgerEnd := bootstrapLedgerEnd.offset
 	snapshotCtx, cancel := context.WithTimeout(ctx, writer.timing.SnapshotReadTimeout)
 	defer cancel()
-	snapshot, err := writer.reader.ReadActiveCoreContracts(snapshotCtx, ledgerEnd, writer.snapshotReplayNodeLimit)
+	snapshot, err := writer.reader.ReadActiveCoreContracts(snapshotCtx, ledgerEnd, writer.snapshotReplayNodeLimit, writer.snapshotReadTimeouts)
 	if err != nil {
 		return followedIndex{}, err
 	}
@@ -794,7 +805,7 @@ func (writer *CoreContractIndexWriter) resnapshotAndCompare(ctx context.Context,
 	}
 	snapshotCtx, cancel := context.WithTimeout(ctx, writer.timing.SnapshotReadTimeout)
 	defer cancel()
-	snapshot, err := writer.reader.ReadActiveCoreContracts(snapshotCtx, indexStatus.Offset, writer.snapshotReplayNodeLimit)
+	snapshot, err := writer.reader.ReadActiveCoreContracts(snapshotCtx, indexStatus.Offset, writer.snapshotReplayNodeLimit, writer.snapshotReadTimeouts)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", nil
