@@ -23,6 +23,7 @@ import (
 	"github.com/certusone/wormhole/node/pkg/readiness"
 	"github.com/certusone/wormhole/node/pkg/supervisor"
 	"github.com/certusone/wormhole/node/pkg/watchers"
+	"github.com/certusone/wormhole/node/pkg/watchers/canton"
 	"github.com/certusone/wormhole/node/pkg/watchers/evm"
 	"github.com/certusone/wormhole/node/pkg/watchers/ibc"
 	"github.com/certusone/wormhole/node/pkg/wormconn"
@@ -515,6 +516,11 @@ func GuardianOptionWatchers(watcherConfigs []watchers.WatcherConfig, ibcWatcherC
 				// For EVM watchers, set the delegated guardian config channel
 				if evmWc, ok := wc.(*evm.WatcherConfig); ok {
 					evmWc.DgConfigC = g.dgConfigC.writeC
+				}
+
+				// The Canton watcher streams only after the processor has a guardian set.
+				if cantonWc, ok := wc.(*canton.WatcherConfig); ok {
+					cantonWc.ProcessorGuardianSet = g.gst
 				}
 
 				runnable, reobserver, err := wc.Create(chainMsgC[wc.GetChainID()], chainObsvReqC[wc.GetChainID()], g.chainQueryReqC[wc.GetChainID()], chainQueryResponseC[wc.GetChainID()], g.setC.writeC, g.env)

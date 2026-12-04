@@ -136,6 +136,11 @@ func (wc *WatcherConfig) buildWatcher(
 		return nil, fmt.Errorf("canton: OAuth auth requires TLS and cannot be used in unsafe dev mode")
 	}
 
+	// SECURITY: without it Run streams before the processor accepts observations, and the cursor passes dropped ones (F-33).
+	if !devMode && wc.ProcessorGuardianSet == nil {
+		return nil, fmt.Errorf("canton: the processor guardian set must be set outside unsafe dev mode")
+	}
+
 	watcher, err := newWatcherWithApprovedList(
 		approvedCorePackages,
 		wc.Rpc,
