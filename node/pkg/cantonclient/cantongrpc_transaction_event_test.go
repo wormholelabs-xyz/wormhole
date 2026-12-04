@@ -19,7 +19,16 @@ func streamedReassignment(offset int64) *apiv2.GetUpdatesResponse {
 	return &apiv2.GetUpdatesResponse{Update: &apiv2.GetUpdatesResponse_Reassignment{Reassignment: &apiv2.Reassignment{Offset: offset}}}
 }
 
-// One event per transaction and per checkpoint, so the watcher commits its cursor per transaction (F-20).
+// sequencesOnlyTransaction is a CantonTransaction expectation: the offset and the message sequences.
+func sequencesOnlyTransaction(participantOffset int64, sequences ...uint64) CantonTransaction {
+	messages := make([]CantonMessage, 0, len(sequences))
+	for _, sequence := range sequences {
+		messages = append(messages, CantonMessage{Sequence: sequence})
+	}
+	return CantonTransaction{ParticipantOffset: participantOffset, Messages: messages}
+}
+
+// One position per transaction and per checkpoint, so the watcher commits its cursor per transaction (F-20).
 func TestSubscribeUpdatesEmitsOneEventPerStreamPosition(t *testing.T) {
 	threeMessages := streamedTransaction(sampleUpdateIDHex, 11,
 		publishMessageEvent(pinnedPackageID, 5),
@@ -31,42 +40,43 @@ func TestSubscribeUpdatesEmitsOneEventPerStreamPosition(t *testing.T) {
 	cases := []struct {
 		name          string
 		responses     []*apiv2.GetUpdatesResponse
-		wantOffsets   []int64
-		wantSequences [][]uint64
+		wantPositions []UpdateStreamPosition
 	}{
-		{name: "transaction with three messages", responses: []*apiv2.GetUpdatesResponse{threeMessages}, wantOffsets: []int64{11}, wantSequences: [][]uint64{{5, 6, 7}}},
-		{name: "transaction without a message", responses: []*apiv2.GetUpdatesResponse{streamedTransaction(otherUpdateIDHex, 12)}, wantOffsets: []int64{12}, wantSequences: [][]uint64{nil}},
-		{name: "offset checkpoint", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(13)}, wantOffsets: []int64{13}, wantSequences: [][]uint64{nil}},
-		{name: "checkpoint at the offset of the previous transaction is skipped", responses: []*apiv2.GetUpdatesResponse{threeMessages, streamedOffsetCheckpoint(11), streamedOffsetCheckpoint(12)}, wantOffsets: []int64{11, 12}, wantSequences: [][]uint64{{5, 6, 7}, nil}},
-		{name: "checkpoint below the begin offset is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(9), streamedOffsetCheckpoint(13)}, wantOffsets: []int64{13}, wantSequences: [][]uint64{nil}},
-		{name: "checkpoint at the begin offset is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(10), streamedOffsetCheckpoint(13)}, wantOffsets: []int64{13}, wantSequences: [][]uint64{nil}},
-		{name: "checkpoint below the previous checkpoint is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(13), streamedOffsetCheckpoint(12), oneMessageAfterCheckpoints}, wantOffsets: []int64{13, 14}, wantSequences: [][]uint64{nil, {5}}},
-		{name: "reassignment is not a stream position", responses: []*apiv2.GetUpdatesResponse{streamedReassignment(14), streamedOffsetCheckpoint(15)}, wantOffsets: []int64{15}, wantSequences: [][]uint64{nil}},
+		{name: "transaction with three messages", responses: []*apiv2.GetUpdatesResponse{threeMessages}, wantPositions: []UpdateStreamPosition{sequencesOnlyTransaction(11, 5, 6, 7)}},
+		{name: "transaction without a message", responses: []*apiv2.GetUpdatesResponse{streamedTransaction(otherUpdateIDHex, 12)}, wantPositions: []UpdateStreamPosition{TransactionWithoutMessages{ParticipantOffset: 12}}},
+		{name: "offset checkpoint", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(13)}, wantPositions: []UpdateStreamPosition{OffsetCheckpoint{ParticipantOffset: 13}}},
+		{name: "checkpoint at the offset of the previous transaction is skipped", responses: []*apiv2.GetUpdatesResponse{threeMessages, streamedOffsetCheckpoint(11), streamedOffsetCheckpoint(12)}, wantPositions: []UpdateStreamPosition{sequencesOnlyTransaction(11, 5, 6, 7), OffsetCheckpoint{ParticipantOffset: 12}}},
+		{name: "checkpoint below the begin offset is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(9), streamedOffsetCheckpoint(13)}, wantPositions: []UpdateStreamPosition{OffsetCheckpoint{ParticipantOffset: 13}}},
+		{name: "checkpoint at the begin offset is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(10), streamedOffsetCheckpoint(13)}, wantPositions: []UpdateStreamPosition{OffsetCheckpoint{ParticipantOffset: 13}}},
+		{name: "checkpoint below the previous checkpoint is skipped", responses: []*apiv2.GetUpdatesResponse{streamedOffsetCheckpoint(13), streamedOffsetCheckpoint(12), oneMessageAfterCheckpoints}, wantPositions: []UpdateStreamPosition{OffsetCheckpoint{ParticipantOffset: 13}, sequencesOnlyTransaction(14, 5)}},
+		{name: "reassignment is not a stream position", responses: []*apiv2.GetUpdatesResponse{streamedReassignment(14), streamedOffsetCheckpoint(15)}, wantPositions: []UpdateStreamPosition{OffsetCheckpoint{ParticipantOffset: 15}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			release := make(chan struct{})
 			defer close(release)
 			client := newTestGrpcClient(scriptedStream(release, tc.responses...))
-			events := make(chan CantonTransactionEvent, len(tc.responses))
-			subscription, err := client.SubscribeUpdates(context.Background(), 10, pinnedTemplate, "PublishMessage", events)
+			positions := make(chan UpdateStreamPosition, len(tc.responses))
+			subscription, err := client.SubscribeUpdates(context.Background(), 10, pinnedTemplate, "PublishMessage", positions)
 			require.NoError(t, err)
 			defer subscription.Unsubscribe()
 
-			for index, wantOffset := range tc.wantOffsets {
-				event := receiveTransactionEvent(t, events)
-				assert.Equal(t, wantOffset, event.ParticipantOffset)
-				assert.Equal(t, tc.wantSequences[index], sequencesOf(event.Messages))
-				assert.Equal(t, len(tc.wantSequences[index]) == 0, event.IsOffsetOnly())
-				if event.IsOffsetOnly() {
-					assert.Equal(t, CantonTransactionEvent{ParticipantOffset: wantOffset}, event)
+			for _, wantPosition := range tc.wantPositions {
+				position := receiveStreamPosition(t, positions)
+				wantTransaction, isTransactionExpected := wantPosition.(CantonTransaction)
+				if !isTransactionExpected {
+					assert.Equal(t, wantPosition, position)
 					continue
 				}
-				assert.Equal(t, sampleUpdateIDHex, event.UpdateID.String())
-				assert.True(t, sampleEffectiveAt.Equal(event.EffectiveAt))
-				assert.True(t, sampleRecordTime.Equal(event.RecordTime))
+				transaction, isCantonTransaction := position.(CantonTransaction)
+				require.True(t, isCantonTransaction, "position %T is not a CantonTransaction", position)
+				assert.Equal(t, wantTransaction.ParticipantOffset, transaction.ParticipantOffset)
+				assert.Equal(t, sequencesOf(wantTransaction.Messages), sequencesOf(transaction.Messages))
+				assert.Equal(t, sampleUpdateIDHex, transaction.UpdateID.String())
+				assert.True(t, sampleEffectiveAt.Equal(transaction.EffectiveAt))
+				assert.True(t, sampleRecordTime.Equal(transaction.RecordTime))
 			}
-			assert.Never(t, func() bool { return len(events) > 0 }, 100*time.Millisecond, 10*time.Millisecond)
+			assert.Never(t, func() bool { return len(positions) > 0 }, 100*time.Millisecond, 10*time.Millisecond)
 		})
 	}
 }
@@ -89,8 +99,8 @@ func TestSubscribeUpdatesFailsOnOutOfOrderOffset(t *testing.T) {
 			release := make(chan struct{})
 			defer close(release)
 			client := newTestGrpcClient(scriptedStream(release, tc.responses...))
-			events := make(chan CantonTransactionEvent, len(tc.responses))
-			subscription, err := client.SubscribeUpdates(context.Background(), 10, pinnedTemplate, "PublishMessage", events)
+			positions := make(chan UpdateStreamPosition, len(tc.responses))
+			subscription, err := client.SubscribeUpdates(context.Background(), 10, pinnedTemplate, "PublishMessage", positions)
 			require.NoError(t, err)
 			defer subscription.Unsubscribe()
 
@@ -100,14 +110,14 @@ func TestSubscribeUpdatesFailsOnOutOfOrderOffset(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("an out-of-order offset did not fail the subscription")
 			}
-			assert.Len(t, events, len(tc.responses)-1, "the out-of-order position must not reach the sink")
+			assert.Len(t, positions, len(tc.responses)-1, "the out-of-order position must not reach the sink")
 		})
 	}
 }
 
 func TestSubscribeUpdatesRejectsNegativeBeginOffset(t *testing.T) {
 	client := newTestGrpcClient(scriptedStream(make(chan struct{})))
-	subscription, err := client.SubscribeUpdates(context.Background(), -1, pinnedTemplate, "PublishMessage", make(chan CantonTransactionEvent))
+	subscription, err := client.SubscribeUpdates(context.Background(), -1, pinnedTemplate, "PublishMessage", make(chan UpdateStreamPosition))
 	require.ErrorContains(t, err, "negative begin offset")
 	assert.Nil(t, subscription)
 }
@@ -127,10 +137,10 @@ func TestReadPublishesInRangeSkipsTransactionsWithoutMessages(t *testing.T) {
 	assert.Equal(t, []uint64{5, 6}, sequencesOf(transactions[0].Messages))
 }
 
-func TestCantonTransactionEventMessageEventsKeepLedgerOrder(t *testing.T) {
+func TestCantonTransactionMessageEventsKeepLedgerOrder(t *testing.T) {
 	updateID, err := ParseUpdateID(sampleUpdateIDHex)
 	require.NoError(t, err)
-	event := CantonTransactionEvent{
+	transaction := CantonTransaction{
 		ParticipantOffset: 40,
 		UpdateID:          updateID,
 		EffectiveAt:       sampleEffectiveAt,
@@ -138,15 +148,15 @@ func TestCantonTransactionEventMessageEventsKeepLedgerOrder(t *testing.T) {
 		Messages:          []CantonMessage{{Sequence: 3}, {Sequence: 1}, {Sequence: 2}},
 	}
 
-	messageEvents := event.MessageEvents()
+	messageEvents := transaction.MessageEvents()
 
 	require.Len(t, messageEvents, 3)
 	for index, messageEvent := range messageEvents {
-		assert.Equal(t, event.Messages[index], messageEvent.Message)
-		assert.Equal(t, event.ParticipantOffset, messageEvent.ParticipantOffset)
-		assert.Equal(t, event.UpdateID, messageEvent.UpdateID)
-		assert.Equal(t, event.EffectiveAt, messageEvent.EffectiveAt)
-		assert.Equal(t, event.RecordTime, messageEvent.RecordTime)
+		assert.Equal(t, transaction.Messages[index], messageEvent.Message)
+		assert.Equal(t, transaction.ParticipantOffset, messageEvent.ParticipantOffset)
+		assert.Equal(t, transaction.UpdateID, messageEvent.UpdateID)
+		assert.Equal(t, transaction.EffectiveAt, messageEvent.EffectiveAt)
+		assert.Equal(t, transaction.RecordTime, messageEvent.RecordTime)
 	}
-	assert.Empty(t, CantonTransactionEvent{ParticipantOffset: 41}.MessageEvents())
+	assert.Empty(t, CantonTransaction{ParticipantOffset: 41}.MessageEvents())
 }

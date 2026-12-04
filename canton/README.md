@@ -1177,9 +1177,13 @@ type CantonClient interface {
     // GetLedgerEnd returns the current participant offset (the "height").
     GetLedgerEnd(ctx context.Context) (int64, error)
 
-    // SubscribeUpdates streams one event per transaction and per offset checkpoint after beginExclusive.
-    // An event holds all Wormhole messages of its transaction, in ledger order.
-    SubscribeUpdates(ctx context.Context, beginExclusive int64, templateID TemplateID, choiceName string, out chan<- CantonTransactionEvent) (Subscription, error)
+    // SubscribeUpdates streams one UpdateStreamPosition per transaction and per offset checkpoint after
+    // beginExclusive: an OffsetCheckpoint, a TransactionWithoutMessages, or a CantonTransaction with all
+    // Wormhole messages of its transaction, in ledger order.
+    SubscribeUpdates(ctx context.Context, beginExclusive int64, templateID TemplateID, choiceName string, out chan<- UpdateStreamPosition) (Subscription, error)
+
+    // GetParticipantPrunedUpToInclusive returns the participant pruned offset (StateService.GetLatestPrunedOffsets).
+    GetParticipantPrunedUpToInclusive(ctx context.Context) (int64, error)
 
     // GetTransactionByUpdateID fetches a single transaction by update id
     // (reobservation), with the same party filter and template filter as SubscribeUpdates.

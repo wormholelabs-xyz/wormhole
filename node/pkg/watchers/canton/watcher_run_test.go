@@ -419,7 +419,7 @@ func TestRunRereadsRefusedTransactionAfterRestart(t *testing.T) {
 		name               string
 		responses          [][]cantonclient.VettedPackageMetadata
 		errByCall          map[int]error
-		refusedTransaction cantonclient.CantonTransactionEvent
+		refusedTransaction cantonclient.CantonTransaction
 	}{
 		{
 			name:               "mismatch found on demand",

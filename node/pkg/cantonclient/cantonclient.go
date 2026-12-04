@@ -62,36 +62,52 @@ type CantonTransaction struct {
 	Messages          []CantonMessage
 }
 
-// CantonTransactionEvent is one position of the update stream: a transaction with its Wormhole messages in ledger
-// order, or an offset checkpoint. A checkpoint, and a transaction without a message, carry only ParticipantOffset.
-type CantonTransactionEvent struct {
-	// ParticipantOffset is local to the reading participant: the stream resume point.
-	ParticipantOffset int64
-	UpdateID          UpdateID
-	EffectiveAt       time.Time
-	RecordTime        time.Time
-	Messages          []CantonMessage
-}
-
-// IsOffsetOnly is true for an offset checkpoint and for a transaction without a Wormhole message.
-func (event CantonTransactionEvent) IsOffsetOnly() bool {
-	return len(event.Messages) == 0
-}
-
 // MessageEvents pairs each message with the transaction metadata, in ledger order.
-func (event CantonTransactionEvent) MessageEvents() []CantonMessageEvent {
-	messageEvents := make([]CantonMessageEvent, 0, len(event.Messages))
-	for _, message := range event.Messages {
+func (transaction CantonTransaction) MessageEvents() []CantonMessageEvent {
+	messageEvents := make([]CantonMessageEvent, 0, len(transaction.Messages))
+	for _, message := range transaction.Messages {
 		messageEvents = append(messageEvents, CantonMessageEvent{
-			ParticipantOffset: event.ParticipantOffset,
-			UpdateID:          event.UpdateID,
-			EffectiveAt:       event.EffectiveAt,
-			RecordTime:        event.RecordTime,
+			ParticipantOffset: transaction.ParticipantOffset,
+			UpdateID:          transaction.UpdateID,
+			EffectiveAt:       transaction.EffectiveAt,
+			RecordTime:        transaction.RecordTime,
 			Message:           message,
 		})
 	}
 	return messageEvents
 }
+
+// UpdateStreamPosition is one position of the update stream: an OffsetCheckpoint, a TransactionWithoutMessages, or a
+// CantonTransaction with at least one Wormhole message in ledger order.
+type UpdateStreamPosition interface {
+	// StreamOffset is local to the reading participant: the stream resume point.
+	StreamOffset() int64
+	isUpdateStreamPosition()
+}
+
+// OffsetCheckpoint is an offset checkpoint of the update stream.
+type OffsetCheckpoint struct {
+	ParticipantOffset int64
+}
+
+// TransactionWithoutMessages is a transaction that carries no Wormhole message.
+type TransactionWithoutMessages struct {
+	ParticipantOffset int64
+}
+
+func (checkpoint OffsetCheckpoint) StreamOffset() int64 { return checkpoint.ParticipantOffset }
+
+func (OffsetCheckpoint) isUpdateStreamPosition() {}
+
+func (transaction TransactionWithoutMessages) StreamOffset() int64 {
+	return transaction.ParticipantOffset
+}
+
+func (TransactionWithoutMessages) isUpdateStreamPosition() {}
+
+func (transaction CantonTransaction) StreamOffset() int64 { return transaction.ParticipantOffset }
+
+func (CantonTransaction) isUpdateStreamPosition() {}
 
 // Subscription is the handle returned by SubscribeUpdates.
 type Subscription struct {
@@ -141,9 +157,9 @@ type CantonClient interface {
 	// GetLedgerEnd returns the current participant offset (StateService.GetLedgerEnd).
 	GetLedgerEnd(ctx context.Context) (int64, error)
 
-	// SubscribeUpdates streams one event per transaction and per offset checkpoint with offset greater than
+	// SubscribeUpdates streams one position per transaction and per offset checkpoint with offset greater than
 	// beginExclusive (UpdateService.GetUpdates). Messages are the named choice's, filtered like GetTransactionByUpdateID.
-	SubscribeUpdates(ctx context.Context, beginExclusive int64, template TemplateID, choiceName string, eventSink chan<- CantonTransactionEvent) (*Subscription, error)
+	SubscribeUpdates(ctx context.Context, beginExclusive int64, template TemplateID, choiceName string, positionSink chan<- UpdateStreamPosition) (*Subscription, error)
 
 	// GetParticipantPrunedUpToInclusive returns the offset up to which the participant pruned its updates
 	// (StateService.GetLatestPrunedOffsets); 0 when nothing is pruned.
@@ -155,7 +171,7 @@ type CantonClient interface {
 
 	// ReadPublishesInRange returns every transaction with a message in (beginExclusive, endInclusive], filtered
 	// like SubscribeUpdates; bounded by maxPublishesPerRange messages.
-	ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string) ([]CantonTransactionEvent, error)
+	ReadPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string) ([]CantonTransaction, error)
 
 	// ListVettedPackageMetadata returns the vetting entries of packageIDs on every synchronizer
 	// of the participant (PackageService.ListVettedPackages).

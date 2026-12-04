@@ -44,7 +44,7 @@ func startCursorTestWatcher(t *testing.T, fake *fakeClient) (*Watcher, <-chan *c
 }
 
 // sampleTransaction holds one current-role message per sequence, all at participantOffset.
-func sampleTransaction(participantOffset int64, sequences ...uint64) cantonclient.CantonTransactionEvent {
+func sampleTransaction(participantOffset int64, sequences ...uint64) cantonclient.CantonTransaction {
 	messageEvents := make([]cantonclient.CantonMessageEvent, 0, len(sequences))
 	for _, sequence := range sequences {
 		messageEvent := sampleEvent(participantOffset)
@@ -180,13 +180,13 @@ func TestRunResumesAfterLastCommittedTransaction(t *testing.T) {
 // Offset-only events move the cursor on a quiet ledger.
 func TestRunAdvancesCursorOnOffsetOnlyEvents(t *testing.T) {
 	cases := []struct {
-		name             string
-		offsetOnlyEvents []cantonclient.CantonTransactionEvent
-		wantResumeOffset int64
+		name                string
+		offsetOnlyPositions []cantonclient.UpdateStreamPosition
+		wantResumeOffset    int64
 	}{
-		{name: "transaction without a message", offsetOnlyEvents: []cantonclient.CantonTransactionEvent{{ParticipantOffset: 120}}, wantResumeOffset: 120},
-		{name: "offset checkpoint", offsetOnlyEvents: []cantonclient.CantonTransactionEvent{{ParticipantOffset: 130}}, wantResumeOffset: 130},
-		{name: "checkpoint repeats the committed offset", offsetOnlyEvents: []cantonclient.CantonTransactionEvent{{ParticipantOffset: 130}, {ParticipantOffset: 130}}, wantResumeOffset: 130},
+		{name: "transaction without a message", offsetOnlyPositions: []cantonclient.UpdateStreamPosition{cantonclient.TransactionWithoutMessages{ParticipantOffset: 120}}, wantResumeOffset: 120},
+		{name: "offset checkpoint", offsetOnlyPositions: []cantonclient.UpdateStreamPosition{cantonclient.OffsetCheckpoint{ParticipantOffset: 130}}, wantResumeOffset: 130},
+		{name: "checkpoint repeats the committed offset", offsetOnlyPositions: []cantonclient.UpdateStreamPosition{cantonclient.OffsetCheckpoint{ParticipantOffset: 130}, cantonclient.OffsetCheckpoint{ParticipantOffset: 130}}, wantResumeOffset: 130},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -195,8 +195,8 @@ func TestRunAdvancesCursorOnOffsetOnlyEvents(t *testing.T) {
 			w, msgC, _ := startCursorTestWatcher(t, fake)
 			fake.waitSubscribed(t)
 
-			for _, offsetOnlyEvent := range tc.offsetOnlyEvents {
-				fake.pushTransaction(offsetOnlyEvent)
+			for _, offsetOnlyPosition := range tc.offsetOnlyPositions {
+				fake.pushTransaction(offsetOnlyPosition)
 			}
 			requireStoredResumeOffset(t, w, tc.wantResumeOffset)
 			assert.Equal(t, 1, fake.subscribeCount())
@@ -210,23 +210,24 @@ func TestRunAdvancesCursorOnOffsetOnlyEvents(t *testing.T) {
 
 func TestPublishStreamTransactionRejectsOutOfOrderEvents(t *testing.T) {
 	cases := []struct {
-		name             string
-		committedOffset  int64
-		transactionEvent cantonclient.CantonTransactionEvent
-		wantErr          string
+		name            string
+		committedOffset int64
+		position        cantonclient.UpdateStreamPosition
+		wantErr         string
 	}{
-		{name: "offset below the committed offset", committedOffset: 100, transactionEvent: sampleTransaction(99, 5), wantErr: "precedes"},
-		{name: "checkpoint below the committed offset", committedOffset: 100, transactionEvent: cantonclient.CantonTransactionEvent{ParticipantOffset: 99}, wantErr: "precedes"},
-		{name: "transaction repeats the committed offset", committedOffset: 100, transactionEvent: sampleTransaction(100, 5), wantErr: "repeats"},
-		{name: "zero offset", committedOffset: 0, transactionEvent: cantonclient.CantonTransactionEvent{ParticipantOffset: 0}, wantErr: "not positive"},
-		{name: "offset-only event with an update id", committedOffset: 100, transactionEvent: cantonclient.CantonTransactionEvent{ParticipantOffset: 101, UpdateID: mustParseUpdateID(sampleUpdateIDHex)}, wantErr: "has an update id"},
+		{name: "offset below the committed offset", committedOffset: 100, position: sampleTransaction(99, 5), wantErr: "precedes"},
+		{name: "checkpoint below the committed offset", committedOffset: 100, position: cantonclient.OffsetCheckpoint{ParticipantOffset: 99}, wantErr: "precedes"},
+		{name: "transaction without a message below the committed offset", committedOffset: 100, position: cantonclient.TransactionWithoutMessages{ParticipantOffset: 99}, wantErr: "precedes"},
+		{name: "transaction repeats the committed offset", committedOffset: 100, position: sampleTransaction(100, 5), wantErr: "repeats"},
+		{name: "zero offset", committedOffset: 0, position: cantonclient.OffsetCheckpoint{ParticipantOffset: 0}, wantErr: "not positive"},
+		{name: "transaction without a message", committedOffset: 100, position: cantonclient.CantonTransaction{ParticipantOffset: 101, UpdateID: mustParseUpdateID(sampleUpdateIDHex)}, wantErr: "has no message"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			msgC := make(chan *common.MessagePublication, 4)
 			w := newCursorTestWatcher(t, msgC, nil)
 
-			_, err := w.publishStreamTransaction(context.Background(), zap.NewNop(), newFakeClient(), tc.committedOffset, tc.transactionEvent)
+			_, err := w.publishStreamPosition(context.Background(), zap.NewNop(), newFakeClient(), tc.committedOffset, tc.position)
 
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.Empty(t, msgC)
@@ -353,7 +354,7 @@ func TestPumpHoldsResumeCursorBeforeDevModeDroppedMessage(t *testing.T) {
 	fake.pushEvent(eventWithRole(100, cantonclient.AcceptedPackageRoleRetiring))
 	fake.pushTransaction(sampleTransaction(101, 6))
 	requireEmittedSequence(t, msgC, 6, false)
-	fake.pushTransaction(cantonclient.CantonTransactionEvent{ParticipantOffset: 102})
+	fake.pushTransaction(cantonclient.OffsetCheckpoint{ParticipantOffset: 102})
 	fake.pushTransaction(sampleTransaction(103, 7))
 	requireEmittedSequence(t, msgC, 7, false)
 	requireNothingEmitted(t, msgC)

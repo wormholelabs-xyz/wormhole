@@ -663,12 +663,12 @@ func (e *Watcher) Run(ctx context.Context) error {
 	}
 }
 
-// pumpStreamTransactions publishes each streamed transaction, then stores its offset as the resume cursor.
+// pumpStreamTransactions publishes each streamed position, then stores its offset as the resume cursor.
 // A transaction that is not fully handed to the processor is read again by the next Run. After a dev-mode drop, the
 // cursor stays before the transaction of the dropped message until the next Run.
 func (e *Watcher) pumpStreamTransactions(ctx context.Context, logger *zap.Logger, client cantonclient.CantonClient, runID uint64, beginExclusive int64) error {
-	eventChan := make(chan cantonclient.CantonTransactionEvent, 64)
-	subscription, err := client.SubscribeUpdates(ctx, beginExclusive, e.templateID(), publishMessageChoice, eventChan)
+	positionChan := make(chan cantonclient.UpdateStreamPosition, 64)
+	subscription, err := client.SubscribeUpdates(ctx, beginExclusive, e.templateID(), publishMessageChoice, positionChan)
 	if err != nil {
 		e.moveResumeCursorPastPrunedRange(ctx, logger, client, runID, err)
 		return fmt.Errorf("canton_data_pump failed to subscribe to updates: %w", err)
@@ -686,8 +686,8 @@ func (e *Watcher) pumpStreamTransactions(ctx context.Context, logger *zap.Logger
 		case subErr := <-subscription.Err():
 			e.moveResumeCursorPastPrunedRange(ctx, logger, client, runID, subErr)
 			return fmt.Errorf("canton_data_pump subscription error: %w", subErr)
-		case transactionEvent := <-eventChan:
-			droppedMessageCount, err := e.publishStreamTransaction(ctx, logger, client, streamOffset, transactionEvent)
+		case position := <-positionChan:
+			droppedMessageCount, err := e.publishStreamPosition(ctx, logger, client, streamOffset, position)
 			if err != nil {
 				return err
 			}
@@ -695,14 +695,14 @@ func (e *Watcher) pumpStreamTransactions(ctx context.Context, logger *zap.Logger
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			streamOffset = transactionEvent.ParticipantOffset
+			streamOffset = position.StreamOffset()
 			if droppedMessageCount > 0 && !isResumeOffsetHeldByDrop {
 				isResumeOffsetHeldByDrop = true
 				logger.Error("canton_data_pump holds the resume cursor before a dropped message until the next run",
-					zap.Int64("resumeOffset", resumeOffset), zap.Int64("droppedAtOffset", transactionEvent.ParticipantOffset))
+					zap.Int64("resumeOffset", resumeOffset), zap.Int64("droppedAtOffset", streamOffset))
 			}
 			if !isResumeOffsetHeldByDrop {
-				resumeOffset = transactionEvent.ParticipantOffset
+				resumeOffset = streamOffset
 			}
 			if !e.resumeCursor.advanceForRun(runID, resumeOffset) {
 				return fmt.Errorf("canton_data_pump: a newer run owns the resume cursor")
@@ -711,27 +711,37 @@ func (e *Watcher) pumpStreamTransactions(ctx context.Context, logger *zap.Logger
 	}
 }
 
-// publishStreamTransaction checks the stream order, admits every message, then hands each admitted message to the
-// processor. It returns the count of messages that the dev-mode gate dropped.
-// SECURITY: a refused message stops the pump before any message of the transaction is published.
-func (e *Watcher) publishStreamTransaction(ctx context.Context, logger *zap.Logger, client cantonclient.CantonClient, streamOffset int64, transactionEvent cantonclient.CantonTransactionEvent) (droppedMessageCount int, err error) {
-	if transactionEvent.ParticipantOffset <= 0 {
-		return 0, fmt.Errorf("canton_data_pump: stream offset %d is not positive", transactionEvent.ParticipantOffset)
+// publishStreamPosition checks the stream order and publishes the messages of a CantonTransaction. It returns the
+// count of messages that the dev-mode gate dropped.
+func (e *Watcher) publishStreamPosition(ctx context.Context, logger *zap.Logger, client cantonclient.CantonClient, streamOffset int64, position cantonclient.UpdateStreamPosition) (droppedMessageCount int, err error) {
+	positionOffset := position.StreamOffset()
+	if positionOffset <= 0 {
+		return 0, fmt.Errorf("canton_data_pump: stream offset %d is not positive", positionOffset)
 	}
-	if transactionEvent.ParticipantOffset < streamOffset {
-		return 0, fmt.Errorf("canton_data_pump: stream offset %d precedes the committed offset %d", transactionEvent.ParticipantOffset, streamOffset)
+	if positionOffset < streamOffset {
+		return 0, fmt.Errorf("canton_data_pump: stream offset %d precedes the committed offset %d", positionOffset, streamOffset)
 	}
-	if transactionEvent.IsOffsetOnly() {
-		if !transactionEvent.UpdateID.IsZero() {
-			return 0, fmt.Errorf("canton_data_pump: offset-only event at offset %d has an update id", transactionEvent.ParticipantOffset)
-		}
+	switch streamPosition := position.(type) {
+	case cantonclient.OffsetCheckpoint, cantonclient.TransactionWithoutMessages:
 		return 0, nil
+	case cantonclient.CantonTransaction:
+		if positionOffset == streamOffset {
+			return 0, fmt.Errorf("canton_data_pump: transaction repeats the committed offset %d", streamOffset)
+		}
+		if len(streamPosition.Messages) == 0 {
+			return 0, fmt.Errorf("canton_data_pump: transaction at offset %d has no message", positionOffset)
+		}
+		return e.publishTransactionMessages(ctx, logger, client, streamOffset, streamPosition)
+	default:
+		panic(fmt.Sprintf("canton: unknown update stream position %T", position))
 	}
-	if transactionEvent.ParticipantOffset == streamOffset {
-		return 0, fmt.Errorf("canton_data_pump: transaction repeats the committed offset %d", streamOffset)
-	}
+}
 
-	messageEvents := transactionEvent.MessageEvents()
+// publishTransactionMessages admits every message, then hands each admitted message to the processor. It returns the
+// count of messages that the dev-mode gate dropped.
+// SECURITY: a refused message stops the pump before any message of the transaction is published.
+func (e *Watcher) publishTransactionMessages(ctx context.Context, logger *zap.Logger, client cantonclient.CantonClient, streamOffset int64, transaction cantonclient.CantonTransaction) (droppedMessageCount int, err error) {
+	messageEvents := transaction.MessageEvents()
 	admittedMessageEvents := make([]cantonclient.CantonMessageEvent, 0, len(messageEvents))
 	for _, messageEvent := range messageEvents {
 		admitErr := e.checkPublishPackageAdmitted(ctx, logger, client, messageEvent.Message.AcceptedPackageRole)
@@ -747,10 +757,10 @@ func (e *Watcher) publishStreamTransaction(ctx context.Context, logger *zap.Logg
 		}
 		if admitErr != nil {
 			// SECURITY: fail closed on a mismatch or an RPC failure; the next Run reads the whole transaction again.
-			if streamOffset >= transactionEvent.ParticipantOffset {
+			if streamOffset >= transaction.ParticipantOffset {
 				panic("canton: committed offset is at or after a refused transaction")
 			}
-			return 0, fmt.Errorf("canton_data_pump stopped at offset %d: %w", transactionEvent.ParticipantOffset, admitErr)
+			return 0, fmt.Errorf("canton_data_pump stopped at offset %d: %w", transaction.ParticipantOffset, admitErr)
 		}
 		admittedMessageEvents = append(admittedMessageEvents, messageEvent)
 	}
