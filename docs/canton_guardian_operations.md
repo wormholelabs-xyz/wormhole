@@ -858,7 +858,7 @@ Before the ceremony:
 5. Make sure that each guardian participant vets the agreed package IDs of `wormhole-core`, `ntt`, `wormhole-genesis` and `token-cip0056`.
 6. Make sure that your participant vets no other `wormhole-core` package.
 7. Get the agreed parameter file from the genesis coordinator. Compare each value with your own record.
-8. For a first genesis, make sure that your participant shows no active `CoreState`, `EmitterRegistry`, `NttGovernance` or claimed-roots `ReplayNode` of your `gg`.
+8. For a first genesis, make sure that your participant shows no active `CoreState`, `EmitterRegistry`, `NttGovernance` or `ReplayNode` with the consumer `gg`.
    The ledger cannot detect a second first genesis. One `gg` has one `FirstGenesis`: this is a guardian rule.
    Each first genesis creates a claimed-roots tree. Two first geneses of one `gg` make two trees, and a registration then registers one time in each tree.
 
