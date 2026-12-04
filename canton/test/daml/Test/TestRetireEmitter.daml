@@ -4,6 +4,7 @@ module Test.TestRetireEmitter where
 
 import Daml.Script
 import DA.Assert ((===))
+import DA.Either (isRight)
 import DA.Foldable (forA_)
 import DA.List (unique)
 import DA.Optional (fromSome, isNone, isSome)
@@ -69,7 +70,7 @@ testRetiredEmitterAddressIsNeverRegisteredAgain = do
 
   directCreateResult <- trySubmit owner do
     createCmd retiredEmitter
-  checkAttackFailedWith "owner recreates the retired Emitter without guardianGovernance" "guardianGovernance" directCreateResult
+  checkAttackFailedWith "owner recreates the retired Emitter without guardianGovernance" "requires authorizers" directCreateResult
 
 -- | Only the owner retires. A retirement by guardianGovernance, the other signatory, fails, as does
 -- one by a party that holds the disclosure.
@@ -87,12 +88,12 @@ testRetireEmitterNeedsTheOwner = do
         ]
   forA_ nonOwners \(nonOwnerName, nonOwner) -> do
     retireResult <- tryRetireEmitterAs nonOwner emitterDisclosure emitterCid emitter.emitterAddress
-    checkAttackFailedWith (nonOwnerName <> " retires the Emitter") "missing authorization" retireResult
+    checkAttackFailedWith (nonOwnerName <> " retires the Emitter") "requires authorizers" retireResult
     emitterAfterAttempt <- queryContractId owner emitterCid
     assertMsg (nonOwnerName <> ": the Emitter is not active after a refused retirement") (isSome emitterAfterAttempt)
 
   ownerRetireResult <- tryRetireEmitterAs owner emitterDisclosure emitterCid emitter.emitterAddress
-  ownerRetireResult === Right ()
+  assertMsg ("the owner retirement failed: " <> show ownerRetireResult) (isRight ownerRetireResult)
 
 -- | The owner names the address it retires; a cid of another address is refused and stays active.
 testRetireEmitterRejectsAnotherAddress : Script ()
@@ -112,7 +113,7 @@ testRetireEmitterRejectsAnotherAddress = do
 
   retireEmitterAs owner keptEmitterCid keptEmitter.emitterAddress
   secondRetireResult <- tryRetireEmitterAs owner keptEmitterDisclosure keptEmitterCid keptEmitter.emitterAddress
-  checkAttackFailedWith "retire a retired Emitter" "CONTRACT_NOT_ACTIVE" secondRetireResult
+  checkAttackFailedWith "retire a retired Emitter" "NotActive" secondRetireResult
 
 -- | A publish on the retired cid, or on any earlier cid of the emitter, fails.
 testPublishAfterRetireFails : Script ()
@@ -133,7 +134,7 @@ testPublishAfterRetireFails = do
         coreStateCid
         payer = owner
         feeAllocation = None
-    checkAttackFailedWith ("publish on " <> cidName) "CONTRACT_NOT_ACTIVE" publishResult
+    checkAttackFailedWith ("publish on " <> cidName) "NotActive" publishResult
 
 -- | Across a retirement and a re-registration, every message id (address, sequence) is new.
 testRetiredEmitterSequenceNeverRepeats : Script ()

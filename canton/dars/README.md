@@ -69,7 +69,10 @@ The 0.8.3 main package id is `9d546b11014d1272be6b09a0ff9f6204a3401333829531d360
 A later 0.8.3 build replaces the first 0.8.3 build, `b5613c61c1aac18db84a87e2eb13cde6d544dd953d10c40de0440747e92a7e69`.
 It accepts `guardianGovernance` as the fee instrument admin. Do not deploy it.
 
-The 0.13.0 main package id is `2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f` (Daml SDK 3.7.3).
+The 0.14.0 main package id is `019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a` (Daml SDK 3.7.3).
+Version 0.14.0 replaces 0.13.0. It adds `Emitter.RetireEmitter`.
+
+The 0.13.0 main package id was `2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f` (Daml SDK 3.7.3).
 0.13.0 replaces 0.12.6. It records governance digests in the core governance trie, not in `CoreState`. It is not an SCU upgrade of 0.12.6.
 
 The 0.12.6 main package id was `929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee` (Daml SDK 3.7.3).
