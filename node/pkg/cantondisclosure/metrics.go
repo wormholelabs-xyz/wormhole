@@ -44,6 +44,7 @@ func (served *ServedIndex) NewMetricsRegistry() (*prometheus.Registry, error) {
 		resnapshotDifferencesCounter,
 		resnapshotFailuresCounter,
 		ledgerEndReadFailuresCounter,
+		snapshotReplayNodeTruncationsCounter,
 	}
 	for _, collector := range registeredCollectors {
 		if err := registry.Register(collector); err != nil {
@@ -131,6 +132,7 @@ func allServiceReadinessStatuses() []ServiceReadinessStatus {
 	statuses := []ServiceReadinessStatus{
 		ServiceReadinessStatusReady,
 		ServiceReadinessStatusReadyByteCapReached,
+		ServiceReadinessStatusReadyEntryCeilingReached,
 		ServiceReadinessStatusBootstrapping,
 		ServiceReadinessStatusStreamDisconnected,
 		ServiceReadinessStatusLedgerLagAboveBound,
@@ -192,6 +194,7 @@ var allIndexReadinessValues = [...]IndexReadiness{
 	IndexReadinessByteCapReached,
 	IndexReadinessInconsistent,
 	IndexReadinessResnapshotDifference,
+	IndexReadinessEntryCeilingReached,
 }
 
 func recordSnapshotComparisonMetrics(comparison SnapshotComparison) {

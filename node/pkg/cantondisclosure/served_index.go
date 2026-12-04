@@ -109,15 +109,22 @@ func (readiness ServiceReadiness) Status() ServiceReadinessStatus {
 		return ServiceReadinessStatus(serviceReadinessStatusIndexPrefix + readiness.IndexReadiness.String())
 	case readiness.IndexReadiness == IndexReadinessByteCapReached:
 		return ServiceReadinessStatusReadyByteCapReached
+	case readiness.IndexReadiness == IndexReadinessEntryCeilingReached:
+		return ServiceReadinessStatusReadyEntryCeilingReached
 	default:
 		return ServiceReadinessStatusReady
 	}
 }
 
-// IsReady is true for ServiceReadinessStatusReady and ServiceReadinessStatusReadyByteCapReached.
+// IsReady is true for ServiceReadinessStatusReady, ServiceReadinessStatusReadyByteCapReached and
+// ServiceReadinessStatusReadyEntryCeilingReached.
 func (readiness ServiceReadiness) IsReady() bool {
-	status := readiness.Status()
-	return status == ServiceReadinessStatusReady || status == ServiceReadinessStatusReadyByteCapReached
+	switch readiness.Status() {
+	case ServiceReadinessStatusReady, ServiceReadinessStatusReadyByteCapReached, ServiceReadinessStatusReadyEntryCeilingReached:
+		return true
+	default:
+		return false
+	}
 }
 
 // observedLedgerEnd is a ledger end and the time the writer read it.

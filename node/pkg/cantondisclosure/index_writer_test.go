@@ -1576,12 +1576,12 @@ func TestWriterKeepsAFullIndexWhenAResnapshotEndsEarly(t *testing.T) {
 				snapshotReads, _ := reader.callCounts()
 				return snapshotReads >= 4
 			}, 5*time.Second, time.Millisecond)
+			require.Equal(t, ServiceReadinessStatusReady, served.ServiceReadiness().Status())
 			require.NoError(t, stop())
 			status, _ := served.IndexStatus()
 			require.Equal(t, IndexReadinessReady, status.Readiness)
 			require.False(t, status.BootstrapFullReadEndedEarly)
 			require.Equal(t, 2, status.LiveReplayNodeCount)
-			require.Equal(t, ServiceReadinessStatusReady, served.ServiceReadiness().Status())
 			require.GreaterOrEqual(t, snapshotTruncationCount(fullReadEnd), truncationsBefore+3)
 			for reason, countBefore := range rebuildsBefore {
 				require.Equal(t, countBefore, rebuildCount(reason), string(reason))

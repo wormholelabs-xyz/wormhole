@@ -58,9 +58,14 @@ func (readiness IndexReadiness) String() string {
 	}
 }
 
-// ServesLookups is true for the ready states and IndexReadinessByteCapReached.
+// ServesLookups is true for the ready states, IndexReadinessByteCapReached and IndexReadinessEntryCeilingReached.
 func (readiness IndexReadiness) ServesLookups() bool {
-	return readiness == IndexReadinessReady || readiness == IndexReadinessReadyNearByteCap || readiness == IndexReadinessByteCapReached
+	switch readiness {
+	case IndexReadinessReady, IndexReadinessReadyNearByteCap, IndexReadinessByteCapReached, IndexReadinessEntryCeilingReached:
+		return true
+	default:
+		return false
+	}
 }
 
 var (
