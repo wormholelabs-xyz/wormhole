@@ -179,10 +179,6 @@ func (f *fakeClient) GetParticipantPrunedUpToInclusive(_ context.Context) (int64
 	return f.participantPrunedUpToInclusive, nil
 }
 
-func (f *fakeClient) ReadPublishesInRange(context.Context, int64, int64, cantonclient.TemplateID, string) ([]cantonclient.CantonTransaction, error) {
-	return nil, fmt.Errorf("ReadPublishesInRange: not used by the watcher")
-}
-
 func (f *fakeClient) vettedPackageMetadataCallCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
