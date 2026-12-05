@@ -3,6 +3,8 @@ package canton
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/certusone/wormhole/node/pkg/common"
 	gossipv1 "github.com/certusone/wormhole/node/pkg/proto/gossip/v1"
 	"github.com/certusone/wormhole/node/pkg/supervisor"
+	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wormhole-foundation/wormhole/sdk/vaa"
@@ -41,10 +44,14 @@ func startWatcherWithMode(t *testing.T, fake *fakeClient, acceptedPackageIDs can
 	return msgC, obsvReqC
 }
 
-// runWatcherUnderSupervisor injects the fake client and runs w until the test ends.
+// runWatcherUnderSupervisor injects the fake client and runs w until the test ends. A nil processor guardian set
+// becomes one that holds a set.
 func runWatcherUnderSupervisor(t *testing.T, w *Watcher, fake *fakeClient) {
 	t.Helper()
 	w.cantonClient = fake // inject the fake via the DI seam
+	if w.processorGuardianSet == nil {
+		w.processorGuardianSet = processorGuardianSetStateWithSet()
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -497,4 +504,254 @@ func TestHandleReobservationDropsMismatchedRole(t *testing.T) {
 			assert.Equal(t, 1, client.vettedPackageMetadataCallCount(), "a known mismatch must refuse without a new RPC")
 		})
 	}
+}
+
+const processorGuardianSetPollIntervalForTest = 5 * time.Millisecond
+
+// countingProcessorGuardianSet counts the reads of a processor guardian set state.
+type countingProcessorGuardianSet struct {
+	guardianSetState *common.GuardianSetState
+	readCount        atomic.Int64
+}
+
+func (reader *countingProcessorGuardianSet) Get() *common.GuardianSet {
+	reader.readCount.Add(1)
+	return reader.guardianSetState.Get()
+}
+
+func testProcessorGuardianSet() *common.GuardianSet {
+	return common.NewGuardianSet([]ethcommon.Address{ethcommon.HexToAddress("0x01")}, 0)
+}
+
+func (f *fakeClient) ledgerEndCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ledgerEndCalls
+}
+
+// newProcessorGuardianSetTestWatcher runs outside unsafe dev mode with verified package metadata.
+func newProcessorGuardianSetTestWatcher(t *testing.T, fake *fakeClient, msgC chan<- *common.MessagePublication, processorGuardianSet ProcessorGuardianSetReader) *Watcher {
+	t.Helper()
+	fake.vettedPackageMetadataResponses = [][]cantonclient.VettedPackageMetadata{{testCurrentVerifiedMetadata, testRetiringVerifiedMetadata}}
+	w, err := newWatcherWithApprovedList(*testApprovedCorePackages(t), "canton:0", testVersionedWindowPackageIDs(t), guardianGovernanceReadScope(t), AuthConfig{}, false, msgC, nil)
+	require.NoError(t, err)
+	w.processorGuardianSet = processorGuardianSet
+	w.processorGuardianSetPollInterval = processorGuardianSetPollIntervalForTest
+	return w
+}
+
+// F-33: Run reads the ledger end and claims the resume cursor only after the processor has a guardian set.
+func TestRunWaitsForProcessorGuardianSet(t *testing.T) {
+	const (
+		ledgerEndAtStart     = int64(77)
+		ledgerEndAfterSet    = int64(88)
+		storedResumeOffset   = int64(40)
+		minimumReadsWhileNil = 3
+	)
+	testCases := []struct {
+		name                      string
+		hasGuardianSetAtStart     bool
+		hasStoredResumeOffset     bool
+		expectedBeginExclusive    int64
+		expectedStoredWhileWaited bool
+	}{
+		{name: "guardian set after polls starts at the ledger end read after it", expectedBeginExclusive: ledgerEndAfterSet},
+		{name: "guardian set at start starts at once", hasGuardianSetAtStart: true, expectedBeginExclusive: ledgerEndAtStart},
+		{name: "restart with a stored cursor and a guardian set resumes at once", hasGuardianSetAtStart: true, hasStoredResumeOffset: true, expectedBeginExclusive: storedResumeOffset},
+		{name: "stored cursor without a guardian set waits, then resumes", hasStoredResumeOffset: true, expectedBeginExclusive: storedResumeOffset, expectedStoredWhileWaited: true},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fake := newFakeClient()
+			fake.ledgerEnd = ledgerEndAtStart
+			processorGuardianSet := &countingProcessorGuardianSet{guardianSetState: common.NewGuardianSetState(nil)}
+			if testCase.hasGuardianSetAtStart {
+				processorGuardianSet.guardianSetState.Set(testProcessorGuardianSet())
+			}
+			w := newProcessorGuardianSetTestWatcher(t, fake, make(chan *common.MessagePublication, 4), processorGuardianSet)
+			if testCase.hasStoredResumeOffset {
+				w.resumeCursor.claimForRun(storedResumeOffset)
+			}
+			runWatcherUnderSupervisor(t, w, fake)
+
+			if !testCase.hasGuardianSetAtStart {
+				require.Eventually(t, func() bool { return processorGuardianSet.readCount.Load() >= minimumReadsWhileNil },
+					5*time.Second, time.Millisecond, "Run must poll the processor guardian set")
+				assert.Zero(t, fake.ledgerEndCallCount(), "no ledger read before the processor guardian set")
+				assert.Zero(t, fake.subscribeCount(), "no subscription before the processor guardian set")
+				assert.Zero(t, fake.vettedPackageMetadataCallCount())
+				storedOffset, isSet := w.resumeCursor.storedOffset()
+				assert.Equal(t, testCase.expectedStoredWhileWaited, isSet)
+				if isSet {
+					assert.Equal(t, storedResumeOffset, storedOffset)
+				}
+				fake.setLedgerEnd(ledgerEndAfterSet)
+				processorGuardianSet.guardianSetState.Set(testProcessorGuardianSet())
+			}
+
+			fake.waitSubscribed(t)
+			beginExclusive, _, _ := fake.subscribeArgs()
+			assert.Equal(t, testCase.expectedBeginExclusive, beginExclusive)
+			assert.Equal(t, 1, fake.subscribeCount())
+		})
+	}
+}
+
+// startFirstWatcherRun calls w.Run in a supervisor runnable context and reports the result of the first call.
+func startFirstWatcherRun(ctx context.Context, w *Watcher) <-chan error {
+	firstRunResult := make(chan error, 1)
+	supervisor.New(ctx, zap.NewNop(), func(runnableCtx context.Context) error {
+		runErr := w.Run(runnableCtx)
+		select {
+		case firstRunResult <- runErr:
+		default:
+		}
+		<-runnableCtx.Done()
+		return runErr
+	})
+	return firstRunResult
+}
+
+// F-33: a cancel during the wait returns ctx.Err() and leaves the resume cursor unset.
+func TestRunCancelledWhileWaitingForProcessorGuardianSet(t *testing.T) {
+	fake := newFakeClient()
+	processorGuardianSet := &countingProcessorGuardianSet{guardianSetState: common.NewGuardianSetState(nil)}
+	w := newProcessorGuardianSetTestWatcher(t, fake, make(chan *common.MessagePublication, 1), processorGuardianSet)
+	w.cantonClient = fake
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runResult := startFirstWatcherRun(ctx, w)
+
+	require.Eventually(t, func() bool { return processorGuardianSet.readCount.Load() >= 2 }, 5*time.Second, time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-runResult:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after the cancel")
+	}
+	_, isSet := w.resumeCursor.storedOffset()
+	assert.False(t, isSet)
+	assert.Zero(t, fake.ledgerEndCallCount())
+	assert.Zero(t, fake.subscribeCount())
+}
+
+// F-33: outside unsafe dev mode Run refuses a nil processor guardian set; in unsafe dev mode nil skips the wait.
+func TestRunRequiresProcessorGuardianSetOutsideDevMode(t *testing.T) {
+	testCases := []struct {
+		name             string
+		unsafeDevMode    bool
+		pollInterval     time.Duration
+		expectedErrorMsg string
+	}{
+		{name: "nil outside dev mode", pollInterval: processorGuardianSetPollIntervalForTest, expectedErrorMsg: "processor guardian set"},
+		{name: "zero poll interval", unsafeDevMode: true, expectedErrorMsg: "poll interval must be positive"},
+		{name: "nil in dev mode", unsafeDevMode: true, pollInterval: processorGuardianSetPollIntervalForTest},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fake := newFakeClient()
+			fake.ledgerEnd = 77
+			fake.vettedPackageMetadataResponses = [][]cantonclient.VettedPackageMetadata{{testCurrentVerifiedMetadata, testRetiringVerifiedMetadata}}
+			w, err := newWatcherWithApprovedList(*testApprovedCorePackages(t), "canton:0", testVersionedWindowPackageIDs(t), guardianGovernanceReadScope(t), AuthConfig{}, testCase.unsafeDevMode, make(chan *common.MessagePublication, 1), nil)
+			require.NoError(t, err)
+			w.cantonClient = fake
+			w.processorGuardianSetPollInterval = testCase.pollInterval
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			runResult := startFirstWatcherRun(ctx, w)
+
+			if testCase.expectedErrorMsg != "" {
+				select {
+				case err := <-runResult:
+					require.ErrorContains(t, err, testCase.expectedErrorMsg)
+				case <-time.After(5 * time.Second):
+					t.Fatal("Run did not refuse the configuration")
+				}
+				assert.Zero(t, fake.ledgerEndCallCount())
+				assert.Zero(t, fake.subscribeCount())
+				return
+			}
+			fake.waitSubscribed(t)
+			beginExclusive, _, _ := fake.subscribeArgs()
+			assert.Equal(t, int64(77), beginExclusive)
+		})
+	}
+}
+
+// guardianSetGatedProcessor copies the processor drop of an observation while it has no guardian set
+// (processor/message.go). It writes guardianSetState after it stores the set, as processor.go does.
+type guardianSetGatedProcessor struct {
+	guardianSetState *common.GuardianSetState
+
+	mu                        sync.Mutex
+	acceptedObservations      []*common.MessagePublication
+	droppedWithoutGuardianSet int
+}
+
+func (processor *guardianSetGatedProcessor) run(ctx context.Context, msgC <-chan *common.MessagePublication, setC <-chan *common.GuardianSet) {
+	var guardianSet *common.GuardianSet
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case guardianSet = <-setC:
+			processor.guardianSetState.Set(guardianSet)
+		case observation := <-msgC:
+			processor.mu.Lock()
+			if guardianSet == nil {
+				processor.droppedWithoutGuardianSet++
+			} else {
+				processor.acceptedObservations = append(processor.acceptedObservations, observation)
+			}
+			processor.mu.Unlock()
+		}
+	}
+}
+
+func (processor *guardianSetGatedProcessor) observationCounts() (accepted int, droppedWithoutGuardianSet int) {
+	processor.mu.Lock()
+	defer processor.mu.Unlock()
+	return len(processor.acceptedObservations), processor.droppedWithoutGuardianSet
+}
+
+// F-33 regression: a publication streamed before the processor has a guardian set is dropped while the cursor
+// advances past it. With the gate the stream starts only after the set, so the processor accepts it.
+func TestProcessorAcceptsEveryObservationTheCursorCommits(t *testing.T) {
+	const (
+		publicationOffset          = int64(100)
+		guardianSetDelayAfterStart = 300 * time.Millisecond
+	)
+	fake := newFakeClient()
+	fake.ledgerEnd = 77
+	msgC := make(chan *common.MessagePublication)
+	setC := make(chan *common.GuardianSet)
+	processor := &guardianSetGatedProcessor{guardianSetState: common.NewGuardianSetState(nil)}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go processor.run(ctx, msgC, setC)
+	w := newProcessorGuardianSetTestWatcher(t, fake, msgC, processor.guardianSetState)
+	runWatcherUnderSupervisor(t, w, fake)
+
+	// The publication lands as soon as the watcher subscribes.
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-fake.subscribed:
+		}
+		fake.pushEvent(sampleEvent(publicationOffset))
+	}()
+	time.Sleep(guardianSetDelayAfterStart)
+	setC <- testProcessorGuardianSet()
+
+	require.Eventually(t, func() bool {
+		accepted, dropped := processor.observationCounts()
+		return accepted+dropped >= 1
+	}, 5*time.Second, time.Millisecond, "the publication never reached the processor")
+	requireStoredResumeOffset(t, w, publicationOffset)
+	accepted, dropped := processor.observationCounts()
+	assert.Zero(t, dropped, "the processor dropped an observation the resume cursor committed")
+	assert.Equal(t, 1, accepted)
 }
