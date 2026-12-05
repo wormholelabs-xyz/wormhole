@@ -1240,3 +1240,12 @@ func TestReadActiveCoreContractsRejectsACoreGovernanceTrieAboveItsBound(t *testi
 	_, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, 1), testReadTimeouts(t))
 	require.ErrorContains(t, err, "core governance replay nodes")
 }
+
+// CoreContractIndex.ApplyTransaction applies archives before creates; that needs the disjoint create and archive sets of ACS_DELTA.
+func TestSubscribeCoreContractUpdatesRequestsTheAcsDeltaShapeThatTheIndexReorderingNeeds(t *testing.T) {
+	_, _, request := subscribeAndCollectCoreUpdates(t, 4, offsetCheckpointResponse(5))
+	transactionFormat := request.GetUpdateFormat().GetIncludeTransactions()
+	require.NotNil(t, transactionFormat)
+	require.Equal(t, apiv2.TransactionShape_TRANSACTION_SHAPE_ACS_DELTA, transactionFormat.GetTransactionShape())
+	require.NotEqual(t, apiv2.TransactionShape_TRANSACTION_SHAPE_LEDGER_EFFECTS, transactionFormat.GetTransactionShape())
+}
