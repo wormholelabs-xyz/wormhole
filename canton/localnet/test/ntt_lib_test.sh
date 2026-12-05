@@ -426,6 +426,32 @@ check_case "pinned wormhole-genesis id is not the replaced build a64efec9" 0 - -
 check_case "pinned wormhole-genesis id is not the replaced build cbb432d7" 0 - - \
   test "$pinned_genesis_package_id" != "cbb432d75935af10179d1916f315034e68fa61ad4d53d6f3389b581f30e27221"
 
+# guardian_package_list_entry <package-list-json> <name>: "<version> <packageId>" of the one entry of that name.
+guardian_package_list_entry() {
+  jq -er --arg name "$2" '[.packages[] | select(.name == $name)]
+    | if length == 1 then "\(.[0].version) \(.[0].packageId)" else error("\(length) entries named \($name), expected 1") end' "$1"
+}
+readonly GUARDIAN_LOCALNET_PACKAGE_LIST="$REPOSITORY_ROOT/canton/guardian/packages.localnet.json"
+pinned_token_cip0056_package_id="$(pinned_value_in_ntt_lib TOKEN_CIP0056_PACKAGE_ID)" || failure_count=$((failure_count + 1))
+# package name|pinned version|pinned package id
+readonly GUARDIAN_PACKAGE_LIST_PIN_CASES=(
+  "wormhole-core|$pinned_core_version|$pinned_core_package_id"
+  "ntt|$pinned_ntt_version|$pinned_ntt_package_id"
+  "wormhole-genesis|$pinned_genesis_version|$pinned_genesis_package_id"
+  "token-cip0056|0.2.0|$pinned_token_cip0056_package_id"
+)
+for pin_case in "${GUARDIAN_PACKAGE_LIST_PIN_CASES[@]}"; do
+  IFS='|' read -r package_name pinned_version pinned_package_id <<<"$pin_case"
+  check_case "packages.localnet.json $package_name equals the ntt_lib.sh pin" 0 "$pinned_version $pinned_package_id" - \
+    guardian_package_list_entry "$GUARDIAN_LOCALNET_PACKAGE_LIST" "$package_name"
+done
+duplicate_entry_package_list="$work_dir/duplicate-entry-packages.json"
+jq '.packages += [.packages[0]]' "$GUARDIAN_LOCALNET_PACKAGE_LIST" > "$duplicate_entry_package_list"
+check_case "package list entry refuses two entries of one name" 5 - "2 entries named wormhole-core" \
+  guardian_package_list_entry "$duplicate_entry_package_list" wormhole-core
+check_case "package list entry refuses an absent name" 5 - "0 entries named absent-package" \
+  guardian_package_list_entry "$GUARDIAN_LOCALNET_PACKAGE_LIST" absent-package
+
 readonly FIXTURE_CORE_PACKAGE_ID="1111111111111111111111111111111111111111111111111111111111111111"
 readonly FIXTURE_PRIM_PACKAGE_ID="2222222222222222222222222222222222222222222222222222222222222222"
 readonly FIXTURE_CORE_DIRECTORY="wormhole-core-0.7.0-$FIXTURE_CORE_PACKAGE_ID"
