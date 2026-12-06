@@ -96,11 +96,13 @@ else
     "$(exercise_command "$NTT_MANAGER_TEMPLATE" "$registered_manager_cid" ProposeAdminTransfer \
       "$(jq -n --arg gg "$GG_PARTY" '{newAdmin: $gg}')")" \
     "$admin_signers" "$(json_array "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$registered_manager_cid")")")"
-  proposal_cid="$(exercise_result "$propose_transaction" :Wormhole.Ntt.Manager:NttManager ProposeAdminTransfer | jq -er .)"
-  proposal_json="$(created_contract_argument "$propose_transaction" ":Wormhole.Ntt.Manager:AdminTransferProposal")"
-  [[ "$(jq -r .configEpoch <<<"$proposal_json")" == "$registered_config_epoch" ]] \
-    || fail "the proposal configEpoch is not the manager configEpoch $registered_config_epoch"
-  echo "AdminTransferProposal ${proposal_cid:0:16} configEpoch $registered_config_epoch"
+  proposed_manager_cid="$(exercise_result "$propose_transaction" :Wormhole.Ntt.Manager:NttManager ProposeAdminTransfer | jq -er .)"
+  proposed_manager_json="$(created_contract_argument "$propose_transaction" ":Wormhole.Ntt.Manager:NttManager")"
+  [[ "$(jq -r .pendingAdmin <<<"$proposed_manager_json")" == "$GG_PARTY" ]] \
+    || fail "the proposed manager pendingAdmin is not guardianGovernance"
+  [[ "$(jq -r .configEpoch <<<"$proposed_manager_json")" == "$registered_config_epoch" ]] \
+    || fail "the proposed manager configEpoch is not the registered configEpoch $registered_config_epoch"
+  echo "pendingAdmin guardianGovernance on manager ${proposed_manager_cid:0:16} configEpoch $registered_config_epoch"
 
   echo "== 2b. AcceptAdminTransferByVaa by a relayer on sv: a VAA of a different configEpoch is rejected"
   relayer_party="$(allocate_local_party sv "NttAdminRelayer-$run_label")"
@@ -115,16 +117,15 @@ else
   }
   # accept_admin_command <vaa-json> <replay-node-cid>
   accept_admin_command() {
-    exercise_command "$NTT_MANAGER_TEMPLATE" "$registered_manager_cid" AcceptAdminTransferByVaa "$(jq -n \
-      --arg relayer "$relayer_party" --arg proposal "$proposal_cid" --arg coreState "$core_state_cid" --arg replayNode "$2" \
+    exercise_command "$NTT_MANAGER_TEMPLATE" "$proposed_manager_cid" AcceptAdminTransferByVaa "$(jq -n \
+      --arg relayer "$relayer_party" --arg coreState "$core_state_cid" --arg replayNode "$2" \
       --arg vaa "$(jq -r .vaaHex <<<"$1")" --arg ledger "$registered_ledger_cid" --argjson extraArgs "$EMPTY_EXTRA_ARGS" '{
-        executor: $relayer, proposalCid: $proposal, coreStateCid: $coreState, replayNodeCid: $replayNode,
+        executor: $relayer, coreStateCid: $coreState, replayNodeCid: $replayNode,
         vaaBytes: {tag: "EncodedVaa", value: $vaa}, ledgerCid: $ledger, extraArgs: $extraArgs}')"
   }
   # accept_admin_disclosures <replay-node-cid>
   accept_admin_disclosures() {
-    json_array "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$registered_manager_cid")" \
-      "$(gg_disclosure :Wormhole.Ntt.Manager:AdminTransferProposal "$proposal_cid")" \
+    json_array "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$proposed_manager_cid")" \
       "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")" \
       "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$1")" \
       "$(gg_disclosure :Wormhole.Ntt.Ledger:LockedLedger "$registered_ledger_cid")"

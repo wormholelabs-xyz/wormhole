@@ -7,21 +7,20 @@ source "$(dirname "${BASH_SOURCE[0]}")/ntt_offline_lib.sh"
 
 # Package pins of the NTT run. ntt_upload_dars.sh checks each DAR against them with ==.
 # wormhole-core 0.14.0 (Daml SDK 3.7.3): the LocalNet core DAR, the core DALF of the NTT DAR and the watcher filter.
-# ntt 0.10.0 and wormhole-genesis 0.6.0 call 0.13.0; the NTT run fails ntt_upload_dars.sh until both are rebuilt on 0.14.0.
 readonly WORMHOLE_CORE_VERSION="0.14.0"
 readonly WORMHOLE_CORE_PACKAGE_ID="019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a"
 # NTT_PIN_VERSION selects one entry of ntt_pinned_package_id.
-readonly NTT_VERSION="${NTT_PIN_VERSION:-0.10.0}"
+readonly NTT_VERSION="${NTT_PIN_VERSION:-0.11.0}"
 NTT_PACKAGE_ID="$(ntt_pinned_package_id "$NTT_VERSION")" || exit 1
 readonly NTT_PACKAGE_ID
 # token-cip0056 0.2.0: its CoinFactory template is the canonical burn/mint factory.
 readonly TOKEN_CIP0056_PACKAGE_ID="0a624d6a07264860159e881ca7ff6b349f58e95f393c8861529089f9cd8ba474"
 readonly NTT_CANTON_DIR="${NTT_REPO_DIR:-$(cd "$REPO_ROOT/.." && pwd)/ntt}/canton"
 readonly NTT_DAR="$NTT_CANTON_DIR/ntt/.daml/dist/ntt-$NTT_VERSION.dar"
-# wormhole-genesis 0.6.0 on ntt 0.10.0 and core 0.13.0: NTT commit NTT_PINNED_COMMIT.
+# wormhole-genesis 0.7.0 on ntt 0.11.0 and core 0.14.0: NTT commit NTT_PINNED_COMMIT.
 # ntt_upload_dars.sh checks that this DAR carries exactly the pinned ntt package.
-readonly WORMHOLE_GENESIS_VERSION="0.6.0"
-readonly WORMHOLE_GENESIS_PACKAGE_ID="4c2131966de7a4b7bd432fd7c9688befcf5cd5923b6b5abcb31cd659f3d0170b"
+readonly WORMHOLE_GENESIS_VERSION="0.7.0"
+readonly WORMHOLE_GENESIS_PACKAGE_ID="cf884c295af367d820d23935e57d5a8472553f170a278ad645f60b608b72d98d"
 readonly WORMHOLE_GENESIS_DAR="$NTT_CANTON_DIR/genesis/.daml/dist/wormhole-genesis-$WORMHOLE_GENESIS_VERSION.dar"
 
 NTT_CUSTODY_ARTIFACTS="$LOCALNET_STATE_DIR/custody-artifacts.json"

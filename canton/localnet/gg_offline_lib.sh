@@ -61,7 +61,7 @@ exercise_command() {
 # first_genesis_parameters <guardian-governance> <fee-custody> <ntt-custody> <onboarding-fee-admin>
 # <fee-instrument-admin> <fee-instrument-id> <guardian-set-index> <guardians: address:public-key, comma-separated>
 # Genesis requires each guardian public key. The core checks that each key derives its address.
-# The GenesisParameters JSON (wormhole-genesis 0.6.x) of a first genesis: message fee 0, onboarding fees at the core
+# The GenesisParameters JSON (wormhole-genesis 0.6.0 and later) of a first genesis: message fee 0, onboarding fees at the core
 # floor of 1, id floors 0. The JSON API returns a None field as null when a later field follows it:
 # messageFeeGovernanceTimestampSeconds is null.
 first_genesis_parameters() {

@@ -141,7 +141,8 @@ done
 
 # name|version|expected status|expected package id
 readonly NTT_PIN_CASES=(
-  "ntt 0.10.0|0.10.0|0|561e2eb3f9493a13dc19b3c09688e93fbc2e80f4f0120e41797a9bd9adb2c430"
+  "ntt 0.11.0|0.11.0|0|613e71d04f9db7799e01ed66f7e032b70ce353ec75030c69db39501110896989"
+  "replaced 0.10.0 on core 0.13.0|0.10.0|1|-"
   "replaced 0.9.1 on core 0.12.6|0.9.1|1|-"
   "replaced 0.9.0 on core 0.12.5|0.9.0|1|-"
   "replaced 0.7.1 on core 0.12.4|0.7.1|1|-"
@@ -161,8 +162,9 @@ for pin_case in "${NTT_PIN_CASES[@]}"; do
   IFS='|' read -r case_name pin_version expected_status expected_package_id <<<"$pin_case"
   check_case "ntt_pinned_package_id $case_name" "$expected_status" "$expected_package_id" - ntt_pinned_package_id "$pin_version"
 done
-check_case "ntt_pinned_package_id names the pinned versions" 1 - "pinned versions: 0.10.0" ntt_pinned_package_id 9.9.9
-check_case "ntt_requires_custody_party 0.10.0" 0 - - ntt_requires_custody_party 0.10.0
+check_case "ntt_pinned_package_id names the pinned versions" 1 - "pinned versions: 0.11.0" ntt_pinned_package_id 9.9.9
+check_case "ntt_requires_custody_party 0.11.0" 0 - - ntt_requires_custody_party 0.11.0
+check_case "ntt_requires_custody_party 0.10.0" 1 - - ntt_requires_custody_party 0.10.0
 check_case "ntt_requires_custody_party 0.9.1" 1 - - ntt_requires_custody_party 0.9.1
 check_case "ntt_requires_custody_party 0.9.0" 1 - - ntt_requires_custody_party 0.9.0
 check_case "ntt_requires_custody_party 0.7.1" 1 - - ntt_requires_custody_party 0.7.1
@@ -387,8 +389,10 @@ check_case "pinned core id is not the withdrawn 0.8.1 4a214c80" 0 - - \
   test "$pinned_core_package_id" != "$CORE_0_8_1_PACKAGE_ID"
 check_case "pinned core id is not the withdrawn 0.8.2 132d32bf" 0 - - \
   test "$pinned_core_package_id" != "$CORE_0_8_2_PACKAGE_ID"
-check_case "pinned ntt id is 0.10.0 561e2eb3" 0 - - \
-  test "$pinned_ntt_package_id" == "561e2eb3f9493a13dc19b3c09688e93fbc2e80f4f0120e41797a9bd9adb2c430"
+check_case "pinned ntt id is 0.11.0 613e71d0" 0 - - \
+  test "$pinned_ntt_package_id" == "613e71d04f9db7799e01ed66f7e032b70ce353ec75030c69db39501110896989"
+check_case "pinned ntt id is not the replaced 0.10.0 561e2eb3" 0 - - \
+  test "$pinned_ntt_package_id" != "561e2eb3f9493a13dc19b3c09688e93fbc2e80f4f0120e41797a9bd9adb2c430"
 check_case "pinned ntt id is not the replaced 0.9.1 fb8acee0" 0 - - \
   test "$pinned_ntt_package_id" != "fb8acee08df9d709f996d330782b2b709502968f5db1d7df054af672a39e5755"
 check_case "pinned ntt id is not the replaced 0.9.0 e12daaf1" 0 - - \
@@ -405,14 +409,16 @@ check_case "pinned ntt id is not the replaced 0.5.0 449925fb" 0 - - \
   test "$pinned_ntt_package_id" != "449925fb667ed1169fac61165fa236a03cc798a6b873bbc0c605ea062961d62e"
 check_case "pinned ntt id is not the replaced 0.5.0 build 9e08a8e6" 0 - - \
   test "${pinned_ntt_package_id:0:8}" != "9e08a8e6"
-check_case "default ntt pin version" 0 - - test "$pinned_ntt_version" == "0.10.0"
-check_case "pinned wormhole-genesis id is 0.6.0 4c213196" 0 - - \
-  test "$pinned_genesis_package_id" == "4c2131966de7a4b7bd432fd7c9688befcf5cd5923b6b5abcb31cd659f3d0170b"
+check_case "default ntt pin version" 0 - - test "$pinned_ntt_version" == "0.11.0"
+check_case "pinned wormhole-genesis id is 0.7.0 cf884c29" 0 - - \
+  test "$pinned_genesis_package_id" == "cf884c295af367d820d23935e57d5a8472553f170a278ad645f60b608b72d98d"
+check_case "pinned wormhole-genesis id is not the replaced 0.6.0 4c213196" 0 - - \
+  test "$pinned_genesis_package_id" != "4c2131966de7a4b7bd432fd7c9688befcf5cd5923b6b5abcb31cd659f3d0170b"
 check_case "pinned wormhole-genesis id is not the replaced 0.5.1 fbab0ef9" 0 - - \
   test "$pinned_genesis_package_id" != "fbab0ef9e3730735191320841cf7db14ad06facdaf0dba131d2b61ae2ae3eee6"
 check_case "pinned wormhole-genesis id is not the replaced 0.5.0 0d18ada6" 0 - - \
   test "$pinned_genesis_package_id" != "0d18ada624abac23cbaac92d79a49e3c5214f5ba9f07e1e43d91eb252d7bb4db"
-check_case "pinned wormhole-genesis version" 0 - - test "$pinned_genesis_version" == "0.6.0"
+check_case "pinned wormhole-genesis version" 0 - - test "$pinned_genesis_version" == "0.7.0"
 check_case "pinned wormhole-genesis id is not the replaced 0.3.1 48c33d2e" 0 - - \
   test "$pinned_genesis_package_id" != "48c33d2e4c2d6395e87352ded4681fda8d4e63def2e209378933ccc87b7d1709"
 check_case "pinned wormhole-genesis id is not the replaced 0.2.2 4a69c9c0" 0 - - \

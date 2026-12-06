@@ -133,7 +133,7 @@ if jq -e --arg operator "$LABS_OPERATOR_PARTY" \
   fail "a contract that AcceptGenesis created names LabsOperator as a stakeholder"
 fi
 # A first genesis creates the roots of the gg claimed-roots tree and of the core and NTT governance replay tries
-# (wormhole-genesis 0.6.0) and returns their cids.
+# (wormhole-genesis 0.6.0 and later) and returns their cids.
 genesis_claimed_roots_node_cid="$(jq -er --arg cid "$offer_cid" '[.events[] | .ExercisedEvent? // empty
     | select(.contractId == $cid and .choice == "AcceptGenesis") | .exerciseResult.claimedRootsNodeCid]
   | if length == 1 and (.[0] | type == "string") then .[0] else error("AcceptGenesis returned no claimedRootsNodeCid") end' \

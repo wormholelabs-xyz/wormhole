@@ -492,6 +492,9 @@ with Canton Coin or any standard token, chosen at genesis
   From 0.12.6, `chargeFee` exercises the allocation inside `FeeChargeAuthorityScope`. The payer and `feeCustody`
   sign that scope, and `guardianGovernance` does not. Thus an allocation view that names `guardianGovernance` as a
   controller fails Daml authorization, also without the `chargeFee` checks.
+  From 0.14.0, any interface call that runs with the authority of an emitter owner can retire the emitters of that owner
+  (`RetireEmitter`). The fee registry runs with the authority of the payer. Thus a payer must trust the fee instrument
+  admin with its own emitters.
   In 0.8.0 to 0.8.2 (withdrawn) `feeRecipient` was `guardianGovernance`, so a fee
   registry could publish on any gg-owned `Emitter` (`canton/REDTEAM.md`, F1-core).
 - **Custody is governance-controlled**: `feeRecipient` is the `feeCustody`
