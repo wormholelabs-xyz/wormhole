@@ -737,15 +737,15 @@ after the `nttCustody` change.
 ## NTT end-to-end run
 
 These scripts run the Wormhole NTT layer on LocalNet.
-The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `816b1ed1`
+The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `f113fce1`
 (`NTT_PINNED_COMMIT` in `ntt_offline_lib.sh`).
 Set `NTT_REPO_DIR` to the root of that checkout.
 The default is `../ntt`, next to this repository.
-`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.13.0, `ntt` 0.10.0, `wormhole-genesis` 0.6.0 and `token-cip0056` 0.2.0.
-`ntt` 0.10.0 is not upgrade-compatible with earlier `ntt` versions. Use participants that have no earlier `ntt` package.
+`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.14.0, `ntt` 0.11.0, `wormhole-genesis` 0.7.0 and `token-cip0056` 0.2.0.
+`ntt` 0.11.0 is not upgrade-compatible with earlier `ntt` versions. Use participants that have no earlier `ntt` package.
 The party address tag is `wormhole:v1`. `Transfer` takes `expectedManagerAddress` and `expectedRecipientManagerAddress`.
 `Release` reads the custody holdings that the `LockedLedger` tracks.
-The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.13.0.
+The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.14.0.
 `ntt_upload_dars.sh` stops if a DAR has a different package ID.
 `ntt_pinned_package_id` in `ntt_offline_lib.sh` holds the package ID of each `ntt` version.
 `nttCustody` is a signatory of `NttGovernance` and `NttManager`.
@@ -776,7 +776,7 @@ To run one step only, use the step script. Run the steps in the sequence of the 
 
 | Step | Script | Result |
 | --- | --- | --- |
-| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.13.0. |
+| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.14.0. |
 | 2 | `ntt_governance.sh` | One `NttGovernance` root and one `CoinFactory` exist. The script records the `rootIdentity` of the root. |
 | 3 | `ntt_watcher.sh start` | The watcher harness reads `app-provider`. |
 | 4 | `ntt_burn_mint.sh` | A relayer mints 2.5 tokens to a user. The user burns 1.0 token. |
@@ -891,7 +891,7 @@ Thus `ntt_lock_unlock_gg.sh` registers with an external admin that pays, then mo
 | Value | Steps | `guardianGovernance` signature |
 | --- | --- | --- |
 | `transfer-admin` (default) | The registering admin and a `guardianGovernance` ceremony sign `TransferAdmin`. | Yes |
-| `vaa` | The registering admin submits `ProposeAdminTransfer`. A relayer on `sv` submits `AcceptAdminTransferByVaa` with an NTT governance VAA (action 1, `AcceptAdminToGovernance`). | No |
+| `vaa` | The registering admin submits `ProposeAdminTransfer`, which sets `pendingAdmin` to `guardianGovernance` (`ntt` 0.11.0). A relayer on `sv` submits `AcceptAdminTransferByVaa` with an NTT governance VAA (action 1, `AcceptAdminToGovernance`). | No |
 
 With `vaa`, the script first submits a VAA for a different `configEpoch`.
 The ledger rejects it with `ntt governance: wrong config epoch`.
