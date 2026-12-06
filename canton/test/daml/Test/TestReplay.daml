@@ -1,0 +1,446 @@
+-- | Replay-protection trie tests ('Wormhole.Core.Replay'). 'coveringNode' simulates the disclosure
+-- service: the unique active node whose prefix covers a digest, asserting the partition invariant.
+module Test.TestReplay where
+
+import Daml.Script
+import DA.Action (foldlA, when)
+import DA.Assert ((===))
+import DA.Foldable (forA_)
+import DA.List (head, sort)
+import DA.Optional (fromSome)
+import DA.Set qualified as Set
+import DA.Text qualified as T
+import Wormhole.Core.Bytes
+import Wormhole.Core.Replay
+import Wormhole.Core.State
+import Test.TestCore (claimedRootsNodeCovering, govSetFeeVAA, payOnboardingFee, setup)
+
+-- | Right-pad a hex fragment with zeros to a full 64-nibble digest.
+pad64 : Text -> VaaDigest
+pad64 hexFragment = parseHexTextOrAbort (hexFragment <> mconcat (replicate (64 - T.length hexFragment) "0"))
+
+nibblePrefix : Text -> DigestNibblePrefix
+nibblePrefix = parseHexTextOrAbort
+
+nibbleSuffix : Text -> DigestNibbleSuffix
+nibbleSuffix = parseHexTextOrAbort
+
+rootPrefix : DigestNibblePrefix
+rootPrefix = nibblePrefix ""
+
+-- | The suffix of @digest@ under a node at @prefixNibbles@ depth.
+digestSuffixAtDepth : Int -> VaaDigest -> DigestNibbleSuffix
+digestSuffixAtDepth prefixNibbles digest = nibbleSuffix (T.drop prefixNibbles (hexTextOf digest))
+
+nibbles : [Text]
+nibbles = T.explode "0123456789abcdef"
+
+-- | Default namespace; partitioning is covered by 'testNamespaceScopes'.
+testNamespace : Text
+testNamespace = "test"
+
+-- | Consumer-submitted root claim: the consumer attaches the 'ReplayRootRegistry' disclosure
+-- (read as guardianGovernance, cacheable until a claim-fee or admin change), pays the claim fee and submits alone.
+registerReplayRoot : Party -> Party -> Text -> Script (ContractId ReplayNode)
+registerReplayRoot guardianGovernance consumer namespace = do
+  [(registryCid, registry)] <- query @ReplayRootRegistry guardianGovernance
+  registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
+  (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance consumer namespace
+  payment <- payOnboardingFee guardianGovernance consumer registry.claimFee
+  submit (actAs consumer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure <> disclose payment.coreStateDisclosure) do
+    exerciseCmd registryCid ClaimReplayRoot with
+      consumer
+      namespace
+      payer = consumer       -- direct claim: own payer, controller set collapses
+      coreStateCid = payment.coreStateCid
+      feeAllocation = payment.feeAllocation
+      expectedGuardianGovernance = guardianGovernance
+      claimedRootsNodeCid
+
+-- | The unique active node of @consumer@'s @namespace@ trie covering @digest@. Matches the full
+-- (consumer, namespace) scope because guardianGovernance co-signs every trie. Aborts unless exactly
+-- one node covers: partition check, and how a forked trie (parallel roots) is detected.
+coveringNode : Party -> Text -> VaaDigest -> Script (ContractId ReplayNode, ReplayNode)
+coveringNode consumer namespace digest = do
+  nodes <- query @ReplayNode consumer
+  let digestHex = hexTextOf digest
+  case filter (\(_, n) -> n.consumer == consumer && n.namespace == namespace && hexTextOf n.prefix `T.isPrefixOf` digestHex) nodes of
+    [one] -> pure one
+    covering -> abort ("partition invariant violated: " <> show (length covering) <> " covering nodes")
+
+-- | 'coveringNode' plus the disclosure a non-stakeholder submitter attaches; @reader@ sees the node.
+coveringDisclosure : Party -> Party -> Text -> VaaDigest -> Script (ContractId ReplayNode, Disclosure)
+coveringDisclosure reader consumer namespace digest = do
+  (coveringNodeCid, _) <- coveringNode consumer namespace digest
+  disc <- fromSome <$> queryDisclosure reader coveringNodeCid
+  pure (coveringNodeCid, disc)
+
+-- | @digestCount@ distinct digests under @prefixHex@. The nibble after the prefix cycles through 0..f.
+spreadDigestsUnder : Text -> Int -> [VaaDigest]
+spreadDigestsUnder prefixHex digestCount =
+  [ pad64 (prefixHex <> T.substring (position % 16) 1 "0123456789abcdef" <> hexTextOf (intToBytesN (position / 16) 2))
+  | position <- [0 .. digestCount - 1] ]
+
+-- | Consume @digest@ into @consumer@'s @namespace@ trie via 'coveringNode'. Test-only shortcut: the
+-- script supplies the node's guardianGovernance authority, as 'VerifyAndConsumeVAA' and 'ClaimReplayRoot' do.
+consume : Party -> Text -> VaaDigest -> Script (ContractId ReplayNode)
+consume consumer namespace digest = do
+  (coveringNodeCid, coveringNodeValue) <- coveringNode consumer namespace digest
+  submit (actAs consumer <> actAs coveringNodeValue.guardianGovernance) do
+    exerciseCmd coveringNodeCid ConsumeDigest with digest
+
+consumeMustFail : Party -> Text -> VaaDigest -> Script ()
+consumeMustFail consumer namespace digest = do
+  (coveringNodeCid, coveringNodeValue) <- coveringNode consumer namespace digest
+  submitMustFail (actAs consumer <> actAs coveringNodeValue.guardianGovernance) do
+    exerciseCmd coveringNodeCid ConsumeDigest with digest
+
+-- | Fixture: bridge + one consumer with a trie root under 'testNamespace'.
+setupTrie : Script (Party, Party, ContractId ReplayNode)
+setupTrie = do
+  (guardianGovernance, _) <- setup
+  consumer <- allocateParty "TrieConsumer"
+  rootCid <- registerReplayRoot guardianGovernance consumer testNamespace
+  pure (guardianGovernance, consumer, rootCid)
+
+-- | Inserts land in the root and replays are rejected.
+testTrieInsertAndReplay : Script ()
+testTrieInsertAndReplay = do
+  (_, consumer, _) <- setupTrie
+  let digestA = pad64 "a1"
+      digestB = pad64 "b2"
+      digestC = pad64 "c3"
+  firstCoveringNodeCid <- consume consumer testNamespace digestA
+  (secondCoveringNodeCid, _) <- coveringNode consumer testNamespace digestB
+  secondCoveringNodeCid === firstCoveringNodeCid
+  _ <- consume consumer testNamespace digestB
+  _ <- consume consumer testNamespace digestC
+  (_, root) <- coveringNode consumer testNamespace digestA
+  root.prefix === rootPrefix
+  Set.size root.consumed === 3
+  consumeMustFail consumer testNamespace digestA
+
+-- | The consume past 'replayNodeSplitThreshold' splits the node into exactly 16 children (empty ones included),
+-- suffixes bucketed by dropped first nibble; the parent is archived; the returned cid is the covering child.
+testTrieSplit : Script ()
+testTrieSplit = do
+  (_, consumer, _) <- setupTrie
+  let fillerDigests = spreadDigestsUnder "" replayNodeSplitThreshold
+      splittingDigest = pad64 "e5"
+  forA_ fillerDigests (consume consumer testNamespace)
+  [(_, fullRoot)] <- query @ReplayNode consumer
+  Set.size fullRoot.consumed === replayNodeSplitThreshold
+  childCid <- consume consumer testNamespace splittingDigest
+  nodes <- query @ReplayNode consumer
+  length nodes === 16
+  sort (map (\(_, node) -> hexTextOf node.prefix) nodes) === nibbles
+  -- All children inherit the parent's namespace.
+  forA_ nodes \(_, node) -> node.namespace === testNamespace
+  -- Buckets: each consumed digest's suffix sits in its first-nibble child, nibble dropped.
+  forA_ nodes \(nodeCid, node) -> do
+    let bucketDigests = filter (\digest -> hexTextOf node.prefix `T.isPrefixOf` hexTextOf digest) (splittingDigest :: fillerDigests)
+    node.consumed === Set.fromList (map (digestSuffixAtDepth 1) bucketDigests)
+    when (hexTextOf node.prefix == "e") (nodeCid === childCid)
+  -- Post-split, both old and new digests remain replay-protected.
+  consumeMustFail consumer testNamespace (head fillerDigests)
+  consumeMustFail consumer testNamespace splittingDigest
+  -- A fresh digest under a child inserts normally.
+  _ <- consume consumer testNamespace (pad64 "f6")
+  pure ()
+
+-- | Digests sharing a first nibble overfill one child at the first split (legal, transient); its next
+-- consume splits it one level deeper.
+testMultiLevelSplit : Script ()
+testMultiLevelSplit = do
+  (_, consumer, _) <- setupTrie
+  let fillerDigests = spreadDigestsUnder "f" (replayNodeSplitThreshold + 1)
+      grandchildDigest = pad64 "f2ff"
+  -- The last filler splits the root; all suffixes share the 'f' bucket.
+  forA_ fillerDigests (consume consumer testNamespace)
+  (_, childF) <- coveringNode consumer testNamespace grandchildDigest
+  childF.prefix === nibblePrefix "f"
+  Set.size childF.consumed === replayNodeSplitThreshold + 1
+  -- The next consume under 'f' splits the over-full child into grandchildren.
+  _ <- consume consumer testNamespace grandchildDigest
+  nodes <- query @ReplayNode consumer
+  length nodes === 31   -- 15 depth-1 siblings + 16 depth-2 children of "f"
+  (_, grandchildF2) <- coveringNode consumer testNamespace grandchildDigest
+  grandchildF2.prefix === nibblePrefix "f2"
+  assertMsg "grandchild does not hold its digest" (checkReplayNodeRecordsDigest grandchildF2 grandchildDigest)
+  -- Replay still rejected across both levels.
+  consumeMustFail consumer testNamespace (head fillerDigests)
+  consumeMustFail consumer testNamespace grandchildDigest
+
+-- | A consumed digest is a replay and a stale root fails. Malformed digests are unrepresentable in
+-- 'VaaDigest': Test.TestByteTypes, canton/test/forged_byte_values_test.sh.
+testDigestValidation : Script ()
+testDigestValidation = do
+  (guardianGovernance, consumer, rootCid) <- setupTrie
+  _ <- consume consumer testNamespace (pad64 "ab")
+  consumeMustFail consumer testNamespace (pad64 "ab")
+  -- rootCid is stale after the first consume.
+  submitMustFail (actAs consumer <> actAs guardianGovernance) do exerciseCmd rootCid ConsumeDigest with digest = pad64 "cd"
+
+-- | A node rejects a digest outside its prefix; the digest stays consumable via the right node.
+testWrongNodeRejected : Script ()
+testWrongNodeRejected = do
+  (guardianGovernance, consumer, _) <- setupTrie
+  forA_ (spreadDigestsUnder "" (replayNodeSplitThreshold + 1)) (consume consumer testNamespace)  -- forces the split
+  (wrongCid, wrong) <- coveringNode consumer testNamespace (pad64 "a0")
+  wrong.prefix === nibblePrefix "a"
+  submitMustFail (actAs consumer <> actAs guardianGovernance) do exerciseCmd wrongCid ConsumeDigest with digest = pad64 "b9"
+  _ <- consume consumer testNamespace (pad64 "b9")
+  pure ()
+
+-- | Retry protocol: a consume against a stale cid fails on activeness; the retry on the fresh node
+-- succeeds; a blind retry of a committed consume fails on membership.
+testStaleCidAndRetry : Script ()
+testStaleCidAndRetry = do
+  (guardianGovernance, consumer, rootCid) <- setupTrie
+  let consumerAndGovernance = actAs consumer <> actAs guardianGovernance
+  _ <- submit consumerAndGovernance do exerciseCmd rootCid ConsumeDigest with digest = pad64 "11"
+  -- rootCid is now archived: a consume of a DIFFERENT digest against it fails.
+  submitMustFail consumerAndGovernance do exerciseCmd rootCid ConsumeDigest with digest = pad64 "22"
+  -- Retry against the fresh covering node succeeds.
+  _ <- consume consumer testNamespace (pad64 "22")
+  -- Committed-but-timed-out case: the blind retry hits the membership check.
+  consumeMustFail consumer testNamespace (pad64 "11")
+
+-- | A depth-63 node holds at most 16 single-nibble suffixes, below 'replayNodeSplitThreshold', so it never
+-- splits; 'ensure' rejects degenerate nodes.
+testDepth63NodeHoldsEverySuffix : Script ()
+testDepth63NodeHoldsEverySuffix = do
+  (guardianGovernance, consumer, _) <- setupTrie
+  let deepPrefixHex = mconcat (replicate 63 "f")
+      deepPrefix = nibblePrefix deepPrefixHex
+      consumerAndGovernance = actAs consumer <> actAs guardianGovernance
+  -- Direct creation needs both signatories — fine for a test fixture.
+  deepCid <- submit consumerAndGovernance do
+    createCmd ReplayNode with
+      consumer, guardianGovernance, namespace = testNamespace, prefix = deepPrefix, consumed = Set.empty
+  fullDeepCid <- foldlA
+    (\nodeCid nibble -> submit consumerAndGovernance do
+        exerciseCmd nodeCid ConsumeDigest with digest = parseHexTextOrAbort (deepPrefixHex <> nibble))
+    deepCid nibbles
+  Some deep <- queryContractId consumer fullDeepCid
+  deep.prefix === deepPrefix
+  Set.size deep.consumed === 16
+  submitMustFail consumerAndGovernance do
+    exerciseCmd fullDeepCid ConsumeDigest with digest = parseHexTextOrAbort (deepPrefixHex <> "0")
+  -- ensure: wrong-length suffixes and oversized namespaces are unrepresentable.
+  -- Depth-64 prefixes: 'DigestNibblePrefix'.
+  submitMustFail consumerAndGovernance do
+    createCmd ReplayNode with
+      consumer, guardianGovernance, namespace = testNamespace, prefix = rootPrefix, consumed = Set.fromList [nibbleSuffix "00"]
+  submitMustFail consumerAndGovernance do
+    createCmd ReplayNode with
+      consumer, guardianGovernance, namespace = mconcat (replicate 129 "n")
+      prefix = rootPrefix, consumed = Set.empty
+
+-- | Scopes are independent and authorization is per consumer.
+testCrossConsumerScopes : Script ()
+testCrossConsumerScopes = do
+  (guardianGovernance, alice, _) <- setupTrie
+  bob <- allocateParty "TrieBob"
+  _ <- registerReplayRoot guardianGovernance bob testNamespace
+  _ <- consume alice testNamespace (pad64 "aa")
+  -- Bob cannot exercise Alice's node, even seeing it via disclosure.
+  (aliceCid, _) <- coveringNode alice testNamespace (pad64 "bb")
+  aliceDisclosure <- fromSome <$> queryDisclosure alice aliceCid
+  submitMustFail (actAs bob <> actAs guardianGovernance <> disclose aliceDisclosure) do
+    exerciseCmd aliceCid ConsumeDigest with digest = pad64 "bb"
+  -- The same digest consumes independently in Bob's own trie.
+  _ <- consume bob testNamespace (pad64 "aa")
+  pure ()
+
+-- | Namespaces partition one consumer's scopes: the same digest consumes in each, replays are
+-- per namespace, and a split in one leaves the other root untouched.
+testNamespaceScopes : Script ()
+testNamespaceScopes = do
+  (guardianGovernance, consumer, _) <- setupTrie
+  let otherNamespace = "other"
+  _ <- registerReplayRoot guardianGovernance consumer otherNamespace
+  -- Same digest, both namespaces; replay rejected within each.
+  _ <- consume consumer testNamespace (pad64 "aa")
+  _ <- consume consumer otherNamespace (pad64 "aa")
+  consumeMustFail consumer testNamespace (pad64 "aa")
+  consumeMustFail consumer otherNamespace (pad64 "aa")
+  -- Split the testNamespace trie; the other namespace keeps its single root.
+  forA_ (spreadDigestsUnder "1" replayNodeSplitThreshold) (consume consumer testNamespace)
+  nodes <- query @ReplayNode consumer
+  length (filter (\(_, n) -> n.namespace == testNamespace) nodes) === 16
+  (_, rootB) <- coveringNode consumer otherNamespace (pad64 "aa")
+  rootB.prefix === rootPrefix
+  Set.size rootB.consumed === 1
+
+-- | A namespace has 1 to 128 characters on both direct create and registry claim; an empty one would let
+-- two apps of a consumer share a trie.
+testReplayNamespaceLengthBounds : Script ()
+testReplayNamespaceLengthBounds = do
+  (guardianGovernance, consumer, _) <- setupTrie
+  [(registryCid, _)] <- query @ReplayRootRegistry guardianGovernance
+  registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
+  let namespaceOfLength charCount = mconcat (replicate charCount "n")
+      namespaceCases =
+        [ ("", False)
+        , ("a", True)
+        , (namespaceOfLength 128, True)
+        , (namespaceOfLength 129, False)
+        ]
+  forA_ namespaceCases \(namespace, isAccepted) -> do
+    ggNodes <- query @ReplayNode guardianGovernance
+    [(claimedRootsNodeCid, _)] <- pure (filter (\(_, node) -> node.namespace == claimedRootsNamespace) ggNodes)
+    claimedRootsNodeDisclosure <- fromSome <$> queryDisclosure guardianGovernance claimedRootsNodeCid
+    payment <- payOnboardingFee guardianGovernance consumer minimumClaimFee
+    let createNode = createCmd ReplayNode with
+          consumer, guardianGovernance, namespace, prefix = rootPrefix, consumed = Set.empty
+        claimRoot = exerciseCmd registryCid ClaimReplayRoot with
+          consumer, namespace, payer = consumer
+          coreStateCid = payment.coreStateCid, feeAllocation = payment.feeAllocation
+          expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
+        claimSubmitOptions = actAs consumer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure
+          <> disclose payment.coreStateDisclosure
+    if isAccepted
+      then do
+        _ <- submit (actAs consumer <> actAs guardianGovernance) createNode
+        rootCid <- submit claimSubmitOptions claimRoot
+        Some root <- queryContractId consumer rootCid
+        root.namespace === namespace
+      else do
+        submitMustFail (actAs consumer <> actAs guardianGovernance) createNode
+        submitMustFail claimSubmitOptions claimRoot
+
+-- | Nodes are co-signed: neither the consumer nor guardianGovernance can archive one alone.
+testNodeArchiveNeedsBoth : Script ()
+testNodeArchiveNeedsBoth = do
+  (guardianGovernance, consumer, rootCid) <- setupTrie
+  submitMustFail consumer do archiveCmd rootCid
+  submitMustFail guardianGovernance do archiveCmd rootCid
+  -- Both together can (covers the auto-generated Archive choices, including the registry anchor).
+  submit (actAs consumer <> actAs guardianGovernance) do archiveCmd rootCid
+  [(registryCid, _)] <- query @ReplayRootRegistry guardianGovernance
+  submit guardianGovernance do archiveCmd registryCid
+
+-- | The registry fixes WHOSE scope a claim can touch. A claim needs the
+-- consumer's authority, a second claim of one scope fails (Test.TestClaimedReplayRoots), and the
+-- consumer alone cannot mint a root without guardianGovernance's signature.
+testRootClaims : Script ()
+testRootClaims = do
+  (guardianGovernance, consumer, rootCid) <- setupTrie
+  Some root <- queryContractId consumer rootCid
+  root.prefix === rootPrefix
+  Set.size root.consumed === 0
+  [(registryCid, _)] <- query @ReplayRootRegistry guardianGovernance
+  registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
+  -- A third party cannot claim a root for someone else's scope.
+  mallory <- allocateParty "TrieMallory"
+  (malloryNodeCid, malloryNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance consumer "mallory-scope"
+  malloryPayment <- payOnboardingFee guardianGovernance mallory minimumClaimFee
+  submitMustFail (actAs mallory <> disclose registryDisclosure <> disclose malloryNodeDisclosure <> disclose malloryPayment.coreStateDisclosure) do
+    exerciseCmd registryCid ClaimReplayRoot with
+      consumer
+      namespace = "mallory-scope"
+      payer = mallory
+      coreStateCid = malloryPayment.coreStateCid
+      feeAllocation = malloryPayment.feeAllocation
+      expectedGuardianGovernance = guardianGovernance
+      claimedRootsNodeCid = malloryNodeCid
+  -- The consumer cannot duplicate its own root.
+  (duplicateNodeCid, duplicateNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance consumer testNamespace
+  duplicatePayment <- payOnboardingFee guardianGovernance consumer minimumClaimFee
+  submitMustFail (actAs consumer <> disclose registryDisclosure <> disclose duplicateNodeDisclosure <> disclose duplicatePayment.coreStateDisclosure) do
+    exerciseCmd registryCid ClaimReplayRoot with
+      consumer
+      namespace = testNamespace
+      payer = consumer
+      coreStateCid = duplicatePayment.coreStateCid
+      feeAllocation = duplicatePayment.feeAllocation
+      expectedGuardianGovernance = guardianGovernance
+      claimedRootsNodeCid = duplicateNodeCid
+  roots <- query @ReplayNode consumer
+  length roots === 1
+  -- The consumer cannot create a co-signed node alone.
+  submitMustFail consumer do
+    createCmd ReplayNode with
+      consumer, guardianGovernance, namespace = testNamespace, prefix = rootPrefix, consumed = Set.empty
+
+-- | End to end through 'VerifyAndConsumeVAA' with a real signed VAA: replay fails on membership; another
+-- consumer or namespace has its own scope; nodes outside the (consumer, namespace, guardianGovernance)
+-- scope are rejected.
+testVerifyAndConsumeVAA : Script ()
+testVerifyAndConsumeVAA = do
+  (guardianGovernance, coreStateCid) <- setup
+  ntt <- allocateParty "NttManager"
+  rootCid <- registerReplayRoot guardianGovernance ntt testNamespace
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  (vaa, nodeCid) <- submit (actAs ntt <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = govSetFeeVAA
+      consumer = ntt
+      namespace = testNamespace
+      replayNodeCid = rootCid
+  Some node <- queryContractId ntt nodeCid
+  Set.member (digestSuffixAtDepth 0 vaa.hash) node.consumed === True
+  -- Replay: resolve the FRESH covering node, still rejected (membership).
+  (freshCid, _) <- coveringNode ntt testNamespace vaa.hash
+  freshCid === nodeCid
+  submitMustFail (actAs ntt <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = govSetFeeVAA
+      consumer = ntt
+      namespace = testNamespace
+      replayNodeCid = freshCid
+  -- A different consumer party consumes the same VAA in its own trie.
+  other <- allocateParty "OtherApp"
+  otherRoot <- registerReplayRoot guardianGovernance other testNamespace
+  _ <- submit (actAs other <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = govSetFeeVAA
+      consumer = other
+      namespace = testNamespace
+      replayNodeCid = otherRoot
+  -- Same consumer, second namespace: independent replay scope.
+  let secondNamespace = "second"
+  root2 <- registerReplayRoot guardianGovernance ntt secondNamespace
+  _ <- submit (actAs ntt <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = govSetFeeVAA
+      consumer = ntt
+      namespace = secondNamespace
+      replayNodeCid = root2
+  -- Namespace mismatch: this trie has not consumed the VAA, so only the namespace check rejects it;
+  -- the right namespace then consumes.
+  root3 <- registerReplayRoot guardianGovernance ntt "third"
+  submitMustFail (actAs ntt <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = govSetFeeVAA
+      consumer = ntt
+      namespace = testNamespace
+      replayNodeCid = root3
+  _ <- submit (actAs ntt <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = govSetFeeVAA
+      consumer = ntt
+      namespace = "third"
+      replayNodeCid = root3
+  -- Consumer mismatch: ntt cannot consume into other's trie.
+  (otherFresh, _) <- coveringNode other testNamespace vaa.hash
+  otherDisclosure <- fromSome <$> queryDisclosure other otherFresh
+  submitMustFail (actAs ntt <> disclose coreStateDisclosure <> disclose otherDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = govSetFeeVAA
+      consumer = ntt
+      namespace = testNamespace
+      replayNodeCid = otherFresh
+  -- Shadow trie co-signed by a rogue guardianGovernance is rejected despite matching consumer and namespace.
+  rogueGovernance <- allocateParty "RogueReplayGovernance"
+  shadowCid <- submit (actAs ntt <> actAs rogueGovernance) do
+    createCmd ReplayNode with
+      consumer = ntt, guardianGovernance = rogueGovernance, namespace = testNamespace, prefix = rootPrefix
+      consumed = Set.empty
+  submitMustFail (actAs ntt <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = govSetFeeVAA
+      consumer = ntt
+      namespace = testNamespace
+      replayNodeCid = shadowCid

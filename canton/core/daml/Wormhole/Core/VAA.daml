@@ -1,0 +1,148 @@
+-- | VAA parsing, digest computation, and signature/quorum verification,
+-- mirroring @ethereum/contracts/Messages.sol@.
+module Wormhole.Core.VAA where
+
+import DA.Crypto.Text (secp256k1WithEcdsaOnly)
+import DA.Either (optionalToEither)
+import DA.Foldable (forA_)
+import Wormhole.Core.Bytes
+import Wormhole.Core.GuardianSet
+
+-- | One guardian signature. @v@ (recovery id) is parsed but unused: verification takes a stored public key.
+data Signature = Signature with
+    guardianIndex : Int
+    r : EcdsaSignatureR
+    s : EcdsaSignatureS
+    v : Int
+  deriving (Eq, Show)
+
+-- | A parsed VAA. Only the body fields are signed; @hash@ is @keccak256(keccak256(body))@.
+data VAA = VAA with
+    version          : Int
+    guardianSetIndex : Int
+    signatures       : [Signature]
+    timestamp        : Int
+    nonce            : Int
+    emitterChain     : Int
+    emitterAddress   : EmitterAddress
+    sequence         : VaaSequence
+    consistencyLevel : Int
+    payload          : MessagePayload
+    body             : HexBytes
+    hash             : VaaDigest
+  deriving (Eq, Show)
+
+-- | Byte width of one encoded signature: guardianIndex(1) + r(32) + s(32) + v(1).
+signatureBytes : Int
+signatureBytes = 66
+
+-- | Parse a hex-encoded VAA; aborts on malformed input.
+-- The version guard comes first: under strict evaluation a later guard would fire after a slice error.
+parseVAA : EncodedVaa -> VAA
+parseVAA encodedVaa
+  | version /= 1 = error ("unsupported VAA version: " <> show version)
+  | otherwise =
+      let
+        guardianSetIndex = bytesToInt (sliceBytes 1 4 encoded)
+        signatureCount = bytesToInt (sliceBytes 5 1 encoded)
+        signatures = parseSignatures encoded 6 signatureCount
+        bodyStart = 6 + signatureCount * signatureBytes
+        body = sliceFrom bodyStart encoded
+        timestamp = bytesToInt (sliceBytes 0 4 body)
+        nonce = bytesToInt (sliceBytes 4 4 body)
+        emitterChain = bytesToInt (sliceBytes 8 2 body)
+        emitterAddress = parseHexBytesAsOrAbort (sliceBytes 10 32 body)
+        sequence = parseHexBytesAsOrAbort (sliceBytes 42 8 body)
+        consistencyLevel = bytesToInt (sliceBytes 50 1 body)
+        payload = parseHexBytesAsOrAbort (sliceFrom 51 body)
+        hash = vaaDigestOfBody body
+      in VAA with ..
+  where
+    encoded = hexBytesOf encodedVaa
+    version = bytesToInt (sliceBytes 0 1 encoded)
+
+parseSignatures : HexBytes -> Int -> Int -> [Signature]
+parseSignatures encoded offset count = map parseAt [0 .. count - 1]
+  where
+    parseAt signaturePosition =
+      let
+        signatureStart = offset + signaturePosition * signatureBytes
+        guardianIndex = bytesToInt (sliceBytes signatureStart 1 encoded)
+        r = parseHexBytesAsOrAbort (sliceBytes (signatureStart + 1) 32 encoded)
+        s = parseHexBytesAsOrAbort (sliceBytes (signatureStart + 33) 32 encoded)
+        v = bytesToInt (sliceBytes (signatureStart + 65) 1 encoded)
+      in Signature with ..
+
+-- | Double keccak256 over the body; guardians sign this value directly.
+vaaDigestOfBody : HexBytes -> VaaDigest
+vaaDigestOfBody body = parseHexBytesAsOrAbort (keccak256Bytes (keccak256Bytes body))
+
+-- | Mirrors @Messages.verifyVMInternal@: set active at @now@, quorum of
+-- signatures, strictly ascending guardian indices, and each signature valid
+-- under a stored key that derives the signer's address.
+verifyVAA : GuardianSet -> VAA -> Time -> Either Text ()
+verifyVAA guardianSet vaa now = do
+  let guardianCount = numGuardians guardianSet
+      requiredSignatureCount = quorum guardianCount
+      signatures = vaa.signatures
+  assertMsg "guardian set is empty" (guardianCount > 0)
+  assertMsg "guardian set has expired" (isActiveAt guardianSet now)
+  assertMsg ("no quorum: have " <> show (length signatures) <> ", need " <> show requiredSignatureCount)
+    (length signatures >= requiredSignatureCount)
+  assertMsg "signature indices not strictly ascending"
+    (checkIsStrictlyAscending (map (.guardianIndex) signatures))
+  forA_ signatures (verifyGuardianSignature guardianSet vaa.hash)
+
+-- | The digest is the message as-is (no pre-hash). The stored key was bound to
+-- the guardian address at attach; the binding is re-checked here.
+verifyGuardianSignature : GuardianSet -> VaaDigest -> Signature -> Either Text ()
+verifyGuardianSignature guardianSet digest signature = do
+  member <- optionalToEither ("guardian index out of range: " <> show signature.guardianIndex)
+    (guardianSetMemberAt guardianSet signature.guardianIndex)
+  publicKey <- optionalToEither ("no public key attached for guardian index " <> show signature.guardianIndex)
+    member.publicKey
+  assertMsg ("attached public key does not derive the guardian address at index " <> show signature.guardianIndex)
+    (guardianAddressFromPublicKey publicKey == member.address)
+  assertMsg ("invalid signature for guardian index " <> show signature.guardianIndex)
+    (verifySecp256k1Signature (derSignature signature.r signature.s) digest (derPublicKey publicKey))
+
+-- | Wraps the @secp256k1WithEcdsaOnly@ builtin; verifies over the message bytes as given.
+verifySecp256k1Signature : HexBytes -> VaaDigest -> HexBytes -> Bool
+verifySecp256k1Signature derEncodedSignature digest derEncodedPublicKey =
+  secp256k1WithEcdsaOnly (hexTextOf derEncodedSignature) (hexTextOf digest) (hexTextOf derEncodedPublicKey)
+
+-- | Direct recursion so @&&@ short-circuits; a @zipWith@ form builds both lists first under strict evaluation.
+checkIsStrictlyAscending : [Int] -> Bool
+checkIsStrictlyAscending (first :: rest@(second :: _)) = first < second && checkIsStrictlyAscending rest
+checkIsStrictlyAscending _ = True
+
+----------------------------------------------------------------------
+-- DER encoding for the secp256k1 builtin (DER signature, SPKI public key)
+----------------------------------------------------------------------
+
+-- | DER ASN.1 INTEGER of a 32-byte big-endian @r@ or @s@: minimal content plus
+-- a 0x00 pad when the high bit is set (1 to 33 bytes, single-byte DER length).
+derInteger : HexBytes -> HexBytes
+derInteger rawInteger =
+  let stripped = stripLeadingZeroBytes rawInteger
+      content = if highBitSet stripped then intToHexByte 0 <> stripped else stripped
+  in intToHexByte derIntegerTag <> intToHexByte (byteLength content) <> content
+
+-- | DER @SEQUENCE { INTEGER r; INTEGER s }@: 6 to 70 content bytes, single-byte DER length.
+derSignature : EcdsaSignatureR -> EcdsaSignatureS -> HexBytes
+derSignature signatureR signatureS =
+  let content = derInteger (hexBytesOf signatureR) <> derInteger (hexBytesOf signatureS)
+  in intToHexByte derSequenceTag <> intToHexByte (byteLength content) <> content
+
+derIntegerTag : Int
+derIntegerTag = 0x02
+
+derSequenceTag : Int
+derSequenceTag = 0x30
+
+-- | SubjectPublicKeyInfo DER prefix of an uncompressed secp256k1 key; the 65-byte point follows.
+spkiPrefixSecp256k1 : HexBytes
+spkiPrefixSecp256k1 = parseHexTextOrAbort "3056301006072a8648ce3d020106052b8104000a034200"
+
+derPublicKey : GuardianPublicKey -> HexBytes
+derPublicKey publicKey = spkiPrefixSecp256k1 <> hexBytesOf publicKey

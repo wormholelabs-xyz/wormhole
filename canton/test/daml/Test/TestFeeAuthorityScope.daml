@@ -1,0 +1,243 @@
+-- | 'FeeChargeAuthorityScope': the fee registry body gets the controller authority of the payer
+-- and the fee recipient, plus the allocation signatories, even when an allocation view names
+-- guardianGovernance as a controller.
+module Test.TestFeeAuthorityScope where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Optional (catOptionals, fromSome)
+import DA.Text qualified as T
+import Splice.Api.Token.HoldingV1 (InstrumentId(..))
+import Splice.Api.Token.MetadataV1 (ExtraArgs)
+import Splice.Api.Token.AllocationV1
+import Wormhole.Core.Fees
+import Wormhole.Core.State (PublishMessage(..))
+import Wormhole.Core.Bytes (parseHexTextOrAbort)
+import Test.MockToken
+import Test.TestRedTeamCore
+  (FeeChargePoint(..), MessageFeeAtSetup(..), checkNoAttackAccepted, feeDueAtChargePoint, setupPaidChargeBridge)
+
+-- | Holds guardianGovernance authority, as a 'CoreState' charge choice does.
+template GuardianGovernanceFeeExecutionHarness
+  with
+    guardianGovernance : Party
+  where
+    signatory guardianGovernance
+
+    nonconsuming choice ExecuteFeeAllocationWithoutScope : ()
+      with
+        feeChargeParties : FeeChargeParties
+        allocationCid    : ContractId Allocation
+        extraArgs        : ExtraArgs
+      controller feeChargeParties.payer, feeChargeParties.feeRecipient
+      do
+        _ <- exercise allocationCid Allocation_ExecuteTransfer with extraArgs
+        pure ()
+
+    nonconsuming choice ExecuteFeeAllocationInScope : ()
+      with
+        feeChargeParties : FeeChargeParties
+        allocationCid    : ContractId Allocation
+        extraArgs        : ExtraArgs
+      controller feeChargeParties.payer, feeChargeParties.feeRecipient
+      do
+        createAndExercise
+          (FeeChargeAuthorityScope with feeChargeParties, allocationCid, extraArgs)
+          ExecuteFeeAllocation
+
+data FeeScopeParties = FeeScopeParties with
+    guardianGovernance : Party
+    feeCustody         : Party
+    feeInstrumentAdmin : Party
+    payer              : Party
+
+allocateFeeScopeParties : Text -> Script FeeScopeParties
+allocateFeeScopeParties partyHintPrefix = do
+  guardianGovernance <- allocateParty (partyHintPrefix <> "Governance")
+  feeCustody <- allocateParty (partyHintPrefix <> "FeeCustody")
+  feeInstrumentAdmin <- allocateParty (partyHintPrefix <> "FeeInstrumentAdmin")
+  payer <- allocateParty (partyHintPrefix <> "Payer")
+  pure FeeScopeParties with ..
+
+feeChargePartiesOf : FeeScopeParties -> FeeChargeParties
+feeChargePartiesOf parties = FeeChargeParties with
+  guardianGovernance = parties.guardianGovernance
+  feeRecipient = parties.feeCustody
+  payer = parties.payer
+
+-- | Which allocation controller the hostile view sets to guardianGovernance.
+data ControllerNamedAsGuardianGovernance = ExecutorIsGuardianGovernance | ReceiverIsGuardianGovernance
+  deriving (Eq, Show)
+
+-- | Admin-signed allocation whose view names guardianGovernance as one controller and whose
+-- execute body creates a 'RegistryAuthorityProbe' signed by guardianGovernance.
+allocateAllocationNamingGuardianGovernance : FeeScopeParties -> ControllerNamedAsGuardianGovernance -> Script (ContractId Allocation)
+allocateAllocationNamingGuardianGovernance parties controllerNamed = do
+  now <- getTime
+  let instrument = InstrumentId with admin = parties.feeInstrumentAdmin, id = "MOCK"
+      validSpec = mkAllocationSpec parties.payer parties.feeCustody instrument 1.0 now
+      hostileSpec = case controllerNamed of
+        ExecutorIsGuardianGovernance ->
+          validSpec with settlement = validSpec.settlement with executor = parties.guardianGovernance
+        ReceiverIsGuardianGovernance ->
+          validSpec with transferLeg = validSpec.transferLeg with receiver = parties.guardianGovernance
+  cid <- submit (actAs parties.payer <> actAs parties.feeInstrumentAdmin) do
+    createCmd HostileFeeAllocation with
+      admin = parties.feeInstrumentAdmin
+      allocation = hostileSpec
+      attack = CreateProbeSignedBy parties.guardianGovernance
+  pure (toInterfaceContractId @Allocation cid)
+
+data FeeExecutionPath = ExecuteWithoutScope | ExecuteInScope
+  deriving (Eq, Show)
+
+submitHarnessFeeExecution : FeeScopeParties -> FeeExecutionPath -> ContractId Allocation -> Script (Either SubmitError ())
+submitHarnessFeeExecution parties executionPath allocationCid = do
+  harnessCid <- submit parties.guardianGovernance do
+    createCmd GuardianGovernanceFeeExecutionHarness with guardianGovernance = parties.guardianGovernance
+  let feeChargeParties = feeChargePartiesOf parties
+      submitters = actAs parties.guardianGovernance <> actAs parties.payer <> actAs parties.feeCustody
+  trySubmit submitters $ case executionPath of
+    ExecuteWithoutScope -> exerciseCmd harnessCid ExecuteFeeAllocationWithoutScope with
+      feeChargeParties, allocationCid, extraArgs = emptyExtraArgs
+    ExecuteInScope -> exerciseCmd harnessCid ExecuteFeeAllocationInScope with
+      feeChargeParties, allocationCid, extraArgs = emptyExtraArgs
+
+isFeeScopeRejection : Either SubmitError a -> Bool
+isFeeScopeRejection executionResult = case executionResult of
+  Left (AuthorizationError _) -> True
+  Left (FailureStatusError failureStatus) ->
+    "fee allocation controllers include guardianGovernance" `T.isInfixOf` failureStatus.message
+  _ -> False
+
+-- | Control: without the scope, a view that names guardianGovernance gives the registry body
+-- guardianGovernance authority. The scope tests below are meaningful only while this holds.
+testExecuteWithoutScopeLeaksGuardianGovernanceAuthority : Script ()
+testExecuteWithoutScopeLeaksGuardianGovernanceAuthority = do
+  parties <- allocateFeeScopeParties "Leak"
+  allocationCid <- allocateAllocationNamingGuardianGovernance parties ExecutorIsGuardianGovernance
+  executionResult <- submitHarnessFeeExecution parties ExecuteWithoutScope allocationCid
+  case executionResult of
+    Right () -> pure ()
+    Left executionError -> abort ("control: execute without scope rejected: " <> show executionError)
+  probes <- query @RegistryAuthorityProbe parties.guardianGovernance
+  map (\(_, probe) -> probe.probedParty) probes === [parties.guardianGovernance]
+
+-- | The scope rejects each allocation that names guardianGovernance as a controller, from a
+-- context that holds guardianGovernance authority.
+testFeeChargeScopeRejectsAllocationNamingGuardianGovernance : Script ()
+testFeeChargeScopeRejectsAllocationNamingGuardianGovernance = do
+  parties <- allocateFeeScopeParties "Scope"
+  unexpectedOutcomes <- forA [ExecutorIsGuardianGovernance, ReceiverIsGuardianGovernance] \controllerNamed -> do
+    allocationCid <- allocateAllocationNamingGuardianGovernance parties controllerNamed
+    executionResult <- submitHarnessFeeExecution parties ExecuteInScope allocationCid
+    pure $ if isFeeScopeRejection executionResult
+      then None
+      else Some (show controllerNamed <> ": " <> either show (const "accepted") executionResult)
+  checkNoAttackAccepted "fee scope with a guardianGovernance controller" (catOptionals unexpectedOutcomes)
+  probes <- query @RegistryAuthorityProbe parties.guardianGovernance
+  probes === []
+
+-- | The scope 'ensure' rejects guardianGovernance as payer or fee recipient.
+testFeeChargeScopeEnsureRejectsGuardianGovernance : Script ()
+testFeeChargeScopeEnsureRejectsGuardianGovernance = do
+  parties <- allocateFeeScopeParties "Scope"
+  (allocationCid, _) <- mintAndAllocate parties.feeInstrumentAdmin parties.payer parties.feeCustody
+    (InstrumentId with admin = parties.feeInstrumentAdmin, id = "MOCK") 1.0
+  let validParties = feeChargePartiesOf parties
+      -- Columns: case name | fee charge parties | expect a commit
+      scopeCases =
+        [ ("payer is guardianGovernance", (validParties with payer = parties.guardianGovernance), False)
+        , ("fee recipient is guardianGovernance", (validParties with feeRecipient = parties.guardianGovernance), False)
+        , ("payer and fee custody", validParties, True)
+        ]
+  unexpectedOutcomes <- forA scopeCases \(caseName, feeChargeParties, expectCommit) -> do
+    createResult <- trySubmit (actAs feeChargeParties.payer <> actAs feeChargeParties.feeRecipient) do
+      createCmd FeeChargeAuthorityScope with feeChargeParties, allocationCid, extraArgs = emptyExtraArgs
+    pure $ case (expectCommit, createResult) of
+      (True, Right _) -> None
+      (False, Left (FailureStatusError failureStatus))
+        | "PreconditionFailed" `T.isInfixOf` failureStatus.errorId -> None
+      _ -> Some (caseName <> ": " <> either show (const "committed") createResult)
+  checkNoAttackAccepted "fee scope ensure" (catOptionals unexpectedOutcomes)
+
+-- | Upper bound on the events 'parentChoicesOfExercise' visits.
+maxVisitedTreeEvents : Int
+maxVisitedTreeEvents = 1000
+
+data TreeEventWithParentChoice = TreeEventWithParentChoice with
+    parentChoice : Optional Text
+    treeEvent    : TreeEvent
+
+-- | The parent choice of each exercise of @choiceName@ in @tree@. Aborts past 'maxVisitedTreeEvents'.
+parentChoicesOfExercise : Text -> TransactionTree -> Script [Optional Text]
+parentChoicesOfExercise choiceName tree = do
+  let visitNextEvent (worklist, parentChoices) _ = case worklist of
+        [] -> ([], parentChoices)
+        TreeEventWithParentChoice parentChoice treeEvent :: remaining -> case treeEvent of
+          CreatedEvent _ -> (remaining, parentChoices)
+          ExercisedEvent exercised ->
+            ( map (TreeEventWithParentChoice (Some exercised.choice)) exercised.childEvents ++ remaining
+            , if exercised.choice == choiceName then parentChoice :: parentChoices else parentChoices )
+      initialWorklist = map (TreeEventWithParentChoice None) tree.rootEvents
+      (unvisited, parentChoices) = foldl visitNextEvent (initialWorklist, []) [1 .. maxVisitedTreeEvents]
+  assertMsg "transaction tree exceeds maxVisitedTreeEvents" (null unvisited)
+  pure parentChoices
+
+-- | A paid publish executes the fee allocation as the only child of 'ExecuteFeeAllocation'.
+testPaidPublishExecutesAllocationInsideScope : Script ()
+testPaidPublishExecutesAllocationInsideScope = do
+  bridge <- setupPaidChargeBridge MessageFeeRaised
+  feeAllocation <- mintAndAllocate bridge.feeRegistryAdmin bridge.publisher bridge.feeRecipient bridge.feeInstrument
+    (feeToDecimal (feeDueAtChargePoint ChargeOnPublish))
+  coreStateDisclosure <- fromSome <$> queryDisclosure bridge.guardianGovernance bridge.coreStateCid
+  publishTree <- submitTree (actAs bridge.publisher <> disclose coreStateDisclosure) do
+    exerciseCmd bridge.publisherEmitterCid PublishMessage with
+      nonce = 0, payload = parseHexTextOrAbort "00", consistencyLevel = 0
+      coreStateCid = bridge.coreStateCid, payer = bridge.publisher, feeAllocation = Some feeAllocation
+  parentChoices <- parentChoicesOfExercise "Allocation_ExecuteTransfer" publishTree
+  parentChoices === [Some "ExecuteFeeAllocation"]
+  scopeParentChoices <- parentChoicesOfExercise "ExecuteFeeAllocation" publishTree
+  scopeParentChoices === [Some "ChargeMessageFee"]
+
+-- | Holds the authority of the scope signatories, payer and fee recipient. Executes an allocation
+-- directly, so a test sees what Daml authorization alone accepts.
+template PayerAndFeeCustodyFeeExecutionHarness
+  with
+    feeChargeParties : FeeChargeParties
+  where
+    signatory feeChargeParties.payer, feeChargeParties.feeRecipient
+
+    nonconsuming choice ExecuteFeeAllocationSkippingControllersCheck : ()
+      with
+        allocationCid : ContractId Allocation
+      controller feeChargeParties.payer
+      do
+        _ <- exercise allocationCid Allocation_ExecuteTransfer with extraArgs = emptyExtraArgs
+        pure ()
+
+-- | The scope authority alone satisfies the payer and fee recipient controllers (control), and
+-- Daml authorization rejects each allocation that names guardianGovernance, naming that party.
+testScopeAuthorityAloneRejectsAllocationNamingGuardianGovernance : Script ()
+testScopeAuthorityAloneRejectsAllocationNamingGuardianGovernance = do
+  parties <- allocateFeeScopeParties "Unchecked"
+  let feeChargeParties = feeChargePartiesOf parties
+  harnessCid <- submit (actAs parties.payer <> actAs parties.feeCustody) do
+    createCmd PayerAndFeeCustodyFeeExecutionHarness with feeChargeParties
+  let feeInstrument = InstrumentId with admin = parties.feeInstrumentAdmin, id = "MOCK"
+  (validAllocationCid, _) <- mintAndAllocate parties.feeInstrumentAdmin parties.payer parties.feeCustody feeInstrument 1.0
+  _ <- submit (actAs parties.payer <> actAs parties.feeCustody) do
+    exerciseCmd harnessCid ExecuteFeeAllocationSkippingControllersCheck with allocationCid = validAllocationCid
+  collectedFees <- mockBalance parties.feeInstrumentAdmin parties.feeCustody feeInstrument
+  collectedFees === 1.0
+  unexpectedOutcomes <- forA [ExecutorIsGuardianGovernance, ReceiverIsGuardianGovernance] \controllerNamed -> do
+    allocationCid <- allocateAllocationNamingGuardianGovernance parties controllerNamed
+    executionResult <- trySubmit (actAs parties.payer <> actAs parties.feeCustody) do
+      exerciseCmd harnessCid ExecuteFeeAllocationSkippingControllersCheck with allocationCid
+    pure $ case executionResult of
+      Left (AuthorizationError authorizationErrorMessage)
+        | partyToText parties.guardianGovernance `T.isInfixOf` authorizationErrorMessage -> None
+      _ -> Some (show controllerNamed <> ": " <> either show (const "accepted") executionResult)
+  checkNoAttackAccepted "scope authority with a guardianGovernance controller" (catOptionals unexpectedOutcomes)
+  probes <- query @RegistryAuthorityProbe parties.guardianGovernance
+  probes === []

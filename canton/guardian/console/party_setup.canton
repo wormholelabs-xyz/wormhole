@@ -1,0 +1,284 @@
+// The party setup ceremony, one step for each run. Needs prelude.canton and party_setup_lib.canton.
+// PARTY_SETUP_STEP:
+//   info     Guardian. Writes your participant id and your owner public key to GUARDIAN_INFO_FILE.
+//   request  Coordinator. Builds the plan from the info files and writes the unsigned transactions to REQUEST_FILE.
+//   review   Guardian. Checks REQUEST_FILE. Writes the hashes for your owner key to HASHES_FILE. Signs nothing.
+//   owner-sign  Guardian. Checks REQUEST_FILE again, runs your signer for each hash and writes the signatures to
+//            OWNER_SIGNATURES_OUTPUT_FILE. party_setup.sh runs it before sign when OWNER_SIGNATURES_FILE is not set,
+//            so that the signer time does not use up the token of the sign session.
+//   sign     Guardian. Checks REQUEST_FILE again, signs with your owner key, adds the consent of your participant to
+//            host each party, and writes RESPONSE_FILE.
+//   load     Coordinator. Joins the signatures of the RESPONSE_FILES and loads the transactions.
+//   verify   Guardian. Compares the topology that your participant shows with the plan. Writes PARTIES_FILE.
+
+val step = requiredEnvironmentVariable("PARTY_SETUP_STEP")
+
+// thisGuardian: the plan entry of this guardian. Your own participant id and your own owner key each appear exactly
+// once in the plan, both in the entry that has your name. No other guardian can check this for you.
+def thisGuardian(plan: CeremonyPlan): PlanGuardian = {
+  val guardianName = requiredEnvironmentVariable("GUARDIAN_NAME")
+  val (ownOwnerKey, _) = loadOwnerPublicKeyFile(requiredEnvironmentVariable("OWNER_PUBLIC_KEY_FILE"))
+  val ownEntry = plan.guardians.filter(_.name == guardianName) match {
+    case Seq(single) => single
+    case other => stop(s"the plan has ${other.size} guardians with your name '$guardianName', expected 1")
+  }
+  check(ownEntry.participantId == participant.id,
+    s"the plan gives your participant as ${ownEntry.participantId.toProtoPrimitive}; your participant is ${participant.id.toProtoPrimitive}")
+  check(ownEntry.ownerKey.fingerprint == ownOwnerKey.fingerprint,
+    s"the plan gives your owner key as ${ownEntry.ownerFingerprintText}; your owner public key file has ${ownOwnerKey.fingerprint.toProtoPrimitive}")
+  check(plan.guardians.count(_.participantId == participant.id) == 1, "your participant appears more than once in the plan")
+  check(plan.guardians.count(_.ownerKey.fingerprint == ownOwnerKey.fingerprint) == 1, "your owner key appears more than once in the plan")
+  ownEntry
+}
+
+// checkedRequest: the request, after every check that a guardian makes before it signs.
+def checkedRequest(): (CeremonyRequest, PlanGuardian, Seq[(CeremonyTransaction, RequestedTransaction)]) = {
+  val request = parseRequest(readJsonFile(requiredEnvironmentVariable("REQUEST_FILE"), "request"))
+  checkPlanPolicy(request.plan)
+  checkSynchronizerOfPlan(request.plan)
+  val ownEntry = thisGuardian(request.plan)
+  val transactions = checkRequestFollowsPlan(request)
+  describePlan(request.plan)
+  say(s"plan digest ${planDigest(request.plan)} (compare it with the other guardians)")
+  (request, ownEntry, transactions)
+}
+
+def stepInfo(): Unit = {
+  val guardianName = requiredEnvironmentVariable("GUARDIAN_NAME")
+  check(guardianNamePattern.matches(guardianName), s"GUARDIAN_NAME '$guardianName' has characters outside [A-Za-z0-9._-] or is longer than 64")
+  val (ownerKey, ownerKeyDer) = loadOwnerPublicKeyFile(requiredEnvironmentVariable("OWNER_PUBLIC_KEY_FILE"))
+  check(participant.health.initialized(), "your participant is not initialized")
+  val synchronizerText = logicalSynchronizerIdText
+  check(ownerKey.fingerprint != participant.id.uid.namespace.fingerprint, "your owner key is the namespace key of your participant")
+  say(s"participant ${participant.id.toProtoPrimitive}")
+  say(s"owner key fingerprint ${ownerKey.fingerprint.toProtoPrimitive}")
+  say(s"synchronizer $synchronizerText")
+  writeNewTextFile(requiredEnvironmentVariable("GUARDIAN_INFO_FILE"), Json.obj(
+    "name" -> Json.fromString(guardianName),
+    "participantId" -> Json.fromString(participant.id.toProtoPrimitive),
+    "ownerPublicKey" -> Json.fromString(bytesToHex(ownerKeyDer)),
+    "ownerFingerprint" -> Json.fromString(ownerKey.fingerprint.toProtoPrimitive),
+    "synchronizerId" -> Json.fromString(synchronizerText),
+  ).spaces2 + "\n", "guardian info")
+}
+
+def stepRequest(): Unit = {
+  val infoFiles = requiredEnvironmentVariable("GUARDIAN_INFO_FILES").split(",").toSeq.map(_.trim).filter(_.nonEmpty)
+  val guardians = infoFiles.map { infoFile =>
+    val infoJson = readJsonFile(infoFile, "guardian info")
+    checkJsonKeys(infoJson, Set("name", "participantId", "ownerPublicKey", "ownerFingerprint", "synchronizerId"), s"guardian info $infoFile")
+    check(jsonField[String](infoJson, "synchronizerId", infoFile) == logicalSynchronizerIdText,
+      s"$infoFile is for the synchronizer ${jsonField[String](infoJson, "synchronizerId", infoFile)}, expected $logicalSynchronizerIdText")
+    Json.obj("name" -> jsonField[Json](infoJson, "name", infoFile), "participantId" -> jsonField[Json](infoJson, "participantId", infoFile),
+      "ownerPublicKey" -> jsonField[Json](infoJson, "ownerPublicKey", infoFile))
+  }
+  val plan = parsePlan(Json.obj(
+    "synchronizerId" -> Json.fromString(logicalSynchronizerIdText),
+    "namespaceThreshold" -> Json.fromInt(requiredEnvironmentVariable("NAMESPACE_THRESHOLD").toIntOption.getOrElse(stop("NAMESPACE_THRESHOLD is not an integer"))),
+    "confirmationThreshold" -> Json.fromInt(requiredEnvironmentVariable("CONFIRMATION_THRESHOLD").toIntOption.getOrElse(stop("CONFIRMATION_THRESHOLD is not an integer"))),
+    "parties" -> Json.fromValues(optionalEnvironmentVariable("PARTY_SETUP_PARTY_NAMES").map(_.split(",").toSeq.map(_.trim)).getOrElse(standardPartyNames).map(Json.fromString)),
+    "guardians" -> Json.fromValues(guardians),
+  ))
+  checkPlanPolicy(plan)
+  val transactions = ceremonyTransactions(plan)
+  transactions.foreach(transaction => check(!transactionIsEffective(plan, transaction), s"${transaction.id} is effective already: this ceremony ran before"))
+  check(effectiveNamespaceDefinition(plan).isEmpty, "a decentralized namespace of these owner keys exists already")
+  plan.partyNames.foreach(partyName => check(effectivePartyHosting(plan, partyName).isEmpty, s"$partyName exists already in this namespace"))
+  describePlan(plan)
+  say(s"plan digest ${planDigest(plan)}")
+  writeNewTextFile(requiredEnvironmentVariable("REQUEST_FILE"), Json.obj(
+    "version" -> Json.fromInt(1),
+    "plan" -> planToJson(plan),
+    "transactions" -> Json.fromValues(transactions.map { transaction =>
+      val unsigned = buildUnsigned(transaction.mapping)
+      Json.obj(
+        "id" -> Json.fromString(transaction.id),
+        "description" -> Json.fromString(transaction.description),
+        "hash" -> Json.fromString(hashToSignHex(unsigned.hash.hash)),
+        "transaction" -> Json.fromString(bytesToBase64(unsigned.getCryptographicEvidence.toByteArray)),
+      )
+    }),
+  ).spaces2 + "\n", "ceremony request")
+}
+
+// ownTransactions: the transactions that this guardian signs with its owner key.
+def ownTransactions(ownEntry: PlanGuardian, transactions: Seq[(CeremonyTransaction, RequestedTransaction)]): Seq[(CeremonyTransaction, RequestedTransaction)] =
+  transactions.filter { case (planned, _) => planned.requiredOwners.exists(_.name == ownEntry.name) }
+
+def stepReview(): Unit = {
+  val (_, ownEntry, transactions) = checkedRequest()
+  val toSign = ownTransactions(ownEntry, transactions)
+  toSign.foreach { case (planned, requested) => say(s"to sign: ${hashToSignHex(requested.transaction.hash.hash)}  ${planned.id}: ${planned.description}") }
+  writeNewTextFile(requiredEnvironmentVariable("HASHES_FILE"), Json.fromValues(toSign.map { case (planned, requested) => Json.obj(
+    "id" -> Json.fromString(planned.id),
+    "description" -> Json.fromString(planned.description),
+    "hash" -> Json.fromString(hashToSignHex(requested.transaction.hash.hash)),
+  ) }).spaces2 + "\n", "hashes for your owner key")
+  say("PASS: the request follows the plan. Nothing is signed yet.")
+}
+
+// stepOwnerSign: runs your signer for each hash and writes the signatures in the form of OWNER_SIGNATURES_FILE.
+// It needs your participant only for the checks of the request, before the first signature.
+def stepOwnerSign(): Unit = {
+  checkFileIsNew(requiredEnvironmentVariable("RESPONSE_FILE"), "ceremony response")
+  val (_, ownEntry, transactions) = checkedRequest()
+  val signatures = ownTransactions(ownEntry, transactions).map { case (planned, requested) =>
+    val hash = requested.transaction.hash.hash
+    val signature = signWithOwnerKey(hash, ownEntry.ownerKey, ownEntry.ownerKeyDer, planned.id)
+    say(s"owner signature of ${planned.id}")
+    hashToSignHex(hash) -> Json.fromString(bytesToHex(rawSignatureBytes(signature)))
+  }
+  writeNewTextFile(requiredEnvironmentVariable("OWNER_SIGNATURES_OUTPUT_FILE"), Json.obj(signatures: _*).noSpaces + "\n", "owner signatures")
+}
+
+def stepSign(): Unit = {
+  checkFileIsNew(requiredEnvironmentVariable("RESPONSE_FILE"), "ceremony response")
+  val (request, ownEntry, transactions) = checkedRequest()
+  val signed = ownTransactions(ownEntry, transactions).map { case (planned, requested) =>
+    val ownerSigned: GenericSignedTopologyTransaction = SignedTopologyTransaction.withSignature(
+      requested.transaction, signWithOwnerKey(requested.transaction.hash.hash, ownEntry.ownerKey, ownEntry.ownerKeyDer, planned.id),
+      isProposal = false, protocolVersion)
+    // The consent to host is a signature of your participant with its own namespace key.
+    val withHostConsent =
+      if (planned.requiredHosts.exists(_.name == ownEntry.name))
+        participant.topology.transactions.sign(Seq(ownerSigned), synchronizerTopologyStore, signedBy = Seq(participant.id.uid.namespace.fingerprint)) match {
+          case Seq(single) => single
+          case other => stop(s"${planned.id}: the participant returned ${other.size} transactions, expected 1")
+        }
+      else ownerSigned
+    check(withHostConsent.transaction.hash == requested.transaction.hash, s"${planned.id}: the participant returned a different transaction")
+    say(s"signed ${planned.id} (${withHostConsent.signatures.size} signatures)")
+    Json.obj(
+      "id" -> Json.fromString(planned.id),
+      "hash" -> Json.fromString(hashToSignHex(requested.transaction.hash.hash)),
+      "signedTransaction" -> Json.fromString(bytesToBase64(withHostConsent.toByteString.toByteArray)),
+    )
+  }
+  writeNewTextFile(requiredEnvironmentVariable("RESPONSE_FILE"), Json.obj(
+    "version" -> Json.fromInt(1),
+    "guardian" -> Json.fromString(ownEntry.name),
+    "planDigest" -> Json.fromString(planDigest(request.plan)),
+    "signed" -> Json.fromValues(signed),
+  ).spaces2 + "\n", "ceremony response")
+}
+
+def stepLoad(): Unit = {
+  val request = parseRequest(readJsonFile(requiredEnvironmentVariable("REQUEST_FILE"), "request"))
+  checkPlanPolicy(request.plan)
+  checkSynchronizerOfPlan(request.plan)
+  val transactions = checkRequestFollowsPlan(request)
+  val responseFiles = requiredEnvironmentVariable("RESPONSE_FILES").split(",").toSeq.map(_.trim).filter(_.nonEmpty)
+  // signaturesById: for each transaction id, the signatures of every response.
+  val signaturesById = scala.collection.mutable.Map.empty[String, Set[TopologyTransactionSignature]].withDefaultValue(Set.empty)
+  val respondedGuardians = responseFiles.map { responseFile =>
+    val responseJson = readJsonFile(responseFile, "response")
+    checkJsonKeys(responseJson, Set("version", "guardian", "planDigest", "signed"), s"response $responseFile")
+    val guardianName = jsonField[String](responseJson, "guardian", responseFile)
+    val guardian = request.plan.guardians.find(_.name == guardianName).getOrElse(stop(s"$responseFile is of '$guardianName', who is not in the plan"))
+    check(jsonField[String](responseJson, "planDigest", responseFile) == planDigest(request.plan), s"$responseFile is for another plan")
+    val expectedIds = ownTransactions(guardian, transactions).map(_._1.id)
+    val signedJsons = jsonField[Vector[Json]](responseJson, "signed", responseFile)
+    check(signedJsons.map(jsonField[String](_, "id", responseFile)) == expectedIds,
+      s"$responseFile signs ${signedJsons.map(jsonField[String](_, "id", responseFile)).mkString(",")}, expected ${expectedIds.mkString(",")}")
+    signedJsons.foreach { signedJson =>
+      val id = jsonField[String](signedJson, "id", responseFile)
+      val (planned, requested) = transactions.find(_._1.id == id).getOrElse(stop(s"$responseFile: unknown transaction $id"))
+      val signedTransaction = decodeSignedTopologyTransaction(
+        base64ToBytes(jsonField[String](signedJson, "signedTransaction", responseFile), s"$responseFile $id"), s"$responseFile: $id")
+      check(signedTransaction.transaction.hash == requested.transaction.hash, s"$responseFile: $id is a signature of another transaction")
+      val signatures: Set[TopologyTransactionSignature] = signedTransaction.signatures.forgetNE
+      val allowedSigners = Set(guardian.ownerKey.fingerprint) ++
+        (if (planned.requiredHosts.exists(_.name == guardian.name)) Set(guardian.participantId.uid.namespace.fingerprint) else Set.empty[Fingerprint])
+      check(signatures.map(_.authorizingLongTermKey) == allowedSigners,
+        s"$responseFile: $id is signed by ${signatures.map(_.authorizingLongTermKey.toProtoPrimitive).toSeq.sorted.mkString(",")}, " +
+          s"expected ${allowedSigners.map(_.toProtoPrimitive).toSeq.sorted.mkString(",")}")
+      val ownerSignatureBytes = rawSignatureBytes(signatures.find(_.authorizingLongTermKey == guardian.ownerKey.fingerprint).get.signature)
+      check(ownerSignatureIsValid(guardian.ownerKeyDer, requested.transaction.hash.hash.getCryptographicEvidence.toByteArray, ownerSignatureBytes),
+        s"$responseFile: the owner signature of $id is not valid")
+      signaturesById(id) = signaturesById(id) ++ signatures
+    }
+    guardian.name
+  }
+  check(respondedGuardians.distinct.size == respondedGuardians.size, "two responses are of the same guardian")
+  val fullySigned = transactions.map { case (planned, requested) =>
+    val signatures = signaturesById(planned.id)
+    val requiredSigners = planned.requiredOwners.map(_.ownerKey.fingerprint).toSet ++ planned.requiredHosts.map(_.participantId.uid.namespace.fingerprint)
+    val missingSigners = requiredSigners -- signatures.map(_.authorizingLongTermKey)
+    check(missingSigners.isEmpty, s"${planned.id} has no signature of ${missingSigners.map(_.toProtoPrimitive).toSeq.sorted.mkString(",")}. " +
+      "The creation of the namespace and of each party needs every guardian.")
+    val signed: GenericSignedTopologyTransaction = SignedTopologyTransaction.withTopologySignatures(
+      requested.transaction, NonEmpty.from(signatures.toSeq).getOrElse(stop(s"${planned.id} has no signature")), isProposal = false, protocolVersion)
+    (planned, signed)
+  }
+  say(s"every signature is present: ${fullySigned.size} transactions")
+  // Load in the ceremony order. A later transaction needs the earlier ones to be effective.
+  fullySigned.foreach { case (planned, signed) =>
+    if (transactionIsEffective(request.plan, planned)) say(s"${planned.id} is effective already")
+    else {
+      participant.topology.transactions.load(Seq(signed), synchronizerTopologyStore)
+      awaitTopology(planned.id)(transactionIsEffective(request.plan, planned))
+      say(s"loaded ${planned.id}")
+    }
+  }
+  say("PASS: the namespace and the parties exist")
+}
+
+// checkEffectiveTopologyIsPlan: what your participant shows is exactly the plan.
+def stepVerify(): Unit = {
+  val request = parseRequest(readJsonFile(requiredEnvironmentVariable("REQUEST_FILE"), "request"))
+  checkPlanPolicy(request.plan)
+  checkSynchronizerOfPlan(request.plan)
+  val ownEntry = thisGuardian(request.plan)
+  val plan = request.plan
+  val namespaceDefinition = effectiveNamespaceDefinition(plan).getOrElse(stop("your participant shows no decentralized namespace of the plan"))
+  check(namespaceDefinition == namespaceDefinitionMapping(plan), s"the namespace differs from the plan: $namespaceDefinition")
+  say(s"namespace ${namespaceDefinition.namespace.fingerprint.toProtoPrimitive}: threshold ${namespaceDefinition.threshold.value} of ${namespaceDefinition.owners.size} owner keys")
+  val expectedHosts = plan.guardians.map(_.participantId).toSet
+  val expectedKeys = plan.guardians.map(_.ownerKey.fingerprint).toSet
+  val hostings = plan.partyNames.map { partyName =>
+    val hosting = effectivePartyHosting(plan, partyName).getOrElse(stop(s"your participant shows no hosting of $partyName"))
+    // Each field alone for a precise error, then the complete mapping.
+    check(hosting.partyId.namespace == namespaceDefinition.namespace, s"$partyName is outside the guardian namespace")
+    hosting.participants.foreach { host =>
+      check(host.permission == ParticipantPermission.Confirmation, s"$partyName: ${host.participantId.toProtoPrimitive} has ${host.permission}, expected Confirmation")
+      check(!host.onboarding, s"$partyName: ${host.participantId.toProtoPrimitive} is onboarding")
+    }
+    check(hosting.participants.map(_.participantId).toSet == expectedHosts, s"$partyName has other hosts than the plan")
+    check(hosting.threshold == plan.confirmationThreshold, s"$partyName has the confirmation threshold ${hosting.threshold.value}, expected ${plan.confirmationThreshold.value}")
+    val signingKeys = hosting.partySigningKeysWithThreshold.getOrElse(stop(s"$partyName has no signing keys"))
+    check(signingKeys.keys.map(_.fingerprint).forgetNE == expectedKeys, s"$partyName has other signing keys than the plan")
+    check(signingKeys.threshold == plan.namespaceThreshold, s"$partyName has the signing threshold ${signingKeys.threshold.value}, expected ${plan.namespaceThreshold.value}")
+    check(hosting == partyHostingMapping(plan, partyName), s"$partyName differs from the plan: $hosting")
+    check(hosting.participants.count(_.participantId == ownEntry.participantId) == 1, s"your participant is not exactly one host of $partyName")
+    say(s"${hosting.partyId.toProtoPrimitive}: ${hosting.participants.size} hosts at Confirmation, confirmation threshold ${hosting.threshold.value}, " +
+      s"signing keys ${signingKeys.threshold.value} of ${signingKeys.keys.size}")
+    hosting
+  }
+  // Custody hosting comparison: one namespace, and the same hosts, threshold and keys for each party.
+  check(hostings.map(_.partyId.namespace).distinct.size == 1, "the parties are in different namespaces")
+  check(hostings.map(_.participants.toSet).distinct.size == 1, "the parties have different hosts")
+  check(hostings.map(_.threshold).distinct.size == 1, "the parties have different confirmation thresholds")
+  check(hostings.map(_.partySigningKeysWithThreshold).distinct.size == 1, "the parties have different signing keys")
+  writeNewTextFile(requiredEnvironmentVariable("PARTIES_FILE"), Json.obj(
+    "synchronizerId" -> Json.fromString(plan.synchronizerId),
+    "namespace" -> Json.fromString(namespaceDefinition.namespace.fingerprint.toProtoPrimitive),
+    "namespaceThreshold" -> Json.fromInt(plan.namespaceThreshold.value),
+    "confirmationThreshold" -> Json.fromInt(plan.confirmationThreshold.value),
+    "ownerFingerprints" -> Json.fromValues(expectedKeys.map(_.toProtoPrimitive).toSeq.sorted.map(Json.fromString)),
+    "hostingParticipants" -> Json.fromValues(expectedHosts.map(_.toProtoPrimitive).toSeq.sorted.map(Json.fromString)),
+    "parties" -> Json.obj(plan.partyNames.map(partyName => partyName -> Json.fromString(planPartyId(plan, partyName).toProtoPrimitive)): _*),
+  ).spaces2 + "\n", "party record")
+  say("PASS: the topology on your participant is the plan")
+}
+
+step match {
+  case "info" => stepInfo()
+  case "request" => stepRequest()
+  case "review" => stepReview()
+  case "owner-sign" => stepOwnerSign()
+  case "sign" => stepSign()
+  case "load" => stepLoad()
+  case "verify" => stepVerify()
+  case other => stop(s"unknown PARTY_SETUP_STEP '$other'")
+}
+finished(s"party_setup $step")

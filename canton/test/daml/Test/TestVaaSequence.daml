@@ -1,0 +1,206 @@
+-- | uint64 VAA sequences (F-24) and SetMessageFee ordered by VAA timestamp (F-25).
+-- Fixtures: node/pkg/cantonclient/vaa_sequence_vectorgen_test.go, signed by devnet key 0 under set 0.
+module Test.TestVaaSequence where
+
+import Daml.Script
+import DA.Action (foldlA)
+import DA.Assert ((===))
+import DA.Either (isLeft, isRight)
+import DA.Foldable (forA_)
+import DA.Optional (fromSome)
+import Wormhole.Core.Bytes
+import Wormhole.Core.Replay (ReplayNode, replayNodeSplitThreshold)
+import Wormhole.Core.State
+import Wormhole.Core.VAA
+import Test.TestCore (setupWithPartyLabel)
+import Test.TestGovernanceBounds (createCoreState, genesisStateWithLabel, readCoreState, submitGovernanceVAA, trySubmitGovernanceVAA)
+import Test.TestRedTeamCore (checkAttackFailedWith)
+import Test.TestReplay (registerReplayRoot)
+
+-- | GuardianSetUpgrade(chain 0, new index 1, [devnet key 1]), sequence 2^63.
+highBitGuardianSetUpgradeVAA : EncodedVaa
+highBitGuardianSetUpgradeVAA = parseHexTextOrAbort "010000000001003ff695e4cab2500145dc625c97066415cfdfa296bae34ddf804b33688aceda2454edf98e4901163c4ff6b236fd23501871c1c9c246fb2db4d220e0badca5ba74006553f100000000000001000000000000000000000000000000000000000000000000000000000000000480000000000000000000000000000000000000000000000000000000000000000000000000436f7265020000000000010188d7d8b32a9105d228100e72dffe2fae0705d31c"
+
+-- | SetMessageFee(chain 75, fee 1000) at 1700000000, sequence 2^64 - 1.
+maxSequenceSetMessageFeeVAA : EncodedVaa
+maxSequenceSetMessageFeeVAA = parseHexTextOrAbort "010000000001005d07c05e9bb2b129c271fda455f0e9f50e709a7d0886dc81bcb7d816a61fb84b09b357770009c0a478c885931d3f234d710f74b42d82ea29b50b6ca28d7fecce006553f1000000000000010000000000000000000000000000000000000000000000000000000000000004ffffffffffffffff0000000000000000000000000000000000000000000000000000000000436f726503004b00000000000000000000000000000000000000000000000000000000000003e8"
+
+-- | TransferFees(chain 75, amount 13, recipient 0xd6 x 32), sequence 2^63 + 1.
+highBitTransferFeesVAA : EncodedVaa
+highBitTransferFeesVAA = parseHexTextOrAbort "010000000001000eef3d793612d613bde8831c89446910e061ef5341beb20a0f8ccb8c8d33b9b0576dda58a987012cd96e7d0801d29c5f82df744e4cc0721d4bdb18b2ed7ba3cb016553f100000000000001000000000000000000000000000000000000000000000000000000000000000480000000000000010000000000000000000000000000000000000000000000000000000000436f726504004b000000000000000000000000000000000000000000000000000000000000000dd6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
+
+-- | ContractUpgrade(chain 75, new contract 0xcc x 32), sequence 0xc000000000000000.
+highBitContractUpgradeVAA : EncodedVaa
+highBitContractUpgradeVAA = parseHexTextOrAbort "010000000001000bc128e807a7025ed7a76aa53d494a6b4803b8295269ac3c66d40519b2443b537e3d9fac8336459987fcf1be495bf573ba190dcdcd1eb30d92a6311a01a152ec006553f1000000000000010000000000000000000000000000000000000000000000000000000000000004c0000000000000000000000000000000000000000000000000000000000000000000000000436f726501004bcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+-- | App VAA from chain 2, emitter 0xaa x 32, sequence 2^63 + 5.
+highBitAppMessageVAA : EncodedVaa
+highBitAppMessageVAA = parseHexTextOrAbort "01000000000100c1cf7dfe6a2f4e3f764b72eae0c3a1edf86c0db26ad75992d7125940aab60f5c02d0c17b3e00fca70e14ef8c37096ba7685a438f73c2d3d91646a97ce419bcde016553f100000000000002aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa80000000000000050063616e746f6e20686967682d6269742073657175656e6365"
+
+-- | SetMessageFee 2000 at 1700000110, sequence 2^63 + 10.
+feeOrderLaterTimestampVAA : EncodedVaa
+feeOrderLaterTimestampVAA = parseHexTextOrAbort "0100000000010069f76bff752c23392982a193f0a5fd3712fa8ef2e533f632434ed54dbf28f21848dd09275498faf3818fef14ce2348cb97a2e999ae459ceaca3200fae38a0e82016553f16e0000000000010000000000000000000000000000000000000000000000000000000000000004800000000000000a0000000000000000000000000000000000000000000000000000000000436f726503004b00000000000000000000000000000000000000000000000000000000000007d0"
+
+-- | SetMessageFee 3000 at 1700000100, sequence 2^63 + 11.
+feeOrderEarlierTimestampVAA : EncodedVaa
+feeOrderEarlierTimestampVAA = parseHexTextOrAbort "01000000000100ed446a68b396cf8989b23c58ac816526f0e4fbacd4795dbaafd4687c1369c66e2265d026d914ba06817c5ff2ac82c8924711b2dc1e3ae2d8691abf9084ff39ec006553f1640000000000010000000000000000000000000000000000000000000000000000000000000004800000000000000b0000000000000000000000000000000000000000000000000000000000436f726503004b0000000000000000000000000000000000000000000000000000000000000bb8"
+
+-- | SetMessageFee 4000 at 1700000110, sequence 2^63 + 12.
+feeOrderSameTimestampVAA : EncodedVaa
+feeOrderSameTimestampVAA = parseHexTextOrAbort "010000000001002e4bdb6d59782b628d1b021161440b88d87bd2df614323d0dcc6e4aa5f8978cb5c4aeb9da0af8c17ca05ce72f2aaf6217e17d63f59c945bffc0790db03773105016553f16e0000000000010000000000000000000000000000000000000000000000000000000000000004800000000000000c0000000000000000000000000000000000000000000000000000000000436f726503004b0000000000000000000000000000000000000000000000000000000000000fa0"
+
+-- | SetMessageFee 5000 at 1700000120, sequence 3.
+feeOrderNewerTimestampLowerSequenceVAA : EncodedVaa
+feeOrderNewerTimestampLowerSequenceVAA = parseHexTextOrAbort "01000000000100265f35800a0cd420c2d3c21dc5d406eaf01430004d13d90eace76856ab41cf7b260c74321f461a29cd73be9f82fcfc4d3682245e5550f4f66d574b945a93302c006553f178000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000030000000000000000000000000000000000000000000000000000000000436f726503004b0000000000000000000000000000000000000000000000000000000000001388"
+
+feeOrderFailureText : Text
+feeOrderFailureText = "setMessageFee: VAA timestamp is not after the last applied message fee change"
+
+vaaSequenceOf : Text -> VaaSequence
+vaaSequenceOf = parseHexTextOrAbort
+
+-- | 'VaaSequence' has exactly one form: 16 lowercase hex digits.
+testVaaSequenceParsesExactlyEightBytes : Script ()
+testVaaSequenceParsesExactlyEightBytes =
+  forA_
+    [ ("zero", "0000000000000000", True)
+    , ("high bit", "8000000000000000", True)
+    , ("2^64 - 1", "ffffffffffffffff", True)
+    , ("15 digits", "800000000000000", False)
+    , ("17 digits", "80000000000000000", False)
+    , ("uppercase digit", "800000000000000A", False)
+    , ("non-hex digit", "800000000000000g", False)
+    , ("empty", "", False)
+    ] \(caseName, sequenceHex, isWellFormed) -> do
+      let parsed = parseHexText @VaaSequence sequenceHex
+      assertMsg (caseName <> ": parse outcome") (isRight parsed == isWellFormed)
+      case parsed of
+        Right vaaSequence -> do
+          assertMsg (caseName <> ": not well-formed after parse") (checkHexValueIsWellFormed vaaSequence)
+          hexTextOf vaaSequence === sequenceHex
+        Left _ -> pure ()
+
+data HighBitGovernanceCase = HighBitGovernanceCase with
+    caseName            : Text
+    encodedVAA          : EncodedVaa
+    expectedSequenceHex : Text
+    checkSuccessor      : Party -> CoreState -> CoreState -> Script ()
+
+-- | Each core governance action with a sequence of 2^63 or more parses and applies.
+testHighBitSequenceGovernanceActionsApply : Script ()
+testHighBitSequenceGovernanceActionsApply =
+  forA_
+    [ HighBitGovernanceCase "GuardianSetUpgrade" highBitGuardianSetUpgradeVAA "8000000000000000" \_ before after -> do
+        after.guardianSetIndex === before.guardianSetIndex + 1
+        checkMessageFeeIsUnchanged before after
+    , HighBitGovernanceCase "SetMessageFee" maxSequenceSetMessageFeeVAA "ffffffffffffffff" \_ _ after -> do
+        after.messageFee === 1000
+        after.messageFeeGovernanceTimestampSeconds === Some 1700000000
+    , HighBitGovernanceCase "TransferFees" highBitTransferFeesVAA "8000000000000001" \guardianGovernance before after -> do
+        authorizations <- query @FeeWithdrawalAuthorization guardianGovernance
+        map (\(_, authorization) -> authorization.amount) authorizations === [13]
+        checkMessageFeeIsUnchanged before after
+    , HighBitGovernanceCase "ContractUpgrade" highBitContractUpgradeVAA "c000000000000000" \_ before after -> do
+        after.guardianSetIndex === before.guardianSetIndex
+        checkMessageFeeIsUnchanged before after
+    ] \governanceCase -> do
+      (parseVAA governanceCase.encodedVAA).sequence === vaaSequenceOf governanceCase.expectedSequenceHex
+      (guardianGovernance, coreStateCid) <- setupWithPartyLabel ("-HighBit" <> governanceCase.caseName) None
+      before <- readCoreState guardianGovernance coreStateCid
+      successorCid <- submitGovernanceVAA guardianGovernance coreStateCid governanceCase.encodedVAA
+      after <- readCoreState guardianGovernance successorCid
+      governanceCase.checkSuccessor guardianGovernance before after
+      replayResult <- trySubmitGovernanceVAA guardianGovernance successorCid governanceCase.encodedVAA
+      assertMsg (governanceCase.caseName <> ": replay accepted") (isLeft replayResult)
+
+checkMessageFeeIsUnchanged : CoreState -> CoreState -> Script ()
+checkMessageFeeIsUnchanged before after = do
+  after.messageFee === before.messageFee
+  after.messageFeeGovernanceTimestampSeconds === before.messageFeeGovernanceTimestampSeconds
+
+-- | An app VAA with a sequence of 2^63 or more verifies and consumes; the replay fails.
+testHighBitSequenceAppVaaVerifiesAndConsumes : Script ()
+testHighBitSequenceAppVaaVerifiesAndConsumes = do
+  (guardianGovernance, coreStateCid) <- setupWithPartyLabel "-HighBitApp" None
+  integrator <- allocateParty "HighBitIntegrator"
+  _ <- registerReplayRoot guardianGovernance integrator "high-bit"
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  verifiedVAA <- submit (actAs integrator <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid ParseAndVerifyVAA with verifier = integrator, encodedVAA = highBitAppMessageVAA
+  verifiedVAA.sequence === vaaSequenceOf "8000000000000005"
+  [(rootCid, _)] <- query @ReplayNode integrator
+  (consumedVAA, _) <- submit (actAs integrator <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = highBitAppMessageVAA, consumer = integrator, namespace = "high-bit", replayNodeCid = rootCid
+  consumedVAA.sequence === vaaSequenceOf "8000000000000005"
+  consumedVAA.emitterChain === 2
+  [(successorRootCid, _)] <- query @ReplayNode integrator
+  replayResult <- trySubmit (actAs integrator <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = highBitAppMessageVAA, consumer = integrator, namespace = "high-bit", replayNodeCid = successorRootCid
+  checkAttackFailedWith "replay of a high-bit app VAA" "digest already consumed" replayResult
+
+data FeeOrderCase = FeeOrderCase with
+    caseName          : Text
+    appliedVAAs       : [EncodedVaa]
+    rejectedVAA       : Optional EncodedVaa
+    expectedFee       : Int
+    expectedTimestamp : Int
+
+-- | 'SetMessageFee' applies only with a VAA timestamp above the last applied fee change, whatever the sequence.
+testSetMessageFeeOrderedByTimestamp : Script ()
+testSetMessageFeeOrderedByTimestamp =
+  forA_
+    [ FeeOrderCase "older timestamp after newer fails" [feeOrderLaterTimestampVAA] (Some feeOrderEarlierTimestampVAA) 2000 1700000110
+    , FeeOrderCase "equal timestamp fails" [feeOrderLaterTimestampVAA] (Some feeOrderSameTimestampVAA) 2000 1700000110
+    , FeeOrderCase "newer timestamp after older applies" [feeOrderEarlierTimestampVAA, feeOrderLaterTimestampVAA] None 2000 1700000110
+    , FeeOrderCase "newer timestamp with a lower sequence applies"
+        [feeOrderLaterTimestampVAA, feeOrderNewerTimestampLowerSequenceVAA] None 5000 1700000120
+    ] \feeOrderCase -> do
+      (guardianGovernance, genesisCid) <- setupWithPartyLabel ("-FeeOrder" <> feeOrderCase.caseName) None
+      appliedCid <- foldlA (submitGovernanceVAA guardianGovernance) genesisCid feeOrderCase.appliedVAAs
+      case feeOrderCase.rejectedVAA of
+        Some rejectedVAA -> do
+          rejectedResult <- trySubmitGovernanceVAA guardianGovernance appliedCid rejectedVAA
+          checkAttackFailedWith feeOrderCase.caseName feeOrderFailureText rejectedResult
+        None -> pure ()
+      applied <- readCoreState guardianGovernance appliedCid
+      applied.messageFee === feeOrderCase.expectedFee
+      applied.messageFeeGovernanceTimestampSeconds === Some feeOrderCase.expectedTimestamp
+
+-- | A re-genesis carries the highest fee-change timestamp, so an older fee VAA still fails.
+testRegenesisKeepsMessageFeeGovernanceTimestamp : Script ()
+testRegenesisKeepsMessageFeeGovernanceTimestamp = do
+  root <- genesisStateWithLabel "-FeeOrderRoot" 0
+  forA_
+    [ ("one root without a fee change", [None], None)
+    , ("one root", [Some 5], Some 5)
+    , ("the highest timestamp wins", [None, Some 7, Some 3], Some 7)
+    ] \(caseName, earlierTimestamps, expectedTimestamp) -> do
+      let earlierRoots = map (\timestampSeconds -> root with messageFeeGovernanceTimestampSeconds = timestampSeconds) earlierTimestamps
+      assertMsg caseName (tryMessageFeeGovernanceTimestampForRegenesis earlierRoots == Right expectedTimestamp)
+  assertMsg "no earlier root" (isLeft (tryMessageFeeGovernanceTimestampForRegenesis []))
+
+  (guardianGovernance, genesisCid) <- setupWithPartyLabel "-FeeOrderEarlier" None
+  earlierCid <- submitGovernanceVAA guardianGovernance genesisCid feeOrderLaterTimestampVAA
+  earlierRoot <- readCoreState guardianGovernance earlierCid
+  regenesisRoot <- genesisStateWithLabel "-FeeOrderRegenesis" 0
+  regenesisCid <- createCoreState regenesisRoot with
+    messageFeeGovernanceTimestampSeconds = messageFeeGovernanceTimestampForRegenesis [earlierRoot]
+  olderFeeResult <- trySubmitGovernanceVAA regenesisRoot.guardianGovernance regenesisCid feeOrderEarlierTimestampVAA
+  checkAttackFailedWith "older fee VAA after re-genesis" feeOrderFailureText olderFeeResult
+
+-- | The fee-change timestamp is a uint32, as every VAA timestamp.
+testCoreStateRejectsMessageFeeTimestampOutsideUint32 : Script ()
+testCoreStateRejectsMessageFeeTimestampOutsideUint32 = do
+  root <- genesisStateWithLabel "-FeeTimestampBounds" 0
+  forA_
+    [ ("negative", Some (-1), False)
+    , ("2^32", Some (maxVAATimestampUint32Seconds + 1), False)
+    , ("zero", Some 0, True)
+    , ("uint32 max", Some maxVAATimestampUint32Seconds, True)
+    , ("none", None, True)
+    ] \(caseName, timestampSeconds, isAccepted) -> do
+      createResult <- trySubmit (actAs root.guardianGovernance <> actAs root.feeRecipient) do
+        createCmd root with messageFeeGovernanceTimestampSeconds = timestampSeconds
+      assertMsg (caseName <> ": create outcome") (isRight createResult == isAccepted)
