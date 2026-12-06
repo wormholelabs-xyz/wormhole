@@ -112,9 +112,21 @@ testCoreStatePreconditionBoundsGovernanceCollections = do
 -- 5. Replay after a guardian set upgrade
 
 -- | After the 0 to 1 upgrade, each set-0 governance VAA fails on the current-index check.
+-- Control: the same set-0 fee VAA applies before the upgrade.
 -- The core governance trie records each applied digest.
 testGuardianSetUpgradeReplayRejectedByCurrentIndex : Script ()
 testGuardianSetUpgradeReplayRejectedByCurrentIndex = do
+  controlGenesisState <- genesisStateWithLabel "UpgradeReplayControl" 0
+  let controlGovernance = controlGenesisState.guardianGovernance
+  controlGenesisState.messageFee === 0
+  controlCoreStateCid <- createCoreState controlGenesisState
+  controlContractUpgradeCid <- submitGovernanceVAA controlGovernance controlCoreStateCid govContractUpgradeVAA
+  feeBeforeUpgradeCid <- submitGovernanceVAA controlGovernance controlContractUpgradeCid govSetFeeVAA
+  feeBeforeUpgrade <- readCoreState controlGovernance feeBeforeUpgradeCid
+  feeBeforeUpgrade.guardianSetIndex === 0
+  feeBeforeUpgrade.messageFee === 1000
+  checkCoreGovernanceTrieRecords controlGovernance (digestOfVAA govSetFeeVAA)
+
   genesisState <- genesisStateWithLabel "UpgradeReplay" 0
   let guardianGovernance = genesisState.guardianGovernance
   coreStateCid <- createCoreState genesisState
@@ -122,6 +134,7 @@ testGuardianSetUpgradeReplayRejectedByCurrentIndex = do
   upgradedCid <- submitGovernanceVAA guardianGovernance contractUpgradeCid govGuardianSetUpgradeVAA
   upgraded <- readCoreState guardianGovernance upgradedCid
   upgraded.guardianSetIndex === 1
+  upgraded.messageFee === 0
   forA_ [govContractUpgradeVAA, govGuardianSetUpgradeVAA] \appliedVAA ->
     checkCoreGovernanceTrieRecords guardianGovernance (digestOfVAA appliedVAA)
   forA_ [("upgrade VAA", govGuardianSetUpgradeVAA), ("contract upgrade VAA", govContractUpgradeVAA), ("fee VAA", govSetFeeVAA)]
