@@ -62,26 +62,29 @@ const (
 	unavailableCauseOther       = "other"
 	// unavailableCauseReplayNodeSkippedAtByteCap: a covering lookup missed after the index skipped a ReplayNode create.
 	unavailableCauseReplayNodeSkippedAtByteCap = "replay_node_skipped_at_byte_cap"
+	// unavailableCauseReplayNodeMissAfterEarlyFullReadEnd: a covering lookup missed after the bootstrap full read ended early.
+	unavailableCauseReplayNodeMissAfterEarlyFullReadEnd = "replay_node_miss_after_full_read_ended_early"
 )
 
 // Fixed public messages of the error bodies.
 const (
-	publicMessageNotFound                   = "not found"
-	publicMessageMethodNotAllowed           = "method not allowed"
-	publicMessageRequestURITooLong          = "request URI too long"
-	publicMessageBodyNotAllowed             = "request body not allowed"
-	publicMessageServiceBusy                = "service busy, retry"
-	publicMessageIndexNotReady              = "index not ready, retry"
-	publicMessageNoCoveringNode             = "no live replay node covers the digest"
-	publicMessageReservedNamespace          = "namespace is reserved for the core"
-	publicMessageReplayConsumerNotServed    = "the service serves only guardianGovernance replay nodes; read your replay nodes from your own participant"
-	publicMessageReplayNodeSkippedAtByteCap = "replay node not held at the byte cap, retry"
-	publicMessageInternalError              = "internal error"
-	healthzStatusOK                         = "ok"
-	responseContentTypeJSON                 = "application/json"
-	requestIDHeaderName                     = "X-Request-Id"
-	requestIDRandomByteCount                = 16
-	requestIDHexCharacterCount              = 2 * requestIDRandomByteCount
+	publicMessageNotFound                            = "not found"
+	publicMessageMethodNotAllowed                    = "method not allowed"
+	publicMessageRequestURITooLong                   = "request URI too long"
+	publicMessageBodyNotAllowed                      = "request body not allowed"
+	publicMessageServiceBusy                         = "service busy, retry"
+	publicMessageIndexNotReady                       = "index not ready, retry"
+	publicMessageNoCoveringNode                      = "no live replay node covers the digest"
+	publicMessageReservedNamespace                   = "namespace is reserved for the core"
+	publicMessageReplayConsumerNotServed             = "the service serves only guardianGovernance replay nodes; read your replay nodes from your own participant"
+	publicMessageReplayNodeSkippedAtByteCap          = "replay node not held at the byte cap, retry"
+	publicMessageInternalError                       = "internal error"
+	publicMessageReplayNodeMissAfterEarlyFullReadEnd = "replay node not held after the snapshot read ended early"
+	healthzStatusOK                                  = "ok"
+	responseContentTypeJSON                          = "application/json"
+	requestIDHeaderName                              = "X-Request-Id"
+	requestIDRandomByteCount                         = 16
+	requestIDHexCharacterCount                       = 2 * requestIDRandomByteCount
 )
 
 // coreContractDisclosureResponse is the body of each lookup route. The field names follow the NTT disclosure service.
@@ -349,6 +352,9 @@ func (handler *DisclosureHTTPHandler) writeLookupResult(writer http.ResponseWrit
 		return
 	case errors.Is(lookupErr, ErrReplayConsumerNotServed):
 		handler.writeClientError(writer, http.StatusNotFound, publicMessageReplayConsumerNotServed)
+		return
+	case errors.Is(lookupErr, ErrReplayNodeMissAfterEarlyFullReadEnd):
+		handler.writeUnavailable(writer, request, publicMessageReplayNodeMissAfterEarlyFullReadEnd, unavailableCauseReplayNodeMissAfterEarlyFullReadEnd, lookupErr)
 		return
 	case errors.Is(lookupErr, ErrReplayNodeMissAfterByteCapSkip):
 		handler.writeUnavailable(writer, request, publicMessageReplayNodeSkippedAtByteCap, unavailableCauseReplayNodeSkippedAtByteCap, lookupErr)

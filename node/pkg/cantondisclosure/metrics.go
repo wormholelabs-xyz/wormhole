@@ -20,6 +20,8 @@ const (
 	IndexRebuildReasonReconnectsExhausted  IndexRebuildReason = "reconnects_exhausted"
 	IndexRebuildReasonResnapshotDifference IndexRebuildReason = "resnapshot_difference"
 	IndexRebuildReasonByteCapRetry         IndexRebuildReason = "byte_cap_retry"
+	// IndexRebuildReasonFullReadCompleted: a resnapshot full read of an index whose bootstrap full read ended early completed.
+	IndexRebuildReasonFullReadCompleted IndexRebuildReason = "full_read_completed"
 	// IndexRebuildReasonSnapshotReplayNodeLimit: a resnapshot had more ReplayNodes than the byte cap admits.
 	IndexRebuildReasonSnapshotReplayNodeLimit IndexRebuildReason = "snapshot_replay_node_limit"
 	// IndexRebuildReasonReadPartyRehosted: the read party became hosted again after the snapshot of the served index.
@@ -44,6 +46,7 @@ func (served *ServedIndex) NewMetricsRegistry() (*prometheus.Registry, error) {
 		resnapshotDifferencesCounter,
 		resnapshotFailuresCounter,
 		ledgerEndReadFailuresCounter,
+		snapshotReplayNodeTruncationsCounter,
 	}
 	for _, collector := range registeredCollectors {
 		if err := registry.Register(collector); err != nil {
@@ -131,6 +134,7 @@ func allServiceReadinessStatuses() []ServiceReadinessStatus {
 	statuses := []ServiceReadinessStatus{
 		ServiceReadinessStatusReady,
 		ServiceReadinessStatusReadyByteCapReached,
+		ServiceReadinessStatusReadyFullReadEndedEarly,
 		ServiceReadinessStatusBootstrapping,
 		ServiceReadinessStatusStreamDisconnected,
 		ServiceReadinessStatusLedgerLagAboveBound,
@@ -172,6 +176,10 @@ var (
 		Name: "wormhole_canton_disclosure_resnapshot_failures_total",
 		Help: "Periodic snapshots that failed to read or compare",
 	})
+	snapshotReplayNodeTruncationsCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "wormhole_canton_disclosure_snapshot_replay_node_truncations_total",
+		Help: "Snapshot reads that left out guardianGovernance ReplayNodes, by cause",
+	}, []string{"cause"})
 	ledgerEndReadFailuresCounter = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "wormhole_canton_disclosure_ledger_end_read_failures_total",
 		Help: "Failed ledger end reads of the lag measurement",
@@ -188,6 +196,7 @@ var allIndexReadinessValues = [...]IndexReadiness{
 	IndexReadinessByteCapReached,
 	IndexReadinessInconsistent,
 	IndexReadinessResnapshotDifference,
+	IndexReadinessFullReadEndedEarly,
 }
 
 func recordSnapshotComparisonMetrics(comparison SnapshotComparison) {

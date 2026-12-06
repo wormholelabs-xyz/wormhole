@@ -375,6 +375,7 @@ func TestReadyzStates(t *testing.T) {
 		{name: "ready", mutate: func(*ServiceReadiness) {}, expectedStatus: http.StatusOK, expectedBody: `{"status":"ready"}`},
 		{name: "ready near the byte cap", mutate: func(readiness *ServiceReadiness) { readiness.IndexReadiness = IndexReadinessReadyNearByteCap }, expectedStatus: http.StatusOK, expectedBody: `{"status":"ready"}`},
 		{name: "byte cap reached", mutate: func(readiness *ServiceReadiness) { readiness.IndexReadiness = IndexReadinessByteCapReached }, expectedStatus: http.StatusOK, expectedBody: `{"status":"ready_byte_cap_reached"}`},
+		{name: "entry ceiling reached", mutate: func(readiness *ServiceReadiness) { readiness.IndexReadiness = IndexReadinessFullReadEndedEarly }, expectedStatus: http.StatusOK, expectedBody: `{"status":"ready_full_read_ended_early"}`},
 		{name: "bootstrapping", mutate: func(readiness *ServiceReadiness) { *readiness = ServiceReadiness{} }, expectedStatus: http.StatusServiceUnavailable, expectedBody: `{"status":"bootstrapping"}`},
 		{name: "stream disconnected", mutate: func(readiness *ServiceReadiness) { readiness.StreamConnected = false }, expectedStatus: http.StatusServiceUnavailable, expectedBody: `{"status":"stream_disconnected"}`},
 		{name: "lag at the bound", mutate: func(readiness *ServiceReadiness) { readiness.LedgerLag = time.Minute }, expectedStatus: http.StatusOK, expectedBody: `{"status":"ready"}`},
@@ -597,4 +598,39 @@ func TestUnavailableLogCausesAreBounded(t *testing.T) {
 	require.Len(t, limiter.stateByCause, maxUnavailableLogCauses+1)
 	require.Contains(t, limiter.stateByCause, unavailableCauseOther)
 	require.Equal(t, uint64(2*maxUnavailableLogCauses-1), limiter.stateByCause[unavailableCauseOther].suppressedCount)
+}
+
+func TestHandlerWithAServedIndexAfterAnEarlyFullReadEnd(t *testing.T) {
+	served, clock := newTestServedIndex(t)
+	ledger := testDecodingLedger()
+	index := newTestIndex(t, testLargeIndexByteCap)
+	require.NoError(t, index.ApplyEarlyFullReadEndBootstrapSnapshot(testBootstrapOffset, decodedGenesisSnapshot(t, ledger, decodedReplayNodeEvent(1, "0")), cantonclient.ReplayNodeTruncationFullReadDeadline))
+	swapTestIndex(served, index, clock)
+	served.setStreamConnected(true)
+	handler := newTestHTTPHandler(t, served, 4)
+
+	testCases := []struct {
+		name            string
+		target          string
+		expectedStatus  int
+		expectedMessage string
+	}{
+		{name: "core state", target: RoutePathCoreState, expectedStatus: http.StatusOK},
+		{name: "held replay node", target: replayNodeTarget(testGuardianGovernance, testNamespace, "0"+testCoveredDigestHexText[1:]), expectedStatus: http.StatusOK},
+		{name: "replay node miss", target: replayNodeTarget(testGuardianGovernance, testNamespace, testCoveredDigestHexText), expectedStatus: http.StatusServiceUnavailable, expectedMessage: publicMessageReplayNodeMissAfterEarlyFullReadEnd},
+		{name: "third-party replay node", target: replayNodeTarget(testConsumer, testNamespace, testCoveredDigestHexText), expectedStatus: http.StatusNotFound, expectedMessage: publicMessageReplayConsumerNotServed},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			recorder := serveTestRequest(handler, http.MethodGet, testCase.target)
+			require.Equal(t, testCase.expectedStatus, recorder.Code)
+			require.Empty(t, recorder.Header().Get("Retry-After"))
+			if testCase.expectedMessage != "" {
+				require.Equal(t, testCase.expectedMessage, decodePublicErrorBody(t, recorder).Error)
+			}
+		})
+	}
+	readyz := serveTestRequest(handler, http.MethodGet, RoutePathReadyz)
+	require.Equal(t, http.StatusOK, readyz.Code)
+	require.JSONEq(t, `{"status":"ready_full_read_ended_early"}`, readyz.Body.String())
 }

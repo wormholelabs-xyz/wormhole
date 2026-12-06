@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,14 +19,21 @@ import (
 )
 
 // scriptedCoreContractStream embeds grpc.ClientStream (nil) and returns responses in order, then io.EOF.
+// With waitsForStreamEnd, it waits for the end of streamCtx after the responses, as a stream past its deadline does.
 type scriptedCoreContractStream[Response any] struct {
 	grpc.ClientStream
-	responses []*Response
-	finalErr  error
+	responses         []*Response
+	finalErr          error
+	waitsForStreamEnd bool
+	streamCtx         context.Context
 }
 
 func (stream *scriptedCoreContractStream[Response]) Recv() (*Response, error) {
 	if len(stream.responses) == 0 {
+		if stream.waitsForStreamEnd {
+			<-stream.streamCtx.Done()
+			return nil, status.FromContextError(stream.streamCtx.Err()).Err()
+		}
 		if stream.finalErr != nil {
 			return nil, stream.finalErr
 		}
@@ -45,15 +53,17 @@ type fakeActiveContractsService struct {
 	requests        []*apiv2.GetActiveContractsRequest
 }
 
-func (service *fakeActiveContractsService) GetActiveContracts(_ context.Context, request *apiv2.GetActiveContractsRequest, _ ...grpc.CallOption) (apiv2.StateService_GetActiveContractsClient, error) {
+func (service *fakeActiveContractsService) GetActiveContracts(ctx context.Context, request *apiv2.GetActiveContractsRequest, _ ...grpc.CallOption) (apiv2.StateService_GetActiveContractsClient, error) {
 	service.requests = append(service.requests, request)
 	if len(service.requests) > 1 {
 		if service.singletonStream == nil {
 			return nil, errors.New("fake state service: unexpected second GetActiveContracts")
 		}
+		service.singletonStream.streamCtx = ctx
 		return service.singletonStream, nil
 	}
 	service.request = request
+	service.stream.streamCtx = ctx
 	return service.stream, nil
 }
 
@@ -111,7 +121,7 @@ func TestReadActiveCoreContractsReturnsEveryEntry(t *testing.T) {
 		activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 3, testCoreContractIDHex, nil)),
 		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 10, testOtherContractIDHex, guardianGovernanceConsumerOverride())),
 	)
-	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 10, replayNodeCountLimit(t, 2))
+	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 10, replayNodeCountLimit(t, 2), testReadTimeouts(t))
 	require.NoError(t, err)
 	assert.False(t, snapshot.ReplayNodesTruncated())
 	contracts := snapshot.Contracts()
@@ -129,7 +139,7 @@ func TestReadActiveCoreContractsReturnsEveryEntry(t *testing.T) {
 
 func TestReadActiveCoreContractsEmptySnapshot(t *testing.T) {
 	reader, _ := testCoreContractReaderWithSnapshot(t)
-	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 10, replayNodeCountLimit(t, 1))
+	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 10, replayNodeCountLimit(t, 1), testReadTimeouts(t))
 	require.NoError(t, err)
 	assert.Empty(t, snapshot.Contracts())
 	assert.False(t, snapshot.ReplayNodesTruncated())
@@ -154,7 +164,7 @@ func TestReadActiveCoreContractsReplayNodeLimit(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reader, service := testCoreContractReaderWithSnapshot(t, snapshotResponses...)
-			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, tc.maxReplayNodes))
+			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, tc.maxReplayNodes), testReadTimeouts(t))
 			require.NoError(t, err)
 			assert.Len(t, service.requests, 1)
 			assert.Equal(t, tc.wantReplayTruncate, snapshot.ReplayNodesTruncated())
@@ -235,7 +245,7 @@ func TestReadActiveCoreContractsReplayNodeByteLimit(t *testing.T) {
 			reader, service := testCoreContractReaderWithSnapshot(t, snapshotResponses...)
 			limit, err := NewReplayNodeSnapshotLimit(MaxActiveCoreContractsPerSnapshot, tc.maxChargedBytes, overheadBytesPerNode)
 			require.NoError(t, err)
-			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, limit)
+			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, limit, testReadTimeouts(t))
 			require.NoError(t, err)
 			assert.Len(t, service.requests, 1)
 			assert.Equal(t, tc.wantReplayTruncate, snapshot.ReplayNodesTruncated())
@@ -275,45 +285,370 @@ func checkFiltersTemplates(t *testing.T, eventFormat *apiv2.EventFormat, wantTem
 	assert.Equal(t, wantTemplates, gotTemplates)
 }
 
-func TestReadActiveCoreContractsStopsAtTheEntryCeilingAndReadsTheSingletonsAlone(t *testing.T) {
-	const maxFullReadEntryCount = 3
-	fullResponses := []*apiv2.GetActiveContractsResponse{
-		activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 1, snapshotContractIDHex(100), nil)),
-	}
-	for serial := 1; serial <= 50; serial++ {
-		fullResponses = append(fullResponses, thirdPartyReplayNodeResponse(serial))
-	}
-	singletonResponses := []*apiv2.GetActiveContractsResponse{
+func testReadTimeouts(t *testing.T) ActiveCoreContractReadTimeouts {
+	t.Helper()
+	readTimeouts, err := NewActiveCoreContractReadTimeouts(time.Minute, time.Minute)
+	require.NoError(t, err)
+	return readTimeouts
+}
+
+func singletonSnapshotResponses() []*apiv2.GetActiveContractsResponse {
+	return []*apiv2.GetActiveContractsResponse{
 		activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 1, snapshotContractIDHex(100), nil)),
 		activeContractResponse(createdCoreEvent(CoreContractTemplateEmitterRegistry, 1, snapshotContractIDHex(101), nil)),
 		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayRootRegistry, 1, snapshotContractIDHex(102), nil)),
 	}
-	reader, service := testCoreContractReaderWithSnapshot(t, fullResponses...)
-	reader.maxFullReadEntryCount = maxFullReadEntryCount
-	service.singletonStream = &scriptedCoreContractStream[apiv2.GetActiveContractsResponse]{responses: singletonResponses}
+}
 
-	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 7, replayNodeCountLimit(t, 2))
+func thirdPartyReplayNodeResponses(firstSerial int, count int) []*apiv2.GetActiveContractsResponse {
+	responses := make([]*apiv2.GetActiveContractsResponse, 0, count)
+	for serial := firstSerial; serial < firstSerial+count; serial++ {
+		responses = append(responses, thirdPartyReplayNodeResponse(serial))
+	}
+	return responses
+}
+
+func TestReadActiveCoreContractsKeepsCollectedGovernanceNodesAtTheEntryCeiling(t *testing.T) {
+	const maxFullReadEntryCount = 3
+	singletonContractIDs := []string{snapshotContractIDHex(100), snapshotContractIDHex(101), snapshotContractIDHex(102)}
+	cases := []struct {
+		name                     string
+		fullResponses            []*apiv2.GetActiveContractsResponse
+		fullReadWaitsForDeadline bool
+		maxFullReadEntryCount    int
+		wantContractIDs          []string
+		wantTruncation           ReplayNodeTruncation
+		wantRequestCount         int
+	}{
+		{
+			name: "governance and NTT nodes before the ceiling",
+			fullResponses: append([]*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1), guardianGovernanceReplayNodeResponse(2)},
+				thirdPartyReplayNodeResponses(3, 50)...),
+			maxFullReadEntryCount: maxFullReadEntryCount,
+			wantContractIDs:       append(slices.Clone(singletonContractIDs), snapshotContractIDHex(1), snapshotContractIDHex(2)),
+			wantTruncation:        ReplayNodeTruncationEntryCeiling,
+			wantRequestCount:      2,
+		},
+		{
+			name: "guardianGovernance node only after the ceiling",
+			fullResponses: append(thirdPartyReplayNodeResponses(3, maxFullReadEntryCount),
+				guardianGovernanceReplayNodeResponse(1), coreGovernanceReplayNodeResponse(2)),
+			maxFullReadEntryCount: maxFullReadEntryCount,
+			wantContractIDs:       singletonContractIDs,
+			wantTruncation:        ReplayNodeTruncationEntryCeiling,
+			wantRequestCount:      2,
+		},
+		{
+			name:                     "full read deadline before the ceiling",
+			fullResponses:            []*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1), thirdPartyReplayNodeResponse(3), guardianGovernanceReplayNodeResponse(2)},
+			fullReadWaitsForDeadline: true,
+			maxFullReadEntryCount:    maxReceivedEntriesPerFullRead,
+			wantContractIDs:          append(slices.Clone(singletonContractIDs), snapshotContractIDHex(1), snapshotContractIDHex(2)),
+			wantTruncation:           ReplayNodeTruncationFullReadDeadline,
+			wantRequestCount:         2,
+		},
+		{
+			name: "below the ceiling",
+			fullResponses: append([]*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1), thirdPartyReplayNodeResponse(3)},
+				singletonSnapshotResponses()...),
+			maxFullReadEntryCount: len(singletonContractIDs) + 2,
+			wantContractIDs:       []string{snapshotContractIDHex(1), snapshotContractIDHex(100), snapshotContractIDHex(101), snapshotContractIDHex(102)},
+			wantTruncation:        ReplayNodeTruncationNone,
+			wantRequestCount:      1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reader, service := testCoreContractReaderWithSnapshot(t, tc.fullResponses...)
+			reader.maxFullReadEntryCount = tc.maxFullReadEntryCount
+			service.stream.waitsForStreamEnd = tc.fullReadWaitsForDeadline
+			service.singletonStream = &scriptedCoreContractStream[apiv2.GetActiveContractsResponse]{responses: singletonSnapshotResponses()}
+			readTimeouts, err := NewActiveCoreContractReadTimeouts(50*time.Millisecond, time.Minute)
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			snapshot, err := reader.ReadActiveCoreContracts(ctx, 7, replayNodeCountLimit(t, 2), readTimeouts)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantTruncation, snapshot.ReplayNodeTruncation())
+			assert.Equal(t, tc.wantTruncation != ReplayNodeTruncationNone, snapshot.ReplayNodesTruncated())
+			contractIDs := []string{}
+			for _, contract := range snapshot.Contracts() {
+				contractIDs = append(contractIDs, contract.ContractID().String())
+			}
+			assert.Equal(t, tc.wantContractIDs, contractIDs)
+
+			require.Len(t, service.requests, tc.wantRequestCount)
+			for _, request := range service.requests {
+				assert.Equal(t, int64(7), request.GetActiveAtOffset())
+			}
+			checkFiltersTheDisclosedCoreTemplates(t, service.requests[0].GetEventFormat())
+			if tc.wantRequestCount == 1 {
+				return
+			}
+			if tc.wantTruncation == ReplayNodeTruncationEntryCeiling {
+				receivedFullEntryCount := len(tc.fullResponses) - len(service.stream.responses)
+				assert.Equal(t, tc.maxFullReadEntryCount+1, receivedFullEntryCount, "the full read stops at the first entry above the ceiling")
+			}
+			assert.Empty(t, service.singletonStream.responses)
+			checkFiltersTemplates(t, service.requests[1].GetEventFormat(), []string{
+				"#wormhole-core:Wormhole.Core.State:CoreState",
+				"#wormhole-core:Wormhole.Core.State:EmitterRegistry",
+				"#wormhole-core:Wormhole.Core.State:ReplayRootRegistry",
+			})
+		})
+	}
+}
+
+func TestReadActiveCoreContractsFailsWithoutAFullReadEndOrASingletonReread(t *testing.T) {
+	cases := []struct {
+		name                      string
+		fullResponses             []*apiv2.GetActiveContractsResponse
+		fullReadWaitsForStreamEnd bool
+		fullReadFinalErr          error
+		maxFullReadEntryCount     int
+		singletonWaitsForDeadline bool
+		singletonFinalErr         error
+		cancelParentAfter         time.Duration
+		parentTimeout             time.Duration
+		wantErr                   string
+	}{
+		{
+			name:                      "singleton reread deadline after the entry ceiling",
+			fullResponses:             thirdPartyReplayNodeResponses(3, 3),
+			maxFullReadEntryCount:     1,
+			singletonWaitsForDeadline: true,
+			wantErr:                   "singleton read: GetActiveContracts(5): rpc error: code = DeadlineExceeded",
+		},
+		{
+			name:                      "singleton reread fails after the full read deadline",
+			fullResponses:             []*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1)},
+			fullReadWaitsForStreamEnd: true,
+			maxFullReadEntryCount:     maxReceivedEntriesPerFullRead,
+			singletonFinalErr:         errors.New("connection reset"),
+			wantErr:                   "singleton read: GetActiveContracts(5): connection reset",
+		},
+		{
+			name:                      "parent context ends during the full read",
+			fullResponses:             []*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1)},
+			fullReadWaitsForStreamEnd: true,
+			maxFullReadEntryCount:     maxReceivedEntriesPerFullRead,
+			cancelParentAfter:         10 * time.Millisecond,
+			wantErr:                   "GetActiveContracts(5): rpc error: code = Canceled",
+		},
+		{
+			name:                      "parent context deadline before the full read deadline",
+			fullResponses:             []*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1)},
+			fullReadWaitsForStreamEnd: true,
+			maxFullReadEntryCount:     maxReceivedEntriesPerFullRead,
+			parentTimeout:             10 * time.Millisecond,
+			wantErr:                   "GetActiveContracts(5): rpc error: code = DeadlineExceeded",
+		},
+		{
+			name:                  "full read stream error",
+			fullResponses:         []*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1)},
+			fullReadFinalErr:      status.Error(codes.Unavailable, "participant down"),
+			maxFullReadEntryCount: maxReceivedEntriesPerFullRead,
+			wantErr:               "GetActiveContracts(5): rpc error: code = Unavailable desc = participant down",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reader, service := testCoreContractReaderWithSnapshot(t, tc.fullResponses...)
+			reader.maxFullReadEntryCount = tc.maxFullReadEntryCount
+			service.stream.waitsForStreamEnd = tc.fullReadWaitsForStreamEnd
+			service.stream.finalErr = tc.fullReadFinalErr
+			service.singletonStream = &scriptedCoreContractStream[apiv2.GetActiveContractsResponse]{
+				responses: singletonSnapshotResponses()[:1], waitsForStreamEnd: tc.singletonWaitsForDeadline, finalErr: tc.singletonFinalErr,
+			}
+			fullReadTimeout := 50 * time.Millisecond
+			if tc.cancelParentAfter > 0 || tc.parentTimeout > 0 {
+				fullReadTimeout = time.Minute
+			}
+			parentTimeout := 10 * time.Second
+			if tc.parentTimeout > 0 {
+				parentTimeout = tc.parentTimeout
+			}
+			readTimeouts, err := NewActiveCoreContractReadTimeouts(fullReadTimeout, 50*time.Millisecond)
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(context.Background(), parentTimeout)
+			defer cancel()
+			if tc.cancelParentAfter > 0 {
+				time.AfterFunc(tc.cancelParentAfter, cancel)
+			}
+
+			snapshot, err := reader.ReadActiveCoreContracts(ctx, 5, replayNodeCountLimit(t, 1), readTimeouts)
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Equal(t, ActiveCoreContracts{}, snapshot)
+		})
+	}
+}
+
+func TestNewActiveCoreContractReadTimeouts(t *testing.T) {
+	cases := []struct {
+		name            string
+		fullRead        time.Duration
+		singletonReread time.Duration
+		wantErr         string
+	}{
+		{name: "smallest", fullRead: time.Nanosecond, singletonReread: time.Nanosecond},
+		{name: "largest", fullRead: time.Hour, singletonReread: time.Hour},
+		{name: "zero full read", fullRead: 0, singletonReread: time.Minute, wantErr: "full read timeout 0s is outside (0, 1h0m0s]"},
+		{name: "full read above the largest", fullRead: time.Hour + 1, singletonReread: time.Minute, wantErr: "full read timeout 1h0m0.000000001s is outside"},
+		{name: "zero singleton reread", fullRead: time.Minute, singletonReread: 0, wantErr: "singleton reread timeout 0s is outside (0, 1h0m0s]"},
+		{name: "singleton reread above the largest", fullRead: time.Minute, singletonReread: time.Hour + 1, wantErr: "singleton reread timeout 1h0m0.000000001s is outside"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			readTimeouts, err := NewActiveCoreContractReadTimeouts(tc.fullRead, tc.singletonReread)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Equal(t, ActiveCoreContractReadTimeouts{}, readTimeouts)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.fullRead, readTimeouts.fullRead)
+			assert.Equal(t, tc.singletonReread, readTimeouts.singletonReread)
+		})
+	}
+}
+
+func TestReadActiveCoreContractsRejectsUnconstructedReadTimeouts(t *testing.T) {
+	reader, service := testCoreContractReaderWithSnapshot(t, singletonSnapshotResponses()...)
+	_, err := reader.ReadActiveCoreContracts(context.Background(), 5, replayNodeCountLimit(t, 1), ActiveCoreContractReadTimeouts{})
+	require.ErrorContains(t, err, "read timeouts {fullRead:0 singletonReread:0} are not from NewActiveCoreContractReadTimeouts")
+	assert.Empty(t, service.requests)
+}
+
+func decodedSnapshotContractFromEvent(t *testing.T, response *apiv2.GetActiveContractsResponse) CreatedCoreContract {
+	t.Helper()
+	contract, err := testCoreContractDecoder(t).decodeCreatedCoreContract(response.GetActiveContract().GetCreatedEvent(), testSynchronizerID)
 	require.NoError(t, err)
-	require.True(t, snapshot.ReplayNodesTruncated())
-	gotTemplates := []CoreContractTemplate{}
-	for _, contract := range snapshot.Contracts() {
-		gotTemplates = append(gotTemplates, contract.TemplateID().Template())
-	}
-	assert.Equal(t, []CoreContractTemplate{CoreContractTemplateCoreState, CoreContractTemplateEmitterRegistry, CoreContractTemplateReplayRootRegistry}, gotTemplates)
+	return contract
+}
 
-	receivedFullEntryCount := len(fullResponses) - len(service.stream.responses)
-	assert.Equal(t, maxFullReadEntryCount+1, receivedFullEntryCount, "the full read stops at the first entry above the ceiling")
-	assert.Empty(t, service.singletonStream.responses)
-	require.Len(t, service.requests, 2)
-	for _, request := range service.requests {
-		assert.Equal(t, int64(7), request.GetActiveAtOffset())
+func decodedSingletonSnapshot(t *testing.T) ActiveCoreContracts {
+	t.Helper()
+	singletonCollector := newSingletonContractCollector(testCoreContractDecoder(t).guardianGovernance)
+	for _, response := range singletonSnapshotResponses() {
+		require.NoError(t, singletonCollector.keepActiveContract(decodedSnapshotContractFromEvent(t, response)))
 	}
-	checkFiltersTheDisclosedCoreTemplates(t, service.requests[0].GetEventFormat())
-	checkFiltersTemplates(t, service.requests[1].GetEventFormat(), []string{
-		"#wormhole-core:Wormhole.Core.State:CoreState",
-		"#wormhole-core:Wormhole.Core.State:EmitterRegistry",
-		"#wormhole-core:Wormhole.Core.State:ReplayRootRegistry",
-	})
+	return singletonCollector.collectedActiveCoreContracts()
+}
+
+func TestJoinTruncatedSnapshot(t *testing.T) {
+	guardianGovernance := testCoreContractDecoder(t).guardianGovernance
+	nttNode := decodedSnapshotContractFromEvent(t, guardianGovernanceReplayNodeResponse(1))
+	secondNttNode := decodedSnapshotContractFromEvent(t, guardianGovernanceReplayNodeResponse(2))
+	governanceNode := decodedSnapshotContractFromEvent(t, coreGovernanceReplayNodeResponse(3))
+	thirdPartyNode := decodedSnapshotContractFromEvent(t, thirdPartyReplayNodeResponse(4))
+	coreState := decodedSnapshotContractFromEvent(t, singletonSnapshotResponses()[0])
+	nodeWithCoreStateID := decodedSnapshotContractFromEvent(t, guardianGovernanceReplayNodeResponse(100))
+	tooManyGovernanceNodes := make([]CreatedCoreContract, 0, MaxCoreGovernanceReplayNodesPerSnapshot+1)
+	for serial := range MaxCoreGovernanceReplayNodesPerSnapshot + 1 {
+		tooManyGovernanceNodes = append(tooManyGovernanceNodes, decodedSnapshotContractFromEvent(t, coreGovernanceReplayNodeResponse(1000+serial)))
+	}
+	byteLimit, err := NewReplayNodeSnapshotLimit(2, int64(nttNode.CreatedEventBlobByteCount())+1, 1)
+	require.NoError(t, err)
+	singletonSnapshotWithReplayNode := ActiveCoreContracts{contracts: append(decodedSingletonSnapshot(t).Contracts(), nttNode), replayNodeTruncation: ReplayNodeTruncationReplayNodeLimit}
+	cases := []struct {
+		name              string
+		replayNodeLimit   ReplayNodeSnapshotLimit
+		replayNodes       []CreatedCoreContract
+		singletonSnapshot ActiveCoreContracts
+		truncation        ReplayNodeTruncation
+		wantContractIDs   []string
+		wantErr           string
+	}{
+		{
+			name: "entry ceiling", replayNodeLimit: replayNodeCountLimit(t, 1), replayNodes: []CreatedCoreContract{nttNode, governanceNode},
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling,
+			wantContractIDs: []string{snapshotContractIDHex(100), snapshotContractIDHex(101), snapshotContractIDHex(102), snapshotContractIDHex(1), snapshotContractIDHex(3)},
+		},
+		{
+			name: "full read deadline without replay nodes", replayNodeLimit: replayNodeCountLimit(t, 1), replayNodes: nil,
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationFullReadDeadline,
+			wantContractIDs: []string{snapshotContractIDHex(100), snapshotContractIDHex(101), snapshotContractIDHex(102)},
+		},
+		{
+			name: "replay node of another consumer", replayNodeLimit: replayNodeCountLimit(t, 2), replayNodes: []CreatedCoreContract{nttNode, thirdPartyNode},
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling, wantErr: "is not a guardianGovernance-consumer ReplayNode",
+		},
+		{
+			name: "singleton among the replay nodes", replayNodeLimit: replayNodeCountLimit(t, 2), replayNodes: []CreatedCoreContract{coreState},
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling, wantErr: "is not a guardianGovernance-consumer ReplayNode",
+		},
+		{
+			name: "replay nodes above the count limit", replayNodeLimit: replayNodeCountLimit(t, 1), replayNodes: []CreatedCoreContract{nttNode, secondNttNode},
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling, wantErr: "2 replay nodes exceed the limit of 1",
+		},
+		{
+			name: "replay nodes above the byte limit", replayNodeLimit: byteLimit, replayNodes: []CreatedCoreContract{nttNode, secondNttNode},
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling, wantErr: "replay node bytes exceed the limit of",
+		},
+		{
+			name: "core governance nodes above their bound", replayNodeLimit: replayNodeCountLimit(t, 1), replayNodes: tooManyGovernanceNodes,
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling, wantErr: "4097 core governance replay nodes exceed 4096",
+		},
+		{
+			name: "repeated contract id across the reads", replayNodeLimit: replayNodeCountLimit(t, 1), replayNodes: []CreatedCoreContract{nodeWithCoreStateID},
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling, wantErr: "repeats contract id " + snapshotContractIDHex(100),
+		},
+		{
+			name: "repeated replay node", replayNodeLimit: replayNodeCountLimit(t, 2), replayNodes: []CreatedCoreContract{nttNode, nttNode},
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling, wantErr: "repeats contract id " + snapshotContractIDHex(1),
+		},
+		{
+			name: "replay node in the singleton snapshot", replayNodeLimit: replayNodeCountLimit(t, 1), replayNodes: nil,
+			singletonSnapshot: singletonSnapshotWithReplayNode, truncation: ReplayNodeTruncationEntryCeiling, wantErr: "singleton snapshot holds replay node",
+		},
+		{
+			name: "no truncation", replayNodeLimit: replayNodeCountLimit(t, 1), replayNodes: []CreatedCoreContract{nttNode},
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationNone, wantErr: "truncation none does not end the full read early",
+		},
+		{
+			name: "replay node limit truncation", replayNodeLimit: replayNodeCountLimit(t, 1), replayNodes: []CreatedCoreContract{nttNode},
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationReplayNodeLimit, wantErr: "truncation replay_node_limit does not end the full read early",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot, err := joinTruncatedSnapshot(guardianGovernance, tc.replayNodeLimit, tc.replayNodes, tc.singletonSnapshot, tc.truncation)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Equal(t, ActiveCoreContracts{}, snapshot)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, snapshot.ReplayNodesTruncated())
+			assert.Equal(t, tc.truncation, snapshot.ReplayNodeTruncation())
+			contractIDs := []string{}
+			for _, contract := range snapshot.Contracts() {
+				contractIDs = append(contractIDs, contract.ContractID().String())
+			}
+			assert.Equal(t, tc.wantContractIDs, contractIDs)
+		})
+	}
+}
+
+func TestReplayNodeTruncation(t *testing.T) {
+	cases := []struct {
+		truncation          ReplayNodeTruncation
+		wantText            string
+		wantEndsTheFullRead bool
+	}{
+		{truncation: ReplayNodeTruncationNone, wantText: "none"},
+		{truncation: ReplayNodeTruncationReplayNodeLimit, wantText: "replay_node_limit"},
+		{truncation: ReplayNodeTruncationEntryCeiling, wantText: "entry_ceiling", wantEndsTheFullRead: true},
+		{truncation: ReplayNodeTruncationFullReadDeadline, wantText: "full_read_deadline", wantEndsTheFullRead: true},
+		{truncation: ReplayNodeTruncation(9), wantText: "unknown_replay_node_truncation_9"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.wantText, func(t *testing.T) {
+			assert.Equal(t, tc.wantText, tc.truncation.String())
+			assert.Equal(t, tc.wantEndsTheFullRead, tc.truncation.EndsTheFullReadEarly())
+		})
+	}
 }
 
 func TestReadActiveCoreContractsSingletonReadRejects(t *testing.T) {
@@ -340,7 +675,7 @@ func TestReadActiveCoreContractsSingletonReadRejects(t *testing.T) {
 			reader, service := testCoreContractReaderWithSnapshot(t, overLimit...)
 			reader.maxFullReadEntryCount = 1
 			service.singletonStream = &scriptedCoreContractStream[apiv2.GetActiveContractsResponse]{responses: tc.singletonResponses, finalErr: tc.singletonFinalErr}
-			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 5, replayNodeCountLimit(t, 1))
+			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 5, replayNodeCountLimit(t, 1), testReadTimeouts(t))
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.Equal(t, ActiveCoreContracts{}, snapshot)
 		})
@@ -480,7 +815,7 @@ func TestReadActiveCoreContractsRejects(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reader, service := testCoreContractReaderWithSnapshot(t, tc.responses...)
 			service.stream.finalErr = tc.finalErr
-			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), tc.activeAtOffset, replayNodeCountLimit(t, 10))
+			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), tc.activeAtOffset, replayNodeCountLimit(t, 10), testReadTimeouts(t))
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.Equal(t, ActiveCoreContracts{}, snapshot)
 		})
@@ -861,7 +1196,7 @@ func TestReadActiveCoreContractsCountsOnlyGuardianGovernanceReplayNodes(t *testi
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reader, service := testCoreContractReaderWithSnapshot(t, tc.responses...)
-			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, tc.maxReplayNodes))
+			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, tc.maxReplayNodes), testReadTimeouts(t))
 			require.NoError(t, err)
 			assert.Len(t, service.requests, 1)
 			assert.Equal(t, tc.wantReplayTruncate, snapshot.ReplayNodesTruncated())
@@ -886,7 +1221,7 @@ func TestReadActiveCoreContractsKeepsTheCoreGovernanceTrieAboveTheReplayNodeLimi
 		coreGovernanceReplayNodeResponse(3), coreGovernanceReplayNodeResponse(4), coreState,
 	}
 	reader, _ := testCoreContractReaderWithSnapshot(t, responses...)
-	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, 1))
+	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, 1), testReadTimeouts(t))
 	require.NoError(t, err)
 	assert.True(t, snapshot.ReplayNodesTruncated())
 	contractIDs := []string{}
@@ -902,6 +1237,15 @@ func TestReadActiveCoreContractsRejectsACoreGovernanceTrieAboveItsBound(t *testi
 		responses = append(responses, coreGovernanceReplayNodeResponse(serial+1))
 	}
 	reader, _ := testCoreContractReaderWithSnapshot(t, responses...)
-	_, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, 1))
+	_, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, 1), testReadTimeouts(t))
 	require.ErrorContains(t, err, "core governance replay nodes")
+}
+
+// CoreContractIndex.ApplyTransaction applies archives before creates; that needs the disjoint create and archive sets of ACS_DELTA.
+func TestSubscribeCoreContractUpdatesRequestsTheAcsDeltaShapeThatTheIndexReorderingNeeds(t *testing.T) {
+	_, _, request := subscribeAndCollectCoreUpdates(t, 4, offsetCheckpointResponse(5))
+	transactionFormat := request.GetUpdateFormat().GetIncludeTransactions()
+	require.NotNil(t, transactionFormat)
+	require.Equal(t, apiv2.TransactionShape_TRANSACTION_SHAPE_ACS_DELTA, transactionFormat.GetTransactionShape())
+	require.NotEqual(t, apiv2.TransactionShape_TRANSACTION_SHAPE_LEDGER_EFFECTS, transactionFormat.GetTransactionShape())
 }
