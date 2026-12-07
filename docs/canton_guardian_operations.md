@@ -27,6 +27,7 @@ For general guardian operation, refer to [`operations.md`](operations.md).
 | Replace the onboarding fee admin | 7.9 | Emergency only |
 | Serve disclosures of `gg` contracts to submitters | 7.10 | On request |
 | Configure and monitor the Canton watcher in `guardiand` | 8 | Continuous |
+| Stop `guardiand` with `SIGTERM` only | 8.5 | On each restart |
 | Send reobservation requests after each restart of `guardiand` | 8.4 | On each restart |
 | Upgrade all guardians that observe Canton together | 8.1 | On each `TxID` format change |
 | Consolidate idle Canton Coin custody pots (custodians) | 9.2 | Before the expiry round of each pot |
@@ -1591,6 +1592,11 @@ guardiand admin send-observation-request --socket <admin socket path> 75 <update
 The watcher gets the update with `UpdateService.GetUpdateById`.
 It applies the same party, template and `--cantonPackageID` filters as the stream.
 
+After a restart, send a reobservation request only when your guardian receives heartbeats from the other guardians.
+The counter `wormhole_p2p_broadcast_messages_received_total{type="valid_heartbeat"}` shows the received heartbeats.
+A request in the first seconds after a restart can reach only the bootstrap peer.
+Then the other guardians observe the message again only at the processor resubmission, after 5 minutes.
+
 Participant pruning removes old updates. A reobservation of a pruned update fails.
 Keep updates longer than the agreed reobservation period.
 
@@ -1600,6 +1606,14 @@ If the participant pruned the resume cursor, the watcher starts after the partic
 It logs the skipped offset range at error level and increments `wormhole_canton_pruned_resume_offset_skips_total`.
 `wormhole_canton_pruned_resume_skipped_offsets_total` counts the skipped offsets.
 In both cases, request reobservation of the messages in the gap.
+Your participant cannot supply a pruned update, so your guardian cannot observe it again.
+Only the guardians whose participants keep the update can observe it again.
+A VAA results only if a quorum of these guardians observes it.
+
+If the participant pruned offset is not above the resume cursor, the cursor does not move.
+Then the watcher can restart at the same cursor in a loop.
+The watcher logs this at error level and increments `wormhole_canton_pruned_offset_not_above_resume_cursor_total`.
+To stop the loop, restart `guardiand` (Section 8.5). The watcher then starts at the ledger end.
 
 **Open item:** the reobservation period.
 
@@ -1615,7 +1629,7 @@ This failure does not cause an incorrect signature.
 
 If `guardiand` stops or restarts, the watcher does not read the messages of that period later.
 A message gets a VAA only when a quorum of guardians observes it.
-Use the procedure in Section 8.4 after each restart.
+Use the procedures in Sections 8.5 and 8.4 for each restart.
 
 ### 8.3 Monitoring
 
@@ -1632,6 +1646,7 @@ Use the procedure in Section 8.4 after each restart.
 | `wormhole_canton_unpinned_publish_messages_total` | The value increases. |
 | `wormhole_canton_publish_without_read_party_stakeholder_total` | The value increases. |
 | `wormhole_canton_foreign_registrar_messages_dropped_total` | The value increases. Treat it as a security incident: `gg` authority signed an `Emitter` with another registrar. |
+| `wormhole_canton_pruned_offset_not_above_resume_cursor_total` | The value increases. Do the procedure in Section 8.1. |
 | Traffic balance of the participant | **Open item** |
 | Number of `gg` hosts online | **Open item** |
 | `ACS_COMMITMENT_MISMATCH` in the participant log | Each occurrence after the onboarding flag of a host is clear (Section 4.4). |
@@ -1652,6 +1667,21 @@ It is not the offset of the last message that the watcher processed.
 6. Send a reobservation request for each update ID (Section 8.1).
 
 A second reobservation of one message has no bad effect.
+
+### 8.5 Stop and restart `guardiand`
+
+1. Stop `guardiand` with `SIGTERM`.
+2. Wait until the `guardiand` process exits.
+3. Start `guardiand`.
+4. Wait until your guardian receives heartbeats from the other guardians (Section 8.1).
+5. Do the procedure in Section 8.4.
+
+WARNING: Do not stop `guardiand` with `SIGKILL`, `docker kill` or `docker rm -f`.
+A killed `guardiand` can leave its BadgerDB in a state that does not open.
+Then `guardiand` fails at each start with "mremap size mismatch" and restarts in a loop.
+
+NOTE: `docker stop` sends `SIGTERM`, and then `SIGKILL` after its timeout.
+Set `--time` to a value that lets `guardiand` exit before the timeout.
 
 ## 9. Cross-chain limits
 
