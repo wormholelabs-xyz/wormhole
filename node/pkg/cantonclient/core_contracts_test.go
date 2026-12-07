@@ -23,9 +23,12 @@ const (
 
 var testCreatedEventBlob = []byte{0x0a, 0x0b, 0x0c}
 
+// testNttManagerReplayNamespace is an NTT manager trie namespace: the prefix and 64 lowercase hex digits.
+var testNttManagerReplayNamespace = NttManagerReplayNamespacePrefix + strings.Repeat("ab", 32)
+
 func testApprovedCorePackages(t *testing.T) ApprovedCorePackages {
 	t.Helper()
-	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.14.0"}]`))
+	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.15.0"}]`))
 	require.NoError(t, err)
 	return approved
 }
@@ -51,11 +54,10 @@ func baselineCreateArguments(template CoreContractTemplate) map[string]*apiv2.Va
 		return map[string]*apiv2.Value{"guardianGovernance": partyValue(governanceParty), "onboardingFeeAdmin": partyValue(testConsumerPartyID), "registrationFee": int64Value(1), "nextId": int64Value(1)}
 	case CoreContractTemplateReplayRootRegistry:
 		return map[string]*apiv2.Value{"guardianGovernance": partyValue(governanceParty), "onboardingFeeAdmin": partyValue(testConsumerPartyID), "claimFee": int64Value(1)}
-	case CoreContractTemplateReplayNode:
+	case CoreContractTemplateGuardianGovernanceReplayNode:
 		return map[string]*apiv2.Value{
-			"consumer":           partyValue(testConsumerPartyID),
 			"guardianGovernance": partyValue(governanceParty),
-			"namespace":          textValue("ntt-manager"),
+			"namespace":          textValue(testNttManagerReplayNamespace),
 			"prefix":             digestNibblePrefixValue(pinnedPackageID, "a7"),
 		}
 	default:
@@ -117,15 +119,14 @@ func TestDecodeCreatedCoreContractValidTemplates(t *testing.T) {
 			assert.Equal(t, governanceParty, contract.GuardianGovernance().String())
 			assert.Equal(t, testCreatedEventBlob, contract.CreatedEventBlob())
 			assert.Equal(t, len(testCreatedEventBlob), contract.CreatedEventBlobByteCount())
-			replayNodeKey, isReplayNode := contract.ReplayNodeKey()
-			if template != CoreContractTemplateReplayNode {
+			replayNodeKey, isReplayNode := contract.GuardianGovernanceReplayNodeKey()
+			if template != CoreContractTemplateGuardianGovernanceReplayNode {
 				assert.False(t, isReplayNode)
-				assert.Equal(t, ReplayNodeKey{}, replayNodeKey)
+				assert.Equal(t, GuardianGovernanceReplayNodeKey{}, replayNodeKey)
 				return
 			}
 			require.True(t, isReplayNode)
-			assert.Equal(t, testConsumerPartyID, replayNodeKey.Consumer().String())
-			assert.Equal(t, "ntt-manager", replayNodeKey.Namespace().String())
+			assert.Equal(t, testNttManagerReplayNamespace, replayNodeKey.Namespace().String())
 			assert.Equal(t, "a7", replayNodeKey.Prefix().String())
 			assert.Equal(t, 2, replayNodeKey.Prefix().NibbleCount())
 		})
@@ -140,17 +141,17 @@ func TestDecodeCreatedReplayNodeKeyEdges(t *testing.T) {
 		wantNamespace     string
 		wantPrefixNibbles string
 	}{
-		{name: "root prefix", overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "")}, wantNamespace: "ntt-manager", wantPrefixNibbles: ""},
-		{name: "prefix of 63 nibbles", overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, strings.Repeat("f", 63))}, wantNamespace: "ntt-manager", wantPrefixNibbles: strings.Repeat("f", 63)},
-		{name: "namespace of 1 character", overrides: map[string]*apiv2.Value{"namespace": textValue("n")}, wantNamespace: "n", wantPrefixNibbles: "a7"},
-		{name: "namespace of 128 characters", overrides: map[string]*apiv2.Value{"namespace": textValue(strings.Repeat("n", 128))}, wantNamespace: strings.Repeat("n", 128), wantPrefixNibbles: "a7"},
-		{name: "namespace of 128 multi-byte characters", overrides: map[string]*apiv2.Value{"namespace": textValue(strings.Repeat("é", 128))}, wantNamespace: strings.Repeat("é", 128), wantPrefixNibbles: "a7"},
+		{name: "root prefix", overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "")}, wantNamespace: testNttManagerReplayNamespace, wantPrefixNibbles: ""},
+		{name: "prefix of 63 nibbles", overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, strings.Repeat("f", 63))}, wantNamespace: testNttManagerReplayNamespace, wantPrefixNibbles: strings.Repeat("f", 63)},
+		{name: "claimed-roots namespace", overrides: map[string]*apiv2.Value{"namespace": textValue(ClaimedRootsReplayNamespace)}, wantNamespace: ClaimedRootsReplayNamespace, wantPrefixNibbles: "a7"},
+		{name: "core governance namespace", overrides: map[string]*apiv2.Value{"namespace": textValue(CoreGovernanceReplayNamespace)}, wantNamespace: CoreGovernanceReplayNamespace, wantPrefixNibbles: "a7"},
+		{name: "NTT governance namespace", overrides: map[string]*apiv2.Value{"namespace": textValue(NttGovernanceReplayNamespacePrefix + strings.Repeat("0", 64))}, wantNamespace: NttGovernanceReplayNamespacePrefix + strings.Repeat("0", 64), wantPrefixNibbles: "a7"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			contract, err := decoder.decodeCreatedCoreContract(createdCoreEvent(CoreContractTemplateReplayNode, 7, testCoreContractIDHex, tc.overrides), testSynchronizerID)
+			contract, err := decoder.decodeCreatedCoreContract(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 7, testCoreContractIDHex, tc.overrides), testSynchronizerID)
 			require.NoError(t, err)
-			replayNodeKey, isReplayNode := contract.ReplayNodeKey()
+			replayNodeKey, isReplayNode := contract.GuardianGovernanceReplayNodeKey()
 			require.True(t, isReplayNode)
 			assert.Equal(t, tc.wantNamespace, replayNodeKey.Namespace().String())
 			assert.Equal(t, tc.wantPrefixNibbles, replayNodeKey.Prefix().String())
@@ -160,15 +161,15 @@ func TestDecodeCreatedReplayNodeKeyEdges(t *testing.T) {
 
 // After party replication, nested ids can name the representative package instead of the template package.
 func TestDecodeReplayNodePrefixOfAnotherApprovedPackage(t *testing.T) {
-	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.14.0"},{"packageId":"` + retiringPinnedPackageID + `","version":"0.12.2"}]`))
+	approved, err := ParseApprovedCorePackages([]byte(`[{"packageId":"` + pinnedPackageID + `","version":"0.15.0"},{"packageId":"` + retiringPinnedPackageID + `","version":"0.12.2"}]`))
 	require.NoError(t, err)
 	decoder, err := newCoreContractDecoder(governanceReadScope, approved)
 	require.NoError(t, err)
-	event := createdCoreEvent(CoreContractTemplateReplayNode, 7, testCoreContractIDHex, map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(retiringPinnedPackageID, "a7")})
+	event := createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 7, testCoreContractIDHex, map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(retiringPinnedPackageID, "a7")})
 	contract, err := decoder.decodeCreatedCoreContract(event, testSynchronizerID)
 	require.NoError(t, err)
 	assert.Equal(t, pinnedPackageID, contract.TemplateID().PackageID().String())
-	replayNodeKey, isReplayNode := contract.ReplayNodeKey()
+	replayNodeKey, isReplayNode := contract.GuardianGovernanceReplayNodeKey()
 	require.True(t, isReplayNode)
 	assert.Equal(t, "a7", replayNodeKey.Prefix().String())
 }
@@ -193,7 +194,7 @@ func TestDecodeCreatedCoreContractRejects(t *testing.T) {
 		{name: "unknown template", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) {
 			event.TemplateId = &apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: coreStateModuleName, EntityName: "Emitter"}
 		}, wantErr: "not a disclosed core template"},
-		{name: "template in another module", template: CoreContractTemplateReplayNode, mutateEvent: func(event *apiv2.CreatedEvent) {
+		{name: "template in another module", template: CoreContractTemplateGuardianGovernanceReplayNode, mutateEvent: func(event *apiv2.CreatedEvent) {
 			event.TemplateId = &apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: coreStateModuleName, EntityName: "ReplayNode"}
 		}, wantErr: "not a disclosed core template"},
 		{name: "package name of a lookalike", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) { event.PackageName = "wormhole-core-lookalike" }, wantErr: "package name"},
@@ -212,21 +213,27 @@ func TestDecodeCreatedCoreContractRejects(t *testing.T) {
 		{name: "guardianGovernance of wrong type", template: CoreContractTemplateReplayRootRegistry, overrides: map[string]*apiv2.Value{"guardianGovernance": textValue(governanceParty)}, wantErr: "is not a party"},
 		{name: "malformed guardianGovernance party", template: CoreContractTemplateCoreState, overrides: map[string]*apiv2.Value{"guardianGovernance": partyValue("guardianGovernance::1220abcd")}, wantErr: "fingerprint length"},
 		{name: "guardianGovernance other than the read party", template: CoreContractTemplateCoreState, overrides: map[string]*apiv2.Value{"guardianGovernance": partyValue(testConsumerPartyID)}, wantErr: "is not the read party"},
-		{name: "missing consumer", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"consumer": nil}, wantErr: `missing field "consumer"`},
-		{name: "malformed consumer party", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"consumer": partyValue("consumer")}, wantErr: "has no '::'"},
-		{name: "consumer of wrong type", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"consumer": int64Value(1)}, wantErr: "is not a party"},
-		{name: "missing namespace", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"namespace": nil}, wantErr: `missing field "namespace"`},
-		{name: "namespace of wrong type", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"namespace": int64Value(1)}, wantErr: "is not text"},
-		{name: "empty namespace", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"namespace": textValue("")}, wantErr: "outside [1, 128]"},
-		{name: "oversized namespace", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"namespace": textValue(strings.Repeat("n", 129))}, wantErr: "length 129 is outside [1, 128]"},
-		{name: "missing prefix", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": nil}, wantErr: `missing field "prefix"`},
-		{name: "prefix as plain text", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": textValue("a7")}, wantErr: "is not a variant"},
-		{name: "prefix of 64 nibbles", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, strings.Repeat("a", 64))}, wantErr: "length 64 exceeds 63"},
-		{name: "uppercase prefix", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "A7")}, wantErr: "not lowercase hex"},
-		{name: "non-hex prefix", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "g")}, wantErr: "not lowercase hex"},
-		{name: "prefix variant of an unapproved package", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(testUnapprovedPackageID, "a7")}, wantErr: "not in the approved list"},
-		{name: "prefix variant with a malformed package id", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue("#wormhole-core", "a7")}, wantErr: "lowercase hex characters"},
-		{name: "prefix with wrong constructor", template: CoreContractTemplateReplayNode, overrides: map[string]*apiv2.Value{
+		{name: "integrator ReplayNode template", template: CoreContractTemplateGuardianGovernanceReplayNode, mutateEvent: func(event *apiv2.CreatedEvent) {
+			event.TemplateId = &apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: coreReplayModuleName, EntityName: "ReplayNode"}
+		}, wantErr: "not a disclosed core template"},
+		{name: "guardianGovernance replay node of another party", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"guardianGovernance": partyValue(testConsumerPartyID)}, wantErr: "is not the read party"},
+		{name: "missing namespace", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"namespace": nil}, wantErr: `missing field "namespace"`},
+		{name: "namespace of wrong type", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"namespace": int64Value(1)}, wantErr: "is not text"},
+		{name: "empty namespace", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"namespace": textValue("")}, wantErr: "outside [1, 128]"},
+		{name: "oversized namespace", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"namespace": textValue(strings.Repeat("n", 129))}, wantErr: "length 129 is outside [1, 128]"},
+		{name: "integrator namespace", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"namespace": textValue("ntt-manager")}, wantErr: "outside the guardianGovernance namespace set"},
+		{name: "NTT manager namespace with 63 hex digits", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"namespace": textValue(NttManagerReplayNamespacePrefix + strings.Repeat("a", 63))}, wantErr: "outside the guardianGovernance namespace set"},
+		{name: "NTT manager namespace with 65 hex digits", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"namespace": textValue(NttManagerReplayNamespacePrefix + strings.Repeat("a", 65))}, wantErr: "outside the guardianGovernance namespace set"},
+		{name: "NTT governance namespace with uppercase hex", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"namespace": textValue(NttGovernanceReplayNamespacePrefix + strings.Repeat("A", 64))}, wantErr: "outside the guardianGovernance namespace set"},
+		{name: "another core namespace", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"namespace": textValue("wormhole-core:other")}, wantErr: "outside the guardianGovernance namespace set"},
+		{name: "missing prefix", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": nil}, wantErr: `missing field "prefix"`},
+		{name: "prefix as plain text", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": textValue("a7")}, wantErr: "is not a variant"},
+		{name: "prefix of 64 nibbles", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, strings.Repeat("a", 64))}, wantErr: "length 64 exceeds 63"},
+		{name: "uppercase prefix", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "A7")}, wantErr: "not lowercase hex"},
+		{name: "non-hex prefix", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "g")}, wantErr: "not lowercase hex"},
+		{name: "prefix variant of an unapproved package", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(testUnapprovedPackageID, "a7")}, wantErr: "not in the approved list"},
+		{name: "prefix variant with a malformed package id", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue("#wormhole-core", "a7")}, wantErr: "lowercase hex characters"},
+		{name: "prefix with wrong constructor", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{
 			"prefix": variantValue(&apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: digestNibblePrefixVariant.moduleName, EntityName: digestNibblePrefixVariant.entityName}, "DigestNibbleSuffix", textValue("a7")),
 		}, wantErr: "has constructor"},
 	}
@@ -255,7 +262,7 @@ func TestDecodeArchivedCoreContract(t *testing.T) {
 	}{
 		{name: "valid"},
 		{name: "unapproved package id", mutateEvent: func(event *apiv2.ArchivedEvent) {
-			event.TemplateId = coreTemplateIdentifier(testUnapprovedPackageID, CoreContractTemplateReplayNode)
+			event.TemplateId = coreTemplateIdentifier(testUnapprovedPackageID, CoreContractTemplateGuardianGovernanceReplayNode)
 		}, wantErr: "not in the approved list"},
 		{name: "unknown template", mutateEvent: func(event *apiv2.ArchivedEvent) {
 			event.TemplateId = &apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: coreStateModuleName, EntityName: "Emitter"}
@@ -265,7 +272,7 @@ func TestDecodeArchivedCoreContract(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			event := archivedCoreEvent(CoreContractTemplateReplayNode, 9, testCoreContractIDHex)
+			event := archivedCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 9, testCoreContractIDHex)
 			if tc.mutateEvent != nil {
 				tc.mutateEvent(event)
 			}
@@ -276,7 +283,7 @@ func TestDecodeArchivedCoreContract(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, testCoreContractIDHex, archived.ContractID().String())
-			assert.Equal(t, CoreContractTemplateReplayNode, archived.TemplateID().Template())
+			assert.Equal(t, CoreContractTemplateGuardianGovernanceReplayNode, archived.TemplateID().Template())
 			assert.Equal(t, pinnedPackageID, archived.TemplateID().PackageID().String())
 		})
 	}
@@ -313,10 +320,10 @@ func readCoreDamlFile(t *testing.T, fileName string) string {
 // The core contract templates and replay key bounds match canton/core/daml.
 func TestCoreContractDeclarationsMatchDaml(t *testing.T) {
 	templateFiles := map[CoreContractTemplate]string{
-		CoreContractTemplateCoreState:          "State.daml",
-		CoreContractTemplateEmitterRegistry:    "State.daml",
-		CoreContractTemplateReplayRootRegistry: "State.daml",
-		CoreContractTemplateReplayNode:         "Replay.daml",
+		CoreContractTemplateCoreState:                    "State.daml",
+		CoreContractTemplateEmitterRegistry:              "State.daml",
+		CoreContractTemplateReplayRootRegistry:           "State.daml",
+		CoreContractTemplateGuardianGovernanceReplayNode: "Replay.daml",
 	}
 	require.Len(t, templateFiles, len(disclosedCoreContractTemplates))
 	for _, template := range disclosedCoreContractTemplates {
@@ -330,6 +337,10 @@ func TestCoreContractDeclarationsMatchDaml(t *testing.T) {
 	assert.Contains(t, replaySource, "replayNamespaceMinLength = "+strconv.Itoa(replayNamespaceMinCharacters)+"\n")
 	assert.Contains(t, replaySource, "replayNamespaceMaxLength = "+strconv.Itoa(replayNamespaceMaxCharacters)+"\n")
 	assert.Contains(t, replaySource, "coreGovernanceReplayNamespace = \""+CoreGovernanceReplayNamespace+"\"\n")
+	assert.Contains(t, replaySource, "claimedRootsNamespace = \""+ClaimedRootsReplayNamespace+"\"\n")
+	assert.Contains(t, replaySource, "nttManagerReplayNamespacePrefix = \""+NttManagerReplayNamespacePrefix+"\"\n")
+	assert.Contains(t, replaySource, "nttGovernanceReplayNamespacePrefix = \""+NttGovernanceReplayNamespacePrefix+"\"\n")
+	assert.Contains(t, replaySource, "nttReplayNamespaceHashNibbles = "+strconv.Itoa(nttReplayNamespaceHashNibbles)+"\n")
 	bytesSource := readCoreDamlFile(t, "Bytes.daml")
 	assert.Contains(t, bytesSource, "data DigestNibblePrefix = DigestNibblePrefix Text")
 	assert.Contains(t, bytesSource, `parseNibbleCountInRange "DigestNibblePrefix" 0 `+strconv.Itoa(maxDigestNibblePrefixNibbles)+"\n")

@@ -61,21 +61,20 @@ func newGaugeDesc(name string, help string, variableLabels ...string) *prometheu
 }
 
 var (
-	indexUsedBytesDesc                          = newGaugeDesc("wormhole_canton_disclosure_index_used_bytes", "Bytes that the served core disclosure index charges against its byte cap")
-	indexByteCapBytesDesc                       = newGaugeDesc("wormhole_canton_disclosure_index_byte_cap_bytes", "Byte cap of the core disclosure index")
-	indexOffsetDesc                             = newGaugeDesc("wormhole_canton_disclosure_index_offset", "Participant offset of the served core disclosure index")
-	indexLiveContractsDesc                      = newGaugeDesc("wormhole_canton_disclosure_index_live_contracts", "Live core contracts in the served core disclosure index")
-	indexIgnoredUnknownArchivesDesc             = newGaugeDesc("wormhole_canton_disclosure_index_ignored_unknown_archives", "Archives of unknown singleton contract ids that the served index ignored since its bootstrap")
-	indexIgnoredUnheldReplayNodeArchivesDesc    = newGaugeDesc("wormhole_canton_disclosure_index_ignored_unheld_replay_node_archives", "Archives of ReplayNodes that the served index does not hold, third-party or skipped, since its bootstrap")
-	indexSkippedReplayNodeCreatesDesc           = newGaugeDesc("wormhole_canton_disclosure_index_skipped_replay_node_creates", "guardianGovernance ReplayNode creates that the served index skipped at the replay node byte budget since its bootstrap")
-	indexIgnoredThirdPartyReplayNodeCreatesDesc = newGaugeDesc("wormhole_canton_disclosure_index_ignored_third_party_replay_node_creates", "ReplayNode creates of other consumers that the served index ignored since its bootstrap")
-	indexSingletonsAboveReserveDesc             = newGaugeDesc("wormhole_canton_disclosure_index_singletons_above_reserve", "1 while the singletons of the served index use more than their reserved share of the byte cap")
-	indexReadinessDesc                          = newGaugeDesc("wormhole_canton_disclosure_index_readiness", "1 for the readiness of the served core disclosure index, 0 for each other readiness", "readiness")
-	serviceReadinessDesc                        = newGaugeDesc("wormhole_canton_disclosure_service_readiness", "1 for the /v1/readyz status of the disclosure service, 0 for each other status", "status")
-	ledgerLagSecondsDesc                        = newGaugeDesc("wormhole_canton_disclosure_ledger_lag_seconds", "Age of the newest ledger end read that the index offset reached")
-	streamConnectedDesc                         = newGaugeDesc("wormhole_canton_disclosure_stream_connected", "1 while the core contract update stream is connected")
-	ledgerLagOffsetsDesc                        = newGaugeDesc("wormhole_canton_disclosure_ledger_lag_offsets", "Latest observed ledger end minus the index offset")
-	readPartyHostedDesc                         = newGaugeDesc("wormhole_canton_disclosure_read_party_hosted", "1 while a connected synchronizer hosts the read party on the participant")
+	indexUsedBytesDesc                       = newGaugeDesc("wormhole_canton_disclosure_index_used_bytes", "Bytes that the served core disclosure index charges against its byte cap")
+	indexByteCapBytesDesc                    = newGaugeDesc("wormhole_canton_disclosure_index_byte_cap_bytes", "Byte cap of the core disclosure index")
+	indexOffsetDesc                          = newGaugeDesc("wormhole_canton_disclosure_index_offset", "Participant offset of the served core disclosure index")
+	indexLiveContractsDesc                   = newGaugeDesc("wormhole_canton_disclosure_index_live_contracts", "Live core contracts in the served core disclosure index")
+	indexIgnoredUnknownArchivesDesc          = newGaugeDesc("wormhole_canton_disclosure_index_ignored_unknown_archives", "Archives of unknown singleton contract ids that the served index ignored since its bootstrap")
+	indexIgnoredUnheldReplayNodeArchivesDesc = newGaugeDesc("wormhole_canton_disclosure_index_ignored_unheld_replay_node_archives", "Archives of GuardianGovernanceReplayNodes that the served index skipped, since its bootstrap")
+	indexSkippedReplayNodeCreatesDesc        = newGaugeDesc("wormhole_canton_disclosure_index_skipped_replay_node_creates", "guardianGovernance ReplayNode creates that the served index skipped at the replay node byte budget since its bootstrap")
+	indexSingletonsAboveReserveDesc          = newGaugeDesc("wormhole_canton_disclosure_index_singletons_above_reserve", "1 while the singletons of the served index use more than their reserved share of the byte cap")
+	indexReadinessDesc                       = newGaugeDesc("wormhole_canton_disclosure_index_readiness", "1 for the readiness of the served core disclosure index, 0 for each other readiness", "readiness")
+	serviceReadinessDesc                     = newGaugeDesc("wormhole_canton_disclosure_service_readiness", "1 for the /v1/readyz status of the disclosure service, 0 for each other status", "status")
+	ledgerLagSecondsDesc                     = newGaugeDesc("wormhole_canton_disclosure_ledger_lag_seconds", "Age of the newest ledger end read that the index offset reached")
+	streamConnectedDesc                      = newGaugeDesc("wormhole_canton_disclosure_stream_connected", "1 while the core contract update stream is connected")
+	ledgerLagOffsetsDesc                     = newGaugeDesc("wormhole_canton_disclosure_ledger_lag_offsets", "Latest observed ledger end minus the index offset")
+	readPartyHostedDesc                      = newGaugeDesc("wormhole_canton_disclosure_read_party_hosted", "1 while a connected synchronizer hosts the read party on the participant")
 )
 
 // servedIndexMetricsCollector reads the served index once per scrape, so that the gauges of one scrape agree.
@@ -87,7 +86,7 @@ func (collector servedIndexMetricsCollector) Describe(descs chan<- *prometheus.D
 	for _, desc := range []*prometheus.Desc{
 		indexUsedBytesDesc, indexByteCapBytesDesc, indexOffsetDesc, indexLiveContractsDesc, indexIgnoredUnknownArchivesDesc,
 		indexIgnoredUnheldReplayNodeArchivesDesc,
-		indexSkippedReplayNodeCreatesDesc, indexIgnoredThirdPartyReplayNodeCreatesDesc, indexSingletonsAboveReserveDesc, indexReadinessDesc, serviceReadinessDesc, ledgerLagSecondsDesc, streamConnectedDesc,
+		indexSkippedReplayNodeCreatesDesc, indexSingletonsAboveReserveDesc, indexReadinessDesc, serviceReadinessDesc, ledgerLagSecondsDesc, streamConnectedDesc,
 		ledgerLagOffsetsDesc, readPartyHostedDesc,
 	} {
 		descs <- desc
@@ -107,7 +106,6 @@ func (collector servedIndexMetricsCollector) Collect(metrics chan<- prometheus.M
 	gauge(indexIgnoredUnknownArchivesDesc, float64(snapshot.indexStatus.IgnoredUnknownArchiveCount))
 	gauge(indexIgnoredUnheldReplayNodeArchivesDesc, float64(snapshot.indexStatus.IgnoredUnheldReplayNodeArchiveCount))
 	gauge(indexSkippedReplayNodeCreatesDesc, float64(snapshot.indexStatus.SkippedReplayNodeCreateCount))
-	gauge(indexIgnoredThirdPartyReplayNodeCreatesDesc, float64(snapshot.indexStatus.IgnoredThirdPartyReplayNodeCreateCount))
 	gauge(indexSingletonsAboveReserveDesc, gaugeValueOf(snapshot.indexStatus.SingletonsExceedReserve()))
 	for _, indexReadiness := range allIndexReadinessValues {
 		gauge(indexReadinessDesc, gaugeValueOf(snapshot.readiness.IndexReadiness == indexReadiness), indexReadiness.String())

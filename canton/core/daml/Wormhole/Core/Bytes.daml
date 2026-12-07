@@ -28,6 +28,7 @@ module Wormhole.Core.Bytes
   , DigestNibbleSuffix
   , parseHexTextOrAbort
   , checkHexValueIsWellFormed
+  , checkIsLowercaseHex
   , hexBytesOf
   , parseHexBytesAs
   , parseHexBytesAsOrAbort

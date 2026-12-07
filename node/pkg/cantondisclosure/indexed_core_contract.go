@@ -13,9 +13,8 @@ import (
 // A typical entry uses about 600 bytes; the 255-byte party and 512-byte namespace maximum uses about 1.3 KiB.
 const indexEntryOverheadBytes = 1536
 
-// replayNodeLocation is the trie node that a ReplayNode covers: Daml fields consumer, namespace and prefix.
+// replayNodeLocation is the trie node that a GuardianGovernanceReplayNode covers: Daml fields namespace and prefix.
 type replayNodeLocation struct {
-	consumer  cantonclient.PartyID
 	namespace cantonclient.ReplayNamespace
 	prefix    cantonclient.DigestNibblePrefix
 }
@@ -34,7 +33,8 @@ type IndexedCoreContract struct {
 	createdEventBlob   []byte
 }
 
-// newIndexedCoreContract requires a ReplayNode location for ReplayNode and the zero location for every other template.
+// newIndexedCoreContract requires a replay node location for GuardianGovernanceReplayNode and the zero location for
+// every other template.
 func newIndexedCoreContract(
 	contractID cantonclient.ContractID,
 	templatePackageID cantonclient.PackageID,
@@ -55,15 +55,15 @@ func newIndexedCoreContract(
 	if len(createdEventBlob) == 0 {
 		return IndexedCoreContract{}, fmt.Errorf("contract %s: empty created event blob", contractID)
 	}
-	isReplayNode := template == cantonclient.CoreContractTemplateReplayNode
+	isReplayNode := template == cantonclient.CoreContractTemplateGuardianGovernanceReplayNode
 	if !isReplayNode && !isSingletonTemplate(template) {
 		return IndexedCoreContract{}, fmt.Errorf("contract %s: unknown core contract template %d", contractID, int(template))
 	}
 	if isReplayNode && location.isZero() {
 		return IndexedCoreContract{}, fmt.Errorf("contract %s: replay node without a location", contractID)
 	}
-	if isReplayNode && (location.consumer == cantonclient.PartyID{} || location.namespace == cantonclient.ReplayNamespace{}) {
-		return IndexedCoreContract{}, fmt.Errorf("contract %s: replay node location without consumer or namespace", contractID)
+	if isReplayNode && location.namespace == (cantonclient.ReplayNamespace{}) {
+		return IndexedCoreContract{}, fmt.Errorf("contract %s: replay node location without a namespace", contractID)
 	}
 	if !isReplayNode && !location.isZero() {
 		return IndexedCoreContract{}, fmt.Errorf("contract %s: %s with a replay node location", contractID, template)
@@ -84,8 +84,8 @@ func indexedCoreContractFromCreated(created cantonclient.CreatedCoreContract, gu
 		return IndexedCoreContract{}, fmt.Errorf("contract %s: guardianGovernance %q is not the index guardianGovernance %s", created.ContractID(), created.GuardianGovernance(), guardianGovernance)
 	}
 	location := replayNodeLocation{}
-	if replayNodeKey, isReplayNode := created.ReplayNodeKey(); isReplayNode {
-		location = replayNodeLocation{consumer: replayNodeKey.Consumer(), namespace: replayNodeKey.Namespace(), prefix: replayNodeKey.Prefix()}
+	if replayNodeKey, isReplayNode := created.GuardianGovernanceReplayNodeKey(); isReplayNode {
+		location = replayNodeLocation{namespace: replayNodeKey.Namespace(), prefix: replayNodeKey.Prefix()}
 	}
 	contract, err := newIndexedCoreContract(created.ContractID(), created.TemplateID().PackageID(), created.TemplateID().Template(), created.SynchronizerID(), location, created.CreatedEventBlob())
 	if err != nil {
@@ -122,7 +122,7 @@ func (contract IndexedCoreContract) CreatedEventBlob() []byte {
 }
 
 func (contract IndexedCoreContract) replayNodeLocationOf() (replayNodeLocation, bool) {
-	if contract.template != cantonclient.CoreContractTemplateReplayNode {
+	if contract.template != cantonclient.CoreContractTemplateGuardianGovernanceReplayNode {
 		return replayNodeLocation{}, false
 	}
 	return contract.replayNodeLocation, true

@@ -95,6 +95,22 @@ consumeMustFail consumer namespace digest = do
   submitMustFail (actAs consumer <> actAs coveringNodeValue.guardianGovernance) do
     exerciseCmd coveringNodeCid ConsumeDigest with digest
 
+-- | The unique active node of the guardianGovernance trie @namespace@ covering @digest@ ('coveringNode').
+coveringGuardianGovernanceNode : Party -> Text -> VaaDigest -> Script (ContractId GuardianGovernanceReplayNode, GuardianGovernanceReplayNode)
+coveringGuardianGovernanceNode guardianGovernance namespace digest = do
+  nodes <- query @GuardianGovernanceReplayNode guardianGovernance
+  let digestHex = hexTextOf digest
+  case filter (\(_, n) -> n.guardianGovernance == guardianGovernance && n.namespace == namespace && hexTextOf n.prefix `T.isPrefixOf` digestHex) nodes of
+    [one] -> pure one
+    covering -> abort ("partition invariant violated: " <> show (length covering) <> " covering nodes")
+
+-- | 'consume' into a guardianGovernance trie. Test-only shortcut: the script supplies the guardianGovernance
+-- authority that the core choices supply.
+consumeIntoGuardianGovernanceTrie : Party -> Text -> VaaDigest -> Script (ContractId GuardianGovernanceReplayNode)
+consumeIntoGuardianGovernanceTrie guardianGovernance namespace digest = do
+  (coveringNodeCid, _) <- coveringGuardianGovernanceNode guardianGovernance namespace digest
+  submit guardianGovernance do exerciseCmd coveringNodeCid ConsumeGuardianGovernanceDigest with digest
+
 -- | Fixture: bridge + one consumer with a trie root under 'testNamespace'.
 setupTrie : Script (Party, Party, ContractId ReplayNode)
 setupTrie = do
@@ -288,7 +304,7 @@ testReplayNamespaceLengthBounds = do
         , (namespaceOfLength 129, False)
         ]
   forA_ namespaceCases \(namespace, isAccepted) -> do
-    ggNodes <- query @ReplayNode guardianGovernance
+    ggNodes <- query @GuardianGovernanceReplayNode guardianGovernance
     [(claimedRootsNodeCid, _)] <- pure (filter (\(_, node) -> node.namespace == claimedRootsNamespace) ggNodes)
     claimedRootsNodeDisclosure <- fromSome <$> queryDisclosure guardianGovernance claimedRootsNodeCid
     payment <- payOnboardingFee guardianGovernance consumer minimumClaimFee

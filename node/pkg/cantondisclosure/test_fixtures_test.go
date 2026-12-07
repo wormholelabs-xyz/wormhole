@@ -16,8 +16,8 @@ const (
 	testConsumer             = "consumer::" + testFingerprint
 	testOtherConsumer        = "otherConsumer::" + testFingerprint
 	testServedReplayConsumer = testGuardianGovernance
-	testNamespace            = "ntt-manager"
-	testOtherNamespace       = "ntt-manager-2"
+	testNamespace            = cantonclient.NttManagerReplayNamespacePrefix + "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+	testOtherNamespace       = cantonclient.NttManagerReplayNamespacePrefix + "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
 	testSynchronizer         = "global-synchronizer::" + testFingerprint
 	testBootstrapOffset      = int64(10)
 	testSingletonBlobBytes   = 100
@@ -85,16 +85,15 @@ func newTestSingletonContract(t *testing.T, serial int, template cantonclient.Co
 	return contract
 }
 
-func newTestReplayNodeContract(t *testing.T, serial int, consumerText string, namespaceText string, prefixNibbles string, blobByteCount int) IndexedCoreContract {
+func newTestReplayNodeContract(t *testing.T, serial int, namespaceText string, prefixNibbles string, blobByteCount int) IndexedCoreContract {
 	t.Helper()
 	prefix, err := cantonclient.ParseDigestNibblePrefix(prefixNibbles)
 	require.NoError(t, err)
 	location := replayNodeLocation{
-		consumer:  testPartyID(t, consumerText),
 		namespace: testReplayNamespace(t, namespaceText),
 		prefix:    prefix,
 	}
-	contract, err := newIndexedCoreContract(testContractID(t, serial), testPackageID(t), cantonclient.CoreContractTemplateReplayNode, testSynchronizerID(t), location, testBlob(serial, blobByteCount))
+	contract, err := newIndexedCoreContract(testContractID(t, serial), testPackageID(t), cantonclient.CoreContractTemplateGuardianGovernanceReplayNode, testSynchronizerID(t), location, testBlob(serial, blobByteCount))
 	require.NoError(t, err)
 	return contract
 }
@@ -122,27 +121,6 @@ func newBootstrappedTestIndex(t *testing.T, byteCapBytes int64, contracts ...Ind
 	index := newTestIndex(t, byteCapBytes)
 	snapshot := append(testGenesisSingletons(t), contracts...)
 	require.NoError(t, index.applyBootstrapSnapshot(testBootstrapOffset, snapshot, cantonclient.ReplayNodeTruncationNone))
-	return index
-}
-
-// newTestIndexWithReplayNodes bootstraps the guardianGovernance-consumer nodes and creates the other nodes in one
-// transaction after the bootstrap offset, as the ledger stream delivers them.
-func newTestIndexWithReplayNodes(t *testing.T, byteCapBytes int64, nodes []IndexedCoreContract) *CoreContractIndex {
-	t.Helper()
-	guardianGovernance := testPartyID(t, testGuardianGovernance)
-	bootstrapNodes := []IndexedCoreContract{}
-	thirdPartyNodeCreates := []coreContractIndexUpdate{}
-	for _, node := range nodes {
-		if node.replayNodeLocation.consumer == guardianGovernance {
-			bootstrapNodes = append(bootstrapNodes, node)
-		} else {
-			thirdPartyNodeCreates = append(thirdPartyNodeCreates, createdIndexUpdate(node))
-		}
-	}
-	index := newBootstrappedTestIndex(t, byteCapBytes, bootstrapNodes...)
-	if len(thirdPartyNodeCreates) > 0 {
-		require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+1, thirdPartyNodeCreates))
-	}
 	return index
 }
 

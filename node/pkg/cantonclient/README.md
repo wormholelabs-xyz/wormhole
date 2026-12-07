@@ -18,7 +18,7 @@ See [`canton/README.md`](../../../canton/README.md) for the full design.
 | `transfer_fees_vectorgen_test.go` | Generates the signed TransferFees fixtures of `Test.TestTransferFees` |
 | `cantongrpc.go` | gRPC client that uses the generated stubs |
 | `cantongrpc_updateid_test.go` | Unit tests for update ids on the stream and in `GetUpdateById` |
-| `core_contracts.go` | Decoded `CoreState`, `EmitterRegistry`, `ReplayRootRegistry` and `ReplayNode` contracts for the disclosure service |
+| `core_contracts.go` | Decoded `CoreState`, `EmitterRegistry`, `ReplayRootRegistry` and `GuardianGovernanceReplayNode` contracts for the disclosure service |
 | `core_contract_reader.go` | `CoreContractReader`: active-contract snapshot and ACS-delta stream of these contracts, with created event blobs |
 | `proto/com/daml/ledger/api/v2/*.proto` | Vendored Ledger API v2 protos (State and Update closure) from Canton 3.7.3 |
 | `proto/gen/...` | Generated Go stubs, committed to the repository |

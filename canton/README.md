@@ -140,8 +140,8 @@ digest = keccak256( keccak256( body ) )          // double keccak, Ethereum-styl
 
 Guardians sign `digest` with secp256k1 (Ethereum ECDSA, 65-byte `r‖s‖v`).
 Replay protection records `digest` (the double keccak — EVM's `vm.hash`) in a
-`ReplayNode` trie, both for governance (the core governance trie, §4.4) and for
-integrator VAAs (§4.6). The on-chain Daml verifier reconstructs and re-hashes
+replay trie (§4.6). A governance VAA goes into a `GuardianGovernanceReplayNode` trie (§4.4).
+An integrator VAA goes into a `ReplayNode` trie. The on-chain Daml verifier reconstructs and re-hashes
 the body and checks signatures against the stored guardian set (§5).
 
 `ChainID` for Canton is **75** (`ChainIDCanton`).
@@ -596,8 +596,8 @@ each successor:
 - `checkGovernanceBoundsGuardianSets`: at most 4 stored sets, each set is active at the ledger time,
   and each stored set other than the current set was in the earlier state.
 
-**Core governance trie.** `SubmitGovernanceVAA` records each applied digest in the `ReplayNode` trie of
-(`guardianGovernance`, `coreGovernanceReplayNamespace` = `wormhole-core:governance`). The trie keeps each record
+**Core governance trie.** `SubmitGovernanceVAA` records each applied digest in the `GuardianGovernanceReplayNode` trie
+with the namespace `coreGovernanceReplayNamespace` (`wormhole-core:governance`). The trie keeps each record
 for its lifetime, as EVM (`consumedGovernanceActions`), Solana, Sui, Aptos and CosmWasm do. It has no capacity.
 `CoreState` does not hold the digests, so the governance history does not add to the size of a publish.
 
@@ -606,8 +606,8 @@ A later guardian set can sign an old governance body again, and the digest stays
 Guardians do this for wildcard (chain 0) actions. A copy signed again fails as consumed.
 A `GuardianSetUpgrade` records its digest too. Its structural rules (current-set signature, `newIndex == current + 1`) stay as a second control.
 
-`consumeGovernanceDigest` runs with the `CoreState` signatories' authority. It checks the node consumer, the
-node `guardianGovernance`, the namespace and the prefix before it exercises `ConsumeDigest`. A failed governance action consumes nothing.
+`consumeGovernanceDigest` runs with the `CoreState` signatories' authority. It checks the node
+`guardianGovernance`, the namespace and the prefix before it exercises `ConsumeGuardianGovernanceDigest`. A failed governance action consumes nothing.
 The first genesis creates the root of the trie (`mkInitialCoreGovernanceReplayNode`). A re-genesis keeps the trie, so the history stays.
 The disclosure index serves the covering node (`/v1/replay-node`, consumer `guardianGovernance`, namespace `wormhole-core:governance`).
 It holds the nodes of this trie in the byte reserve of the singletons, so the growth of other tries cannot remove them from service.
@@ -634,11 +634,11 @@ after a fork) and has no analog on Canton; it is intentionally omitted.
 
 **Onboarding fee floor.** `registrationFee` is at least `minimumRegistrationFee` and `claimFee` is at least `minimumClaimFee`.
 Both floors are 1 (10^-10 fee instrument units). Genesis sets the real fees.
-The registry precondition checks the floor. `SetRegistrationFee`, `SetClaimFee`, `RegisterEmitter` and `ClaimReplayRoot` also check it.
+The registry precondition checks the floor. `SetRegistrationFee`, `SetClaimFee`, `RegisterEmitter`, `ClaimReplayRoot` and `ClaimGuardianGovernanceReplayRoot` also check it.
 Each registration contends on the consuming `EmitterRegistry` and adds an `Emitter`.
-Each claim contends on the claimed-roots tree and adds a `ReplayNode`.
+Each claim contends on the claimed-roots tree and adds a trie root.
 Thus the fee is the control that bounds this cost. A fee of 0 would turn the control off.
-`RegisterEmitter` and `ClaimReplayRoot` require a `coreStateCid`. They also require a `feeAllocation`.
+`RegisterEmitter` and the two claims require a `coreStateCid`. They also require a `feeAllocation`.
 The payer of an onboarding fee is never `guardianGovernance`, because `chargeFee` rejects it.
 A `guardianGovernance`-owned emitter or root (NTT) has a separate payer, for example the registering admin.
 
@@ -706,7 +706,14 @@ one consumer party maintain many independent tries — an integrator whose admin
 role is transferable keeps the party stable and derives the namespace from its
 own permanent identity instead (NTT: a hash of the instrument id and the
 initial admin party). A node covers a hex `prefix` and stores the set of
-digest _suffixes_ consumed under it:
+digest _suffixes_ consumed under it.
+
+**Two trie templates.** The consumer selects the template:
+
+| Consumer | Template | Tries |
+| --- | --- | --- |
+| An integrator party | `ReplayNode` | The integrator tries. The `ensure` clause rejects `consumer == guardianGovernance`. |
+| `guardianGovernance` | `GuardianGovernanceReplayNode` | The claimed-roots tree, the core governance trie, each NTT governance trie and each NTT manager trie. |
 
 ```haskell
 template ReplayNode
@@ -717,12 +724,37 @@ template ReplayNode
     prefix         : DigestNibblePrefix  -- lowercase hex, 0..63 nibbles; "" at the root
     consumed       : Set DigestNibbleSuffix  -- suffixes, each (64 − |prefix|) nibbles
   where
-    signatory consumer, guardianGovernance  -- gg alone when consumer == gg (NTT)
+    signatory consumer, guardianGovernance
+    ensure consumer /= guardianGovernance && ...
+
+template GuardianGovernanceReplayNode
+  with
+    guardianGovernance : Party
+    namespace      : Text     -- one of the closed namespace set below
+    prefix         : DigestNibblePrefix
+    consumed       : Set DigestNibbleSuffix
+  where
+    signatory guardianGovernance
 ```
+
+`GuardianGovernanceReplayNode` accepts exactly these namespaces (`checkReplayNamespaceIsGuardianGovernanceOwned`):
+
+| Namespace | Trie |
+| --- | --- |
+| `claimedRootsNamespace` (`wormhole-core:replay-roots`) | The claimed-roots tree |
+| `coreGovernanceReplayNamespace` (`wormhole-core:governance`) | The core governance trie |
+| `nttGovernanceReplayNamespacePrefix` (`ntt-governance:`) and exactly 64 lowercase hex digits | An NTT governance trie |
+| `nttManagerReplayNamespacePrefix` (`ntt:`) and exactly 64 lowercase hex digits | An NTT manager trie |
+
+The core defines and exports both NTT prefixes. The NTT package imports them.
+A read as `guardianGovernance` filters by template. Thus a read of the `GuardianGovernanceReplayNode` contracts
+does not get the integrator `ReplayNode` contracts, which `guardianGovernance` also signs (§4.7).
 
 A trie starts as one root (empty prefix, empty set). `ConsumeDigest`
 (consuming, controllers `consumer` and `guardianGovernance`) checks the node covers the digest, rejects
 if the suffix is already present, and recreates the node with it inserted.
+`ConsumeGuardianGovernanceDigest` (consuming, controller `guardianGovernance`) does the same on a
+`GuardianGovernanceReplayNode`. Both choices apply one pure function, `consumeDigestIntoTrieNode`.
 When the node holds `replayNodeSplitThreshold` (128) suffixes, the consume instead **splits** it. The
 split creates all 16 children (one per nibble, empty ones included). It buckets
 suffixes by their first nibble and drops that nibble. Internal nodes are never
@@ -745,18 +777,29 @@ _closed_ (an archived subspace has no covering node, so no consume can succeed).
 node to the (consumer, namespace, guardianGovernance) scope, and exercises
 `ConsumeDigest` with the digest: check + consume + act in one transaction.
 A node of another `guardianGovernance` fails with "replay node
-guardianGovernance mismatch".
+guardianGovernance mismatch". A `consumer` equal to `guardianGovernance` fails with
+"replay consumer is guardianGovernance".
 
-**Trie growth needs a checked VAA or a claim.** `guardianGovernance` is a controller of `ConsumeDigest`.
+`VerifyAndConsumeGuardianGovernanceVAA` (nonconsuming, on `CoreState`, controller `guardianGovernance`)
+is the same for an NTT manager or NTT governance trie. It takes the `namespace` and the covering
+`GuardianGovernanceReplayNode`. Another namespace fails with
+"replay namespace is not an NTT guardianGovernance trie". NTT choice bodies have the `guardianGovernance` authority and call it.
+
+**Trie growth needs a checked VAA or a claim.** `guardianGovernance` is a controller of `ConsumeDigest`
+and the only controller of `ConsumeGuardianGovernanceDigest`.
 A consumer that exercises `ConsumeDigest` directly fails with an authorization error.
-In the core, three bodies have the `guardianGovernance` authority and exercise it:
+In the core, these bodies have the `guardianGovernance` authority and exercise a consume choice:
 
-- `CoreState.VerifyAndConsumeVAA` consumes the digest of a VAA that it checked.
-- `ReplayRootRegistry.ClaimReplayRoot` consumes the claim digest in the claimed-roots tree.
-- `CoreState.SubmitGovernanceVAA` consumes the digest of a current-set governance VAA in the core governance trie.
+| Core choice | Helper | Consume choice | Digest |
+| --- | --- | --- | --- |
+| `CoreState.VerifyAndConsumeVAA` | (inline) | `ConsumeDigest` | A VAA that it checked |
+| `CoreState.VerifyAndConsumeGuardianGovernanceVAA` | `consumeNttGuardianGovernanceTrieDigest` | `ConsumeGuardianGovernanceDigest` | A VAA that it checked, in an NTT trie |
+| `CoreState.SubmitGovernanceVAA` | `createGovernanceOutcome`, `consumeGovernanceDigest` | `ConsumeGuardianGovernanceDigest` | A current-set governance VAA, in the core governance trie |
+| `ReplayRootRegistry.ClaimReplayRoot`, `ReplayRootRegistry.ClaimGuardianGovernanceReplayRoot` | `consumeClaimedRootDigestAndChargeClaimFee`, `consumeClaimedRootDigest` | `ConsumeGuardianGovernanceDigest` | The claim digest, in the claimed-roots tree |
 
 **Core namespaces.** The core owns each namespace that starts with `wormhole-core:`.
-`VerifyAndConsumeVAA` and `ClaimReplayRoot` reject such a namespace (`replay namespace is reserved for the core`).
+`VerifyAndConsumeVAA` and the two claims reject such a namespace (`replay namespace is reserved for the core`).
+`VerifyAndConsumeGuardianGovernanceVAA` accepts only an NTT namespace.
 Otherwise a body with `guardianGovernance` authority could consume a real governance VAA into the core governance trie without applying it.
 The genesis claimed-roots root also records the claim digest of each governance namespace (`mkInitialClaimedRootsNode`), so no claim creates a second root.
 
@@ -764,15 +807,15 @@ Every node splits at `replayNodeSplitThreshold`. No caller sets the capacity.
 Thus each new node costs a full VAA verification or a claim fee.
 An attacker can still consume historical public VAAs into its own trie.
 Each costs one verification transaction for about 100 stored bytes. The design accepts this residual growth.
-When `consumer == guardianGovernance` (NTT), the controller set is `guardianGovernance` alone, and each NTT manager body has that authority.
-Do not exercise `ConsumeDigest` from an NTT body or from another body with `guardianGovernance` authority.
+Each NTT manager body has the `guardianGovernance` authority.
+Do not exercise `ConsumeDigest` or `ConsumeGuardianGovernanceDigest` from an NTT body or from another body with `guardianGovernance` authority.
 
 Properties:
 
 - **Nobody can touch someone else's scope; your own scope is your own
   problem.** Archival alone only bricks (fail-closed); the replay vector is
   node _re-creation_. Nodes are co-signed, so no third party can archive or
-  re-create them. Splits inherit both signatures from the archived parent, so
+  re-create them. Splits inherit the signatures from the archived parent, so
   `guardianGovernance` takes no action per consume. Roots come only from the
   `ReplayRootRegistry`, a stateless anchor that `guardianGovernance` alone
   signs. Its nonconsuming `ClaimReplayRoot` lends the _inherited_
@@ -789,8 +832,10 @@ Properties:
   spammer synchronizer traffic per transaction, the claim fee, about 300 B of
   guardian participant storage per root, and one suffix in the claimed-roots tree.
 - **One root per scope.** `ClaimReplayRoot` refuses a second root for one
-  (consumer, namespace) pair. The rule applies to each consumer, and also to code
-  that runs with the inherited `guardianGovernance` authority (for example NTT).
+  (consumer, namespace) pair. `ClaimGuardianGovernanceReplayRoot` does the same for the
+  (`guardianGovernance`, namespace) pair. NTT registration calls it with the inherited
+  `guardianGovernance` authority. A `ClaimReplayRoot` with `consumer == guardianGovernance` fails with
+  "replay consumer is guardianGovernance".
   See "The claimed-roots tree" below.
 - **Scoping and contention.** Tries are per (consumer, namespace): different
   apps — or one consumer party under different namespaces — consume the same
@@ -811,26 +856,25 @@ Properties:
   each depth-4 node splits. The trie then has about 16^5 ≈ 1.05 M live leaf
   nodes at depth 5, with about 10 digests each. The ACS bytes are about 66 B
   per digest plus the fixed bytes of each node.
-- **Visibility.** `guardianGovernance` co-signs each node, thus each guardian
+- **Visibility.** `guardianGovernance` signs each node of both templates, thus each guardian
   participant sees each node. A node holds digests of public VAAs. The core
-  disclosure service serves only the nodes whose consumer is
-  `guardianGovernance` (§4.7). A different consumer reads its nodes from its
-  own ACS.
+  disclosure service serves only the `GuardianGovernanceReplayNode` contracts (§4.7).
+  An integrator reads its `ReplayNode` contracts from its own ACS.
 
 **The claimed-roots tree.** Genesis creates one more replay tree, the claimed-roots tree.
-Its consumer is `guardianGovernance` and its namespace is `claimedRootsNamespace` (`wormhole-core:replay-roots`).
-`ClaimReplayRoot` takes the covering node of this tree as `claimedRootsNodeCid`.
-The choice computes `claimedRootDigest consumer namespace` and exercises `ConsumeDigest` with it on that node.
+It is a `GuardianGovernanceReplayNode` trie with the namespace `claimedRootsNamespace` (`wormhole-core:replay-roots`).
+`ClaimReplayRoot` and `ClaimGuardianGovernanceReplayRoot` take the covering node of this tree as `claimedRootsNodeCid`.
+Each claim computes `claimedRootDigest consumer namespace` and exercises `ConsumeGuardianGovernanceDigest` with it on that node.
+`ClaimGuardianGovernanceReplayRoot` uses `guardianGovernance` as the consumer.
 A repeated pair fails with "digest already consumed".
-The registry body has the authority of `guardianGovernance`. In this tree the consumer is `guardianGovernance`, so it is the only `ConsumeDigest` controller.
+The registry body has the authority of `guardianGovernance`, the only `ConsumeGuardianGovernanceDigest` controller.
 Thus the consumer and the payer need no more authority.
-The choice checks the node before the consume:
+The claims check the node before the consume:
 
 | Check | Failure text |
 | --- | --- |
 | The namespace of the claim is not `claimedRootsNamespace`. | `replay namespace is reserved for the core` |
 | The `guardianGovernance` of the node is the registry `guardianGovernance`. | `claimed roots node guardianGovernance mismatch` |
-| The consumer of the node is the registry `guardianGovernance`. | `claimed roots node consumer mismatch` |
 | The namespace of the node is `claimedRootsNamespace`. | `claimed roots node namespace mismatch` |
 
 The digest is `keccak256(utf8(tag) ‖ lp(utf8(consumer)) ‖ lp(utf8(namespace)))`.
@@ -908,7 +952,8 @@ disclosure blob) for X". The complete inventory it must serve:
 | Contract                                 | Index                              | Needed by                                                              | Disclosure attachment?                                                            | Churn                                                      |
 | ---------------------------------------- | ---------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | `CoreState`                              | the one true instance              | §4.3 check, §4.6 consume, and EVERY publish / fee'd onboarding (§4.2) | yes — every non-stakeholder submitter (incl. all publishers)                      | per governance action (rare)                               |
-| `ReplayNode`                             | (consumer, namespace, prefix covering digest) | every `VerifyAndConsumeVAA` / integrator redeem; `ClaimReplayRoot` (claimed-roots tree) | yes for non-stakeholders (e.g. end users); the consumer itself only needs the cid | every consume under that node                              |
+| `GuardianGovernanceReplayNode`           | (namespace, prefix covering digest) | `SubmitGovernanceVAA`; both claims (claimed-roots tree); `VerifyAndConsumeGuardianGovernanceVAA` (NTT) | yes for non-stakeholders (e.g. relayers, end users) | every consume under that node                              |
+| `ReplayNode`                             | (consumer, namespace, prefix covering digest) | every `VerifyAndConsumeVAA` / integrator redeem | the integrator's own service, not the core service | every consume under that node                              |
 | `EmitterRegistry`                        | guardianGovernance                 | `RegisterEmitter`, `SetRegistrationFee`                                | yes — the requester or the onboarding fee admin submits                           | per emitter registration and per fee or admin change       |
 | `ReplayRootRegistry`                     | guardianGovernance                 | `ClaimReplayRoot`, `SetClaimFee`                                       | yes — the consumer or the onboarding fee admin submits (cacheable blob)           | only on fee or admin change                                |
 | `Emitter`                                | (guardianGovernance, owner, emitterId) | `PublishMessage`, `RetireEmitter`                                  | no — owner submits, own ACS (but see `CoreState` row)                             | per publish                                                |
@@ -921,8 +966,8 @@ Two properties make this safe to outsource:
   transaction fail — the trie fails closed on staleness (§4.6), and consumers
   authenticate every resolved contract by its **payload**, never by the lookup path of the
   cid: `CoreState` by its signatory anchor fields (§4.1),
-  `ReplayNode` by the (consumer, namespace, guardianGovernance) binding inside
-  `VerifyAndConsumeVAA` plus the app-side `guardianGovernance` pin (see
+  a trie node by the (consumer, namespace, guardianGovernance) binding inside
+  `VerifyAndConsumeVAA` or `VerifyAndConsumeGuardianGovernanceVAA` plus the app-side `guardianGovernance` pin (see
   `ExampleIntegrator.Redeem`). Consumers trust the service for _liveness_ only, like
   any RPC endpoint.
 - **Registry pin.** A client passes `expectedGuardianGovernance = gg` (a
@@ -932,7 +977,7 @@ Two properties make this safe to outsource:
   "replay root registry guardianGovernance mismatch" before any fee charge. NTT
   `RegisterManager` must pass the same pin.
 - **One reader suffices.** `guardianGovernance` signs every core contract:
-  `CoreState`, both registries, every `Emitter` and every `ReplayNode`. Thus any
+  `CoreState`, both registries, every `Emitter` and every node of both trie templates. Thus any
   guardian participant, reading as `guardianGovernance`, serves the whole
   table. Integrators can also run their own service for their trie and app
   contracts. Reading as a party requires only that party's `CanReadAs` on the
@@ -942,8 +987,9 @@ Two properties make this safe to outsource:
 **Implementation: `guardiand canton-disclosure-service`.** The command reads the
 Ledger API of a guardian participant as `guardianGovernance`. It keeps an
 in-memory index of the live `CoreState`, `EmitterRegistry` and
-`ReplayRootRegistry` contracts, and of the live `ReplayNode` contracts whose
-consumer is `guardianGovernance`, with their created event blobs. The Daml
+`ReplayRootRegistry` contracts, and of the live `GuardianGovernanceReplayNode` contracts,
+with their created event blobs. Its template filter leaves out the integrator `ReplayNode` template (F-32).
+The decoder refuses a `ReplayNode` event and a `GuardianGovernanceReplayNode` outside the closed namespace set. The Daml
 tests simulate the service with `Test.TestReplay.coveringNode` and
 `queryDisclosure`.
 
@@ -961,7 +1007,7 @@ The index operates as follows:
 5. A periodic event starts a background build: a byte cap retry, a snapshot difference, or a periodic snapshot that the participant pruned. The service continues to update the old index. It replaces the old index when the new index reaches the same offset.
 6. A snapshot difference stops all lookups of the old index until the replacement.
 7. If the ledger lag stays above `--ledgerLagBound` and the index offset does not move, the service connects the stream again.
-8. If a snapshot has more `ReplayNode` contracts than the replay node budget admits, the index keeps the nodes that fit. The service stops a snapshot read at 2^25 entries or after 15 minutes. The third-party `ReplayNode` contracts are in this count. The service keeps the `gg` nodes that it received before the stop. Then it reads the three singletons again, with a time limit of 1 minute. The index gets the status `ready_full_read_ended_early`, and it follows the update stream. A lookup that finds no covering node gives 503. At each `--resnapshotInterval`, the service reads a new snapshot. If that read is complete, the service builds a new index. If that read stops early, the service keeps the index.
+8. If a snapshot has more `GuardianGovernanceReplayNode` contracts than the replay node budget admits, the index keeps the nodes that fit. The service stops a snapshot read at 2^25 entries or after 15 minutes. Only the singletons and the `GuardianGovernanceReplayNode` contracts are in this count. The NTT manager tries are permissionless, so their growth can reach the limit. The service keeps the nodes that it received before the stop. Then it reads the three singletons again, with a time limit of 1 minute. The index gets the status `ready_full_read_ended_early`, and it follows the update stream. A lookup that finds no covering node gives 503. At each `--resnapshotInterval`, the service reads a new snapshot. If that read is complete, the service builds a new index. If that read stops early, the service keeps the index.
 9. The index accepts only the package IDs of the approved list in `guardiand`.
 
 All routes accept `GET` only:
@@ -971,7 +1017,7 @@ All routes accept `GET` only:
 | `GET /v1/core-state` | The one live `CoreState` |
 | `GET /v1/emitter-registry` | The one live `EmitterRegistry` |
 | `GET /v1/replay-root-registry` | The one live `ReplayRootRegistry` |
-| `GET /v1/replay-node?consumer=&namespace=&digest=` | The live `ReplayNode` of the (consumer, namespace) trie that covers the digest. The consumer must be `guardianGovernance`. |
+| `GET /v1/replay-node?consumer=&namespace=&digest=` | The live `GuardianGovernanceReplayNode` of the namespace trie that covers the digest. The consumer must be `guardianGovernance`. |
 | `GET /v1/claimed-roots-node?consumer=&namespace=` | The live node of the claimed-roots tree that covers `claimedRootDigest consumer namespace` |
 | `GET /v1/healthz` | Liveness |
 | `GET /v1/readyz` | Readiness |
@@ -1009,9 +1055,9 @@ If the index is not ready, the answer is 503.
 - The index is consistent, and it has exactly one live instance of each singleton.
 
 The index has a byte cap (`--indexByteCapBytes`, default 4 GiB). The cap applies to the blob bytes plus 1536 bytes for each contract.
-The `ReplayNode` contracts can use 90 % of the cap. The remaining 10 % is a reserve for the singletons.
-If a `ReplayNode` create does not fit, the index skips it. The nodes that the index holds continue to serve.
-In each transaction, the index applies the archives first. Then it applies the singleton creates, the core governance trie node creates and the other `ReplayNode` creates, in that order.
+The `GuardianGovernanceReplayNode` contracts can use 90 % of the cap. The remaining 10 % is a reserve for the singletons.
+If a node create does not fit, the index skips it. The nodes that the index holds continue to serve.
+In each transaction, the index applies the archives first. Then it applies the singleton creates, the core governance trie node creates and the other node creates, in that order.
 After a skip, a lookup that finds no covering node gives 503, because the skipped node can cover the digest.
 `/v1/readyz` gives 200 with the status `ready_byte_cap_reached`.
 At each `--resnapshotInterval`, the service builds a new index, and serves all nodes again if they fit.
@@ -1035,8 +1081,8 @@ The widths come from `sdk/vaa/structs.go` and `sdk/vaa/payloads.go`.
 | `GuardianAddress` | 20 bytes | `GuardianSetMember.address` |
 | `GuardianPublicKey` | 65 bytes, first byte `04` | `GuardianSetMember.publicKey`, `AttachGuardianPublicKeys.guardianPublicKeys` |
 | `EcdsaSignatureR`, `EcdsaSignatureS` | 32 bytes each | `VAA` signatures |
-| `DigestNibblePrefix` | 0 to 63 nibbles | `ReplayNode.prefix` |
-| `DigestNibbleSuffix` | 1 to 64 nibbles | `ReplayNode.consumed` |
+| `DigestNibblePrefix` | 0 to 63 nibbles | `ReplayNode.prefix`, `GuardianGovernanceReplayNode.prefix` |
+| `DigestNibbleSuffix` | 1 to 64 nibbles | `ReplayNode.consumed`, `GuardianGovernanceReplayNode.consumed` |
 | `HexBytes` | even length, 0 or more bytes | parse and encode helpers |
 
 Each type is a positional single-constructor `data`, and the module export list keeps the constructor private.
@@ -1393,7 +1439,13 @@ The `canton-list-publishes` admin command accepts the same `--cantonAuthAudience
 
 In one package line, `core/daml.yaml` sets `upgrades:` to the vendored DAR of the previous release.
 `damlc` then rejects a build that is not a valid smart contract upgrade (SCU) of it.
-The 0.14.0 main package id is `019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a` (Daml SDK 3.7.3).
+The 0.15.0 main package id is `1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225` (Daml SDK 3.7.3).
+0.15.0 adds `GuardianGovernanceReplayNode` for the `guardianGovernance` tries (§4.6). `ReplayNode` holds the integrator tries only.
+It adds `VerifyAndConsumeGuardianGovernanceVAA` and `ClaimGuardianGovernanceReplayRoot`.
+`SubmitGovernanceVAA`, `ClaimReplayRoot`, `GovernanceSubmission` and the genesis node builders take the new template.
+0.15.0 is not an SCU upgrade of 0.14.0. No participant outside LocalNet vetted 0.14.0.
+
+The 0.14.0 main package id was `019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a` (Daml SDK 3.7.3).
 Version 0.14.0 adds `Emitter.RetireEmitter` (§4.2). The other templates and choices are those of 0.13.0.
 No participant outside LocalNet vetted 0.13.0.
 

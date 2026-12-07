@@ -9,11 +9,11 @@ import (
 )
 
 func TestCompareWithSnapshot(t *testing.T) {
-	liveNode := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", testReplayNodeBlobBytes)
-	otherLiveNode := newTestReplayNodeContract(t, 2, testServedReplayConsumer, testNamespace, "b", testReplayNodeBlobBytes)
-	unindexedNode := newTestReplayNodeContract(t, 3, testServedReplayConsumer, testNamespace, "c", testReplayNodeBlobBytes)
-	liveNodeWithOtherBlob := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", testReplayNodeBlobBytes+1)
-	liveNodeWithOtherPrefix := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "d", testReplayNodeBlobBytes)
+	liveNode := newTestReplayNodeContract(t, 1, testNamespace, "a", testReplayNodeBlobBytes)
+	otherLiveNode := newTestReplayNodeContract(t, 2, testNamespace, "b", testReplayNodeBlobBytes)
+	unindexedNode := newTestReplayNodeContract(t, 3, testNamespace, "c", testReplayNodeBlobBytes)
+	liveNodeWithOtherBlob := newTestReplayNodeContract(t, 1, testNamespace, "a", testReplayNodeBlobBytes+1)
+	liveNodeWithOtherPrefix := newTestReplayNodeContract(t, 1, testNamespace, "d", testReplayNodeBlobBytes)
 
 	testCases := []struct {
 		name                  string
@@ -30,25 +30,25 @@ func TestCompareWithSnapshot(t *testing.T) {
 		{
 			name:                 "contract missing from the index",
 			snapshotReplayNodes:  []IndexedCoreContract{liveNode, otherLiveNode, unindexedNode},
-			expectedDifferences:  []SnapshotDifference{{Kind: SnapshotDifferenceMissingFromIndex, ContractID: unindexedNode.ContractID(), Template: cantonclient.CoreContractTemplateReplayNode}},
+			expectedDifferences:  []SnapshotDifference{{Kind: SnapshotDifferenceMissingFromIndex, ContractID: unindexedNode.ContractID(), Template: cantonclient.CoreContractTemplateGuardianGovernanceReplayNode}},
 			expectedMissingCount: 1,
 		},
 		{
 			name:                "archived contract live in the index",
 			snapshotReplayNodes: []IndexedCoreContract{liveNode},
-			expectedDifferences: []SnapshotDifference{{Kind: SnapshotDifferenceStaleInIndex, ContractID: otherLiveNode.ContractID(), Template: cantonclient.CoreContractTemplateReplayNode}},
+			expectedDifferences: []SnapshotDifference{{Kind: SnapshotDifferenceStaleInIndex, ContractID: otherLiveNode.ContractID(), Template: cantonclient.CoreContractTemplateGuardianGovernanceReplayNode}},
 			expectedStaleCount:  1,
 		},
 		{
 			name:                  "blob differs",
 			snapshotReplayNodes:   []IndexedCoreContract{liveNodeWithOtherBlob, otherLiveNode},
-			expectedDifferences:   []SnapshotDifference{{Kind: SnapshotDifferenceContentMismatch, ContractID: liveNode.ContractID(), Template: cantonclient.CoreContractTemplateReplayNode}},
+			expectedDifferences:   []SnapshotDifference{{Kind: SnapshotDifferenceContentMismatch, ContractID: liveNode.ContractID(), Template: cantonclient.CoreContractTemplateGuardianGovernanceReplayNode}},
 			expectedMismatchCount: 1,
 		},
 		{
 			name:                  "replay node location differs",
 			snapshotReplayNodes:   []IndexedCoreContract{liveNodeWithOtherPrefix, otherLiveNode},
-			expectedDifferences:   []SnapshotDifference{{Kind: SnapshotDifferenceContentMismatch, ContractID: liveNode.ContractID(), Template: cantonclient.CoreContractTemplateReplayNode}},
+			expectedDifferences:   []SnapshotDifference{{Kind: SnapshotDifferenceContentMismatch, ContractID: liveNode.ContractID(), Template: cantonclient.CoreContractTemplateGuardianGovernanceReplayNode}},
 			expectedMismatchCount: 1,
 		},
 		{
@@ -56,9 +56,9 @@ func TestCompareWithSnapshot(t *testing.T) {
 			snapshotReplayNodes:  []IndexedCoreContract{liveNodeWithOtherBlob, unindexedNode},
 			expectedMissingCount: 1, expectedStaleCount: 1, expectedMismatchCount: 1,
 			expectedDifferences: []SnapshotDifference{
-				{Kind: SnapshotDifferenceContentMismatch, ContractID: liveNode.ContractID(), Template: cantonclient.CoreContractTemplateReplayNode},
-				{Kind: SnapshotDifferenceMissingFromIndex, ContractID: unindexedNode.ContractID(), Template: cantonclient.CoreContractTemplateReplayNode},
-				{Kind: SnapshotDifferenceStaleInIndex, ContractID: otherLiveNode.ContractID(), Template: cantonclient.CoreContractTemplateReplayNode},
+				{Kind: SnapshotDifferenceContentMismatch, ContractID: liveNode.ContractID(), Template: cantonclient.CoreContractTemplateGuardianGovernanceReplayNode},
+				{Kind: SnapshotDifferenceMissingFromIndex, ContractID: unindexedNode.ContractID(), Template: cantonclient.CoreContractTemplateGuardianGovernanceReplayNode},
+				{Kind: SnapshotDifferenceStaleInIndex, ContractID: otherLiveNode.ContractID(), Template: cantonclient.CoreContractTemplateGuardianGovernanceReplayNode},
 			},
 		},
 	}
@@ -79,7 +79,7 @@ func TestCompareWithSnapshot(t *testing.T) {
 }
 
 func TestCompareWithSnapshotPreconditions(t *testing.T) {
-	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	testCases := []struct {
 		name           string
 		bootstrap      bool
@@ -109,7 +109,7 @@ func TestCompareWithSnapshotBoundsReportedDifferences(t *testing.T) {
 	snapshot := testGenesisSingletons(t)
 	unindexedNodeCount := maxReportedSnapshotDifferences + 5
 	for serial := 1; serial <= unindexedNodeCount; serial++ {
-		snapshot = append(snapshot, newTestReplayNodeContract(t, serial, testServedReplayConsumer, testNamespace, "", 1))
+		snapshot = append(snapshot, newTestReplayNodeContract(t, serial, testNamespace, "", 1))
 	}
 	comparison, err := index.compareWithIndexedSnapshot(testBootstrapOffset, snapshot)
 	require.NoError(t, err)

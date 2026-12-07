@@ -39,8 +39,8 @@ const (
 )
 
 // CoreContractIndex holds the live disclosed core contracts of one guardianGovernance party with their
-// created event blobs. It holds only the ReplayNodes whose consumer is guardianGovernance: the claimed-roots
-// trie and the tries that guardianGovernance consumes in. A third-party consumer reads its own ReplayNodes.
+// created event blobs and the GuardianGovernanceReplayNodes: the claimed-roots tree, the core governance trie and the
+// NTT governance and NTT manager tries. An integrator reads its own ReplayNodes.
 // One goroutine applies the snapshot and the transactions; any goroutine can look up.
 type CoreContractIndex struct {
 	guardianGovernance        cantonclient.PartyID
@@ -62,9 +62,8 @@ type CoreContractIndex struct {
 	replayNodeCreateSkippedAtByteCap bool
 	// bootstrapFullReadEndedEarly: the bootstrap snapshot lacks the ReplayNodes after its full read ended at the entry
 	// ceiling or deadline. Held ReplayNodes keep serving; a covering lookup miss is ErrReplayNodeMissAfterEarlyFullReadEnd.
-	bootstrapFullReadEndedEarly            bool
-	skippedReplayNodeCreateCount           uint64
-	ignoredThirdPartyReplayNodeCreateCount uint64
+	bootstrapFullReadEndedEarly  bool
+	skippedReplayNodeCreateCount uint64
 	// lookupsSuspended: a resnapshot found a stale or missing contract. The index keeps applying updates.
 	lookupsSuspended bool
 }
@@ -79,15 +78,13 @@ type IndexStatus struct {
 	LiveReplayNodeCount int
 	// IgnoredUnknownArchiveCount counts archives of unknown singleton contract ids.
 	IgnoredUnknownArchiveCount uint64
-	// IgnoredUnheldReplayNodeArchiveCount counts archives of ReplayNodes that the index does not hold: third-party or skipped.
+	// IgnoredUnheldReplayNodeArchiveCount counts archives of GuardianGovernanceReplayNodes that the index skipped.
 	IgnoredUnheldReplayNodeArchiveCount uint64
 	ReplayNodeCreateSkippedAtByteCap    bool
-	// SkippedReplayNodeCreateCount counts the guardianGovernance-consumer ReplayNode creates skipped at the byte budget.
+	// SkippedReplayNodeCreateCount counts the GuardianGovernanceReplayNode creates skipped at the byte budget.
 	SkippedReplayNodeCreateCount uint64
 	// BootstrapFullReadEndedEarly: the bootstrap snapshot came from a full read that ended at its entry ceiling or deadline.
 	BootstrapFullReadEndedEarly bool
-	// IgnoredThirdPartyReplayNodeCreateCount counts the ReplayNode creates of other consumers.
-	IgnoredThirdPartyReplayNodeCreateCount uint64
 	// SingletonUsedBytes is the share of UsedBytes that the singletons use.
 	SingletonUsedBytes int64
 	// SingletonReserveBytes is the share of the byte cap above the replay node byte budget.
@@ -142,7 +139,7 @@ func (index *CoreContractIndex) ApplyBootstrapSnapshot(offset int64, snapshot []
 	return index.applyCreatedBootstrapSnapshot(offset, snapshot, cantonclient.ReplayNodeTruncationNone)
 }
 
-// ApplyTruncatedBootstrapSnapshot applies a snapshot that lacks some guardianGovernance-consumer ReplayNodes.
+// ApplyTruncatedBootstrapSnapshot applies a snapshot that lacks some GuardianGovernanceReplayNodes.
 // The index starts at IndexReadinessByteCapReached: its ReplayNodes serve, and a covering lookup miss is
 // ErrReplayNodeMissAfterByteCapSkip.
 func (index *CoreContractIndex) ApplyTruncatedBootstrapSnapshot(offset int64, snapshot []cantonclient.CreatedCoreContract) error {
@@ -236,15 +233,11 @@ func (index *CoreContractIndex) CompareWithSnapshot(snapshotOffset int64, snapsh
 	return index.compareWithIndexedSnapshot(snapshotOffset, contracts)
 }
 
-// indexedContractsFromSnapshot refuses a ReplayNode of another consumer: the snapshot reader leaves them out.
 func (index *CoreContractIndex) indexedContractsFromSnapshot(snapshot []cantonclient.CreatedCoreContract) ([]IndexedCoreContract, error) {
 	contracts := make([]IndexedCoreContract, 0, len(snapshot))
 	for contractIndex, created := range snapshot {
 		contract, err := indexedCoreContractFromCreated(created, index.guardianGovernance)
 		if err != nil {
-			return nil, fmt.Errorf("contract %d: %w", contractIndex, err)
-		}
-		if err := index.checkReplayNodeConsumerIsGuardianGovernance(contract); err != nil {
 			return nil, fmt.Errorf("contract %d: %w", contractIndex, err)
 		}
 		contracts = append(contracts, contract)
@@ -253,14 +246,6 @@ func (index *CoreContractIndex) indexedContractsFromSnapshot(snapshot []cantoncl
 		panic("cantondisclosure: snapshot conversion lost contracts")
 	}
 	return contracts, nil
-}
-
-func (index *CoreContractIndex) checkReplayNodeConsumerIsGuardianGovernance(contract IndexedCoreContract) error {
-	location, isReplayNode := contract.replayNodeLocationOf()
-	if isReplayNode && location.consumer != index.guardianGovernance {
-		return fmt.Errorf("%w: snapshot holds replay node %s of consumer %s", ErrReplayConsumerNotServed, contract.contractID, location.consumer)
-	}
-	return nil
 }
 
 func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts []IndexedCoreContract, replayNodeTruncation cantonclient.ReplayNodeTruncation) error {
@@ -281,14 +266,9 @@ func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts [
 	if len(contracts) > cantonclient.MaxActiveCoreContractsPerSnapshot {
 		return fmt.Errorf("cantondisclosure: bootstrap snapshot of %d contracts exceeds %d", len(contracts), cantonclient.MaxActiveCoreContractsPerSnapshot)
 	}
-	for contractIndex, contract := range contracts {
-		if err := index.checkReplayNodeConsumerIsGuardianGovernance(contract); err != nil {
-			return fmt.Errorf("cantondisclosure: bootstrap snapshot at offset %d: contract %d: %w", offset, contractIndex, err)
-		}
-	}
 	index.replayNodeCreateSkippedAtByteCap = replayNodeTruncation == cantonclient.ReplayNodeTruncationReplayNodeLimit
 	index.bootstrapFullReadEndedEarly = replayNodeTruncation.EndsTheFullReadEarly()
-	// Singletons, then core governance trie nodes, then the other ReplayNodes: a node earlier in the snapshot
+	// Singletons, then core governance trie nodes, then the other GuardianGovernanceReplayNodes: a node earlier in the snapshot
 	// must not take the bytes of a contract that a governance relay needs.
 	for _, admissionPhase := range []bootstrapAdmissionPhase{admitSingletons, admitCoreGovernanceReplayNodes, admitOtherReplayNodes} {
 		for contractIndex, contract := range contracts {
@@ -302,9 +282,6 @@ func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts [
 	}
 	index.offset = offset
 	index.lifecycle = indexLifecycleLive
-	if index.ignoredThirdPartyReplayNodeCreateCount != 0 {
-		panic("cantondisclosure: bootstrap ignored a third-party replay node")
-	}
 	if uint64(len(index.contractsByID))+index.skippedReplayNodeCreateCount != uint64(len(contracts)) {
 		panic("cantondisclosure: bootstrap live and skipped contract counts differ from the snapshot")
 	}
@@ -412,8 +389,8 @@ func (index *CoreContractIndex) checkAcceptsTransactionsLocked() error {
 	}
 }
 
-// insertContractLocked refuses a live contract id and makes the index terminal. It ignores a ReplayNode of
-// another consumer. It skips a ReplayNode above its byte budget and keeps the held contracts: the byte cap for
+// insertContractLocked refuses a live contract id and makes the index terminal. It skips a
+// GuardianGovernanceReplayNode above its byte budget and keeps the held contracts: the byte cap for
 // a core governance trie node, the replay node byte budget for another node. A singleton above the byte cap
 // makes the index terminal.
 func (index *CoreContractIndex) insertContractLocked(contract IndexedCoreContract) error {
@@ -424,10 +401,6 @@ func (index *CoreContractIndex) insertContractLocked(contract IndexedCoreContrac
 	entryBytes := contract.indexEntryByteCount()
 	location, isReplayNode := contract.replayNodeLocationOf()
 	if isReplayNode {
-		if location.consumer != index.guardianGovernance {
-			index.ignoredThirdPartyReplayNodeCreateCount++
-			return nil
-		}
 		if entryBytes > index.replayNodeByteBudgetBytesOf(location)-index.usedBytes {
 			index.replayNodeCreateSkippedAtByteCap = true
 			index.skippedReplayNodeCreateCount++
@@ -456,7 +429,7 @@ func (index *CoreContractIndex) insertContractLocked(contract IndexedCoreContrac
 func (index *CoreContractIndex) removeArchivedContractLocked(archived archivedCoreContract) error {
 	contract, isLive := index.contractsByID[archived.contractID]
 	if !isLive {
-		if archived.template == cantonclient.CoreContractTemplateReplayNode {
+		if archived.template == cantonclient.CoreContractTemplateGuardianGovernanceReplayNode {
 			index.ignoredUnheldReplayNodeArchiveCount++
 			return nil
 		}
@@ -594,20 +567,19 @@ func (index *CoreContractIndex) Status() IndexStatus {
 	index.mutex.RLock()
 	defer index.mutex.RUnlock()
 	return IndexStatus{
-		Readiness:                              index.readinessLocked(),
-		Offset:                                 index.offset,
-		UsedBytes:                              index.usedBytes,
-		ByteCapBytes:                           index.byteCapBytes,
-		LiveContractCount:                      len(index.contractsByID),
-		LiveReplayNodeCount:                    index.liveReplayNodeCount,
-		IgnoredUnknownArchiveCount:             index.ignoredUnknownArchiveCount,
-		IgnoredUnheldReplayNodeArchiveCount:    index.ignoredUnheldReplayNodeArchiveCount,
-		ReplayNodeCreateSkippedAtByteCap:       index.replayNodeCreateSkippedAtByteCap,
-		SkippedReplayNodeCreateCount:           index.skippedReplayNodeCreateCount,
-		BootstrapFullReadEndedEarly:            index.bootstrapFullReadEndedEarly,
-		IgnoredThirdPartyReplayNodeCreateCount: index.ignoredThirdPartyReplayNodeCreateCount,
-		SingletonUsedBytes:                     index.singletonUsedBytesLocked(),
-		SingletonReserveBytes:                  index.byteCapBytes - index.replayNodeByteBudgetBytes,
+		Readiness:                           index.readinessLocked(),
+		Offset:                              index.offset,
+		UsedBytes:                           index.usedBytes,
+		ByteCapBytes:                        index.byteCapBytes,
+		LiveContractCount:                   len(index.contractsByID),
+		LiveReplayNodeCount:                 index.liveReplayNodeCount,
+		IgnoredUnknownArchiveCount:          index.ignoredUnknownArchiveCount,
+		IgnoredUnheldReplayNodeArchiveCount: index.ignoredUnheldReplayNodeArchiveCount,
+		ReplayNodeCreateSkippedAtByteCap:    index.replayNodeCreateSkippedAtByteCap,
+		SkippedReplayNodeCreateCount:        index.skippedReplayNodeCreateCount,
+		BootstrapFullReadEndedEarly:         index.bootstrapFullReadEndedEarly,
+		SingletonUsedBytes:                  index.singletonUsedBytesLocked(),
+		SingletonReserveBytes:               index.byteCapBytes - index.replayNodeByteBudgetBytes,
 	}
 }
 
@@ -631,8 +603,8 @@ func (index *CoreContractIndex) LookupSingleton(template cantonclient.CoreContra
 	panic("unreachable: a set of one contract id yields one contract id")
 }
 
-// LookupCoveringReplayNode returns the one live ReplayNode of the (consumer, namespace) trie that covers digest.
-// A consumer other than guardianGovernance is ErrReplayConsumerNotServed.
+// LookupCoveringReplayNode returns the one live GuardianGovernanceReplayNode of the namespace trie that covers digest.
+// A consumer other than guardianGovernance is ErrReplayConsumerNotServed: integrator tries are ReplayNodes.
 func (index *CoreContractIndex) LookupCoveringReplayNode(consumer cantonclient.PartyID, namespace cantonclient.ReplayNamespace, digest ReplayDigest) (CoreContractLookupResult, error) {
 	if consumer == (cantonclient.PartyID{}) || namespace == (cantonclient.ReplayNamespace{}) || digest == (ReplayDigest{}) {
 		return CoreContractLookupResult{}, errors.New("cantondisclosure: covering replay node lookup needs a consumer, a namespace and a digest")
@@ -645,11 +617,12 @@ func (index *CoreContractIndex) LookupCoveringReplayNode(consumer cantonclient.P
 	if err := index.checkServesLookupsLocked(); err != nil {
 		return CoreContractLookupResult{}, err
 	}
-	return index.lookupCoveringReplayNodeLocked(consumer, namespace, digest)
+	return index.lookupCoveringReplayNodeLocked(namespace, digest)
 }
 
-// LookupClaimedRootsNode returns the node of the claimed-roots tree that ClaimReplayRoot of (consumer, namespace) consumes in:
-// consumer guardianGovernance, namespace claimedRootsNamespace, digest ClaimedRootDigest(consumer, namespace).
+// LookupClaimedRootsNode returns the node of the claimed-roots tree that a claim of (consumer, namespace) consumes in:
+// namespace claimedRootsNamespace, digest ClaimedRootDigest(consumer, namespace). ClaimReplayRoot and
+// ClaimGuardianGovernanceReplayRoot (consumer guardianGovernance) consume in that tree.
 func (index *CoreContractIndex) LookupClaimedRootsNode(consumer cantonclient.PartyID, namespace cantonclient.ReplayNamespace) (CoreContractLookupResult, error) {
 	if consumer == (cantonclient.PartyID{}) || namespace == (cantonclient.ReplayNamespace{}) {
 		return CoreContractLookupResult{}, errors.New("cantondisclosure: claimed-roots node lookup needs a consumer and a namespace")
@@ -667,16 +640,16 @@ func (index *CoreContractIndex) LookupClaimedRootsNode(consumer cantonclient.Par
 	if err := index.checkServesLookupsLocked(); err != nil {
 		return CoreContractLookupResult{}, err
 	}
-	return index.lookupCoveringReplayNodeLocked(index.guardianGovernance, claimedRootsReplayNamespace, pairDigest)
+	return index.lookupCoveringReplayNodeLocked(claimedRootsReplayNamespace, pairDigest)
 }
 
 // lookupCoveringReplayNodeLocked checks every prefix depth 0 to maxReplayNodePrefixNibbles,
 // so that two covering nodes at different depths are an error. After an early full read end, a miss is
 // ErrReplayNodeMissAfterEarlyFullReadEnd; after a skipped create, ErrReplayNodeMissAfterByteCapSkip: the left-out node can
 // cover the digest.
-func (index *CoreContractIndex) lookupCoveringReplayNodeLocked(consumer cantonclient.PartyID, namespace cantonclient.ReplayNamespace, digest ReplayDigest) (CoreContractLookupResult, error) {
-	if consumer != index.guardianGovernance {
-		panic("cantondisclosure: covering lookup of a consumer that the index does not hold")
+func (index *CoreContractIndex) lookupCoveringReplayNodeLocked(namespace cantonclient.ReplayNamespace, digest ReplayDigest) (CoreContractLookupResult, error) {
+	if namespace == (cantonclient.ReplayNamespace{}) {
+		panic("cantondisclosure: covering lookup without a namespace")
 	}
 	coveringNodeCount := 0
 	var firstCoveringContractID cantonclient.ContractID
@@ -686,7 +659,7 @@ func (index *CoreContractIndex) lookupCoveringReplayNodeLocked(consumer cantoncl
 		if err != nil {
 			panic(fmt.Sprintf("cantondisclosure: prefix of a parsed digest: %v", err))
 		}
-		contractIDs := index.replayNodeContractIDsByLocation[replayNodeLocation{consumer: consumer, namespace: namespace, prefix: prefix}]
+		contractIDs := index.replayNodeContractIDsByLocation[replayNodeLocation{namespace: namespace, prefix: prefix}]
 		if coveringNodeCount == 0 && len(contractIDs) > 0 {
 			firstCoveringContractID = contractIDs[0]
 		}
@@ -711,7 +684,7 @@ func (index *CoreContractIndex) lookupCoveringReplayNodeLocked(consumer cantoncl
 	}
 	result := index.lookupResultLocked(firstCoveringContractID)
 	location, isReplayNode := result.contract.replayNodeLocationOf()
-	if !isReplayNode || location.consumer != consumer || location.namespace != namespace {
+	if !isReplayNode || location.namespace != namespace {
 		panic("cantondisclosure: covering node is not a replay node of the requested trie")
 	}
 	if !strings.HasPrefix(digest.String(), location.prefix.String()) {

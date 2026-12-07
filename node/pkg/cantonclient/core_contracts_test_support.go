@@ -78,7 +78,7 @@ func joinWithSingletonContracts(contracts []CreatedCoreContract, guardianGoverna
 func collectSingletonContracts(contracts []CreatedCoreContract, guardianGovernance PartyID) (ActiveCoreContracts, error) {
 	singletonCollector := newSingletonContractCollector(guardianGovernance)
 	for _, contract := range contracts {
-		if contract.TemplateID().Template() == CoreContractTemplateReplayNode {
+		if contract.TemplateID().Template() == CoreContractTemplateGuardianGovernanceReplayNode {
 			continue
 		}
 		if err := singletonCollector.keepActiveContract(contract); err != nil {

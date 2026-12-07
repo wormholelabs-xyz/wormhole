@@ -89,7 +89,7 @@ func TestBootstrapAndTransactionOrdering(t *testing.T) {
 			}
 			updates := make([]coreContractIndexUpdate, 0, testCase.updateCount)
 			for updateIndex := 0; updateIndex < testCase.updateCount; updateIndex++ {
-				updates = append(updates, createdIndexUpdate(newTestReplayNodeContract(t, updateIndex+1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)))
+				updates = append(updates, createdIndexUpdate(newTestReplayNodeContract(t, updateIndex+1, testNamespace, "", testReplayNodeBlobBytes)))
 			}
 			statusBefore := index.Status()
 			err := index.applyTransactionUpdates(testCase.offset, updates)
@@ -123,7 +123,7 @@ func TestBootstrapAtOffsetZeroOfAnEmptyLedger(t *testing.T) {
 
 func TestCreateThenArchiveServesNoContract(t *testing.T) {
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap)
-	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	consumer := testPartyID(t, testServedReplayConsumer)
 	namespace := testReplayNamespace(t, testNamespace)
 	digest := testReplayDigest(t, testCoveredDigestHexText)
@@ -145,14 +145,14 @@ func TestCreateThenArchiveServesNoContract(t *testing.T) {
 }
 
 func TestSplitReplacesParentWithSixteenChildren(t *testing.T) {
-	parent := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a7", testReplayNodeBlobBytes)
+	parent := newTestReplayNodeContract(t, 1, testNamespace, "a7", testReplayNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap, parent)
 	usedBytesBefore := index.Status().UsedBytes
 
 	splitUpdates := []coreContractIndexUpdate{archivedIndexUpdate(parent)}
 	children := map[string]IndexedCoreContract{}
 	for nibbleIndex, nibble := range "0123456789abcdef" {
-		child := newTestReplayNodeContract(t, 100+nibbleIndex, testServedReplayConsumer, testNamespace, "a7"+string(nibble), testReplayNodeBlobBytes)
+		child := newTestReplayNodeContract(t, 100+nibbleIndex, testNamespace, "a7"+string(nibble), testReplayNodeBlobBytes)
 		children[string(nibble)] = child
 		splitUpdates = append(splitUpdates, createdIndexUpdate(child))
 	}
@@ -177,7 +177,7 @@ func TestCoveringReplayNodeLookupAtEachPrefixDepth(t *testing.T) {
 	namespace := testReplayNamespace(t, testNamespace)
 	digest := testReplayDigest(t, testCoveredDigestHexText)
 	for nibbleCount := 0; nibbleCount < coveringPrefixCandidateCount; nibbleCount++ {
-		node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, testCoveredDigestHexText[:nibbleCount], testReplayNodeBlobBytes)
+		node := newTestReplayNodeContract(t, 1, testNamespace, testCoveredDigestHexText[:nibbleCount], testReplayNodeBlobBytes)
 		index := newBootstrappedTestIndex(t, testLargeIndexByteCap, node)
 		result, err := index.LookupCoveringReplayNode(consumer, namespace, digest)
 		require.NoError(t, err, "depth %d", nibbleCount)
@@ -190,7 +190,6 @@ func TestCoveringReplayNodeLookupAtEachPrefixDepth(t *testing.T) {
 
 type testReplayNodeSpecification struct {
 	serial        int
-	consumerText  string
 	namespaceText string
 	prefixNibbles string
 }
@@ -207,14 +206,14 @@ func TestCoveringReplayNodeLookupResults(t *testing.T) {
 	}{
 		{
 			name:           "root only",
-			nodes:          []testReplayNodeSpecification{{1, testServedReplayConsumer, testNamespace, ""}},
+			nodes:          []testReplayNodeSpecification{{1, testNamespace, ""}},
 			expectedSerial: 1,
 		},
 		{
 			name: "covering node among siblings",
 			nodes: []testReplayNodeSpecification{
-				{1, testServedReplayConsumer, testNamespace, "a"},
-				{2, testServedReplayConsumer, testNamespace, siblingPrefix},
+				{1, testNamespace, "a"},
+				{2, testNamespace, siblingPrefix},
 			},
 			expectedSerial: 1,
 		},
@@ -225,24 +224,19 @@ func TestCoveringReplayNodeLookupResults(t *testing.T) {
 		},
 		{
 			name:          "sibling only",
-			nodes:         []testReplayNodeSpecification{{1, testServedReplayConsumer, testNamespace, siblingPrefix}},
-			expectedError: ErrNoCoveringReplayNode,
-		},
-		{
-			name:          "other consumer only",
-			nodes:         []testReplayNodeSpecification{{1, testOtherConsumer, testNamespace, ""}},
+			nodes:         []testReplayNodeSpecification{{1, testNamespace, siblingPrefix}},
 			expectedError: ErrNoCoveringReplayNode,
 		},
 		{
 			name:          "other namespace only",
-			nodes:         []testReplayNodeSpecification{{1, testServedReplayConsumer, testOtherNamespace, ""}},
+			nodes:         []testReplayNodeSpecification{{1, testOtherNamespace, ""}},
 			expectedError: ErrNoCoveringReplayNode,
 		},
 		{
 			name: "parent and child both live",
 			nodes: []testReplayNodeSpecification{
-				{1, testServedReplayConsumer, testNamespace, ""},
-				{2, testServedReplayConsumer, testNamespace, "a7"},
+				{1, testNamespace, ""},
+				{2, testNamespace, "a7"},
 			},
 			expectedError:     ErrMultipleCoveringReplayNodes,
 			expectedNodeCount: 2,
@@ -250,8 +244,8 @@ func TestCoveringReplayNodeLookupResults(t *testing.T) {
 		{
 			name: "two roots of one trie",
 			nodes: []testReplayNodeSpecification{
-				{1, testServedReplayConsumer, testNamespace, ""},
-				{2, testServedReplayConsumer, testNamespace, ""},
+				{1, testNamespace, ""},
+				{2, testNamespace, ""},
 			},
 			expectedError:     ErrMultipleCoveringReplayNodes,
 			expectedNodeCount: 2,
@@ -259,9 +253,9 @@ func TestCoveringReplayNodeLookupResults(t *testing.T) {
 		{
 			name: "three covering nodes",
 			nodes: []testReplayNodeSpecification{
-				{1, testServedReplayConsumer, testNamespace, ""},
-				{2, testServedReplayConsumer, testNamespace, "a"},
-				{3, testServedReplayConsumer, testNamespace, testCoveredDigestHexText[:63]},
+				{1, testNamespace, ""},
+				{2, testNamespace, "a"},
+				{3, testNamespace, testCoveredDigestHexText[:63]},
 			},
 			expectedError:     ErrMultipleCoveringReplayNodes,
 			expectedNodeCount: 3,
@@ -274,9 +268,9 @@ func TestCoveringReplayNodeLookupResults(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			nodes := make([]IndexedCoreContract, 0, len(testCase.nodes))
 			for _, specification := range testCase.nodes {
-				nodes = append(nodes, newTestReplayNodeContract(t, specification.serial, specification.consumerText, specification.namespaceText, specification.prefixNibbles, testReplayNodeBlobBytes))
+				nodes = append(nodes, newTestReplayNodeContract(t, specification.serial, specification.namespaceText, specification.prefixNibbles, testReplayNodeBlobBytes))
 			}
-			index := newTestIndexWithReplayNodes(t, testLargeIndexByteCap, nodes)
+			index := newBootstrappedTestIndex(t, testLargeIndexByteCap, nodes...)
 			result, err := index.LookupCoveringReplayNode(consumer, namespace, digest)
 			if testCase.expectedError != nil {
 				require.ErrorIs(t, err, testCase.expectedError)
@@ -298,21 +292,19 @@ func TestCoveringReplayNodeLookupResults(t *testing.T) {
 func TestArchiveOfAnUnknownSingletonIsCountedApartFromReplayNodes(t *testing.T) {
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap)
 	unknownCoreState := newTestSingletonContract(t, 2, cantonclient.CoreContractTemplateCoreState, testSingletonBlobBytes)
-	thirdPartyNode := newTestReplayNodeContract(t, 3, testConsumer, testNamespace, "", testReplayNodeBlobBytes)
-	require.NoError(t, index.applyTransactionUpdates(11, []coreContractIndexUpdate{createdIndexUpdate(thirdPartyNode)}))
-	require.NoError(t, index.applyTransactionUpdates(12, []coreContractIndexUpdate{archivedIndexUpdate(thirdPartyNode), archivedIndexUpdate(unknownCoreState)}))
+	unheldNode := newTestReplayNodeContract(t, 3, testNamespace, "", testReplayNodeBlobBytes)
+	require.NoError(t, index.applyTransactionUpdates(12, []coreContractIndexUpdate{archivedIndexUpdate(unheldNode), archivedIndexUpdate(unknownCoreState)}))
 	status := index.Status()
 	require.Equal(t, uint64(1), status.IgnoredUnknownArchiveCount)
 	require.Equal(t, uint64(1), status.IgnoredUnheldReplayNodeArchiveCount)
-	require.Equal(t, uint64(1), status.IgnoredThirdPartyReplayNodeCreateCount)
 	require.Equal(t, IndexReadinessReady, status.Readiness)
 }
 
 func TestArchiveOfUnknownContractIsCountedAndIgnored(t *testing.T) {
-	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap, node)
 	statusBefore := index.Status()
-	unknownNode := newTestReplayNodeContract(t, 2, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	unknownNode := newTestReplayNodeContract(t, 2, testNamespace, "", testReplayNodeBlobBytes)
 
 	require.NoError(t, index.applyTransactionUpdates(11, []coreContractIndexUpdate{archivedIndexUpdate(unknownNode)}))
 	status := index.Status()
@@ -329,7 +321,7 @@ func TestArchiveOfUnknownContractIsCountedAndIgnored(t *testing.T) {
 }
 
 func TestArchiveMatchesByContractIDAndChecksTemplate(t *testing.T) {
-	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap, node)
 	mismatchedArchive := coreContractIndexUpdate{
 		kind:     cantonclient.CoreContractUpdateKindArchived,
@@ -343,7 +335,7 @@ func TestArchiveMatchesByContractIDAndChecksTemplate(t *testing.T) {
 }
 
 func TestDuplicateCreateMakesIndexInconsistent(t *testing.T) {
-	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	testCases := []struct {
 		name      string
 		apply     func(index *CoreContractIndex) error
@@ -387,7 +379,7 @@ func TestDuplicateCreateMakesIndexInconsistent(t *testing.T) {
 }
 
 func TestDuplicateContractIDInBootstrapSnapshot(t *testing.T) {
-	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	index := newTestIndex(t, testLargeIndexByteCap)
 	err := index.applyBootstrapSnapshot(testBootstrapOffset, append(testGenesisSingletons(t), node, node), cantonclient.ReplayNodeTruncationNone)
 	require.ErrorIs(t, err, ErrDuplicateCreate)
@@ -462,7 +454,7 @@ func TestSingletonUpgradeInOneTransactionStaysReady(t *testing.T) {
 
 func TestLookupSingletonRejectsReplayNodeTemplate(t *testing.T) {
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap)
-	_, err := index.LookupSingleton(cantonclient.CoreContractTemplateReplayNode)
+	_, err := index.LookupSingleton(cantonclient.CoreContractTemplateGuardianGovernanceReplayNode)
 	require.Error(t, err)
 	_, err = index.LookupSingleton(cantonclient.CoreContractTemplate(0))
 	require.Error(t, err)
@@ -497,7 +489,7 @@ func TestByteCapBoundaries(t *testing.T) {
 			index := newBootstrappedTestIndex(t, byteCapBytes)
 			blobByteCount := testCase.totalBytesAfter - genesisUsedBytes - indexEntryOverheadBytes
 			require.Positive(t, blobByteCount)
-			node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", int(blobByteCount))
+			node := newTestReplayNodeContract(t, 1, testNamespace, "", int(blobByteCount))
 
 			err := index.applyTransactionUpdates(11, []coreContractIndexUpdate{createdIndexUpdate(node)})
 			status := index.Status()
@@ -535,7 +527,7 @@ func TestBootstrapSingletonsAboveByteCapMakeIndexInconsistent(t *testing.T) {
 }
 
 func TestArchiveReleasesBytes(t *testing.T) {
-	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap, node)
 	require.Equal(t, genesisUsedBytes+testReplayNodeBlobBytes+indexEntryOverheadBytes, index.Status().UsedBytes)
 	require.NoError(t, index.applyTransactionUpdates(11, []coreContractIndexUpdate{archivedIndexUpdate(node)}))
@@ -572,61 +564,55 @@ func TestClaimedRootsNodeLookup(t *testing.T) {
 		{
 			name:            "genesis root",
 			lookupNamespace: testNamespace,
-			nodes:           []testReplayNodeSpecification{{1, testGuardianGovernance, claimedRootsNamespace, ""}},
+			nodes:           []testReplayNodeSpecification{{1, claimedRootsNamespace, ""}},
 			expectedSerial:  1,
 		},
 		{
 			name:            "child after a split",
 			lookupNamespace: testNamespace,
 			nodes: []testReplayNodeSpecification{
-				{1, testGuardianGovernance, claimedRootsNamespace, pairDigestHexText[:1]},
-				{2, testGuardianGovernance, claimedRootsNamespace, otherNibble},
+				{1, claimedRootsNamespace, pairDigestHexText[:1]},
+				{2, claimedRootsNamespace, otherNibble},
 			},
 			expectedSerial: 1,
 		},
 		{
 			name:            "deepest node",
 			lookupNamespace: testNamespace,
-			nodes:           []testReplayNodeSpecification{{1, testGuardianGovernance, claimedRootsNamespace, pairDigestHexText[:63]}},
+			nodes:           []testReplayNodeSpecification{{1, claimedRootsNamespace, pairDigestHexText[:63]}},
 			expectedSerial:  1,
-		},
-		{
-			name:            "claimed-roots tree of the consumer instead of guardianGovernance",
-			lookupNamespace: testNamespace,
-			nodes:           []testReplayNodeSpecification{{1, testConsumer, claimedRootsNamespace, ""}},
-			expectedError:   ErrNoCoveringReplayNode,
 		},
 		{
 			name:            "guardianGovernance node of the claimed namespace",
 			lookupNamespace: testNamespace,
-			nodes:           []testReplayNodeSpecification{{1, testGuardianGovernance, testNamespace, ""}},
+			nodes:           []testReplayNodeSpecification{{1, testNamespace, ""}},
 			expectedError:   ErrNoCoveringReplayNode,
 		},
 		{
 			name:            "node of another pair digest",
 			lookupNamespace: testNamespace,
-			nodes:           []testReplayNodeSpecification{{1, testGuardianGovernance, claimedRootsNamespace, otherNibble}},
+			nodes:           []testReplayNodeSpecification{{1, claimedRootsNamespace, otherNibble}},
 			expectedError:   ErrNoCoveringReplayNode,
 		},
 		{
 			name:            "two covering nodes",
 			lookupNamespace: testNamespace,
 			nodes: []testReplayNodeSpecification{
-				{1, testGuardianGovernance, claimedRootsNamespace, ""},
-				{2, testGuardianGovernance, claimedRootsNamespace, pairDigestHexText[:2]},
+				{1, claimedRootsNamespace, ""},
+				{2, claimedRootsNamespace, pairDigestHexText[:2]},
 			},
 			expectedError: ErrMultipleCoveringReplayNodes,
 		},
 		{
 			name:            "reserved namespace",
 			lookupNamespace: claimedRootsNamespace,
-			nodes:           []testReplayNodeSpecification{{1, testGuardianGovernance, claimedRootsNamespace, ""}},
+			nodes:           []testReplayNodeSpecification{{1, claimedRootsNamespace, ""}},
 			expectedError:   ErrReservedReplayNamespace,
 		},
 		{
 			name:            "core governance namespace",
 			lookupNamespace: cantonclient.CoreGovernanceReplayNamespace,
-			nodes:           []testReplayNodeSpecification{{1, testGuardianGovernance, claimedRootsNamespace, ""}},
+			nodes:           []testReplayNodeSpecification{{1, claimedRootsNamespace, ""}},
 			expectedError:   ErrReservedReplayNamespace,
 		},
 	}
@@ -634,9 +620,9 @@ func TestClaimedRootsNodeLookup(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			nodes := make([]IndexedCoreContract, 0, len(testCase.nodes))
 			for _, specification := range testCase.nodes {
-				nodes = append(nodes, newTestReplayNodeContract(t, specification.serial, specification.consumerText, specification.namespaceText, specification.prefixNibbles, testReplayNodeBlobBytes))
+				nodes = append(nodes, newTestReplayNodeContract(t, specification.serial, specification.namespaceText, specification.prefixNibbles, testReplayNodeBlobBytes))
 			}
-			index := newTestIndexWithReplayNodes(t, testLargeIndexByteCap, nodes)
+			index := newBootstrappedTestIndex(t, testLargeIndexByteCap, nodes...)
 			result, err := index.LookupClaimedRootsNode(consumer, testReplayNamespace(t, testCase.lookupNamespace))
 			if testCase.expectedError != nil {
 				require.ErrorIs(t, err, testCase.expectedError)
@@ -666,7 +652,7 @@ func TestConvertedSnapshotRequiresTheIndexGuardianGovernance(t *testing.T) {
 }
 
 func TestIndexedCoreContractConstructionRules(t *testing.T) {
-	validLocation := replayNodeLocation{consumer: testPartyID(t, testServedReplayConsumer), namespace: testReplayNamespace(t, testNamespace)}
+	validLocation := replayNodeLocation{namespace: testReplayNamespace(t, testNamespace)}
 	testCases := []struct {
 		name        string
 		contractID  cantonclient.ContractID
@@ -677,12 +663,12 @@ func TestIndexedCoreContractConstructionRules(t *testing.T) {
 		expectError bool
 	}{
 		{name: "singleton", contractID: testContractID(t, 1), packageID: testPackageID(t), template: cantonclient.CoreContractTemplateCoreState, blob: []byte{1}},
-		{name: "replay node", contractID: testContractID(t, 1), packageID: testPackageID(t), template: cantonclient.CoreContractTemplateReplayNode, location: validLocation, blob: []byte{1}},
+		{name: "replay node", contractID: testContractID(t, 1), packageID: testPackageID(t), template: cantonclient.CoreContractTemplateGuardianGovernanceReplayNode, location: validLocation, blob: []byte{1}},
 		{name: "empty blob", contractID: testContractID(t, 1), packageID: testPackageID(t), template: cantonclient.CoreContractTemplateCoreState, blob: nil, expectError: true},
 		{name: "zero contract id", packageID: testPackageID(t), template: cantonclient.CoreContractTemplateCoreState, blob: []byte{1}, expectError: true},
 		{name: "zero package id", contractID: testContractID(t, 1), template: cantonclient.CoreContractTemplateCoreState, blob: []byte{1}, expectError: true},
 		{name: "unknown template", contractID: testContractID(t, 1), packageID: testPackageID(t), template: cantonclient.CoreContractTemplate(99), blob: []byte{1}, expectError: true},
-		{name: "replay node without location", contractID: testContractID(t, 1), packageID: testPackageID(t), template: cantonclient.CoreContractTemplateReplayNode, blob: []byte{1}, expectError: true},
+		{name: "replay node without location", contractID: testContractID(t, 1), packageID: testPackageID(t), template: cantonclient.CoreContractTemplateGuardianGovernanceReplayNode, blob: []byte{1}, expectError: true},
 		{name: "singleton with location", contractID: testContractID(t, 1), packageID: testPackageID(t), template: cantonclient.CoreContractTemplateCoreState, location: validLocation, blob: []byte{1}, expectError: true},
 	}
 	for _, testCase := range testCases {
@@ -702,7 +688,7 @@ func TestIndexedCoreContractConstructionRules(t *testing.T) {
 func TestConcurrentLookupsDuringUpdates(t *testing.T) {
 	const transactionCount = 200
 	const readerCount = 8
-	root := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	root := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap, root)
 	consumer := testPartyID(t, testServedReplayConsumer)
 	namespace := testReplayNamespace(t, testNamespace)
@@ -711,7 +697,7 @@ func TestConcurrentLookupsDuringUpdates(t *testing.T) {
 	nodes := make([]IndexedCoreContract, 0, transactionCount+1)
 	nodes = append(nodes, root)
 	for transactionIndex := 1; transactionIndex <= transactionCount; transactionIndex++ {
-		nodes = append(nodes, newTestReplayNodeContract(t, 1+transactionIndex, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes))
+		nodes = append(nodes, newTestReplayNodeContract(t, 1+transactionIndex, testNamespace, "", testReplayNodeBlobBytes))
 	}
 
 	var readersDone sync.WaitGroup
@@ -754,7 +740,7 @@ func TestConcurrentLookupsDuringUpdates(t *testing.T) {
 }
 
 func TestSuspendLookupsUntilReplaced(t *testing.T) {
-	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap, node)
 	_, err := index.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 	require.NoError(t, err)

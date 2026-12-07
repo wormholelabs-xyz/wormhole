@@ -77,7 +77,7 @@ func TestSingletonCreatesApplyBeforeReplayNodeCreatesInOneTransaction(t *testing
 			current, err := index.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 			require.NoError(t, err)
 			replacement := newTestSingletonContract(t, 800, cantonclient.CoreContractTemplateCoreState, testCase.replacementBlobBytes)
-			appNode := newTestReplayNodeContract(t, 801, testServedReplayConsumer, testNamespace, "", testAppNodeFillingBudgetBlobBytes)
+			appNode := newTestReplayNodeContract(t, 801, testNamespace, "", testAppNodeFillingBudgetBlobBytes)
 			updatesByRole := map[transactionUpdateRole]coreContractIndexUpdate{
 				appReplayNodeCreate:        createdIndexUpdate(appNode),
 				coreStateArchive:           archivedIndexUpdate(current.Contract()),
@@ -122,8 +122,8 @@ func TestCoreGovernanceReplayNodeCreatesApplyBeforeAppNodeCreatesInOneTransactio
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			index := newBootstrappedTestIndex(t, testSmallByteCapBytes)
-			appNode := newTestReplayNodeContract(t, 801, testServedReplayConsumer, testNamespace, "", testAppNodeFillingBudgetBlobBytes)
-			governanceRoot := newTestReplayNodeContract(t, 802, testServedReplayConsumer, cantonclient.CoreGovernanceReplayNamespace, "", governanceRootBlobBytes)
+			appNode := newTestReplayNodeContract(t, 801, testNamespace, "", testAppNodeFillingBudgetBlobBytes)
+			governanceRoot := newTestReplayNodeContract(t, 802, cantonclient.CoreGovernanceReplayNamespace, "", governanceRootBlobBytes)
 			updatesByRole := map[transactionUpdateRole]coreContractIndexUpdate{
 				appReplayNodeCreate:            createdIndexUpdate(appNode),
 				coreGovernanceReplayNodeCreate: createdIndexUpdate(governanceRoot),
@@ -148,7 +148,7 @@ func TestCoreGovernanceReplayNodeCreatesApplyBeforeAppNodeCreatesInOneTransactio
 }
 
 func TestCreateAndArchiveOfOneContractInOneTransactionMakesIndexInconsistent(t *testing.T) {
-	node := newTestReplayNodeContract(t, 801, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 801, testNamespace, "", testReplayNodeBlobBytes)
 	testCases := []struct {
 		name    string
 		updates []coreContractIndexUpdate
