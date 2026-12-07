@@ -349,24 +349,56 @@ func TestReadActiveCoreContractsKeepsTheNttGovernanceNodeAgainstAClaimsFlood(t *
 
 func TestReadActiveCoreContractsRefusesAContractIDRepeatedAfterItsEviction(t *testing.T) {
 	cases := []struct {
-		name      string
-		responses []*apiv2.GetActiveContractsResponse
+		name            string
+		responses       []*apiv2.GetActiveContractsResponse
+		wantErr         bool
+		wantContractIDs []string
 	}{
 		{name: "evicted manager node received again", responses: []*apiv2.GetActiveContractsResponse{
-			guardianGovernanceReplayNodeResponse(1), claimedRootsReplayNodeResponse(2), guardianGovernanceReplayNodeResponse(1)}},
+			guardianGovernanceReplayNodeResponse(1), claimedRootsReplayNodeResponse(2), guardianGovernanceReplayNodeResponse(1)}, wantErr: true},
 		{name: "evicted claimed-roots node received again", responses: []*apiv2.GetActiveContractsResponse{
-			claimedRootsReplayNodeResponse(1), nttGovernanceReplayNodeResponse(2), claimedRootsReplayNodeResponse(1)}},
-		{name: "left-out manager node received again", responses: []*apiv2.GetActiveContractsResponse{
-			nttGovernanceReplayNodeResponse(1), guardianGovernanceReplayNodeResponse(2), guardianGovernanceReplayNodeResponse(2)}},
+			claimedRootsReplayNodeResponse(1), nttGovernanceReplayNodeResponse(2), claimedRootsReplayNodeResponse(1)}, wantErr: true},
+		{name: "kept node received again", responses: []*apiv2.GetActiveContractsResponse{
+			nttGovernanceReplayNodeResponse(1), nttGovernanceReplayNodeResponse(1)}, wantErr: true},
+		{name: "node left out without a keep received again stays left out", responses: []*apiv2.GetActiveContractsResponse{
+			nttGovernanceReplayNodeResponse(1), guardianGovernanceReplayNodeResponse(2), guardianGovernanceReplayNodeResponse(2)},
+			wantContractIDs: snapshotContractIDHexes(1)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reader, _ := testCoreContractReaderWithSnapshot(t, tc.responses...)
 			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, 1), testReadTimeouts(t))
-			require.ErrorContains(t, err, "repeats contract id")
-			assert.Equal(t, ActiveCoreContracts{}, snapshot)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "repeats contract id")
+				assert.Equal(t, ActiveCoreContracts{}, snapshot)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, snapshot.ReplayNodesTruncated())
+			assert.Equal(t, tc.wantContractIDs, snapshotContractIDsOf(snapshot))
 		})
 	}
+}
+
+// At a count limit of 2, byte-limit evictions of two nodes for one free a count slot; the eviction cap of
+// 2 * maxReplayNodeCount then leaves the last NTT governance node out instead of evicting a claimed-roots node.
+func TestReadActiveCoreContractsLeavesANodeOutAtTheEvictionCap(t *testing.T) {
+	manager := guardianGovernanceReplayNodeResponse
+	limit, err := NewReplayNodeSnapshotLimit(2, 33, 0)
+	require.NoError(t, err)
+	responses := []*apiv2.GetActiveContractsResponse{
+		withCreatedEventBlobByteCount(manager(1), 13), withCreatedEventBlobByteCount(manager(2), 13),
+		withCreatedEventBlobByteCount(claimedRootsReplayNodeResponse(3), 25), // evicts 2 and 1: 2 evictions
+		withCreatedEventBlobByteCount(manager(4), 8),                         // fits the freed count slot
+		withCreatedEventBlobByteCount(claimedRootsReplayNodeResponse(5), 8),  // evicts 4: 3 evictions
+		withCreatedEventBlobByteCount(nttGovernanceReplayNodeResponse(6), 8), // evicts 5: 4 evictions, the cap
+		withCreatedEventBlobByteCount(nttGovernanceReplayNodeResponse(7), 8), // would evict 3; left out at the cap
+	}
+	reader, _ := testCoreContractReaderWithSnapshot(t, responses...)
+	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, limit, testReadTimeouts(t))
+	require.NoError(t, err)
+	assert.True(t, snapshot.ReplayNodesTruncated())
+	assert.Equal(t, snapshotContractIDHexes(3, 6), snapshotContractIDsOf(snapshot))
 }
 
 func TestReadActiveCoreContractsReportsBothCausesWhenAnEvictionPrecedesTheEarlyEnd(t *testing.T) {
