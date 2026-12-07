@@ -44,6 +44,17 @@ created_contract_argument() {
      | if length == 1 then .[0] else error("expected exactly one created \($suffix), found \(length)") end' <<<"$1"
 }
 
+# surviving_created_contract_argument <transaction-json> <qualified-template-suffix>: create arguments of the one such
+# created event that no consuming exercise in the same transaction archives.
+surviving_created_contract_argument() {
+  jq -ec --arg suffix "$2" \
+    '[.events[] | .ExercisedEvent? // empty | select(.consuming == true) | .contractId] as $archived
+     | [.events[] | .CreatedEvent? // empty | select(.templateId | endswith($suffix))
+        | select(.contractId as $cid | $archived | index($cid) | not) | .createArgument]
+     | if length == 1 then .[0] else error("expected exactly one surviving created \($suffix), found \(length)") end' \
+    <<<"$1" || return 1
+}
+
 # external_party_signers_json <party> <key-file> <fingerprint>
 external_party_signers_json() {
   jq -n --arg party "$1" --arg keyFile "$2" --arg fingerprint "$3" '{($party): [{keyFile: $keyFile, fingerprint: $fingerprint}]}'

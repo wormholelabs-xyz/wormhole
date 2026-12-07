@@ -144,7 +144,7 @@ accept_transaction="$(submit_local app-provider "ntt-accept-admin-$run_label" "$
     "$(gg_disclosure :Wormhole.Ntt.Ledger:LockedLedger "$ledger_cid")")" \
     "$(registry_disclosures "$handoff_registry")" "$custody_holding_disclosures")")"
 handed_off_manager_json="$(created_contract_argument "$accept_transaction" ":Wormhole.Ntt.Manager:NttManager")"
-ledger_after_handoff="$(created_contract_argument "$accept_transaction" ":Wormhole.Ntt.Ledger:LockedLedger")"
+ledger_after_handoff="$(surviving_created_contract_argument "$accept_transaction" ":Wormhole.Ntt.Ledger:LockedLedger")"
 check_admin_handoff_completed "$handed_off_manager_json" "$new_admin_party" || fail "AcceptAdminTransfer did not complete the handoff"
 check_config_epoch_advanced_by_one "$proposed_manager_json" "$handed_off_manager_json" \
   || fail "AcceptAdminTransfer did not bump configEpoch by 1"
