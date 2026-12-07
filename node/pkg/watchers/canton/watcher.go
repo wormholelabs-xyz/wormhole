@@ -859,6 +859,7 @@ func (e *Watcher) moveResumeCursorPastPrunedRange(ctx context.Context, logger *z
 	}
 	prunedUpToInclusive, err := client.GetParticipantPrunedUpToInclusive(ctx)
 	if err != nil {
+		cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonReadFailed).Inc()
 		p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
 		logger.Error(prunedOffsetReadFailedMessage,
 			zap.Int64("resumeOffset", resumeOffset), zap.NamedError("streamError", streamErr), zap.Error(err))
