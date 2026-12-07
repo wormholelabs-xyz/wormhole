@@ -162,9 +162,9 @@ func sequencesOfRecords(records []cantonPublishRecord) []uint64 {
 	return sequences
 }
 
-func mustParseListingEndOffset(t *testing.T, toOffsetIsSet bool, toOffset int64) cantonListingEndOffset {
+func mustParseListingEndOffset(t *testing.T, isToOffsetFlagSet bool, toOffset int64) cantonListingEndOffset {
 	t.Helper()
-	listingEnd, err := parseCantonListingEndOffset(toOffsetIsSet, toOffset)
+	listingEnd, err := parseCantonListingEndOffset(isToOffsetFlagSet, toOffset)
 	require.NoError(t, err)
 	return listingEnd
 }
@@ -183,7 +183,7 @@ func TestListPublishesFiltersByExecutingPackage(t *testing.T) {
 		name               string
 		executingPackageID string
 		fromOffset         int64
-		toOffsetIsSet      bool
+		isToOffsetFlagSet  bool
 		toOffset           int64
 		ledgerEnd          int64
 		ledgerEndErr       error
@@ -195,11 +195,11 @@ func TestListPublishesFiltersByExecutingPackage(t *testing.T) {
 		{name: "other id", executingPackageID: otherPackageIDHex, fromOffset: 0, ledgerEnd: 20, wantSequences: []uint64{2}, wantRange: [2]int64{0, 20}},
 		{name: "from offset excludes earlier publishes", executingPackageID: listedPackageIDHex, fromOffset: 5, ledgerEnd: 20, wantSequences: []uint64{3}, wantRange: [2]int64{5, 20}},
 		{name: "empty range", executingPackageID: listedPackageIDHex, fromOffset: 20, ledgerEnd: 20, wantSequences: []uint64{}, wantRange: [2]int64{20, 20}},
-		{name: "to offset excludes later publishes", executingPackageID: listedPackageIDHex, fromOffset: 0, toOffsetIsSet: true, toOffset: 8, ledgerEnd: 20, wantSequences: []uint64{1}, wantRange: [2]int64{0, 8}},
-		{name: "to offset at the ledger end", executingPackageID: listedPackageIDHex, fromOffset: 0, toOffsetIsSet: true, toOffset: 20, ledgerEnd: 20, wantSequences: []uint64{1, 3}, wantRange: [2]int64{0, 20}},
-		{name: "to offset equal to from offset", executingPackageID: listedPackageIDHex, fromOffset: 9, toOffsetIsSet: true, toOffset: 9, ledgerEnd: 20, wantSequences: []uint64{}, wantRange: [2]int64{9, 9}},
-		{name: "to offset above the ledger end", executingPackageID: listedPackageIDHex, fromOffset: 0, toOffsetIsSet: true, toOffset: 21, ledgerEnd: 20, wantErr: "--toOffset 21 is after the ledger end 20"},
-		{name: "to offset before from offset", executingPackageID: listedPackageIDHex, fromOffset: 9, toOffsetIsSet: true, toOffset: 8, ledgerEnd: 20, wantErr: "--fromOffset 9 is after the listing end 8"},
+		{name: "to offset excludes later publishes", executingPackageID: listedPackageIDHex, fromOffset: 0, isToOffsetFlagSet: true, toOffset: 8, ledgerEnd: 20, wantSequences: []uint64{1}, wantRange: [2]int64{0, 8}},
+		{name: "to offset at the ledger end", executingPackageID: listedPackageIDHex, fromOffset: 0, isToOffsetFlagSet: true, toOffset: 20, ledgerEnd: 20, wantSequences: []uint64{1, 3}, wantRange: [2]int64{0, 20}},
+		{name: "to offset equal to from offset", executingPackageID: listedPackageIDHex, fromOffset: 9, isToOffsetFlagSet: true, toOffset: 9, ledgerEnd: 20, wantSequences: []uint64{}, wantRange: [2]int64{9, 9}},
+		{name: "to offset above the ledger end", executingPackageID: listedPackageIDHex, fromOffset: 0, isToOffsetFlagSet: true, toOffset: 21, ledgerEnd: 20, wantErr: "--toOffset 21 is after the ledger end 20"},
+		{name: "to offset before from offset", executingPackageID: listedPackageIDHex, fromOffset: 9, isToOffsetFlagSet: true, toOffset: 8, ledgerEnd: 20, wantErr: "--fromOffset 9 is after the listing end 8"},
 		{name: "from offset after ledger end", executingPackageID: listedPackageIDHex, fromOffset: 21, ledgerEnd: 20, wantErr: "--fromOffset 21 is after the listing end 20"},
 		{name: "negative from offset", executingPackageID: listedPackageIDHex, fromOffset: -1, ledgerEnd: 20, wantErr: "negative"},
 		{name: "malformed package id", executingPackageID: "pkg", fromOffset: 0, ledgerEnd: 20, wantErr: "64 lowercase hex"},
@@ -210,7 +210,7 @@ func TestListPublishesFiltersByExecutingPackage(t *testing.T) {
 			client := &fakeRangeClient{ledgerEnd: tc.ledgerEnd, ledgerEndErr: tc.ledgerEndErr, rangePublishes: ledger}
 			var output bytes.Buffer
 
-			err := listCantonPublishes(context.Background(), client, listedReadScope(t), tc.fromOffset, mustParseListingEndOffset(t, tc.toOffsetIsSet, tc.toOffset), tc.executingPackageID, &output)
+			err := listCantonPublishes(context.Background(), client, listedReadScope(t), tc.fromOffset, mustParseListingEndOffset(t, tc.isToOffsetFlagSet, tc.toOffset), tc.executingPackageID, &output)
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
@@ -392,30 +392,32 @@ func TestListPublishesRerunFromTheListedThroughOffsetHasNoGapAndNoDuplicate(t *t
 
 func TestParseCantonListingEndOffset(t *testing.T) {
 	cases := []struct {
-		name          string
-		toOffsetIsSet bool
-		toOffset      int64
-		ledgerEnd     int64
-		wantEndOffset int64
-		wantParseErr  string
-		wantEndErr    string
+		name              string
+		isToOffsetFlagSet bool
+		toOffset          int64
+		ledgerEnd         int64
+		wantListingEnd    cantonListingEndOffset
+		wantEndOffset     int64
+		wantParseErr      string
+		wantEndErr        string
 	}{
-		{name: "unset lists to the ledger end", ledgerEnd: 20, wantEndOffset: 20},
-		{name: "unset ignores the flag default", toOffset: -1, ledgerEnd: 20, wantEndOffset: 20},
-		{name: "zero to offset", toOffsetIsSet: true, toOffset: 0, ledgerEnd: 20, wantEndOffset: 0},
-		{name: "to offset below the ledger end", toOffsetIsSet: true, toOffset: 7, ledgerEnd: 20, wantEndOffset: 7},
-		{name: "to offset at the ledger end", toOffsetIsSet: true, toOffset: 20, ledgerEnd: 20, wantEndOffset: 20},
-		{name: "to offset above the ledger end", toOffsetIsSet: true, toOffset: 21, ledgerEnd: 20, wantEndErr: "after the ledger end"},
-		{name: "negative to offset", toOffsetIsSet: true, toOffset: -1, wantParseErr: "--toOffset -1 is negative"},
+		{name: "unset lists to the ledger end", ledgerEnd: 20, wantListingEnd: cantonListingEndAtLedgerEnd{}, wantEndOffset: 20},
+		{name: "unset ignores the flag default", toOffset: -1, ledgerEnd: 20, wantListingEnd: cantonListingEndAtLedgerEnd{}, wantEndOffset: 20},
+		{name: "zero to offset", isToOffsetFlagSet: true, toOffset: 0, ledgerEnd: 20, wantListingEnd: cantonListingEndAtToOffset{toOffset: 0}, wantEndOffset: 0},
+		{name: "to offset below the ledger end", isToOffsetFlagSet: true, toOffset: 7, ledgerEnd: 20, wantListingEnd: cantonListingEndAtToOffset{toOffset: 7}, wantEndOffset: 7},
+		{name: "to offset at the ledger end", isToOffsetFlagSet: true, toOffset: 20, ledgerEnd: 20, wantListingEnd: cantonListingEndAtToOffset{toOffset: 20}, wantEndOffset: 20},
+		{name: "to offset above the ledger end", isToOffsetFlagSet: true, toOffset: 21, ledgerEnd: 20, wantListingEnd: cantonListingEndAtToOffset{toOffset: 21}, wantEndErr: "after the ledger end"},
+		{name: "negative to offset", isToOffsetFlagSet: true, toOffset: -1, wantParseErr: "--toOffset -1 is negative"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			listingEnd, err := parseCantonListingEndOffset(tc.toOffsetIsSet, tc.toOffset)
+			listingEnd, err := parseCantonListingEndOffset(tc.isToOffsetFlagSet, tc.toOffset)
 			if tc.wantParseErr != "" {
 				require.ErrorContains(t, err, tc.wantParseErr)
 				return
 			}
 			require.NoError(t, err)
+			assert.Equal(t, tc.wantListingEnd, listingEnd)
 
 			endOffset, err := listingEnd.resolveAgainstLedgerEnd(tc.ledgerEnd)
 

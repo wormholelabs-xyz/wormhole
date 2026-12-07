@@ -230,12 +230,19 @@ var (
 			Name: "wormhole_canton_pruned_resume_skipped_offsets_total",
 			Help: "Participant offsets that pruned resume offsets skipped; reobservation must cover them",
 		})
+	cantonPrunedOffsetNotAboveResumeCursor = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Name: "wormhole_canton_pruned_offset_not_above_resume_cursor_total",
+			Help: "Update stream restarts at a pruned resume offset because the participant pruned-up-to offset is at or below it",
+		})
 	retiringPackageAcceptedUntilGauge = promauto.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "wormhole_canton_retiring_package_accepted_until_seconds",
 			Help: "Exclusive record-time deadline of the retiring wormhole-core package id (Unix seconds); 0 outside an upgrade window",
 		})
 )
+
+const prunedOffsetNotAboveResumeCursorMessage = "canton resume offset is pruned, but the participant pruned offset is not above it: the next run starts at the resume offset"
 
 const prunedResumeRangeSkippedMessage = "canton resume offset is pruned: the next run starts at the participant pruned-up-to offset; request reobservation of the skipped range"
 
