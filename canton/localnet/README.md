@@ -102,6 +102,10 @@ Set `DB_PORT` to use a different port.
 | `gg_observation_onboarding_check.sh` | Checks that an Observation host stays below the threshold, and counts after a consented promotion to Confirmation. |
 | `forge_coin_contract.sh` | Makes invented `Coin` contracts with valid contract IDs for the snapshot forgery test. LocalNet only. |
 | `snapshot_forgery_poc.sh` | Runs the snapshot forgery test: import, attack, controls, watcher. LocalNet only. |
+| `evm_core_devnet.sh` | Starts `anvil` and deploys the EVM Wormhole core with guardian set 0. |
+| `guardian_network.sh` | Starts, stops or shows three `guardiand` nodes. Each node reads its own participant through an Envoy proxy. |
+| `guardian_network_offline_lib.sh` | Functions of the guardian network scripts. `test/guardian_network_offline_lib_test.sh` tests them. |
+| `guardian_network_e2e.sh` | Runs the flows of the three-guardian run: guardian set upgrade, core message, NTT round trip, guardian stop, participant disconnect. |
 
 ## Script tests
 
@@ -960,6 +964,92 @@ canton/localnet/ntt_pause_by_vaa.sh
 canton/localnet/ntt_admin_handoff_by_vaa.sh
 canton/localnet/core_retire_emitter.sh
 ```
+
+## LocalNet run with three guardians
+
+This run uses three `guardiand` nodes, an `anvil` chain and LocalNet.
+Each guardian reads `guardianGovernance` on a different participant.
+The guardians use gossip to make each VAA. No script signs a VAA with a devnet key.
+
+| Guardian | Devnet key | Participant | REST port |
+| --- | --- | --- | --- |
+| `guardian-0` | 0 | `sv` | 7071 |
+| `guardian-1` | 1 | `app-provider` | 7072 |
+| `guardian-2` | 2 | `app-user` | 7073 |
+
+Each guardian runs with `--unsafeDevMode`.
+The guardian reads as `guardianGovernance` and pins `wormhole-core` 0.15.0.
+An Envoy container in front of each participant adds the token of `wormhole-watcher`.
+`wormhole-watcher` has only the right `CanReadAs(guardianGovernance)`.
+Dev mode dials plaintext gRPC, and LocalNet needs a token. Envoy supplies the token.
+`images.lock` does not list Envoy. `guardian_network.sh` pins the Envoy image by digest.
+
+### Prerequisites
+
+- The `guardianGovernance` rehearsal ran to `gg_genesis.sh`, and `ntt_governance.sh` ran.
+- The current guardian set has index 0 and one member, devnet key 0. Do not run `gg_publish_and_govern.sh` first. It sets a message fee.
+- `anvil`, `forge` and `cast` are on the `PATH`.
+- An NTT checkout has its `evm/lib` submodules. `forge build` with `FOUNDRY_PROFILE=prod` ran in `evm`.
+- A `guardiand` image. On arm64, build the `build` stage, because the `export` stage needs `/lib64`:
+
+  ```bash
+  docker build -f node/Dockerfile --target build --build-arg GO_BUILD_ARGS= -t guardiand:localnet .
+  ```
+
+### Procedure
+
+1. Start `anvil` and deploy the EVM core with guardian set 0:
+
+   ```bash
+   NTT_EVM_DIR=<NTT checkout>/evm canton/localnet/evm_core_devnet.sh
+   ```
+
+   The script uses `forge-std` and OpenZeppelin from the NTT submodules.
+   It stops if OpenZeppelin is not at the commit that `ethereum/Makefile` pins.
+
+2. Start the three guardians:
+
+   ```bash
+   GUARDIAND_IMAGE=guardiand:localnet canton/localnet/guardian_network.sh start "$(cat ../localnet-state/guardian-network/eth-core-contract)"
+   ```
+
+3. Run the flows in this sequence:
+
+   ```bash
+   canton/localnet/guardian_network_e2e.sh f0
+   canton/localnet/guardian_network_e2e.sh f1
+   NTT_EVM_DIR=<NTT checkout>/evm canton/localnet/guardian_network_e2e.sh ntt
+   GUARDIAND_IMAGE=guardiand:localnet canton/localnet/guardian_network_e2e.sh f4
+   canton/localnet/guardian_network_e2e.sh f5
+   ```
+
+4. Make sure that each flow prints its `passed` line.
+
+5. Stop the guardians. The data volumes stay:
+
+   ```bash
+   canton/localnet/guardian_network.sh stop
+   ```
+
+| Flow | Steps | Result |
+| --- | --- | --- |
+| `f0` | `guardiand admin governance-vaa-inject` on `guardian-0` makes a guardian set upgrade to keys 0, 1 and 2. The same VAA goes to the EVM core and to Canton core. | Both chains are at set 1. Each guardian takes set 1 from the EVM core. The quorum is 3. |
+| `f1` | `CorePublisher` publishes on Canton. | Each guardian gives the same VAA with signers 0, 1 and 2. Canton `ParseAndVerifyVAA` and EVM `parseAndVerifyVM` accept it. Each guardian logs the update id from its own participant. |
+| `ntt` | A locking NTT manager on EVM and a burn/mint manager on Canton are peers. EVM locks 2.5 tokens. Canton burns 1.0 token. | Canton mints 2.5. EVM releases 1.0. Each VAA has 3 signatures. A second delivery of each VAA fails on both chains. |
+| `f4` | `guardian-2` stops, and `CorePublisher` publishes. Then `guardian-2` starts and sends a reobservation request. | No VAA while `guardian-2` is down. After the restart, each guardian gives the VAA. |
+| `f5` | `app-user` disconnects, and `CorePublisher` publishes. Then `app-user` connects again. | No VAA while `app-user` has no connection. After the connection, `guardian-2` reads the update, and each guardian gives the VAA. |
+
+### Limits of the three-guardian run
+
+- The quorum of three guardians is 3. Thus one guardian that stops halts the network. The run does not show a quorum with one guardian down.
+- `guardian_network.sh stop` sends SIGTERM and waits 30 s.
+  A `guardiand` that stops with SIGKILL leaves a BadgerDB that does not open ("mremap size mismatch").
+  To recover, remove the data volume. The guardian then starts at the ledger end, and a reobservation request gets the messages that it did not read.
+- `guardian_network.sh start-one` waits until the guardian gets the heartbeats of all three guardians.
+  A reobservation request that a guardian sends before this time can get to the bootstrap guardian only.
+  Then only the bootstrap guardian makes the VAA.
+  The guardians ignore a second request for the same transaction for 11 to 18 minutes. The processor does not send an observation from a reobservation again.
+- The EVM chain is `anvil` with 1 s blocks. The EVM watcher uses consistency level 200, so each EVM message is final at once.
 
 ## Disclosure service on a separate gateway (T1)
 
