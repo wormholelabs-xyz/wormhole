@@ -607,6 +607,25 @@ check_case "no tracked holdings" 1 - "expected a non-empty array of distinct con
 check_case "a tracked holding twice" 1 - "expected a non-empty array of distinct contract ids" \
   check_tracked_holdings_total_equals_balance "$NEW_ADMIN_HOLDINGS" '["00a1","00a1"]' "3.0" 10
 
+# surviving_created_contract_argument: AcceptAdminTransfer creates the LockedLedger twice (SetCustodyHoldings, SetAdmin).
+ledger_created_event() {
+  jq -cn --arg cid "$1" --arg admin "$2" '{CreatedEvent: {contractId: $cid, templateId: "pkg:Wormhole.Ntt.Ledger:LockedLedger", createArgument: {admin: $admin}}}'
+}
+ledger_exercised_event() {
+  jq -cn --arg cid "$1" --argjson consuming "$2" '{ExercisedEvent: {contractId: $cid, templateId: "pkg:Wormhole.Ntt.Ledger:LockedLedger", choice: "SetAdmin", consuming: $consuming}}'
+}
+readonly HANDOFF_LEDGER_TRANSACTION="{\"events\": [$(ledger_exercised_event 00c0 true), $(ledger_created_event 00c1 old), $(ledger_exercised_event 00c1 true), $(ledger_created_event 00c2 new)]}"
+check_case "surviving ledger after SetCustodyHoldings and SetAdmin" 0 '{"admin":"new"}' - \
+  surviving_created_contract_argument "$HANDOFF_LEDGER_TRANSACTION" ":Wormhole.Ntt.Ledger:LockedLedger"
+check_case "surviving ledger of one create" 0 '{"admin":"new"}' - \
+  surviving_created_contract_argument "{\"events\": [$(ledger_created_event 00c2 new)]}" ":Wormhole.Ntt.Ledger:LockedLedger"
+check_case "surviving ledger with a nonconsuming exercise on the first create" 1 - "expected exactly one surviving created :Wormhole.Ntt.Ledger:LockedLedger, found 2" \
+  surviving_created_contract_argument "{\"events\": [$(ledger_created_event 00c1 old), $(ledger_exercised_event 00c1 false), $(ledger_created_event 00c2 new)]}" ":Wormhole.Ntt.Ledger:LockedLedger"
+check_case "surviving ledger when each create is archived" 1 - "found 0" \
+  surviving_created_contract_argument "{\"events\": [$(ledger_created_event 00c1 old), $(ledger_exercised_event 00c1 true)]}" ":Wormhole.Ntt.Ledger:LockedLedger"
+check_case "surviving ledger with no create" 1 - "found 0" \
+  surviving_created_contract_argument "$CREATED_COIN_TRANSACTION" ":Wormhole.Ntt.Ledger:LockedLedger"
+
 if [[ "$failure_count" -ne 0 ]]; then
   echo "ntt_lib_test.sh: $failure_count failures" >&2
   exit 1
