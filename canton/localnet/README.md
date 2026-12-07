@@ -65,6 +65,7 @@ Set `DB_PORT` to use a different port.
 | `gg_show_topology.sh` | Shows the namespace and the hosting on each participant. |
 | `gg_genesis.sh` | Creates the co-signed `CoreState` (fee recipient `feeCustody`) and `EmitterRegistry`, then the `ReplayRootRegistry`. |
 | `gg_publish_and_govern.sh` | Publishes one message. Applies one governance VAA. |
+| `core_retire_emitter.sh` | Registers an `Emitter`, publishes, retires it with `RetireEmitter` and registers again. |
 | `gg_confirmation_quorum.sh` | Checks the confirmation threshold with two hosts offline. |
 | `gg_package_vetting.sh` | Checks the package vetting gate. |
 | `vetting_probe/` | Versions 1.0.0 and 2.0.0 of the probe package for the vetting check. |
@@ -80,6 +81,8 @@ Set `DB_PORT` to use a different port.
 | `ntt_burn_mint.sh` | Runs a burn/mint deployment of a `guardianGovernance` token. |
 | `ntt_lock_unlock.sh` | Runs a lock/unlock deployment of Canton Coin. |
 | `ntt_lock_unlock_gg.sh` | Registers a lock/unlock deployment of Canton Coin with `guardianGovernance` as the admin. |
+| `ntt_pause_by_vaa.sh` | Pauses and unpauses the deployment of `ntt_lock_unlock_gg.sh` with `SetPausedByVaa`. |
+| `ntt_admin_handoff_by_vaa.sh` | Moves the admin role of the deployment of `ntt_lock_unlock_gg.sh` to a new party with `ProposeAdminTransferByVaa`. |
 | `gateway_t1.sh` | Runs the disclosure service on a separate gateway network behind a mutual-TLS proxy, with the core disclosure service, and checks it. |
 | `gateway_t1_offline_lib.sh` | Functions of `gateway_t1.sh` and `registry_api_check.sh`. `test/gateway_t1_offline_lib_test.sh` tests them. |
 | `core_disclosure_service_lib.sh` | The core disclosure service functions of `gateway_t1.sh` and `disclosure_service_check.sh`. |
@@ -900,6 +903,59 @@ The manager `configEpoch` increases by 1. `node/hack/canton_localnet_vaa -kind n
 
 ```bash
 NTT_GG_ADMIN_HANDOFF=vaa canton/localnet/ntt_lock_unlock_gg.sh
+```
+
+### Pause by VAA
+
+`ntt_pause_by_vaa.sh` uses the deployment of `ntt_lock_unlock_gg.sh`. The message fee must be 0.
+A relayer on `sv` submits each VAA (NTT governance action 5, `SetPausedByGovernance`).
+`node/hack/canton_localnet_vaa -kind ntt-set-paused` makes the VAA.
+
+| Step | Result |
+| --- | --- |
+| 1 | `SetPausedByVaa` pauses the manager. The `configEpoch` increases by 1. |
+| 2 | A `Transfer` on the paused manager fails with `ntt: deployment is paused`. |
+| 3 | The same pause VAA again fails with `digest already consumed`. |
+| 4 | `SetPausedByVaa` unpauses the manager. The `configEpoch` increases by 1. |
+
+### Admin handoff from guardianGovernance by VAA
+
+`ntt_admin_handoff_by_vaa.sh` uses the deployment of `ntt_lock_unlock_gg.sh`. The message fee must be 0.
+Run it after `ntt_pause_by_vaa.sh` and after the checks that need the deployment of `ntt_lock_unlock_gg.sh`.
+After this script, `guardianGovernance` is not the admin of that deployment. Run `ntt_lock_unlock_gg.sh` again for a new one.
+`node/hack/canton_localnet_vaa -kind ntt-propose-admin` makes the VAA (NTT governance action 6, `ProposeAdminTransferByGovernance`).
+
+| Step | Result |
+| --- | --- |
+| 1 | A user on `app-user` locks 2 CC. The reserve of `nttCustody` is not empty. |
+| 2 | A new local party on `app-provider` gets an Amulet `TransferPreapproval`. |
+| 3 | `ProposeAdminTransferByVaa` with `guardianGovernance` as the new admin fails with `ntt governance: the new admin is guardianGovernance`. |
+| 4 | `ProposeAdminTransferByVaa` sets `pendingAdmin` to the new party. The `configEpoch` increases by 1. |
+| 5 | The new party submits `AcceptAdminTransfer`. The tracked reserve moves from `nttCustody` to the new party. The new party is the admin and the reserve custodian. `pendingAdmin` is empty. The `configEpoch` increases by 1. |
+
+The script records the new deployment state in the `lockUnlockHandedOff` entry of `ntt-contracts.json`.
+
+### Emitter retirement
+
+`core_retire_emitter.sh` needs a LocalNet after `gg_genesis.sh`.
+A new local party on `sv` is the owner. It pays the registration fee and, above fee 0, the message fee.
+
+| Step | Result |
+| --- | --- |
+| 1 | `RegisterEmitter` creates an `Emitter` of the owner. |
+| 2 | `PublishMessage` on the `Emitter` commits. |
+| 3 | `RetireEmitter` with a different address fails with `RetireEmitter address mismatch`. |
+| 4 | `RetireEmitter` archives the `Emitter` and creates no `Emitter`. No active `Emitter` has the retired address. |
+| 5 | `PublishMessage` on the retired contract ID fails with `CONTRACT_NOT_FOUND`. |
+| 6 | A second `RegisterEmitter` of the owner gets a higher emitter ID and a different address. |
+
+Run order of these scripts after the NTT end-to-end run:
+
+```bash
+canton/localnet/ntt_lock_unlock_gg.sh
+canton/localnet/ntt_pause_by_vaa.sh
+canton/localnet/ntt_admin_handoff_by_vaa.sh
+canton/localnet/core_retire_emitter.sh
 ```
 
 ## Disclosure service on a separate gateway (T1)

@@ -228,6 +228,41 @@ current_emitter() {
         | if length == 1 then .[0] else error("expected one active emitter \($id), found \(length)") end'
 }
 
+# current_ntt_manager <manager-address-hex>: the active NttManager of guardianGovernance with that address, as created
+# event JSON.
+current_ntt_manager() {
+  active_contracts "$SUBMITTING_VALIDATOR" "$GG_PARTY" ":Wormhole.Ntt.Manager:NttManager" \
+    | jq -ec --arg gg "$GG_PARTY" --arg address "$1" '[.[] | select(.createArgument.guardianGovernance == $gg
+          and .createArgument.managerAddress.value == $address)]
+        | if length == 1 then .[0] else error("expected one active NttManager \($address), found \(length)") end'
+}
+
+# current_locked_ledger <manager-address-hex>: the active LockedLedger of that manager, as created event JSON.
+current_locked_ledger() {
+  active_contracts "$SUBMITTING_VALIDATOR" "$GG_PARTY" ":Wormhole.Ntt.Ledger:LockedLedger" \
+    | jq -ec --arg gg "$GG_PARTY" --arg address "$1" '[.[] | select(.createArgument.guardianGovernance == $gg
+          and .createArgument.managerAddress.value == $address)]
+        | if length == 1 then .[0] else error("expected one active LockedLedger \($address), found \(length)") end'
+}
+
+# ntt_manager_governance_vaa <kind> <sequence> <manager-address-hex> <config-epoch> [<kind flags>...]: a governance VAA of
+# the current guardian set for kind ntt-accept-admin, ntt-set-paused or ntt-propose-admin.
+ntt_manager_governance_vaa() {
+  local kind="$1" sequence="$2" manager_address="$3" config_epoch="$4"
+  shift 4
+  generate_vaa -kind "$kind" -signing-set-index "$NTT_GUARDIAN_SET_INDEX" -signing-key-indices "$NTT_GUARDIAN_KEY_INDICES" \
+    -sequence "$sequence" -manager-address "$manager_address" -config-epoch "$config_epoch" "$@"
+}
+
+# check_message_fee_is_zero: the NTT scripts publish with feeAllocation None.
+check_message_fee_is_zero() {
+  local message_fee
+  message_fee="$(active_contracts "$SUBMITTING_VALIDATOR" "$GG_PARTY" :Wormhole.Core.State:CoreState \
+    | jq -er --arg gg "$GG_PARTY" '[.[] | select(.createArgument.guardianGovernance == $gg)]
+        | if length == 1 then .[0].createArgument.messageFee else error("expected one CoreState, found \(length)") end')" || return 1
+  [[ "$message_fee" == "0" ]] || { echo "the message fee is $message_fee, expected 0" >&2; return 1; }
+}
+
 current_ntt_governance() {
   active_contracts "$SUBMITTING_VALIDATOR" "$GG_PARTY" ":Wormhole.Ntt.Governance:NttGovernance" \
     | jq -er --arg gg "$GG_PARTY" '[.[] | select(.createArgument.guardianGovernance == $gg)]
