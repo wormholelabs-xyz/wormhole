@@ -1,4 +1,4 @@
--- | One replay root per (consumer, namespace): 'ClaimReplayRoot' consumes
+-- | One replay root per (consumer, namespace): 'ClaimReplayRoot' and 'ClaimGuardianGovernanceReplayRoot' consume
 -- 'claimedRootDigest' in the claimed-roots tree of guardianGovernance.
 module Test.TestClaimedReplayRoots where
 
@@ -9,6 +9,7 @@ import DA.List (unique)
 import DA.Optional (fromSome)
 import DA.Set qualified as Set
 import DA.Text qualified as T
+import DA.Traversable qualified as Traversable
 import Wormhole.Core.Bytes
 import Wormhole.Core.Replay
 import Wormhole.Core.Setup
@@ -51,26 +52,24 @@ testClaimedRootDigestIsInjectiveOnPairs = do
 testGenesisCreatesOneClaimedRootsNode : Script ()
 testGenesisCreatesOneClaimedRootsNode = do
   (guardianGovernance, _) <- setup
-  nodes <- query @ReplayNode guardianGovernance
+  nodes <- query @GuardianGovernanceReplayNode guardianGovernance
   case filter (\(_, node) -> node.namespace == claimedRootsNamespace) nodes of
     [(_, claimedRootsNode)] -> do
       claimedRootsNode === mkInitialClaimedRootsNode guardianGovernance []
-      claimedRootsNode.consumer === guardianGovernance
       hexTextOf claimedRootsNode.prefix === ""
       Set.size claimedRootsNode.consumed === 1
       assertMsg "records the core governance pair"
-        (checkReplayNodeRecordsDigest claimedRootsNode (claimedRootDigest guardianGovernance coreGovernanceReplayNamespace))
+        (checkGuardianGovernanceReplayNodeRecordsDigest claimedRootsNode (claimedRootDigest guardianGovernance coreGovernanceReplayNamespace))
     claimedRootsNodes -> abort ("expected one claimed-roots node, found " <> show (length claimedRootsNodes))
 
-data ClaimantRole = ClaimByIntegrator | ClaimByGuardianGovernance
+-- | The claim choice of a row: 'ClaimReplayRoot' as an integrator or as gg, or 'ClaimGuardianGovernanceReplayRoot'.
+data ClaimantRole = ClaimByIntegrator | ClaimReplayRootByGuardianGovernance | ClaimGuardianGovernanceRoot
   deriving (Eq, Show)
 
 data ClaimedRootsNodeChoice
   = CoveringClaimedRootsNode
   | GuardianGovernanceRootOfNamespace Text
-  | IntegratorNodeInReservedNamespace
   | ClaimedRootsNodeOfRogueGuardianGovernance
-  | GuardianGovernanceNodeUnderRogueAnchor
   deriving (Eq, Show)
 
 data ClaimRootCase = ClaimRootCase with
@@ -85,61 +84,98 @@ data ClaimFixture = ClaimFixture with
     integrator         : Party
     rogueGovernance    : Party
 
-tryClaimReplayRootWithNode : Party -> Party -> Text -> (ContractId ReplayNode, Disclosure) -> Script (Either SubmitError (ContractId ReplayNode))
-tryClaimReplayRootWithNode guardianGovernance consumer namespace (claimedRootsNodeCid, claimedRootsNodeDisclosure) = do
+-- | The trie root that a claim created.
+data ClaimedTrieRoot = ClaimedTrieRoot with
+    guardianGovernance : Party
+    namespace          : Text
+    prefix             : DigestNibblePrefix
+    consumedCount      : Int
+  deriving (Eq, Show)
+
+-- | An NTT manager trie namespace: the core prefix and 64 copies of @nibble@.
+nttManagerNamespaceOfNibble : Text -> Text
+nttManagerNamespaceOfNibble nibble = nttManagerReplayNamespacePrefix <> mconcat (replicate 64 nibble)
+
+consumerOfClaimant : ClaimFixture -> ClaimantRole -> Party
+consumerOfClaimant fixture claimant = case claimant of
+  ClaimByIntegrator -> fixture.integrator
+  ClaimReplayRootByGuardianGovernance -> fixture.guardianGovernance
+  ClaimGuardianGovernanceRoot -> fixture.guardianGovernance
+
+tryClaimRootWithNode : Party -> ClaimantRole -> Party -> Text -> (ContractId GuardianGovernanceReplayNode, Disclosure) -> Script (Either SubmitError ClaimedTrieRoot)
+tryClaimRootWithNode guardianGovernance claimant consumer namespace (claimedRootsNodeCid, claimedRootsNodeDisclosure) = do
   [(registryCid, registry)] <- query @ReplayRootRegistry guardianGovernance
   registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance registryCid
   -- 'chargeFee' rejects guardianGovernance as payer: a gg claim (NTT shape) has a separate payer
   payer <- if consumer == guardianGovernance then allocateParty "ClaimFeePayer" else pure consumer
   payment <- payOnboardingFee guardianGovernance payer registry.claimFee
-  trySubmit (actAs consumer <> actAs payer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure
-               <> disclose payment.coreStateDisclosure) do
-    exerciseCmd registryCid ClaimReplayRoot with
-      consumer
-      namespace
-      payer
-      coreStateCid = payment.coreStateCid
-      feeAllocation = payment.feeAllocation
-      expectedGuardianGovernance = guardianGovernance
-      claimedRootsNodeCid
+  let submitOptions = actAs consumer <> actAs payer <> disclose registryDisclosure <> disclose claimedRootsNodeDisclosure
+        <> disclose payment.coreStateDisclosure
+  case claimant of
+    ClaimGuardianGovernanceRoot -> do
+      claimResult <- trySubmit submitOptions do
+        exerciseCmd registryCid ClaimGuardianGovernanceReplayRoot with
+          namespace
+          payer
+          coreStateCid = payment.coreStateCid
+          feeAllocation = payment.feeAllocation
+          expectedGuardianGovernance = guardianGovernance
+          claimedRootsNodeCid
+      Traversable.mapA (\rootCid -> do
+        Some root <- queryContractId guardianGovernance rootCid
+        pure ClaimedTrieRoot with
+          guardianGovernance = root.guardianGovernance, namespace = root.namespace
+          prefix = root.prefix, consumedCount = Set.size root.consumed) claimResult
+    _ -> do
+      claimResult <- trySubmit submitOptions do
+        exerciseCmd registryCid ClaimReplayRoot with
+          consumer
+          namespace
+          payer
+          coreStateCid = payment.coreStateCid
+          feeAllocation = payment.feeAllocation
+          expectedGuardianGovernance = guardianGovernance
+          claimedRootsNodeCid
+      Traversable.mapA (\rootCid -> do
+        Some root <- queryContractId consumer rootCid
+        root.consumer === consumer
+        pure ClaimedTrieRoot with
+          guardianGovernance = root.guardianGovernance, namespace = root.namespace
+          prefix = root.prefix, consumedCount = Set.size root.consumed) claimResult
 
-tryClaimReplayRoot : Party -> Party -> Text -> Script (Either SubmitError (ContractId ReplayNode))
+tryClaimReplayRootWithNode : Party -> Party -> Text -> (ContractId GuardianGovernanceReplayNode, Disclosure) -> Script (Either SubmitError ClaimedTrieRoot)
+tryClaimReplayRootWithNode guardianGovernance consumer =
+  tryClaimRootWithNode guardianGovernance ClaimByIntegrator consumer
+
+tryClaimReplayRoot : Party -> Party -> Text -> Script (Either SubmitError ClaimedTrieRoot)
 tryClaimReplayRoot guardianGovernance consumer namespace =
   claimedRootsNodeCovering guardianGovernance consumer namespace
     >>= tryClaimReplayRootWithNode guardianGovernance consumer namespace
 
-disclosedNodeOf : Party -> ContractId ReplayNode -> Script (ContractId ReplayNode, Disclosure)
+disclosedNodeOf : Party -> ContractId GuardianGovernanceReplayNode -> Script (ContractId GuardianGovernanceReplayNode, Disclosure)
 disclosedNodeOf reader nodeCid = do
   nodeDisclosure <- fromSome <$> queryDisclosure reader nodeCid
   pure (nodeCid, nodeDisclosure)
 
-claimedRootsNodeOfChoice : ClaimFixture -> Party -> Text -> ClaimedRootsNodeChoice -> Script (ContractId ReplayNode, Disclosure)
+claimedRootsNodeOfChoice : ClaimFixture -> Party -> Text -> ClaimedRootsNodeChoice -> Script (ContractId GuardianGovernanceReplayNode, Disclosure)
 claimedRootsNodeOfChoice fixture consumer namespace nodeChoice = case nodeChoice of
   CoveringClaimedRootsNode -> claimedRootsNodeCovering fixture.guardianGovernance consumer namespace
   GuardianGovernanceRootOfNamespace rootNamespace -> do
-    nodes <- query @ReplayNode fixture.guardianGovernance
-    case filter (\(_, node) -> node.consumer == fixture.guardianGovernance && node.namespace == rootNamespace) nodes of
+    nodes <- query @GuardianGovernanceReplayNode fixture.guardianGovernance
+    case filter (\(_, node) -> node.guardianGovernance == fixture.guardianGovernance && node.namespace == rootNamespace) nodes of
       [(nodeCid, _)] -> disclosedNodeOf fixture.guardianGovernance nodeCid
       _ -> abort ("expected one root of namespace " <> rootNamespace)
-  IntegratorNodeInReservedNamespace -> do
-    nodes <- query @ReplayNode fixture.integrator
-    case filter (\(_, node) -> node.consumer == fixture.integrator && node.namespace == claimedRootsNamespace) nodes of
-      [(nodeCid, _)] -> disclosedNodeOf fixture.integrator nodeCid
-      _ -> abort "expected one integrator node in the reserved namespace"
-  ClaimedRootsNodeOfRogueGuardianGovernance -> rogueNodeOfConsumer fixture.rogueGovernance
-  GuardianGovernanceNodeUnderRogueAnchor -> rogueNodeOfConsumer fixture.guardianGovernance
-  where
-    rogueNodeOfConsumer nodeConsumer = do
-      nodes <- query @ReplayNode fixture.rogueGovernance
-      case filter (\(_, node) -> node.consumer == nodeConsumer && node.guardianGovernance == fixture.rogueGovernance) nodes of
-        [(nodeCid, _)] -> disclosedNodeOf fixture.rogueGovernance nodeCid
-        _ -> abort "expected one rogue-anchored node of the consumer"
+  ClaimedRootsNodeOfRogueGuardianGovernance -> do
+    nodes <- query @GuardianGovernanceReplayNode fixture.rogueGovernance
+    case filter (\(_, node) -> node.guardianGovernance == fixture.rogueGovernance) nodes of
+      [(nodeCid, _)] -> disclosedNodeOf fixture.rogueGovernance nodeCid
+      _ -> abort "expected one claimed-roots node of the rogue gg"
 
 checkClaimedRootsTreeRecordsPair : Party -> Party -> Text -> Script ()
 checkClaimedRootsTreeRecordsPair guardianGovernance consumer namespace = do
   (nodeCid, _) <- claimedRootsNodeCovering guardianGovernance consumer namespace
   Some node <- queryContractId guardianGovernance nodeCid
-  checkReplayNodeRecordsDigest node (claimedRootDigest consumer namespace) === True
+  checkGuardianGovernanceReplayNodeRecordsDigest node (claimedRootDigest consumer namespace) === True
 
 -- | Rows run in order on one bridge. Each integrator claim submits as the integrator alone; the
 -- registry body's guardianGovernance authority consumes in the claimed-roots tree.
@@ -149,22 +185,37 @@ claimRootCases =
   , ClaimRootCase "second claim, same integrator and namespace" ClaimByIntegrator "app" CoveringClaimedRootsNode
       (Some "digest already consumed")
   , ClaimRootCase "same integrator, other namespace" ClaimByIntegrator "app-2" CoveringClaimedRootsNode None
-  , ClaimRootCase "first claim by gg (NTT shape)" ClaimByGuardianGovernance "ntt-manager" CoveringClaimedRootsNode None
-  , ClaimRootCase "second claim by gg, same namespace" ClaimByGuardianGovernance "ntt-manager" CoveringClaimedRootsNode
-      (Some "digest already consumed")
-  , ClaimRootCase "claim of the reserved namespace by gg" ClaimByGuardianGovernance claimedRootsNamespace CoveringClaimedRootsNode
-      (Some "replay namespace is reserved for the core")
+  , ClaimRootCase "integrator claim of an NTT manager namespace" ClaimByIntegrator (nttManagerNamespaceOfNibble "c")
+      CoveringClaimedRootsNode None
+  , ClaimRootCase "first gg claim of an NTT manager trie (NTT shape)" ClaimGuardianGovernanceRoot
+      (nttManagerNamespaceOfNibble "a") CoveringClaimedRootsNode None
+  , ClaimRootCase "second gg claim, same namespace" ClaimGuardianGovernanceRoot (nttManagerNamespaceOfNibble "a")
+      CoveringClaimedRootsNode (Some "digest already consumed")
+  , ClaimRootCase "gg claim of the NTT manager namespace an integrator holds" ClaimGuardianGovernanceRoot
+      (nttManagerNamespaceOfNibble "c") CoveringClaimedRootsNode None
+  , ClaimRootCase "ClaimReplayRoot with consumer gg" ClaimReplayRootByGuardianGovernance (nttManagerNamespaceOfNibble "b")
+      CoveringClaimedRootsNode (Some "replay consumer is guardianGovernance")
+  , ClaimRootCase "gg claim of a namespace outside the NTT set" ClaimGuardianGovernanceRoot "ntt-manager"
+      CoveringClaimedRootsNode (Some "replay namespace is not an NTT guardianGovernance trie")
+  , ClaimRootCase "gg claim of an NTT manager namespace with 63 hex digits" ClaimGuardianGovernanceRoot
+      (nttManagerReplayNamespacePrefix <> mconcat (replicate 63 "b")) CoveringClaimedRootsNode
+      (Some "replay namespace is not an NTT guardianGovernance trie")
+  , ClaimRootCase "gg claim of an NTT manager namespace with uppercase hex" ClaimGuardianGovernanceRoot
+      (nttManagerNamespaceOfNibble "B") CoveringClaimedRootsNode
+      (Some "replay namespace is not an NTT guardianGovernance trie")
+  , ClaimRootCase "gg claim of the claimed-roots namespace" ClaimGuardianGovernanceRoot claimedRootsNamespace
+      CoveringClaimedRootsNode (Some "replay namespace is not an NTT guardianGovernance trie")
   , ClaimRootCase "claim of the reserved namespace by an integrator" ClaimByIntegrator claimedRootsNamespace CoveringClaimedRootsNode
       (Some "replay namespace is reserved for the core")
-  , ClaimRootCase "gg root of another namespace as the claimed-roots node" ClaimByIntegrator "app-3"
-      (GuardianGovernanceRootOfNamespace "ntt-manager") (Some "claimed roots node namespace mismatch")
-  , ClaimRootCase "integrator node in the reserved namespace as the claimed-roots node" ClaimByIntegrator "app-3"
-      IntegratorNodeInReservedNamespace (Some "claimed roots node consumer mismatch")
+  , ClaimRootCase "gg root of an NTT manager trie as the claimed-roots node" ClaimByIntegrator "app-3"
+      (GuardianGovernanceRootOfNamespace (nttManagerNamespaceOfNibble "a")) (Some "claimed roots node namespace mismatch")
+  , ClaimRootCase "core governance root as the claimed-roots node" ClaimGuardianGovernanceRoot (nttManagerNamespaceOfNibble "d")
+      (GuardianGovernanceRootOfNamespace coreGovernanceReplayNamespace) (Some "claimed roots node namespace mismatch")
   , ClaimRootCase "claimed-roots tree of a rogue gg" ClaimByIntegrator "app-3"
       ClaimedRootsNodeOfRogueGuardianGovernance (Some "Authorization failure")
-  , ClaimRootCase "node of consumer gg under a rogue anchor" ClaimByIntegrator "app-3"
-      GuardianGovernanceNodeUnderRogueAnchor (Some "claimed roots node guardianGovernance mismatch")
   , ClaimRootCase "pair of the failed claims commits" ClaimByIntegrator "app-3" CoveringClaimedRootsNode None
+  , ClaimRootCase "gg pair of the failed claims commits" ClaimGuardianGovernanceRoot (nttManagerNamespaceOfNibble "d")
+      CoveringClaimedRootsNode None
   ]
 
 testClaimReplayRootOncePerPair : Script ()
@@ -172,29 +223,18 @@ testClaimReplayRootOncePerPair = do
   (guardianGovernance, _) <- setup
   integrator <- allocateParty "ClaimIntegrator"
   rogueGovernance <- allocateParty "ClaimRogueGovernance"
-  _ <- submit (actAs integrator <> actAs guardianGovernance) do
-    createCmd ReplayNode with
-      consumer = integrator, guardianGovernance, namespace = claimedRootsNamespace
-      prefix = parseHexTextOrAbort "", consumed = Set.empty
   _ <- submit rogueGovernance do createCmd (mkInitialClaimedRootsNode rogueGovernance [])
-  _ <- submit (actAs guardianGovernance <> actAs rogueGovernance) do
-    createCmd (mkInitialClaimedRootsNode guardianGovernance []) with guardianGovernance = rogueGovernance
   let fixture = ClaimFixture with guardianGovernance, integrator, rogueGovernance
   forA_ claimRootCases \claimCase -> do
-    let consumer = case claimCase.claimant of
-          ClaimByIntegrator -> integrator
-          ClaimByGuardianGovernance -> guardianGovernance
+    let consumer = consumerOfClaimant fixture claimCase.claimant
     claimedRootsNode <- claimedRootsNodeOfChoice fixture consumer claimCase.namespace claimCase.nodeChoice
-    claimResult <- tryClaimReplayRootWithNode guardianGovernance consumer claimCase.namespace claimedRootsNode
+    claimResult <- tryClaimRootWithNode guardianGovernance claimCase.claimant consumer claimCase.namespace claimedRootsNode
     case (claimCase.expectedFailure, claimResult) of
       (Some failureText, _) -> checkAttackFailedWith claimCase.caseName failureText claimResult
       (None, Left submitError) -> abort (claimCase.caseName <> ": claim failed: " <> show submitError)
-      (None, Right rootCid) -> do
-        Some root <- queryContractId consumer rootCid
-        root.consumer === consumer
-        root.namespace === claimCase.namespace
-        root.guardianGovernance === guardianGovernance
-        Set.size root.consumed === 0
+      (None, Right root) -> do
+        root === ClaimedTrieRoot with
+          guardianGovernance, namespace = claimCase.namespace, prefix = parseHexTextOrAbort "", consumedCount = 0
         checkClaimedRootsTreeRecordsPair guardianGovernance consumer claimCase.namespace
 
 -- | A claimed-roots tree that splits: each first claim commits, each repeat
@@ -210,8 +250,8 @@ testClaimReplayRootAfterClaimedRootsTreeSplits = do
     case claimResult of
       Left submitError -> abort ("first claim of " <> namespace <> " failed: " <> show submitError)
       Right _ -> checkClaimedRootsTreeRecordsPair guardianGovernance integrator namespace
-  nodes <- query @ReplayNode guardianGovernance
-  let claimedRootsNodes = filter (\(_, node) -> node.consumer == guardianGovernance && node.namespace == claimedRootsNamespace) nodes
+  nodes <- query @GuardianGovernanceReplayNode guardianGovernance
+  let claimedRootsNodes = filter (\(_, node) -> node.namespace == claimedRootsNamespace) nodes
   assertMsg "claimed-roots tree did not split" (length claimedRootsNodes > 1)
   forA_ namespaces \namespace -> do
     repeatResult <- tryClaimReplayRoot guardianGovernance integrator namespace
@@ -246,8 +286,8 @@ testSameGuardianGovernanceRegenesisReusesClaimedRootsTree = do
   _ <- submit guardianGovernance do
     createCmd (mkInitialReplayRootRegistry
       (RegistryParties with guardianGovernance, onboardingFeeAdmin = firstRegistry.onboardingFeeAdmin) minimumClaimFee)
-  nodes <- query @ReplayNode guardianGovernance
-  length (filter (\(_, node) -> node.consumer == guardianGovernance && node.namespace == claimedRootsNamespace) nodes) === 1
+  nodes <- query @GuardianGovernanceReplayNode guardianGovernance
+  length (filter (\(_, node) -> node.namespace == claimedRootsNamespace) nodes) === 1
   repeatClaim <- tryClaimReplayRoot guardianGovernance integrator "app"
   checkAttackFailedWith "claim of a pair claimed before the re-genesis" "digest already consumed" repeatClaim
   newPairClaim <- tryClaimReplayRoot guardianGovernance integrator "app-after-regenesis"

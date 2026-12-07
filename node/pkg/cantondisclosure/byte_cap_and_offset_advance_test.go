@@ -21,9 +21,9 @@ func TestByteCapSkipsReplayNodeCreatesAndKeepsHeldNodes(t *testing.T) {
 	}{
 		{
 			name:                 "replay node create above the cap",
-			bootstrapReplayNodes: []IndexedCoreContract{newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", testReplayNodeBlobBytes)},
+			bootstrapReplayNodes: []IndexedCoreContract{newTestReplayNodeContract(t, 1, testNamespace, "a", testReplayNodeBlobBytes)},
 			transaction: func() []coreContractIndexUpdate {
-				oversizedNode := newTestReplayNodeContract(t, 2, testServedReplayConsumer, testNamespace, "b", int(byteCapBytes))
+				oversizedNode := newTestReplayNodeContract(t, 2, testNamespace, "b", int(byteCapBytes))
 				return []coreContractIndexUpdate{createdIndexUpdate(oversizedNode)}
 			},
 			expectedSkippedCreates:  1,
@@ -32,9 +32,9 @@ func TestByteCapSkipsReplayNodeCreatesAndKeepsHeldNodes(t *testing.T) {
 		{
 			name: "bootstrap snapshot above the cap",
 			bootstrapReplayNodes: []IndexedCoreContract{
-				newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", testReplayNodeBlobBytes),
-				newTestReplayNodeContract(t, 2, testServedReplayConsumer, testNamespace, "b", int(byteCapBytes)),
-				newTestReplayNodeContract(t, 3, testServedReplayConsumer, testNamespace, "c", testReplayNodeBlobBytes),
+				newTestReplayNodeContract(t, 1, testNamespace, "a", testReplayNodeBlobBytes),
+				newTestReplayNodeContract(t, 2, testNamespace, "b", int(byteCapBytes)),
+				newTestReplayNodeContract(t, 3, testNamespace, "c", testReplayNodeBlobBytes),
 			},
 			expectedSkippedCreates:  1,
 			expectedLiveReplayNodes: 2,
@@ -72,13 +72,13 @@ func TestByteCapSkipsReplayNodeCreatesAndKeepsHeldNodes(t *testing.T) {
 
 func TestByteCapReachedKeepsApplyingUpdates(t *testing.T) {
 	const byteCapBytes = int64(20_000)
-	index := newBootstrappedTestIndex(t, byteCapBytes, newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", int(byteCapBytes)))
+	index := newBootstrappedTestIndex(t, byteCapBytes, newTestReplayNodeContract(t, 1, testNamespace, "", int(byteCapBytes)))
 	require.Equal(t, IndexReadinessByteCapReached, index.Status().Readiness)
 
 	current, err := index.LookupSingleton(cantonclient.CoreContractTemplateEmitterRegistry)
 	require.NoError(t, err)
 	replacement := newTestSingletonContract(t, 901, cantonclient.CoreContractTemplateEmitterRegistry, testSingletonBlobBytes)
-	smallNode := newTestReplayNodeContract(t, 2, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	smallNode := newTestReplayNodeContract(t, 2, testNamespace, "", testReplayNodeBlobBytes)
 	require.NoError(t, index.applyTransactionUpdates(11, []coreContractIndexUpdate{
 		archivedIndexUpdate(current.Contract()),
 		createdIndexUpdate(replacement),
@@ -115,7 +115,7 @@ func TestAdvanceOffset(t *testing.T) {
 		{
 			name: "inconsistent index",
 			prepare: func(t *testing.T) *CoreContractIndex {
-				node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+				node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 				index := newBootstrappedTestIndex(t, testLargeIndexByteCap, node)
 				require.Error(t, index.applyTransactionUpdates(11, []coreContractIndexUpdate{createdIndexUpdate(node)}))
 				return index
@@ -152,7 +152,7 @@ func TestTransactionUpdateCountLimit(t *testing.T) {
 		{name: "maximum plus one", updateCount: maxCoreContractUpdatesPerTransaction + 1, expectedError: ErrTransactionUpdateCount},
 	}
 	require.Equal(t, 65536, maxCoreContractUpdatesPerTransaction)
-	unknownNode := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", 1)
+	unknownNode := newTestReplayNodeContract(t, 1, testNamespace, "", 1)
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			index := newBootstrappedTestIndex(t, testLargeIndexByteCap)
@@ -177,7 +177,7 @@ func TestTransactionUpdateCountLimit(t *testing.T) {
 }
 
 func TestUnknownIndexUpdateKindIsRefusedBeforeAnyChange(t *testing.T) {
-	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap)
 	statusBefore := index.Status()
 	err := index.applyTransactionUpdates(11, []coreContractIndexUpdate{createdIndexUpdate(node), {kind: cantonclient.CoreContractUpdateKind(0)}})
@@ -220,8 +220,6 @@ func TestIndexReadinessServesLookups(t *testing.T) {
 
 func TestTruncatedBootstrapSnapshot(t *testing.T) {
 	ledger := testDecodingLedger()
-	thirdPartyNode := decodedReplayNodeEvent(3, "")
-	thirdPartyNode.ConsumerText = testConsumer
 	testCases := []struct {
 		name                    string
 		snapshot                func(t *testing.T) []cantonclient.CreatedCoreContract
@@ -232,9 +230,6 @@ func TestTruncatedBootstrapSnapshot(t *testing.T) {
 		{name: "a replay node within the limit", snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
 			return decodedGenesisSnapshot(t, ledger, decodedReplayNodeEvent(1, "a"))
 		}, expectedLiveReplayNodes: 1},
-		{name: "a third-party replay node", snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
-			return decodedGenesisSnapshot(t, ledger, thirdPartyNode)
-		}, expectedErrorText: "the index holds only the replay nodes of guardianGovernance"},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -273,8 +268,8 @@ func TestTruncatedBootstrapSnapshot(t *testing.T) {
 func TestBootstrapSnapshotAdmitsSingletonsBeforeReplayNodes(t *testing.T) {
 	singletonEntryBytes := int64(len(singletonTemplates)) * (testSingletonBlobBytes + indexEntryOverheadBytes)
 	replayNodes := []IndexedCoreContract{
-		newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", testReplayNodeBlobBytes),
-		newTestReplayNodeContract(t, 2, testServedReplayConsumer, testNamespace, "b", testReplayNodeBlobBytes),
+		newTestReplayNodeContract(t, 1, testNamespace, "a", testReplayNodeBlobBytes),
+		newTestReplayNodeContract(t, 2, testNamespace, "b", testReplayNodeBlobBytes),
 	}
 	testCases := []struct {
 		name                    string
@@ -337,8 +332,6 @@ func TestBootstrapSnapshotAdmitsSingletonsBeforeReplayNodes(t *testing.T) {
 
 func TestEarlyFullReadEndBootstrapSnapshot(t *testing.T) {
 	ledger := testDecodingLedger()
-	thirdPartyNode := decodedReplayNodeEvent(3, "")
-	thirdPartyNode.ConsumerText = testConsumer
 	testCases := []struct {
 		name                    string
 		fullReadEnd             cantonclient.ReplayNodeTruncation
@@ -357,9 +350,6 @@ func TestEarlyFullReadEndBootstrapSnapshot(t *testing.T) {
 			oversizedNode.CreatedEventBlob = testBlob(1, 20_000)
 			return decodedGenesisSnapshot(t, ledger, oversizedNode)
 		}, expectedSkippedAtCap: true},
-		{name: "a third-party replay node", fullReadEnd: cantonclient.ReplayNodeTruncationEntryCeiling, byteCapBytes: testLargeIndexByteCap, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
-			return decodedGenesisSnapshot(t, ledger, thirdPartyNode)
-		}, expectedErrorText: "the index holds only the replay nodes of guardianGovernance"},
 		{name: "no truncation", fullReadEnd: cantonclient.ReplayNodeTruncationNone, byteCapBytes: testLargeIndexByteCap, snapshot: func(t *testing.T) []cantonclient.CreatedCoreContract {
 			return decodedGenesisSnapshot(t, ledger)
 		}, expectedErrorText: "truncation none does not end the full read early"},

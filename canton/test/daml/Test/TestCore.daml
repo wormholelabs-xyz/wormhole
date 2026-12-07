@@ -107,16 +107,15 @@ setupWithGenesisGuardianSetIndex partyLabel genesisIndex optionalFeeInstrument =
 -- | Disclosure-service simulation: the node of the core governance trie of @guardianGovernance@
 -- that covers @digest@. Creates the root first when the trie has no node (a test 'CoreState'
 -- created without 'setup').
-coreGovernanceNodeCovering : Party -> VaaDigest -> Script (ContractId ReplayNode, Disclosure)
+coreGovernanceNodeCovering : Party -> VaaDigest -> Script (ContractId GuardianGovernanceReplayNode, Disclosure)
 coreGovernanceNodeCovering guardianGovernance digest = do
   let isCoreGovernanceNode node =
-        node.consumer == guardianGovernance
-          && node.guardianGovernance == guardianGovernance
+        node.guardianGovernance == guardianGovernance
           && node.namespace == coreGovernanceReplayNamespace
-  trieNodes <- filter (isCoreGovernanceNode . snd) <$> query @ReplayNode guardianGovernance
+  trieNodes <- filter (isCoreGovernanceNode . snd) <$> query @GuardianGovernanceReplayNode guardianGovernance
   when (null trieNodes) do
     void $ submit guardianGovernance do createCmd (mkInitialCoreGovernanceReplayNode guardianGovernance)
-  nodes <- filter (isCoreGovernanceNode . snd) <$> query @ReplayNode guardianGovernance
+  nodes <- filter (isCoreGovernanceNode . snd) <$> query @GuardianGovernanceReplayNode guardianGovernance
   case filter (\(_, node) -> hexTextOf node.prefix `T.isPrefixOf` hexTextOf digest) nodes of
     [(nodeCid, _)] -> do
       nodeDisclosure <- fromSome <$> queryDisclosure guardianGovernance nodeCid
@@ -128,11 +127,11 @@ checkCoreGovernanceTrieRecords : Party -> VaaDigest -> Script ()
 checkCoreGovernanceTrieRecords guardianGovernance digest = do
   (nodeCid, _) <- coreGovernanceNodeCovering guardianGovernance digest
   Some node <- queryContractId guardianGovernance nodeCid
-  assertMsg ("core governance trie does not record " <> hexTextOf digest) (checkReplayNodeRecordsDigest node digest)
+  assertMsg ("core governance trie does not record " <> hexTextOf digest) (checkGuardianGovernanceReplayNodeRecordsDigest node digest)
 
 -- | The core governance node for @encodedVAA@: the root while the trie has one node, so a
 -- malformed VAA reaches the choice; otherwise the node covering the VAA digest.
-coreGovernanceNodeForVaa : Party -> EncodedVaa -> Script (ContractId ReplayNode, Disclosure)
+coreGovernanceNodeForVaa : Party -> EncodedVaa -> Script (ContractId GuardianGovernanceReplayNode, Disclosure)
 coreGovernanceNodeForVaa guardianGovernance encodedVAA = do
   rootCandidate <- coreGovernanceNodeCovering guardianGovernance (parseHexTextOrAbort (mconcat (replicate 64 "0")))
   Some rootCandidateNode <- queryContractId guardianGovernance (fst rootCandidate)
@@ -165,13 +164,12 @@ submitGovernanceMustFailAs guardianGovernance submitter coreStateCid encodedVAA 
 
 -- | Disclosure-service simulation: the claimed-roots node of @guardianGovernance@ covering
 -- 'claimedRootDigest' of @(consumer, namespace)@.
-claimedRootsNodeCovering : Party -> Party -> Text -> Script (ContractId ReplayNode, Disclosure)
+claimedRootsNodeCovering : Party -> Party -> Text -> Script (ContractId GuardianGovernanceReplayNode, Disclosure)
 claimedRootsNodeCovering guardianGovernance consumer namespace = do
-  nodes <- query @ReplayNode guardianGovernance
+  nodes <- query @GuardianGovernanceReplayNode guardianGovernance
   let digestHex = hexTextOf (claimedRootDigest consumer namespace)
       isCoveringClaimedRootsNode node =
-        node.consumer == guardianGovernance
-          && node.guardianGovernance == guardianGovernance
+        node.guardianGovernance == guardianGovernance
           && node.namespace == claimedRootsNamespace
           && hexTextOf node.prefix `T.isPrefixOf` digestHex
   case filter (isCoveringClaimedRootsNode . snd) nodes of

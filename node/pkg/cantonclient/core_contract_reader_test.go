@@ -90,7 +90,8 @@ func testCoreContractReaderWithSnapshot(t *testing.T, responses ...*apiv2.GetAct
 	return &grpcCoreContractReader{state: service, decoder: testCoreContractDecoder(t), maxFullReadEntryCount: maxReceivedEntriesPerFullRead}, service
 }
 
-// checkFiltersTheDisclosedCoreTemplates requires the guardianGovernance party filter with blobs for the four core templates.
+// checkFiltersTheDisclosedCoreTemplates requires the guardianGovernance party filter with blobs for the four disclosed
+// core templates; the integrator ReplayNode template is outside it.
 func checkFiltersTheDisclosedCoreTemplates(t *testing.T, eventFormat *apiv2.EventFormat) {
 	t.Helper()
 	require.NotNil(t, eventFormat)
@@ -103,7 +104,7 @@ func checkFiltersTheDisclosedCoreTemplates(t *testing.T, eventFormat *apiv2.Even
 		"#wormhole-core:Wormhole.Core.State:CoreState",
 		"#wormhole-core:Wormhole.Core.State:EmitterRegistry",
 		"#wormhole-core:Wormhole.Core.State:ReplayRootRegistry",
-		"#wormhole-core:Wormhole.Core.Replay:ReplayNode",
+		"#wormhole-core:Wormhole.Core.Replay:GuardianGovernanceReplayNode",
 	}
 	gotTemplates := []string{}
 	for _, cumulativeFilter := range filters.GetCumulative() {
@@ -114,12 +115,13 @@ func checkFiltersTheDisclosedCoreTemplates(t *testing.T, eventFormat *apiv2.Even
 		gotTemplates = append(gotTemplates, identifier.GetPackageId()+":"+identifier.GetModuleName()+":"+identifier.GetEntityName())
 	}
 	assert.Equal(t, wantTemplates, gotTemplates)
+	assert.NotContains(t, gotTemplates, "#wormhole-core:Wormhole.Core.Replay:ReplayNode")
 }
 
 func TestReadActiveCoreContractsReturnsEveryEntry(t *testing.T) {
 	reader, service := testCoreContractReaderWithSnapshot(t,
 		activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 3, testCoreContractIDHex, nil)),
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 10, testOtherContractIDHex, guardianGovernanceConsumerOverride())),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 10, testOtherContractIDHex, nil)),
 	)
 	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 10, replayNodeCountLimit(t, 2), testReadTimeouts(t))
 	require.NoError(t, err)
@@ -128,7 +130,7 @@ func TestReadActiveCoreContractsReturnsEveryEntry(t *testing.T) {
 	require.Len(t, contracts, 2)
 	assert.Equal(t, CoreContractTemplateCoreState, contracts[0].TemplateID().Template())
 	assert.Equal(t, testCoreContractIDHex, contracts[0].ContractID().String())
-	assert.Equal(t, CoreContractTemplateReplayNode, contracts[1].TemplateID().Template())
+	assert.Equal(t, CoreContractTemplateGuardianGovernanceReplayNode, contracts[1].TemplateID().Template())
 	assert.Equal(t, testOtherContractIDHex, contracts[1].ContractID().String())
 	assert.Equal(t, len(testCreatedEventBlob), contracts[1].CreatedEventBlobByteCount())
 
@@ -147,8 +149,8 @@ func TestReadActiveCoreContractsEmptySnapshot(t *testing.T) {
 
 func TestReadActiveCoreContractsReplayNodeLimit(t *testing.T) {
 	snapshotResponses := []*apiv2.GetActiveContractsResponse{
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, testCoreContractIDHex, guardianGovernanceConsumerOverride())),
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 2, testOtherContractIDHex, guardianGovernanceConsumerOverride())),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 1, testCoreContractIDHex, nil)),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 2, testOtherContractIDHex, nil)),
 		activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 3, testThirdContractIDHex, nil)),
 	}
 	cases := []struct {
@@ -224,8 +226,8 @@ func TestNewReplayNodeSnapshotLimit(t *testing.T) {
 
 func TestReadActiveCoreContractsReplayNodeByteLimit(t *testing.T) {
 	snapshotResponses := []*apiv2.GetActiveContractsResponse{
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, testCoreContractIDHex, guardianGovernanceConsumerOverride())),
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 2, testOtherContractIDHex, guardianGovernanceConsumerOverride())),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 1, testCoreContractIDHex, nil)),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 2, testOtherContractIDHex, nil)),
 		activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 3, testThirdContractIDHex, nil)),
 	}
 	const overheadBytesPerNode = 100
@@ -264,7 +266,7 @@ func snapshotContractIDHex(serial int) string {
 
 func decodedSnapshotContract(t *testing.T, template CoreContractTemplate, serial int) CreatedCoreContract {
 	t.Helper()
-	contract, err := testCoreContractDecoder(t).decodeCreatedCoreContract(createdCoreEvent(template, 1, snapshotContractIDHex(serial), guardianGovernanceConsumerOverride()), testSynchronizerID)
+	contract, err := testCoreContractDecoder(t).decodeCreatedCoreContract(createdCoreEvent(template, 1, snapshotContractIDHex(serial), nil), testSynchronizerID)
 	require.NoError(t, err)
 	return contract
 }
@@ -300,10 +302,12 @@ func singletonSnapshotResponses() []*apiv2.GetActiveContractsResponse {
 	}
 }
 
-func thirdPartyReplayNodeResponses(firstSerial int, count int) []*apiv2.GetActiveContractsResponse {
+// nttManagerReplayNodeResponses are guardianGovernance nodes of an NTT manager trie: the permissionless growth that
+// the entry ceiling bounds.
+func nttManagerReplayNodeResponses(firstSerial int, count int) []*apiv2.GetActiveContractsResponse {
 	responses := make([]*apiv2.GetActiveContractsResponse, 0, count)
 	for serial := firstSerial; serial < firstSerial+count; serial++ {
-		responses = append(responses, thirdPartyReplayNodeResponse(serial))
+		responses = append(responses, guardianGovernanceReplayNodeResponse(serial))
 	}
 	return responses
 }
@@ -323,36 +327,36 @@ func TestReadActiveCoreContractsKeepsCollectedGovernanceNodesAtTheEntryCeiling(t
 		{
 			name: "governance and NTT nodes before the ceiling",
 			fullResponses: append([]*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1), guardianGovernanceReplayNodeResponse(2)},
-				thirdPartyReplayNodeResponses(3, 50)...),
+				nttManagerReplayNodeResponses(3, 50)...),
 			maxFullReadEntryCount: maxFullReadEntryCount,
-			wantContractIDs:       append(slices.Clone(singletonContractIDs), snapshotContractIDHex(1), snapshotContractIDHex(2)),
+			wantContractIDs:       append(slices.Clone(singletonContractIDs), snapshotContractIDHex(1), snapshotContractIDHex(2), snapshotContractIDHex(3)),
 			wantTruncation:        ReplayNodeTruncationEntryCeiling,
 			wantRequestCount:      2,
 		},
 		{
-			name: "guardianGovernance node only after the ceiling",
-			fullResponses: append(thirdPartyReplayNodeResponses(3, maxFullReadEntryCount),
+			name: "core governance node only after the ceiling",
+			fullResponses: append(nttManagerReplayNodeResponses(3, maxFullReadEntryCount),
 				guardianGovernanceReplayNodeResponse(1), coreGovernanceReplayNodeResponse(2)),
 			maxFullReadEntryCount: maxFullReadEntryCount,
-			wantContractIDs:       singletonContractIDs,
+			wantContractIDs:       append(slices.Clone(singletonContractIDs), snapshotContractIDHex(3), snapshotContractIDHex(4)),
 			wantTruncation:        ReplayNodeTruncationEntryCeiling,
 			wantRequestCount:      2,
 		},
 		{
 			name:                     "full read deadline before the ceiling",
-			fullResponses:            []*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1), thirdPartyReplayNodeResponse(3), guardianGovernanceReplayNodeResponse(2)},
+			fullResponses:            []*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1), guardianGovernanceReplayNodeResponse(3), guardianGovernanceReplayNodeResponse(2)},
 			fullReadWaitsForDeadline: true,
 			maxFullReadEntryCount:    maxReceivedEntriesPerFullRead,
-			wantContractIDs:          append(slices.Clone(singletonContractIDs), snapshotContractIDHex(1), snapshotContractIDHex(2)),
+			wantContractIDs:          append(slices.Clone(singletonContractIDs), snapshotContractIDHex(1), snapshotContractIDHex(3), snapshotContractIDHex(2)),
 			wantTruncation:           ReplayNodeTruncationFullReadDeadline,
 			wantRequestCount:         2,
 		},
 		{
 			name: "below the ceiling",
-			fullResponses: append([]*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1), thirdPartyReplayNodeResponse(3)},
+			fullResponses: append([]*apiv2.GetActiveContractsResponse{coreGovernanceReplayNodeResponse(1), guardianGovernanceReplayNodeResponse(3)},
 				singletonSnapshotResponses()...),
 			maxFullReadEntryCount: len(singletonContractIDs) + 2,
-			wantContractIDs:       []string{snapshotContractIDHex(1), snapshotContractIDHex(100), snapshotContractIDHex(101), snapshotContractIDHex(102)},
+			wantContractIDs:       []string{snapshotContractIDHex(1), snapshotContractIDHex(3), snapshotContractIDHex(100), snapshotContractIDHex(101), snapshotContractIDHex(102)},
 			wantTruncation:        ReplayNodeTruncationNone,
 			wantRequestCount:      1,
 		},
@@ -415,7 +419,7 @@ func TestReadActiveCoreContractsFailsWithoutAFullReadEndOrASingletonReread(t *te
 	}{
 		{
 			name:                      "singleton reread deadline after the entry ceiling",
-			fullResponses:             thirdPartyReplayNodeResponses(3, 3),
+			fullResponses:             nttManagerReplayNodeResponses(3, 3),
 			maxFullReadEntryCount:     1,
 			singletonWaitsForDeadline: true,
 			wantErr:                   "singleton read: GetActiveContracts(5): rpc error: code = DeadlineExceeded",
@@ -541,7 +545,10 @@ func TestJoinTruncatedSnapshot(t *testing.T) {
 	nttNode := decodedSnapshotContractFromEvent(t, guardianGovernanceReplayNodeResponse(1))
 	secondNttNode := decodedSnapshotContractFromEvent(t, guardianGovernanceReplayNodeResponse(2))
 	governanceNode := decodedSnapshotContractFromEvent(t, coreGovernanceReplayNodeResponse(3))
-	thirdPartyNode := decodedSnapshotContractFromEvent(t, thirdPartyReplayNodeResponse(4))
+	nodeOfAnotherGuardianGovernance := decodedSnapshotContractFromEvent(t, guardianGovernanceReplayNodeResponse(4))
+	otherGuardianGovernance, err := ParsePartyID(testConsumerPartyID)
+	require.NoError(t, err)
+	nodeOfAnotherGuardianGovernance.guardianGovernance = otherGuardianGovernance
 	coreState := decodedSnapshotContractFromEvent(t, singletonSnapshotResponses()[0])
 	nodeWithCoreStateID := decodedSnapshotContractFromEvent(t, guardianGovernanceReplayNodeResponse(100))
 	tooManyGovernanceNodes := make([]CreatedCoreContract, 0, MaxCoreGovernanceReplayNodesPerSnapshot+1)
@@ -571,12 +578,12 @@ func TestJoinTruncatedSnapshot(t *testing.T) {
 			wantContractIDs: []string{snapshotContractIDHex(100), snapshotContractIDHex(101), snapshotContractIDHex(102)},
 		},
 		{
-			name: "replay node of another consumer", replayNodeLimit: replayNodeCountLimit(t, 2), replayNodes: []CreatedCoreContract{nttNode, thirdPartyNode},
-			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling, wantErr: "is not a guardianGovernance-consumer ReplayNode",
+			name: "replay node of another guardianGovernance", replayNodeLimit: replayNodeCountLimit(t, 2), replayNodes: []CreatedCoreContract{nttNode, nodeOfAnotherGuardianGovernance},
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling, wantErr: "is not a GuardianGovernanceReplayNode of",
 		},
 		{
 			name: "singleton among the replay nodes", replayNodeLimit: replayNodeCountLimit(t, 2), replayNodes: []CreatedCoreContract{coreState},
-			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling, wantErr: "is not a guardianGovernance-consumer ReplayNode",
+			singletonSnapshot: decodedSingletonSnapshot(t), truncation: ReplayNodeTruncationEntryCeiling, wantErr: "is not a GuardianGovernanceReplayNode of",
 		},
 		{
 			name: "replay nodes above the count limit", replayNodeLimit: replayNodeCountLimit(t, 1), replayNodes: []CreatedCoreContract{nttNode, secondNttNode},
@@ -653,8 +660,8 @@ func TestReplayNodeTruncation(t *testing.T) {
 
 func TestReadActiveCoreContractsSingletonReadRejects(t *testing.T) {
 	overLimit := []*apiv2.GetActiveContractsResponse{
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, snapshotContractIDHex(1), nil)),
-		activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, snapshotContractIDHex(2), nil)),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 1, snapshotContractIDHex(1), nil)),
+		activeContractResponse(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 1, snapshotContractIDHex(2), nil)),
 	}
 	fourCoreStates := []*apiv2.GetActiveContractsResponse{}
 	for serial := 10; serial < 14; serial++ {
@@ -738,8 +745,8 @@ func TestCollectActiveCoreContracts(t *testing.T) {
 	}{
 		{
 			name:           "singletons after the truncation are kept",
-			templates:      []CoreContractTemplate{CoreContractTemplateReplayNode, CoreContractTemplateReplayNode, CoreContractTemplateReplayNode, CoreContractTemplateEmitterRegistry, CoreContractTemplateReplayNode, CoreContractTemplateCoreState},
-			maxReplayNodes: 2, wantTemplates: []CoreContractTemplate{CoreContractTemplateReplayNode, CoreContractTemplateReplayNode, CoreContractTemplateEmitterRegistry, CoreContractTemplateCoreState}, wantReplayTruncate: true,
+			templates:      []CoreContractTemplate{CoreContractTemplateGuardianGovernanceReplayNode, CoreContractTemplateGuardianGovernanceReplayNode, CoreContractTemplateGuardianGovernanceReplayNode, CoreContractTemplateEmitterRegistry, CoreContractTemplateGuardianGovernanceReplayNode, CoreContractTemplateCoreState},
+			maxReplayNodes: 2, wantTemplates: []CoreContractTemplate{CoreContractTemplateGuardianGovernanceReplayNode, CoreContractTemplateGuardianGovernanceReplayNode, CoreContractTemplateEmitterRegistry, CoreContractTemplateCoreState}, wantReplayTruncate: true,
 		},
 		{
 			name:           "three instances of one singleton",
@@ -753,7 +760,7 @@ func TestCollectActiveCoreContracts(t *testing.T) {
 		},
 		{
 			name:           "four singleton instances after the truncation",
-			templates:      []CoreContractTemplate{CoreContractTemplateReplayNode, CoreContractTemplateReplayNode, CoreContractTemplateReplayRootRegistry, CoreContractTemplateReplayRootRegistry, CoreContractTemplateReplayRootRegistry, CoreContractTemplateReplayRootRegistry},
+			templates:      []CoreContractTemplate{CoreContractTemplateGuardianGovernanceReplayNode, CoreContractTemplateGuardianGovernanceReplayNode, CoreContractTemplateReplayRootRegistry, CoreContractTemplateReplayRootRegistry, CoreContractTemplateReplayRootRegistry, CoreContractTemplateReplayRootRegistry},
 			maxReplayNodes: 1, wantErr: "more than 3 active Wormhole.Core.State:ReplayRootRegistry",
 		},
 	}
@@ -884,12 +891,12 @@ func subscribeAndCollectCoreUpdates(t *testing.T, beginExclusive int64, response
 func TestSubscribeCoreContractUpdatesDeliversOneAdvancePerTransaction(t *testing.T) {
 	advances, streamErr, request := subscribeAndCollectCoreUpdates(t, 4,
 		coreTransaction(5,
-			createdLedgerEvent(createdCoreEvent(CoreContractTemplateReplayNode, 5, testCoreContractIDHex, nil)),
+			createdLedgerEvent(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 5, testCoreContractIDHex, nil)),
 		),
 		offsetCheckpointResponse(6),
 		coreTransaction(8,
-			archivedLedgerEvent(archivedCoreEvent(CoreContractTemplateReplayNode, 8, testCoreContractIDHex)),
-			createdLedgerEvent(createdCoreEvent(CoreContractTemplateReplayNode, 8, testOtherContractIDHex, map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "a70")})),
+			archivedLedgerEvent(archivedCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 8, testCoreContractIDHex)),
+			createdLedgerEvent(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 8, testOtherContractIDHex, map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "a70")})),
 		),
 		offsetCheckpointResponse(8),
 		offsetCheckpointResponse(11),
@@ -928,13 +935,13 @@ func TestSubscribeCoreContractUpdatesDeliversOneAdvancePerTransaction(t *testing
 	require.True(t, isArchived)
 	assert.Equal(t, CoreContractUpdateKindArchived, splitUpdates[0].Kind())
 	assert.Equal(t, testCoreContractIDHex, archived.ContractID().String())
-	assert.Equal(t, CoreContractTemplateReplayNode, archived.TemplateID().Template())
+	assert.Equal(t, CoreContractTemplateGuardianGovernanceReplayNode, archived.TemplateID().Template())
 	_, isCreated = splitUpdates[0].Created()
 	assert.False(t, isCreated)
 
 	created, isCreated = splitUpdates[1].Created()
 	require.True(t, isCreated)
-	replayNodeKey, isReplayNode := created.ReplayNodeKey()
+	replayNodeKey, isReplayNode := created.GuardianGovernanceReplayNodeKey()
 	require.True(t, isReplayNode)
 	assert.Equal(t, "a70", replayNodeKey.Prefix().String())
 	assert.Equal(t, testSynchronizerID, created.SynchronizerID().String())
@@ -1014,8 +1021,8 @@ func TestIsPrunedOffsetError(t *testing.T) {
 }
 
 func TestSubscribeCoreContractUpdatesRejects(t *testing.T) {
-	unapprovedArchive := archivedCoreEvent(CoreContractTemplateReplayNode, 6, testCoreContractIDHex)
-	unapprovedArchive.TemplateId = coreTemplateIdentifier(testUnapprovedPackageID, CoreContractTemplateReplayNode)
+	unapprovedArchive := archivedCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 6, testCoreContractIDHex)
+	unapprovedArchive.TemplateId = coreTemplateIdentifier(testUnapprovedPackageID, CoreContractTemplateGuardianGovernanceReplayNode)
 	unknownCreate := createdCoreEvent(CoreContractTemplateCoreState, 6, testCoreContractIDHex, nil)
 	unknownCreate.TemplateId = &apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: coreStateModuleName, EntityName: "Emitter"}
 	validFirst := coreTransaction(5, createdLedgerEvent(createdCoreEvent(CoreContractTemplateCoreState, 5, testCoreContractIDHex, nil)))
@@ -1032,13 +1039,14 @@ func TestSubscribeCoreContractUpdatesRejects(t *testing.T) {
 		{name: "empty event", second: coreTransaction(6, &apiv2.Event{}), wantErr: "expected a created or archived event"},
 		{name: "archive of an unapproved package id", second: coreTransaction(6, archivedLedgerEvent(unapprovedArchive)), wantErr: "not in the approved list"},
 		{name: "create of an unknown template", second: coreTransaction(6, createdLedgerEvent(unknownCreate)), wantErr: "not a disclosed core template"},
+		{name: "create of an integrator ReplayNode", second: coreTransaction(6, createdLedgerEvent(integratorReplayNodeEvent(6, 1))), wantErr: "ReplayNode is not a disclosed core template"},
 		{name: "unassignment of a core contract", second: coreReassignment(6, &apiv2.ReassignmentEvent{Event: &apiv2.ReassignmentEvent_Unassigned{Unassigned: &apiv2.UnassignedEvent{
-			Offset: 6, ContractId: testCoreContractIDHex, TemplateId: coreTemplateIdentifier(pinnedPackageID, CoreContractTemplateReplayNode), PackageName: CorePackageName,
+			Offset: 6, ContractId: testCoreContractIDHex, TemplateId: coreTemplateIdentifier(pinnedPackageID, CoreContractTemplateGuardianGovernanceReplayNode), PackageName: CorePackageName,
 			Source: testSynchronizerID, Target: "other-synchronizer::" + testLocalNetFingerprint,
 		}}}), wantErr: "unexpected update"},
 		{name: "assignment of a core contract", second: coreReassignment(6, &apiv2.ReassignmentEvent{Event: &apiv2.ReassignmentEvent_Assigned{Assigned: &apiv2.AssignedEvent{
 			Source: "other-synchronizer::" + testLocalNetFingerprint, Target: testSynchronizerID,
-			CreatedEvent: createdCoreEvent(CoreContractTemplateReplayNode, 6, testCoreContractIDHex, nil),
+			CreatedEvent: createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 6, testCoreContractIDHex, nil),
 		}}}), wantErr: "unexpected update"},
 		{name: "empty update", second: &apiv2.GetUpdatesResponse{}, wantErr: "unexpected update"},
 	}
@@ -1136,7 +1144,7 @@ func TestSubscribeCoreContractUpdatesBoundsTheUpdatesOfOneTransaction(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			events := make([]*apiv2.Event, 0, tc.eventCount)
 			for eventIndex := 0; eventIndex < tc.eventCount; eventIndex++ {
-				events = append(events, archivedLedgerEvent(archivedCoreEvent(CoreContractTemplateReplayNode, 5, testCoreContractIDHex)))
+				events = append(events, archivedLedgerEvent(archivedCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 5, testCoreContractIDHex)))
 			}
 			advance, movesTheOffset, err := testCoreContractDecoder(t).decodeUpdatesResponse(coreTransaction(5, events...), 4)
 			if tc.expectRefused {
@@ -1151,67 +1159,56 @@ func TestSubscribeCoreContractUpdatesBoundsTheUpdatesOfOneTransaction(t *testing
 	}
 }
 
-// guardianGovernanceConsumerOverride makes a ReplayNode event a node of the guardianGovernance consumer; other templates ignore it.
-func guardianGovernanceConsumerOverride() map[string]*apiv2.Value {
-	return map[string]*apiv2.Value{"consumer": partyValue(governanceParty)}
-}
-
 func guardianGovernanceReplayNodeResponse(serial int) *apiv2.GetActiveContractsResponse {
-	return activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, snapshotContractIDHex(serial), guardianGovernanceConsumerOverride()))
+	return activeContractResponse(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 1, snapshotContractIDHex(serial), nil))
 }
 
-func thirdPartyReplayNodeResponse(serial int) *apiv2.GetActiveContractsResponse {
-	return activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, snapshotContractIDHex(serial), nil))
+// integratorReplayNodeEvent is a created event of the integrator Wormhole.Core.Replay:ReplayNode template.
+func integratorReplayNodeEvent(offset int64, serial int) *apiv2.CreatedEvent {
+	return &apiv2.CreatedEvent{
+		Offset:     offset,
+		ContractId: snapshotContractIDHex(serial),
+		TemplateId: &apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: coreReplayModuleName, EntityName: "ReplayNode"},
+		CreateArguments: recordOf(map[string]*apiv2.Value{
+			"consumer":           partyValue(testConsumerPartyID),
+			"guardianGovernance": partyValue(governanceParty),
+			"namespace":          textValue("app"),
+			"prefix":             digestNibblePrefixValue(pinnedPackageID, ""),
+		}),
+		PackageName:      CorePackageName,
+		CreatedEventBlob: testCreatedEventBlob,
+	}
 }
 
-func TestReadActiveCoreContractsCountsOnlyGuardianGovernanceReplayNodes(t *testing.T) {
+// The filter leaves out the integrator ReplayNode template; a participant that still sends one fails the read (F-32).
+func TestReadActiveCoreContractsRefusesAnIntegratorReplayNode(t *testing.T) {
 	coreState := activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 1, snapshotContractIDHex(100), nil))
 	cases := []struct {
-		name               string
-		responses          []*apiv2.GetActiveContractsResponse
-		maxReplayNodes     int
-		wantContractIDs    []string
-		wantReplayTruncate bool
+		name      string
+		responses []*apiv2.GetActiveContractsResponse
+		wantErr   string
 	}{
-		{
-			name:            "third-party nodes above the limit are left out and do not count",
-			responses:       []*apiv2.GetActiveContractsResponse{thirdPartyReplayNodeResponse(1), thirdPartyReplayNodeResponse(2), thirdPartyReplayNodeResponse(3), guardianGovernanceReplayNodeResponse(4), coreState},
-			maxReplayNodes:  1,
-			wantContractIDs: []string{snapshotContractIDHex(4), snapshotContractIDHex(100)},
-		},
-		{
-			name:               "guardianGovernance nodes above the limit keep the nodes within the limit",
-			responses:          []*apiv2.GetActiveContractsResponse{guardianGovernanceReplayNodeResponse(1), thirdPartyReplayNodeResponse(2), guardianGovernanceReplayNodeResponse(3), coreState},
-			maxReplayNodes:     1,
-			wantContractIDs:    []string{snapshotContractIDHex(1), snapshotContractIDHex(100)},
-			wantReplayTruncate: true,
-		},
-		{
-			name:            "guardianGovernance nodes at the limit",
-			responses:       []*apiv2.GetActiveContractsResponse{guardianGovernanceReplayNodeResponse(1), guardianGovernanceReplayNodeResponse(2), coreState},
-			maxReplayNodes:  2,
-			wantContractIDs: []string{snapshotContractIDHex(1), snapshotContractIDHex(2), snapshotContractIDHex(100)},
-		},
+		{name: "integrator node first", responses: []*apiv2.GetActiveContractsResponse{activeContractResponse(integratorReplayNodeEvent(1, 1)), coreState}, wantErr: "ReplayNode is not a disclosed core template"},
+		{name: "integrator node after a guardianGovernance node", responses: []*apiv2.GetActiveContractsResponse{guardianGovernanceReplayNodeResponse(2), activeContractResponse(integratorReplayNodeEvent(1, 1)), coreState}, wantErr: "ReplayNode is not a disclosed core template"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reader, service := testCoreContractReaderWithSnapshot(t, tc.responses...)
-			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, tc.maxReplayNodes), testReadTimeouts(t))
-			require.NoError(t, err)
-			assert.Len(t, service.requests, 1)
-			assert.Equal(t, tc.wantReplayTruncate, snapshot.ReplayNodesTruncated())
-			contractIDs := []string{}
-			for _, contract := range snapshot.Contracts() {
-				contractIDs = append(contractIDs, contract.ContractID().String())
-			}
-			assert.Equal(t, tc.wantContractIDs, contractIDs)
+			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, 1), testReadTimeouts(t))
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Equal(t, ActiveCoreContracts{}, snapshot)
+			checkFiltersTheDisclosedCoreTemplates(t, service.request.GetEventFormat())
 		})
 	}
+	reader, _ := testCoreContractReaderWithSnapshot(t, guardianGovernanceReplayNodeResponse(2), coreState)
+	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, 1), testReadTimeouts(t))
+	require.NoError(t, err)
+	assert.Len(t, snapshot.Contracts(), 2)
 }
 
 func coreGovernanceReplayNodeResponse(serial int) *apiv2.GetActiveContractsResponse {
-	return activeContractResponse(createdCoreEvent(CoreContractTemplateReplayNode, 1, snapshotContractIDHex(serial),
-		map[string]*apiv2.Value{"consumer": partyValue(governanceParty), "namespace": textValue(CoreGovernanceReplayNamespace)}))
+	return activeContractResponse(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 1, snapshotContractIDHex(serial),
+		map[string]*apiv2.Value{"namespace": textValue(CoreGovernanceReplayNamespace)}))
 }
 
 func TestReadActiveCoreContractsKeepsTheCoreGovernanceTrieAboveTheReplayNodeLimit(t *testing.T) {

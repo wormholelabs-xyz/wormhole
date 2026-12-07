@@ -39,10 +39,9 @@ func decodedSingletonEvent(serial int, template cantonclient.CoreContractTemplat
 
 func decodedReplayNodeEvent(serial int, prefixNibbles string) cantonclienttest.CoreContractEvent {
 	return cantonclienttest.CoreContractEvent{
-		Template:               cantonclient.CoreContractTemplateReplayNode,
+		Template:               cantonclient.CoreContractTemplateGuardianGovernanceReplayNode,
 		ContractIDHex:          testContractIDHex(serial),
 		GuardianGovernanceText: testGuardianGovernance,
-		ConsumerText:           testServedReplayConsumer,
 		NamespaceText:          testNamespace,
 		PrefixNibbles:          prefixNibbles,
 		CreatedEventBlob:       testBlob(serial, testReplayNodeBlobBytes),
@@ -100,18 +99,17 @@ func TestIndexUpdateFromDecodedCoreContractUpdate(t *testing.T) {
 			require.Equal(t, testCase.expectedKind, indexUpdate.kind)
 			if testCase.expectedKind == cantonclient.CoreContractUpdateKindArchived {
 				require.Equal(t, testContractIDHex(1), indexUpdate.archived.contractID.String())
-				require.Equal(t, cantonclient.CoreContractTemplateReplayNode, indexUpdate.archived.template)
+				require.Equal(t, cantonclient.CoreContractTemplateGuardianGovernanceReplayNode, indexUpdate.archived.template)
 				return
 			}
 			contract := indexUpdate.created
 			require.Equal(t, testContractIDHex(1), contract.ContractID().String())
 			require.Equal(t, testPackageID(t), contract.TemplatePackageID())
-			require.Equal(t, cantonclient.CoreContractTemplateReplayNode, contract.Template())
+			require.Equal(t, cantonclient.CoreContractTemplateGuardianGovernanceReplayNode, contract.Template())
 			require.Equal(t, testSynchronizer, contract.SynchronizerID().String())
 			require.Equal(t, testBlob(1, testReplayNodeBlobBytes), contract.CreatedEventBlob())
 			location, isReplayNode := contract.replayNodeLocationOf()
 			require.True(t, isReplayNode)
-			require.Equal(t, testServedReplayConsumer, location.consumer.String())
 			require.Equal(t, testNamespace, location.namespace.String())
 			require.Equal(t, "a7", location.prefix.String())
 		})
@@ -139,7 +137,7 @@ func TestPublicIndexAPIWithDecodedValues(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, testContractIDHex(110), result.Contract().ContractID().String())
 	require.Equal(t, int64(14), result.LiveAtIndexOffset())
-	require.Equal(t, strings.Repeat("3a", 32)+":Wormhole.Core.Replay:ReplayNode", result.Contract().TemplateID())
+	require.Equal(t, strings.Repeat("3a", 32)+":Wormhole.Core.Replay:GuardianGovernanceReplayNode", result.Contract().TemplateID())
 
 	comparison, err := index.CompareWithSnapshot(14, decodedGenesisSnapshot(t, ledger, children...))
 	require.NoError(t, err)

@@ -1,13 +1,14 @@
 package cantondisclosure
 
 import (
-	"fmt"
 	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/certusone/wormhole/node/pkg/cantonclient"
+	"github.com/certusone/wormhole/node/pkg/cantonclient/cantonclienttest"
+	apiv2 "github.com/certusone/wormhole/node/pkg/cantonclient/proto/gen/com/daml/ledger/api/v2"
 )
 
 const (
@@ -17,58 +18,48 @@ const (
 	testSkippedDigestHexText = "b7c4e1f0b2d3958667788990aabbccddeeff00112233445566778899aabbccdd"
 )
 
-func testSybilConsumerText(sybilIndex int) string {
-	return fmt.Sprintf("sybil%d::%s", sybilIndex, testFingerprint)
+// integratorReplayNodeCreateResponse is a transaction that creates an integrator Wormhole.Core.Replay:ReplayNode.
+// guardianGovernance signs the node, but the template is outside the core contract filter (F-32).
+func integratorReplayNodeCreateResponse(offset int64) *apiv2.GetUpdatesResponse {
+	ledger := testDecodingLedger()
+	created := ledger.CreatedEvent(offset, decodedReplayNodeEvent(900, ""))
+	created.TemplateId.EntityName = "ReplayNode"
+	created.CreateArguments.Fields = append(created.CreateArguments.Fields, &apiv2.RecordField{
+		Label: "consumer", Value: &apiv2.Value{Sum: &apiv2.Value_Party{Party: testConsumer}},
+	})
+	return &apiv2.GetUpdatesResponse{Update: &apiv2.GetUpdatesResponse_Transaction{Transaction: &apiv2.Transaction{
+		Offset:         offset,
+		SynchronizerId: testSynchronizer,
+		Events:         []*apiv2.Event{{Event: &apiv2.Event_Created{Created: created}}},
+	}}}
 }
 
-func TestIndexHoldsOnlyGuardianGovernanceReplayNodes(t *testing.T) {
-	testCases := []struct {
-		name           string
-		sybilNodeCount int
-		sybilBlobBytes int
-	}{
-		{name: "one sybil node", sybilNodeCount: 1, sybilBlobBytes: testReplayNodeBlobBytes},
-		{name: "sybil nodes past the byte cap", sybilNodeCount: 40, sybilBlobBytes: testReplayNodeBlobBytes},
-		{name: "one sybil node above the byte cap", sybilNodeCount: 1, sybilBlobBytes: int(testScopeByteCapBytes)},
-	}
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			heldNode := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, heldNode)
-			statusBefore := index.Status()
+// An integrator ReplayNode create fails the decoder before the index; the index stays unchanged.
+func TestIntegratorReplayNodeCreateNeverReachesTheIndex(t *testing.T) {
+	heldNode := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
+	index := newBootstrappedTestIndex(t, testScopeByteCapBytes, heldNode)
+	statusBefore := index.Status()
+	ledger := testDecodingLedger()
+	readScope, err := cantonclient.ParseReadScope(ledger.GuardianGovernanceText, false)
+	require.NoError(t, err)
+	approved, err := cantonclient.ParseApprovedCorePackages([]byte(`[{"packageId":"` + ledger.PackageIDHex + `","version":"0.15.0"}]`))
+	require.NoError(t, err)
 
-			sybilUpdates := make([]coreContractIndexUpdate, 0, testCase.sybilNodeCount)
-			for sybilIndex := range testCase.sybilNodeCount {
-				sybilNode := newTestReplayNodeContract(t, 100+sybilIndex, testSybilConsumerText(sybilIndex), testNamespace, "", testCase.sybilBlobBytes)
-				sybilUpdates = append(sybilUpdates, createdIndexUpdate(sybilNode))
-			}
-			require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+1, sybilUpdates))
+	advance, movesTheOffset, err := cantonclient.DecodeCoreContractUpdatesResponseForTest(readScope, approved, integratorReplayNodeCreateResponse(testBootstrapOffset+1), testBootstrapOffset)
+	require.ErrorContains(t, err, "Wormhole.Core.Replay:ReplayNode is not a disclosed core template")
+	require.False(t, movesTheOffset)
+	require.Equal(t, cantonclient.CoreContractLedgerAdvance{}, advance)
+	require.Equal(t, statusBefore, index.Status())
 
-			status := index.Status()
-			require.Equal(t, IndexReadinessReady, status.Readiness)
-			require.Equal(t, 1, status.LiveReplayNodeCount)
-			require.Equal(t, statusBefore.UsedBytes, status.UsedBytes)
-			require.Equal(t, uint64(testCase.sybilNodeCount), status.IgnoredThirdPartyReplayNodeCreateCount)
-			require.False(t, status.ReplayNodeCreateSkippedAtByteCap)
-			result, err := index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testHeldDigestHexText))
-			require.NoError(t, err)
-			require.Equal(t, heldNode.ContractID(), result.Contract().ContractID())
-
-			newNode := newTestReplayNodeContract(t, 2, testServedReplayConsumer, testOtherNamespace, "", testReplayNodeBlobBytes)
-			require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+2, []coreContractIndexUpdate{createdIndexUpdate(newNode)}))
-			require.Equal(t, 2, index.Status().LiveReplayNodeCount)
-			result, err = index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testOtherNamespace), testReplayDigest(t, testHeldDigestHexText))
-			require.NoError(t, err)
-			require.Equal(t, newNode.ContractID(), result.Contract().ContractID())
-		})
-	}
+	guardianGovernanceNode := ledger.DecodeTransaction(t, testBootstrapOffset, testBootstrapOffset+1, cantonclienttest.Created(decodedReplayNodeEvent(2, "b")))
+	require.NoError(t, index.ApplyTransaction(guardianGovernanceNode.Offset(), guardianGovernanceNode.Updates()))
+	require.Equal(t, 2, index.Status().LiveReplayNodeCount)
 }
 
+// The service serves only guardianGovernance tries; a lookup for another consumer is refused before the index.
 func TestThirdPartyReplayConsumerLookupIsNotServed(t *testing.T) {
-	heldNode := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
-	thirdPartyNode := newTestReplayNodeContract(t, 2, testConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	heldNode := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testLargeIndexByteCap, heldNode)
-	require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+1, []coreContractIndexUpdate{createdIndexUpdate(thirdPartyNode)}))
 
 	testCases := []struct {
 		name               string
@@ -77,8 +68,8 @@ func TestThirdPartyReplayConsumerLookupIsNotServed(t *testing.T) {
 		expectedError      error
 	}{
 		{name: "guardianGovernance consumer", consumerText: testServedReplayConsumer, expectedContractID: heldNode.ContractID()},
-		{name: "third-party consumer with a live node", consumerText: testConsumer, expectedError: ErrReplayConsumerNotServed},
-		{name: "third-party consumer without a node", consumerText: testOtherConsumer, expectedError: ErrReplayConsumerNotServed},
+		{name: "third-party consumer", consumerText: testConsumer, expectedError: ErrReplayConsumerNotServed},
+		{name: "another third-party consumer", consumerText: testOtherConsumer, expectedError: ErrReplayConsumerNotServed},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -98,12 +89,12 @@ func TestThirdPartyReplayConsumerLookupIsNotServed(t *testing.T) {
 // newIndexWithASkippedReplayNode holds a node at prefix "a" and skips a node at prefix "b" at the byte cap.
 func newIndexWithASkippedReplayNode(t *testing.T) (*CoreContractIndex, IndexedCoreContract) {
 	t.Helper()
-	heldNode := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", testReplayNodeBlobBytes)
+	heldNode := newTestReplayNodeContract(t, 1, testNamespace, "a", testReplayNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testScopeByteCapBytes, heldNode)
 	_, err := index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testSkippedDigestHexText))
 	require.ErrorIs(t, err, ErrNoCoveringReplayNode)
 
-	oversizedNode := newTestReplayNodeContract(t, 2, testServedReplayConsumer, testNamespace, "b", int(testScopeByteCapBytes))
+	oversizedNode := newTestReplayNodeContract(t, 2, testNamespace, "b", int(testScopeByteCapBytes))
 	require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+1, []coreContractIndexUpdate{createdIndexUpdate(oversizedNode)}))
 	return index, heldNode
 }
@@ -144,7 +135,7 @@ func TestReplayNodeCreateAtTheByteCapIsSkipped(t *testing.T) {
 	}
 
 	// The index keeps applying: a node that fits is held after the skip.
-	fittingNode := newTestReplayNodeContract(t, 3, testServedReplayConsumer, testOtherNamespace, "", testReplayNodeBlobBytes)
+	fittingNode := newTestReplayNodeContract(t, 3, testOtherNamespace, "", testReplayNodeBlobBytes)
 	require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+2, []coreContractIndexUpdate{createdIndexUpdate(fittingNode)}))
 	require.Equal(t, 2, index.Status().LiveReplayNodeCount)
 	result, err := index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testOtherNamespace), testReplayDigest(t, testHeldDigestHexText))
@@ -156,11 +147,11 @@ func TestSingletonGrowsIntoTheReserveAboveTheReplayNodeBudget(t *testing.T) {
 	const replayNodeByteBudgetBytes = int64(18_000)
 	require.Equal(t, replayNodeByteBudgetBytes, replayNodeByteBudgetBytesOf(testScopeByteCapBytes))
 	heldNodeBlobBytes := int(replayNodeByteBudgetBytes - genesisUsedBytes - indexEntryOverheadBytes)
-	heldNode := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", heldNodeBlobBytes)
+	heldNode := newTestReplayNodeContract(t, 1, testNamespace, "a", heldNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, testScopeByteCapBytes, heldNode)
 	require.Equal(t, replayNodeByteBudgetBytes, index.Status().UsedBytes)
 
-	nodeAboveTheBudget := newTestReplayNodeContract(t, 2, testServedReplayConsumer, testNamespace, "b", 1)
+	nodeAboveTheBudget := newTestReplayNodeContract(t, 2, testNamespace, "b", 1)
 	require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+1, []coreContractIndexUpdate{createdIndexUpdate(nodeAboveTheBudget)}))
 	require.Equal(t, IndexReadinessByteCapReached, index.Status().Readiness)
 	require.Equal(t, 1, index.Status().LiveReplayNodeCount)

@@ -187,7 +187,7 @@ func TestServiceReadinessStates(t *testing.T) {
 			name: "read party not hosted at the byte cap",
 			prepare: func(t *testing.T, served *ServedIndex, clock *testClock) {
 				const byteCapBytes = int64(20_000)
-				swapTestIndex(served, newBootstrappedTestIndex(t, byteCapBytes, newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", int(byteCapBytes))), clock)
+				swapTestIndex(served, newBootstrappedTestIndex(t, byteCapBytes, newTestReplayNodeContract(t, 1, testNamespace, "", int(byteCapBytes))), clock)
 				served.setStreamConnected(true)
 				served.recordLedgerEnd(testBootstrapOffset, clock.current)
 				served.setReadPartyHosted(false)
@@ -281,7 +281,7 @@ func TestServiceReadinessStates(t *testing.T) {
 		{
 			name: "inconsistent index",
 			prepare: func(t *testing.T, served *ServedIndex, clock *testClock) {
-				node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+				node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 				index := newBootstrappedTestIndex(t, testLargeIndexByteCap, node)
 				require.Error(t, index.applyTransactionUpdates(testBootstrapOffset+1, []coreContractIndexUpdate{createdIndexUpdate(node)}))
 				swapTestIndex(served, index, clock)
@@ -294,7 +294,7 @@ func TestServiceReadinessStates(t *testing.T) {
 			name: "byte cap reached",
 			prepare: func(t *testing.T, served *ServedIndex, clock *testClock) {
 				const byteCapBytes = int64(20_000)
-				swapTestIndex(served, newBootstrappedTestIndex(t, byteCapBytes, newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", int(byteCapBytes))), clock)
+				swapTestIndex(served, newBootstrappedTestIndex(t, byteCapBytes, newTestReplayNodeContract(t, 1, testNamespace, "", int(byteCapBytes))), clock)
 				served.setStreamConnected(true)
 				served.recordLedgerEnd(testBootstrapOffset, clock.current)
 			},
@@ -332,7 +332,7 @@ func TestServedIndexLookupsFailWhileTheHostingRefusesThem(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			served, clock := newTestServedIndex(t)
-			node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+			node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 			swapTestIndex(served, newBootstrappedTestIndex(t, testLargeIndexByteCap, node), clock)
 			_, err := served.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 			require.NoError(t, err)
@@ -404,7 +404,7 @@ func TestServedIndexSwapServesTheNewIndex(t *testing.T) {
 	require.Equal(t, int64(7), served.LedgerOffsetsBehind())
 
 	replacement := newTestIndex(t, testLargeIndexByteCap)
-	node := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "", testReplayNodeBlobBytes)
+	node := newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 	require.NoError(t, replacement.applyBootstrapSnapshot(testBootstrapOffset+7, append(testGenesisSingletons(t), node), cantonclient.ReplayNodeTruncationNone))
 	swapTestIndex(served, replacement, clock)
 	result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))

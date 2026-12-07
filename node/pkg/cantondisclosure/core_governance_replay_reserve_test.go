@@ -15,7 +15,7 @@ const testGovernanceReserveByteCapBytes = int64(400_000)
 func newIndexWithAFullReplayNodeBudget(t *testing.T, byteCapBytes int64, extraContracts ...IndexedCoreContract) (*CoreContractIndex, IndexedCoreContract) {
 	t.Helper()
 	heldNodeBlobBytes := int(replayNodeByteBudgetBytesOf(byteCapBytes) - genesisUsedBytes - indexEntryOverheadBytes)
-	heldNode := newTestReplayNodeContract(t, 1, testServedReplayConsumer, testNamespace, "a", heldNodeBlobBytes)
+	heldNode := newTestReplayNodeContract(t, 1, testNamespace, "a", heldNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, byteCapBytes, append([]IndexedCoreContract{heldNode}, extraContracts...)...)
 	return index, heldNode
 }
@@ -28,8 +28,8 @@ func lookupCoreGovernanceNode(t *testing.T, index *CoreContractIndex, digestHexT
 
 func TestCoreGovernanceReplayNodeCreateIsHeldAboveTheReplayNodeBudget(t *testing.T) {
 	index, _ := newIndexWithAFullReplayNodeBudget(t, testGovernanceReserveByteCapBytes)
-	appNode := newTestReplayNodeContract(t, 2, testServedReplayConsumer, testOtherNamespace, "", testReplayNodeBlobBytes)
-	governanceRoot := newTestReplayNodeContract(t, 3, testServedReplayConsumer, cantonclient.CoreGovernanceReplayNamespace, "", testReplayNodeBlobBytes)
+	appNode := newTestReplayNodeContract(t, 2, testOtherNamespace, "", testReplayNodeBlobBytes)
+	governanceRoot := newTestReplayNodeContract(t, 3, cantonclient.CoreGovernanceReplayNamespace, "", testReplayNodeBlobBytes)
 	require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+1,
 		[]coreContractIndexUpdate{createdIndexUpdate(appNode), createdIndexUpdate(governanceRoot)}))
 
@@ -44,7 +44,7 @@ func TestCoreGovernanceReplayNodeCreateIsHeldAboveTheReplayNodeBudget(t *testing
 	splitUpdates := []coreContractIndexUpdate{archivedIndexUpdate(governanceRoot)}
 	childrenByNibble := map[string]IndexedCoreContract{}
 	for nibbleIndex, nibble := range "0123456789abcdef" {
-		child := newTestReplayNodeContract(t, 10+nibbleIndex, testServedReplayConsumer, cantonclient.CoreGovernanceReplayNamespace, string(nibble), 10)
+		child := newTestReplayNodeContract(t, 10+nibbleIndex, cantonclient.CoreGovernanceReplayNamespace, string(nibble), 10)
 		childrenByNibble[string(nibble)] = child
 		splitUpdates = append(splitUpdates, createdIndexUpdate(child))
 	}
@@ -55,8 +55,8 @@ func TestCoreGovernanceReplayNodeCreateIsHeldAboveTheReplayNodeBudget(t *testing
 }
 
 func TestCoreGovernanceReplayNodeIsAdmittedBeforeAppNodesAtBootstrap(t *testing.T) {
-	appNodeAtTheBudget := newTestReplayNodeContract(t, 2, testServedReplayConsumer, testOtherNamespace, "", testReplayNodeBlobBytes)
-	governanceRoot := newTestReplayNodeContract(t, 3, testServedReplayConsumer, cantonclient.CoreGovernanceReplayNamespace, "", testReplayNodeBlobBytes)
+	appNodeAtTheBudget := newTestReplayNodeContract(t, 2, testOtherNamespace, "", testReplayNodeBlobBytes)
+	governanceRoot := newTestReplayNodeContract(t, 3, cantonclient.CoreGovernanceReplayNamespace, "", testReplayNodeBlobBytes)
 	index, _ := newIndexWithAFullReplayNodeBudget(t, testScopeByteCapBytes, appNodeAtTheBudget, governanceRoot)
 
 	status := index.Status()
@@ -70,7 +70,7 @@ func TestCoreGovernanceReplayNodeIsAdmittedBeforeAppNodesAtBootstrap(t *testing.
 func TestCoreGovernanceReplayNodeAboveTheByteCapIsSkipped(t *testing.T) {
 	index, _ := newIndexWithAFullReplayNodeBudget(t, testScopeByteCapBytes)
 	reserveBytes := int(testScopeByteCapBytes - replayNodeByteBudgetBytesOf(testScopeByteCapBytes))
-	oversizedRoot := newTestReplayNodeContract(t, 3, testServedReplayConsumer, cantonclient.CoreGovernanceReplayNamespace, "", reserveBytes)
+	oversizedRoot := newTestReplayNodeContract(t, 3, cantonclient.CoreGovernanceReplayNamespace, "", reserveBytes)
 	require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+1, []coreContractIndexUpdate{createdIndexUpdate(oversizedRoot)}))
 	require.Equal(t, 1, index.Status().LiveReplayNodeCount)
 	_, err := lookupCoreGovernanceNode(t, index, testHeldDigestHexText)

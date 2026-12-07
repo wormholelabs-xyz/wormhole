@@ -93,7 +93,7 @@ func serveTestRequest(handler http.Handler, method string, target string) *httpt
 
 func testLookupResult(t *testing.T) CoreContractLookupResult {
 	t.Helper()
-	contract := newTestReplayNodeContract(t, 7, testConsumer, testNamespace, "a7", testReplayNodeBlobBytes)
+	contract := newTestReplayNodeContract(t, 7, testNamespace, "a7", testReplayNodeBlobBytes)
 	return CoreContractLookupResult{contract: contract, liveAtIndexOffset: 42}
 }
 
@@ -147,7 +147,7 @@ func TestLookupRoutesServeTheDisclosure(t *testing.T) {
 			require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
 			require.Equal(t, "nosniff", recorder.Header().Get("X-Content-Type-Options"))
 
-			expectedBody := fmt.Sprintf(`{"templateId":"%s:Wormhole.Core.Replay:ReplayNode","contractId":"%s","createdEventBlob":"%s","synchronizerId":"%s","activeAtOffset":42}`,
+			expectedBody := fmt.Sprintf(`{"templateId":"%s:Wormhole.Core.Replay:GuardianGovernanceReplayNode","contractId":"%s","createdEventBlob":"%s","synchronizerId":"%s","activeAtOffset":42}`,
 				strings.Repeat("3a", 32), testContractIDHex(7), base64.StdEncoding.EncodeToString(testBlob(7, testReplayNodeBlobBytes)), testSynchronizer)
 			require.JSONEq(t, expectedBody, recorder.Body.String())
 
@@ -487,7 +487,7 @@ func TestDisclosureHTTPServerLimits(t *testing.T) {
 func TestHandlerWithAServedIndexAtTheByteCap(t *testing.T) {
 	served, clock := newTestServedIndex(t)
 	const byteCapBytes = int64(20_000)
-	oversizedNode := newTestReplayNodeContract(t, 1, testGuardianGovernance, testNamespace, "", int(byteCapBytes))
+	oversizedNode := newTestReplayNodeContract(t, 1, testNamespace, "", int(byteCapBytes))
 	swapTestIndex(served, newBootstrappedTestIndex(t, byteCapBytes, oversizedNode), clock)
 	served.setStreamConnected(true)
 	handler := newTestHTTPHandler(t, served, 4)
