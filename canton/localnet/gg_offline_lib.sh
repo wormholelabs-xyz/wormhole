@@ -25,6 +25,12 @@ readonly FEE_DECIMAL_FRACTION_DIGITS=10
 # Fee allocations must settle within these windows after their requestedAt.
 readonly FEE_ALLOCATION_ALLOCATE_WINDOW_SECONDS=3600
 readonly FEE_ALLOCATION_SETTLE_WINDOW_SECONDS=7200
+# Integrator replay tries (consumer /= guardianGovernance).
+# shellcheck disable=SC2034
+readonly REPLAY_NODE_TEMPLATE_SUFFIX=":Wormhole.Core.Replay:ReplayNode"
+# The claimed-roots tree, the core and NTT governance tries and the NTT manager tries (wormhole-core 0.15.0).
+# shellcheck disable=SC2034
+readonly GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX=":Wormhole.Core.Replay:GuardianGovernanceReplayNode"
 # Wormhole.Core.Replay.claimedRootsNamespace: the namespace of the gg claimed-roots tree.
 # shellcheck disable=SC2034 # used by the scripts that source this file
 readonly CLAIMED_ROOTS_NAMESPACE="wormhole-core:replay-roots"
@@ -176,21 +182,32 @@ accept_genesis_arguments() {
   jq -cn --argjson agreed "$agreed_parameters" '{agreedParameters: $agreed}'
 }
 
-# covering_core_governance_node_id <replay-node-events-json> <guardian-governance> <digest-hex>: the contract id of the
-# one node of the core governance trie of guardianGovernance whose prefix starts the digest.
-covering_core_governance_node_id() {
-  local replay_node_events="$1" guardian_governance="$2" digest_hex="$3"
-  if [[ ! "$digest_hex" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "governance VAA digest is not 64 lowercase hex characters: '$digest_hex'" >&2
+# covering_guardian_governance_replay_node_id <node-events-json> <guardian-governance> <namespace> <digest-hex>: the
+# contract id of the one GuardianGovernanceReplayNode of that namespace whose prefix starts the digest.
+covering_guardian_governance_replay_node_id() {
+  local node_events="$1" guardian_governance="$2" namespace="$3" digest_hex="$4"
+  if [[ -z "$namespace" ]]; then
+    echo "replay namespace is empty" >&2
     return 1
   fi
-  jq -er --arg gg "$guardian_governance" --arg namespace "$CORE_GOVERNANCE_REPLAY_NAMESPACE" --arg digest "$digest_hex" '
-    [.[] | select(.createArgument.consumer == $gg and .createArgument.guardianGovernance == $gg
+  if [[ ! "$digest_hex" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "replay digest is not 64 lowercase hex characters: '$digest_hex'" >&2
+    return 1
+  fi
+  jq -er --arg gg "$guardian_governance" --arg namespace "$namespace" --arg digest "$digest_hex" '
+    [.[] | select((.createArgument | has("consumer") | not) and .createArgument.guardianGovernance == $gg
                   and .createArgument.namespace == $namespace)
          | select(.createArgument.prefix.value as $prefix | $digest | startswith($prefix))
          | .contractId]
-    | if length == 1 then .[0] else error("expected one covering core governance node, found \(length)") end' \
-    <<<"$replay_node_events"
+    | if length == 1 then .[0]
+      else error("expected one covering GuardianGovernanceReplayNode in \($namespace), found \(length)") end' \
+    <<<"$node_events"
+}
+
+# covering_core_governance_node_id <node-events-json> <guardian-governance> <digest-hex>: the contract id of the one
+# node of the core governance trie of guardianGovernance whose prefix starts the digest.
+covering_core_governance_node_id() {
+  covering_guardian_governance_replay_node_id "$1" "$2" "$CORE_GOVERNANCE_REPLAY_NAMESPACE" "$3"
 }
 
 # relay_governance_vaa_command <core-state-cid> <submitter> <vaa-hex> <governance-replay-node-cid>: the
@@ -202,7 +219,7 @@ relay_governance_vaa_command() {
     return 1
   fi
   if [[ ! "$governance_replay_node_cid" =~ ^00[0-9a-f]+$ ]]; then
-    echo "governance ReplayNode contract id is not 00<hex>: '$governance_replay_node_cid'" >&2
+    echo "governance GuardianGovernanceReplayNode contract id is not 00<hex>: '$governance_replay_node_cid'" >&2
     return 1
   fi
   check_party_id submitter "$submitter" || return 1

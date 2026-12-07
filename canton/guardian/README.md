@@ -121,7 +121,7 @@ the three hosting transactions too. The creation of the namespace needs every ow
 hash function of the Canton release of your jar. It does not ask a participant for the hash. It stops unless the
 transaction has one root action, the consuming choice `AcceptGenesis` on the offer that your participant shows, with
 your agreed parameters as its argument, the three parties as its actors, only allowlist packages, and exactly the
-eight root contracts as its creates (three of them `ReplayNode` roots), none with the operator as a stakeholder. You sign one hash. One owner signature
+eight root contracts as its creates (three of them `GuardianGovernanceReplayNode` roots), none with the operator as a stakeholder. You sign one hash. One owner signature
 covers the three parties, because they have the same owner keys, and the coordinator needs `k` such signatures.
 
 `AcceptGenesis` reads the ledger time. Thus the prepared transaction has one fixed ledger time, and the synchronizer

@@ -37,7 +37,7 @@ set_paused_command() {
 set_paused_disclosures() {
   json_array "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$1")" \
     "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")" \
-    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$2")"
+    "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$2")"
 }
 # relay_set_paused <step-label> <new-paused> <sequence-offset>: relay a SetPausedByGovernance VAA for the current
 # configEpoch. Sets manager_event, manager_json and set_paused_vaa.
@@ -45,7 +45,7 @@ relay_set_paused() {
   local previous_manager_json="$manager_json" replay_node_cid transaction
   set_paused_vaa="$(ntt_manager_governance_vaa ntt-set-paused "$((run_label + $3))" "$manager_address" \
     "$(jq -er .configEpoch <<<"$manager_json")" "-new-paused=$2")"
-  replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -er .digestHex <<<"$set_paused_vaa")")"
+  replay_node_cid="$(covering_guardian_governance_replay_node "$manager_namespace" "$(jq -er .digestHex <<<"$set_paused_vaa")")"
   transaction="$(submit_local sv "ntt-set-paused-$1-$run_label" "$relayer_only" \
     "$(set_paused_command "$(jq -r .contractId <<<"$manager_event")" "$set_paused_vaa" "$replay_node_cid")" \
     "$(set_paused_disclosures "$(jq -r .contractId <<<"$manager_event")" "$replay_node_cid")")"
@@ -80,7 +80,7 @@ submit_local_expect_rejection app-user "ntt-paused-transfer-$run_label" "$(jq -n
   "ntt: deployment is paused"
 
 echo "== 3. The same pause VAA again is rejected"
-replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -er .digestHex <<<"$pause_vaa")")"
+replay_node_cid="$(covering_guardian_governance_replay_node "$manager_namespace" "$(jq -er .digestHex <<<"$pause_vaa")")"
 submit_local_expect_rejection sv "ntt-set-paused-replay-$run_label" "$relayer_only" \
   "$(set_paused_command "$(jq -r .contractId <<<"$manager_event")" "$pause_vaa" "$replay_node_cid")" \
   "$(set_paused_disclosures "$(jq -r .contractId <<<"$manager_event")" "$replay_node_cid")" "digest already consumed"
@@ -89,7 +89,7 @@ echo "== 4. A fresh unpause VAA for the configEpoch before the pause is rejected
 stale_config_epoch="$(( $(jq -er .configEpoch <<<"$manager_json") - 1 ))"
 stale_epoch_vaa="$(ntt_manager_governance_vaa ntt-set-paused "$((run_label + 2))" "$manager_address" \
   "$stale_config_epoch" "-new-paused=false")"
-replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -er .digestHex <<<"$stale_epoch_vaa")")"
+replay_node_cid="$(covering_guardian_governance_replay_node "$manager_namespace" "$(jq -er .digestHex <<<"$stale_epoch_vaa")")"
 submit_local_expect_rejection sv "ntt-set-paused-stale-epoch-$run_label" "$relayer_only" \
   "$(set_paused_command "$(jq -r .contractId <<<"$manager_event")" "$stale_epoch_vaa" "$replay_node_cid")" \
   "$(set_paused_disclosures "$(jq -r .contractId <<<"$manager_event")" "$replay_node_cid")" "ntt governance: wrong config epoch"

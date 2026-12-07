@@ -92,7 +92,7 @@ propose_admin_command() {
 propose_admin_disclosures() {
   json_array "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$1")" \
     "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")" \
-    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$2")"
+    "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$2")"
 }
 
 echo "== 3. ProposeAdminTransferByVaa to guardianGovernance is rejected"
@@ -102,7 +102,7 @@ manager_cid="$(jq -r .contractId <<<"$manager_event")"
 config_epoch="$(jq -er .configEpoch <<<"$manager_json")"
 gg_admin_vaa="$(ntt_manager_governance_vaa ntt-propose-admin "$((run_label + 1))" "$manager_address" "$config_epoch" \
   -new-admin-party "$GG_PARTY")"
-replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -er .digestHex <<<"$gg_admin_vaa")")"
+replay_node_cid="$(covering_guardian_governance_replay_node "$manager_namespace" "$(jq -er .digestHex <<<"$gg_admin_vaa")")"
 submit_local_expect_rejection sv "ntt-propose-admin-gg-$run_label" "$relayer_only" \
   "$(propose_admin_command "$manager_cid" "$gg_admin_vaa" "$replay_node_cid")" \
   "$(propose_admin_disclosures "$manager_cid" "$replay_node_cid")" "ntt governance: the new admin is guardianGovernance"
@@ -110,7 +110,7 @@ submit_local_expect_rejection sv "ntt-propose-admin-gg-$run_label" "$relayer_onl
 echo "== 4. ProposeAdminTransferByVaa to the new admin, relayed by the relayer on sv"
 propose_admin_vaa="$(ntt_manager_governance_vaa ntt-propose-admin "$((run_label + 2))" "$manager_address" "$config_epoch" \
   -new-admin-party "$new_admin_party")"
-replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -er .digestHex <<<"$propose_admin_vaa")")"
+replay_node_cid="$(covering_guardian_governance_replay_node "$manager_namespace" "$(jq -er .digestHex <<<"$propose_admin_vaa")")"
 propose_transaction="$(submit_local sv "ntt-propose-admin-$run_label" "$relayer_only" \
   "$(propose_admin_command "$manager_cid" "$propose_admin_vaa" "$replay_node_cid")" \
   "$(propose_admin_disclosures "$manager_cid" "$replay_node_cid")")"

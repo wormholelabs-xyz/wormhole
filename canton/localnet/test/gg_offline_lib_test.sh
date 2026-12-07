@@ -169,8 +169,8 @@ readonly RELAY_GOVERNANCE_CASES=(
   "VAA with a 0x prefix|$CORE_STATE_CID|$RELAYER|0x0100|$GOVERNANCE_NODE_CID|1|governance VAA is not lowercase hex"
   "empty CoreState cid||$RELAYER|$VAA_HEX|$GOVERNANCE_NODE_CID|1|CoreState contract id is not"
   "empty submitter|$CORE_STATE_CID||$VAA_HEX|$GOVERNANCE_NODE_CID|1|submitter is not"
-  "empty governance node cid|$CORE_STATE_CID|$RELAYER|$VAA_HEX||1|governance ReplayNode contract id is not"
-  "governance node cid without 00|$CORE_STATE_CID|$RELAYER|$VAA_HEX|beef01|1|governance ReplayNode contract id is not"
+  "empty governance node cid|$CORE_STATE_CID|$RELAYER|$VAA_HEX||1|governance GuardianGovernanceReplayNode contract id is not"
+  "governance node cid without 00|$CORE_STATE_CID|$RELAYER|$VAA_HEX|beef01|1|governance GuardianGovernanceReplayNode contract id is not"
 )
 for relay_case in "${RELAY_GOVERNANCE_CASES[@]}"; do
   IFS='|' read -r case_name core_state_cid submitter vaa_hex governance_node_cid expected_status stderr_fragment <<<"$relay_case"

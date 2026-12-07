@@ -159,19 +159,24 @@ hosting_change_outcome_is_safe() {
   esac
 }
 
-# archived_replay_node_ids <transaction-json>: the contract ids of the ReplayNodes that the transaction archives (consuming
-# exercises in the ledger-effects shape), one per line.
+# Both replay node templates: ReplayNode (integrator tries) and GuardianGovernanceReplayNode (guardianGovernance tries).
+readonly REPLAY_NODE_TEMPLATE_SUFFIXES='[":Wormhole.Core.Replay:ReplayNode", ":Wormhole.Core.Replay:GuardianGovernanceReplayNode"]'
+
+# archived_replay_node_ids <transaction-json>: the contract ids of the replay nodes of both templates that the
+# transaction archives (consuming exercises in the ledger-effects shape), one per line.
 archived_replay_node_ids() {
-  jq -r '[.events[] | .ExercisedEvent? // empty
-      | select((.templateId | endswith(":Wormhole.Core.Replay:ReplayNode")) and .consuming == true) | .contractId]
+  jq -r --argjson suffixes "$REPLAY_NODE_TEMPLATE_SUFFIXES" '[.events[] | .ExercisedEvent? // empty
+      | select(.templateId as $template | any($suffixes[]; . as $suffix | $template | endswith($suffix)))
+      | select(.consuming == true) | .contractId]
     | .[]' <<<"$1"
 }
 
-# created_replay_node_count_in <transaction-json> <namespace>: the number of ReplayNodes that the transaction creates in
-# that namespace. A split creates 16.
+# created_replay_node_count_in <transaction-json> <namespace>: the number of replay nodes of both templates that the
+# transaction creates in that namespace. A split creates 16.
 created_replay_node_count_in() {
-  jq -er --arg namespace "$2" '[.events[] | .CreatedEvent? // empty
-      | select((.templateId | endswith(":Wormhole.Core.Replay:ReplayNode")) and .createArgument.namespace == $namespace)]
+  jq -er --arg namespace "$2" --argjson suffixes "$REPLAY_NODE_TEMPLATE_SUFFIXES" '[.events[] | .CreatedEvent? // empty
+      | select(.templateId as $template | any($suffixes[]; . as $suffix | $template | endswith($suffix)))
+      | select(.createArgument.namespace == $namespace)]
     | length' <<<"$1"
 }
 

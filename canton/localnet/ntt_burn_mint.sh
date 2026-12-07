@@ -66,7 +66,7 @@ register_transaction="$(submit_guardian_ceremony "ntt-register-burn-mint-$run_la
   "$(merged_disclosures "$(json_array \
     "$(gg_disclosure :Wormhole.Core.State:EmitterRegistry "$emitter_registry_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:ReplayRootRegistry "$replay_root_registry_cid")" \
-    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$claimed_roots_node_cid")" \
+    "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$claimed_roots_node_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")" \
     "$(jq -c .disclosures <<<"$emitter_fee")" "$(jq -c .disclosures <<<"$claim_fee")")")"
 register_result="$(exercise_result "$register_transaction" :Wormhole.Ntt.Governance:NttGovernance RegisterManager)"
@@ -116,7 +116,7 @@ mint_disclosures() {
   json_array \
     "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$manager_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")" \
-    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$1")" \
+    "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$1")" \
     "$(disclosed_contract "$SUBMITTING_VALIDATOR" "$GG_PARTY" :Wormhole.Ntt.Deposit:DepositPreapproval "$preapproval_cid")" \
     "$(disclosed_contract "$SUBMITTING_VALIDATOR" "$GG_PARTY" :Token.CIP0056.CoinFactory:CoinFactory "$coin_factory_cid")"
 }
@@ -134,7 +134,7 @@ mint_vaa="$(ntt_transfer_vaa -sequence "$run_label" -emitter-chain "$PEER_CHAIN_
   -emitter-address "$PEER_TRANSCEIVER_ADDRESS" -source-manager "$PEER_MANAGER_ADDRESS" -recipient-manager "$manager_address" \
   -source-token "$PEER_TOKEN_ADDRESS" -recipient-party "$user_party" -ntt-message-id "$run_label" \
   -trimmed-decimals 8 -trimmed-amount "$MINT_TRIMMED_AMOUNT")"
-replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$mint_vaa")")"
+replay_node_cid="$(covering_guardian_governance_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$mint_vaa")")"
 mint_transaction="$(submit_local sv "ntt-mint-$run_label" "$relayer_only" \
   "$(mint_command "$mint_vaa" "$replay_node_cid")" "$(mint_disclosures "$replay_node_cid")")"
 echo "Mint decoded transfer $(exercise_result "$mint_transaction" :Wormhole.Ntt.Manager:NttManager Mint | jq -c '{decimals, amount, recipientChain}')"
@@ -155,7 +155,7 @@ if [[ "$user_coin_units" != "$(decimal_to_units "$MINT_AMOUNT" "$DAML_DECIMAL_FR
 fi
 
 echo "== 5a. The same Mint VAA again is rejected"
-replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$mint_vaa")")"
+replay_node_cid="$(covering_guardian_governance_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$mint_vaa")")"
 submit_local_expect_rejection sv "ntt-mint-replay-$run_label" "$relayer_only" \
   "$(mint_command "$mint_vaa" "$replay_node_cid")" "$(mint_disclosures "$replay_node_cid")" "digest already consumed"
 
@@ -173,7 +173,7 @@ wrong_key_vaa="$(generate_vaa -kind ntt-transfer -signing-set-index "$NTT_GUARDI
   -emitter-chain "$PEER_CHAIN_ID" -emitter-address "$PEER_TRANSCEIVER_ADDRESS" -source-manager "$PEER_MANAGER_ADDRESS" \
   -recipient-manager "$manager_address" -source-token "$PEER_TOKEN_ADDRESS" -recipient-party "$user_party" \
   -ntt-message-id "$((run_label + 1))" -trimmed-decimals 8 -trimmed-amount "$MINT_TRIMMED_AMOUNT")"
-replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$wrong_key_vaa")")"
+replay_node_cid="$(covering_guardian_governance_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$wrong_key_vaa")")"
 submit_local_expect_rejection sv "ntt-mint-wrong-key-$run_label" "$relayer_only" \
   "$(mint_command "$wrong_key_vaa" "$replay_node_cid")" "$(mint_disclosures "$replay_node_cid")" \
   "invalid signature for guardian index 0"

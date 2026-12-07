@@ -424,7 +424,8 @@ verify_vaa() {
 # core_governance_node_id <validator> <digest-hex>: the node of the core governance trie that covers the digest,
 # read as guardianGovernance there.
 core_governance_node_id() {
-  covering_core_governance_node_id "$(active_contracts "$1" "$GG_PARTY" :Wormhole.Core.Replay:ReplayNode)" "$GG_PARTY" "$2"
+  covering_core_governance_node_id "$(active_contracts "$1" "$GG_PARTY" "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX")" \
+    "$GG_PARTY" "$2"
 }
 
 # relay_governance_vaa <command-id> <vaa-json>: SubmitGovernanceVAA on the current CoreState by GovernanceRelayer, with
@@ -437,7 +438,7 @@ relay_governance_vaa() {
     "$(relay_governance_vaa_command "$(core_contract_id coreState "$CORE_ROLE_VALIDATOR")" "$GOVERNANCE_RELAYER_PARTY" \
       "$vaa_hex" "$governance_node_cid")" \
     "$(merged_disclosures "$(core_state_disclosures_on "$CORE_ROLE_VALIDATOR")" \
-      "$(jq -cn --argjson node "$(disclosed_contract "$CORE_ROLE_VALIDATOR" "$GG_PARTY" :Wormhole.Core.Replay:ReplayNode \
+      "$(jq -cn --argjson node "$(disclosed_contract "$CORE_ROLE_VALIDATOR" "$GG_PARTY" "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" \
         "$governance_node_cid")" '[$node]')")"
 }
 

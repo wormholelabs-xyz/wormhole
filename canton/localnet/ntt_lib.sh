@@ -6,21 +6,21 @@ source "$(dirname "${BASH_SOURCE[0]}")/gg_lib.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_offline_lib.sh"
 
 # Package pins of the NTT run. ntt_upload_dars.sh checks each DAR against them with ==.
-# wormhole-core 0.14.0 (Daml SDK 3.7.3): the LocalNet core DAR, the core DALF of the NTT DAR and the watcher filter.
-readonly WORMHOLE_CORE_VERSION="0.14.0"
-readonly WORMHOLE_CORE_PACKAGE_ID="019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a"
+# wormhole-core 0.15.0 (Daml SDK 3.7.3): the LocalNet core DAR, the core DALF of the NTT DAR and the watcher filter.
+readonly WORMHOLE_CORE_VERSION="0.15.0"
+readonly WORMHOLE_CORE_PACKAGE_ID="1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225"
 # NTT_PIN_VERSION selects one entry of ntt_pinned_package_id.
-readonly NTT_VERSION="${NTT_PIN_VERSION:-0.11.0}"
+readonly NTT_VERSION="${NTT_PIN_VERSION:-0.12.0}"
 NTT_PACKAGE_ID="$(ntt_pinned_package_id "$NTT_VERSION")" || exit 1
 readonly NTT_PACKAGE_ID
 # token-cip0056 0.2.0: its CoinFactory template is the canonical burn/mint factory.
 readonly TOKEN_CIP0056_PACKAGE_ID="0a624d6a07264860159e881ca7ff6b349f58e95f393c8861529089f9cd8ba474"
 readonly NTT_CANTON_DIR="${NTT_REPO_DIR:-$(cd "$REPO_ROOT/.." && pwd)/ntt}/canton"
 readonly NTT_DAR="$NTT_CANTON_DIR/ntt/.daml/dist/ntt-$NTT_VERSION.dar"
-# wormhole-genesis 0.7.0 on ntt 0.11.0 and core 0.14.0: NTT commit NTT_PINNED_COMMIT.
+# wormhole-genesis 0.8.0 on ntt 0.12.0 and core 0.15.0: NTT commit NTT_PINNED_COMMIT.
 # ntt_upload_dars.sh checks that this DAR carries exactly the pinned ntt package.
-readonly WORMHOLE_GENESIS_VERSION="0.7.0"
-readonly WORMHOLE_GENESIS_PACKAGE_ID="cf884c295af367d820d23935e57d5a8472553f170a278ad645f60b608b72d98d"
+readonly WORMHOLE_GENESIS_VERSION="0.8.0"
+readonly WORMHOLE_GENESIS_PACKAGE_ID="7fcfcff4387461e4bd96f6e6175847f1e6cfde79b202c6147b3583ba2fdc062a"
 readonly WORMHOLE_GENESIS_DAR="$NTT_CANTON_DIR/genesis/.daml/dist/wormhole-genesis-$WORMHOLE_GENESIS_VERSION.dar"
 
 NTT_CUSTODY_ARTIFACTS="$LOCALNET_STATE_DIR/custody-artifacts.json"
@@ -165,19 +165,18 @@ latest_open_round() {
     | jq -er '[.open_mining_rounds[].contract.payload.round.number | tonumber] | max'
 }
 
-# covering_replay_node <namespace> <digest-hex>: the active ReplayNode of guardianGovernance that covers the digest.
-covering_replay_node() {
-  active_contracts "$SUBMITTING_VALIDATOR" "$GG_PARTY" ":Wormhole.Core.Replay:ReplayNode" \
-    | jq -er --arg gg "$GG_PARTY" --arg ns "$1" --arg digest "$2" \
-      '[.[] | select(.createArgument.consumer == $gg and .createArgument.namespace == $ns)
-             | select(.createArgument.prefix.value as $prefix | $digest | startswith($prefix))]
-       | if length == 1 then .[0].contractId else error("expected one covering replay node, found \(length)") end'
+# covering_guardian_governance_replay_node <namespace> <digest-hex>: the active GuardianGovernanceReplayNode of
+# guardianGovernance in that namespace that covers the digest.
+covering_guardian_governance_replay_node() {
+  covering_guardian_governance_replay_node_id \
+    "$(active_contracts "$SUBMITTING_VALIDATOR" "$GG_PARTY" "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX")" \
+    "$GG_PARTY" "$1" "$2"
 }
 
-# claimed_roots_node_covering <consumer> <namespace>: the gg claimed-roots ReplayNode that covers claimedRootDigest of
-# the pair. ClaimReplayRoot (core 0.12.3) and RegisterManager (ntt 0.6.2) take it as claimedRootsNodeCid.
+# claimed_roots_node_covering <consumer> <namespace>: the gg claimed-roots GuardianGovernanceReplayNode that covers
+# claimedRootDigest of the pair. ClaimReplayRoot and RegisterManager take it as claimedRootsNodeCid.
 claimed_roots_node_covering() {
-  covering_replay_node "$CLAIMED_ROOTS_NAMESPACE" \
+  covering_guardian_governance_replay_node "$CLAIMED_ROOTS_NAMESPACE" \
     "$(generate_vaa -kind claimed-root-digest -consumer-party "$1" -namespace "$2" | jq -er .digestHex)"
 }
 
