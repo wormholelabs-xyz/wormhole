@@ -227,6 +227,29 @@ json_decimal_array_total_units() {
   decimal_texts_total_units "$decimals" $decimal_texts
 }
 
+# check_tracked_holdings_total_equals_balance <holdings-json> <tracked-cids-json> <balance-decimal> <decimals>
+# holdings-json: [{contractId, amount}] of the party (amulet_holdings). Each tracked cid is a holding of the party, and
+# the tracked amounts add up to the LockedLedger balance exactly.
+check_tracked_holdings_total_equals_balance() {
+  local holdings="$1" tracked_cids="$2" balance_units tracked_units tracked_amounts missing_cids
+  jq -e 'type == "array" and length > 0 and (unique | length) == length and all(.[]; type == "string")' \
+    <<<"$tracked_cids" > /dev/null || { echo "tracked cids: expected a non-empty array of distinct contract ids" >&2; return 1; }
+  missing_cids="$(jq -c --argjson tracked "$tracked_cids" '[.[].contractId] as $held | [$tracked[] | select(. as $cid | $held | index($cid) | not)]' \
+    <<<"$holdings")" || return 1
+  if [[ "$missing_cids" != "[]" ]]; then
+    echo "tracked holdings that the party does not hold: $missing_cids" >&2
+    return 1
+  fi
+  tracked_amounts="$(jq -c --argjson tracked "$tracked_cids" '[.[] | select(.contractId as $cid | $tracked | index($cid)) | .amount]' \
+    <<<"$holdings")" || return 1
+  tracked_units="$(json_decimal_array_total_units "$4" "$tracked_amounts")" || return 1
+  balance_units="$(decimal_to_units "$3" "$4")" || return 1
+  if [[ "$tracked_units" != "$balance_units" ]]; then
+    echo "tracked holdings total $tracked_units units, LockedLedger balance $balance_units units" >&2
+    return 1
+  fi
+}
+
 # subject_auth_header_file <subject>: path of a 0600 header file in $gg_work_dir with a token for that subject.
 subject_auth_header_file() {
   local subject="$1" header_file

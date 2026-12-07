@@ -151,10 +151,13 @@ check_config_epoch_advanced_by_one "$proposed_manager_json" "$handed_off_manager
 [[ "$(ledger_balance_units "$ledger_after_handoff")" == "$locked_balance_units" ]] \
   || fail "the LockedLedger balance changed in the handoff"
 [[ "$(jq -r .admin <<<"$ledger_after_handoff")" == "$new_admin_party" ]] || fail "the LockedLedger admin is not the new admin"
-new_admin_amulets_after="$(amulet_holdings app-provider "$new_admin_party" | jq -c '[.[].contractId]')"
-jq -e --argjson tracked "$(jq -c .custodyHoldingCids <<<"$ledger_after_handoff")" --argjson before "$new_admin_amulets_before" \
-  '($tracked | length) >= 1 and ($tracked - .) == [] and ($tracked - $before) == $tracked' <<<"$new_admin_amulets_after" > /dev/null \
-  || fail "the tracked custody holdings are not new Amulets of the new admin"
+new_admin_holdings_after="$(amulet_holdings app-provider "$new_admin_party")"
+tracked_holding_cids_after="$(jq -c .custodyHoldingCids <<<"$ledger_after_handoff")"
+check_tracked_holdings_total_equals_balance "$new_admin_holdings_after" "$tracked_holding_cids_after" \
+  "$(jq -er .balance <<<"$ledger_after_handoff")" "$AMULET_DECIMALS" \
+  || fail "the tracked custody holdings of the new admin do not add up to the LockedLedger balance"
+jq -e --argjson before "$new_admin_amulets_before" '(. - $before) == .' <<<"$tracked_holding_cids_after" > /dev/null \
+  || fail "a tracked custody holding is an Amulet that the new admin held before the handoff"
 custody_holdings_still_active="$(amulet_holdings app-provider "$NTT_CUSTODY_PARTY" \
   | jq -c --argjson moved "$custody_holding_cids" '[.[].contractId] as $active | [$moved[] | select(. as $cid | $active | index($cid))]')"
 [[ "$custody_holdings_still_active" == "[]" ]] || fail "nttCustody still holds the earlier custody holdings $custody_holdings_still_active"

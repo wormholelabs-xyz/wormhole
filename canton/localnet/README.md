@@ -931,7 +931,7 @@ After this script, `guardianGovernance` is not the admin of that deployment. Run
 | 2 | A new local party on `app-provider` gets an Amulet `TransferPreapproval`. |
 | 3 | `ProposeAdminTransferByVaa` with `guardianGovernance` as the new admin fails with `ntt governance: the new admin is guardianGovernance`. |
 | 4 | `ProposeAdminTransferByVaa` sets `pendingAdmin` to the new party. The `configEpoch` increases by 1. |
-| 5 | The new party submits `AcceptAdminTransfer`. The tracked reserve moves from `nttCustody` to the new party. The new party is the admin and the reserve custodian. `pendingAdmin` is empty. The `configEpoch` increases by 1. |
+| 5 | The new party submits `AcceptAdminTransfer`. The tracked reserve moves from `nttCustody` to the new party. The tracked holdings of the new party add up to the `LockedLedger` balance exactly. The new party is the admin and the reserve custodian. `pendingAdmin` is empty. The `configEpoch` increases by 1. |
 
 The script records the new deployment state in the `lockUnlockHandedOff` entry of `ntt-contracts.json`.
 
