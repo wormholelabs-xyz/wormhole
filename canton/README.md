@@ -1346,7 +1346,8 @@ Resume cursor rules:
 5. A transaction without a Wormhole message and an offset checkpoint also move
    the cursor. The client skips an offset checkpoint at or below the previous
    offset. A transaction at or below the previous offset stops the stream.
-   The watcher also stops the stream at each position at or below the cursor.
+   The watcher also stops the stream at each position at or below the previous
+   stream position.
 6. In unsafe dev mode, the gate can drop a message of a role whose package
    metadata check never passed. Then the cursor stays before that transaction
    until the next `Run`. The pump continues to publish the later messages.
@@ -1359,9 +1360,10 @@ Resume cursor rules:
    it. Reobservation recovers these messages only from the participants of the
    other guardians. If the read fails, the cursor does not move. If the pruned
    offset is at or below the cursor, the cursor does not move. Then the next
-   `Run` can fail at the same cursor again. The watcher logs this at error
-   level and increments
-   `wormhole_canton_pruned_offset_not_above_resume_cursor_total`.
+   `Run` can fail at the same cursor again. The watcher logs this and a failed
+   read at error level. It increments
+   `wormhole_canton_pruned_resume_offset_kept_total`, with the `reason` label
+   `pruned_offset_not_above_cursor` or `pruned_offset_read_failed`.
 
 The processor handles a second copy of an observation idempotently by its
 digest, so a transaction that the pump reads two times is harmless. The cursor is in memory
@@ -2135,10 +2137,11 @@ Recover the old-core messages:
     Set `--fromOffset` to the offset of step 3. Set `--executingPackageID` to
     the 0.9.0 package id. Keep the output lines.
 19. Read the last output line. This line is the summary. If the last line is
-    not a summary, do step 18 again with the same `--fromOffset`.
+    not a summary, discard the output lines of this run. Then do step 18 again
+    with the same `--fromOffset`.
 20. If `isComplete` in the summary is `false`, do step 18 again. Set
     `--fromOffset` to `listedThroughOffset` of the summary. Set `--toOffset`
-    to `listingEndOffset` of the first run.
+    to `listingEndOffset` of the first run that wrote a summary.
 21. Continue only when a summary has `isComplete` equal to `true`.
 22. For each record line of all runs, find the VAA by emitter chain, emitter
     address, and sequence.

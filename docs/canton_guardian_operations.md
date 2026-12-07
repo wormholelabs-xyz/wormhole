@@ -1430,7 +1430,7 @@ The read stops at 2^25 entries or after 15 minutes. Only the singletons and the 
 The integrator `ReplayNode` contracts are outside the read. The NTT manager tries are in the read, and their growth can reach the limit.
 The index keeps the `gg` nodes that it received before the stop, and it gets new nodes from the update stream.
 A lookup that finds no covering node gives 503, not 404.
-At each `--resnapshotInterval`, the service reads a new snapshot. A read that stops early does not change the index.
+At each `--resnapshotInterval`, the service reads a new snapshot. If the read stops early, the service compares the singletons with the index. If the index has a complete snapshot, the service also compares each node that the read received. A missing or stale contract stops the lookups until a new index replaces this index (reason `resnapshot_difference`).
 A complete read starts a new index. A new index that stops early does not replace this index.
 The metric `wormhole_canton_disclosure_snapshot_replay_node_truncations_total` shows the cause in the `cause` label.
 
@@ -1592,8 +1592,8 @@ guardiand admin send-observation-request --socket <admin socket path> 75 <update
 The watcher gets the update with `UpdateService.GetUpdateById`.
 It applies the same party, template and `--cantonPackageID` filters as the stream.
 
-After a restart, send a reobservation request only when your guardian receives heartbeats from the other guardians.
-The counter `wormhole_p2p_broadcast_messages_received_total{type="valid_heartbeat"}` shows the received heartbeats.
+After a restart, send a reobservation request only when your guardian receives heartbeats from more than one other guardian.
+`guardiand admin list-nodes --socket <admin socket path>` shows each guardian that sent a heartbeat to your guardian.
 A request in the first seconds after a restart can reach only the bootstrap peer.
 Then the other guardians observe the message again only at the processor resubmission, after 5 minutes.
 
@@ -1609,11 +1609,14 @@ In both cases, request reobservation of the messages in the gap.
 Your participant cannot supply a pruned update, so your guardian cannot observe it again.
 Only the guardians whose participants keep the update can observe it again.
 A VAA results only if a quorum of these guardians observes it.
+Your participant cannot supply the update IDs of a pruned range.
+Get the update IDs from the operator of a guardian whose participant keeps the range.
+Alternatively, ask these operators to send the reobservation requests.
 
-If the participant pruned offset is not above the resume cursor, the cursor does not move.
+The cursor does not move if the participant pruned offset is not above the cursor, or if its read fails.
 Then the watcher can restart at the same cursor in a loop.
-The watcher logs this at error level and increments `wormhole_canton_pruned_offset_not_above_resume_cursor_total`.
-To stop the loop, restart `guardiand` (Section 8.5). The watcher then starts at the ledger end.
+The watcher logs this at error level and increments `wormhole_canton_pruned_resume_offset_kept_total`.
+Section 8.6 gives the procedure.
 
 **Open item:** the reobservation period.
 
@@ -1646,7 +1649,7 @@ Use the procedures in Sections 8.5 and 8.4 for each restart.
 | `wormhole_canton_unpinned_publish_messages_total` | The value increases. |
 | `wormhole_canton_publish_without_read_party_stakeholder_total` | The value increases. |
 | `wormhole_canton_foreign_registrar_messages_dropped_total` | The value increases. Treat it as a security incident: `gg` authority signed an `Emitter` with another registrar. |
-| `wormhole_canton_pruned_offset_not_above_resume_cursor_total` | The value increases. Do the procedure in Section 8.1. |
+| `wormhole_canton_pruned_resume_offset_kept_total` | The value increases. Do the procedure in Section 8.6. It restarts `guardiand` with Section 8.5. |
 | Traffic balance of the participant | **Open item** |
 | Number of `gg` hosts online | **Open item** |
 | `ACS_COMMITMENT_MISMATCH` in the participant log | Each occurrence after the onboarding flag of a host is clear (Section 4.4). |
@@ -1670,18 +1673,83 @@ A second reobservation of one message has no bad effect.
 
 ### 8.5 Stop and restart `guardiand`
 
-1. Stop `guardiand` with `SIGTERM`.
-2. Wait until the `guardiand` process exits.
-3. Start `guardiand`.
-4. Wait until your guardian receives heartbeats from the other guardians (Section 8.1).
-5. Do the procedure in Section 8.4.
-
 WARNING: Do not stop `guardiand` with `SIGKILL`, `docker kill` or `docker rm -f`.
 A killed `guardiand` can leave its BadgerDB in a state that does not open.
 Then `guardiand` fails at each start with "mremap size mismatch" and restarts in a loop.
+Section 8.7 gives the recovery.
+
+1. Stop `guardiand` with `SIGTERM`.
+2. Wait until the `guardiand` process exits.
+3. Start `guardiand`.
+4. Wait until your guardian receives heartbeats from more than one other guardian (Section 8.1).
+5. Do the procedure in Section 8.4.
 
 NOTE: `docker stop` sends `SIGTERM`, and then `SIGKILL` after its timeout.
-Set `--time` to a value that lets `guardiand` exit before the timeout.
+Set `docker stop --timeout` (`-t`) to a value that lets `guardiand` exit before the timeout.
+
+NOTE: Kubernetes sends `SIGTERM`, and then `SIGKILL` after `terminationGracePeriodSeconds` of the pod.
+Set `terminationGracePeriodSeconds` to a value that lets `guardiand` exit before the timeout.
+
+### 8.6 Stop a pruned-offset restart loop
+
+`wormhole_canton_pruned_resume_offset_kept_total` increases when the watcher keeps a pruned resume cursor.
+Then each run can start at the same cursor, and the watcher observes no message.
+During the loop, `wormhole_canton_current_height` continues to increase.
+Thus the start offset of Section 8.4 step 1 is not correct for this loop.
+
+Do these steps for the `reason` label `pruned_offset_not_above_cursor`:
+
+1. In the `guardiand` log, find the lines "canton resume offset is pruned, but the participant pruned offset is not above it".
+2. Record the lowest `resumeOffset` value of these lines. This is the start offset.
+3. Do steps 1 to 4 of Section 8.5.
+4. Do steps 3 to 6 of Section 8.4 with the start offset of step 2.
+
+NOTE: In these lines, the participant pruned offset is at or below the start offset.
+Thus your participant keeps the updates after the start offset, and it supplies their update IDs.
+
+Do these steps for the `reason` label `pruned_offset_read_failed`:
+
+1. In the `guardiand` log, find the lines "canton resume offset is pruned, and the pruned offset read failed".
+2. Record the lowest `resumeOffset` value of these lines. This is the start offset.
+3. Correct the cause in the `error` field of these lines.
+4. If the counter stops its increase, the watcher moved its cursor. Then use the pruned cursor rule of Section 8.1.
+5. If the counter continues its increase, do steps 1 to 4 of Section 8.5.
+6. Do steps 3 to 6 of Section 8.4 with the start offset of step 2.
+
+NOTE: Your participant can have pruned a part of the range after the start offset.
+For each pruned part, use the pruned range rule of Section 8.1.
+
+### 8.7 Recover from a BadgerDB that does not open
+
+`guardiand` keeps its database in `<dataDir>/db`. All chains of the guardian use this database.
+It holds these data:
+
+- The signed VAAs that your guardian stored. The public RPC `GetSignedVAA` reads them.
+- The Governor transfers of the last 24 hours and the pending Governor transfers.
+- The pending transfers of the accountant.
+- The delayed and the blackholed messages of the notary.
+- The aggregated signatures of the manager service.
+
+A new empty database has these effects:
+
+- Your public RPC cannot supply the VAAs from before the recovery. The other guardians keep their copies.
+- The Governor of your guardian starts with no transfers. For 24 hours, it can allow more value than its limits.
+- Your guardian does not release its pending Governor transfers. These transfers get a VAA when a quorum of other guardians releases them.
+- Your guardian loses the pending accountant transfers. Reobservation recovers them.
+- Your notary loses its delayed and blackholed messages. Your guardian can then sign a blackholed message after a reobservation request.
+- The manager service loses its aggregated signatures.
+
+Do these steps:
+
+1. Stop the restart loop of `guardiand`. For example, set the replica count to 0, or stop the container.
+2. Copy `<dataDir>/db` to a backup location outside `<dataDir>`. Keep the backup for the analysis.
+3. Move `<dataDir>/db` out of `<dataDir>`. Do not change the other files in `<dataDir>`.
+4. Tell the other guardian operators about the effects above, and the time of the recovery.
+5. Start `guardiand`. It makes a new empty database in `<dataDir>/db`.
+6. Do steps 4 and 5 of Section 8.5.
+
+CAUTION: Do not send reobservation requests for messages that the notary of another guardian blackholed.
+Your notary does not know these messages after the recovery.
 
 ## 9. Cross-chain limits
 
