@@ -35,7 +35,7 @@ const (
 )
 
 // governancePartyID is a party id that Wormhole.Ntt.Payload.parseAsciiPartyId accepts by length and byte range.
-// Construct it only with parseGovernancePartyID.
+// Construct it only with parseGovernancePartyID. Daml partyFromText can still reject an id that this parser accepts.
 type governancePartyID struct {
 	text string
 }
