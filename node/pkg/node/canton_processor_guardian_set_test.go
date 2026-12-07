@@ -1,8 +1,10 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"net"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -105,6 +107,18 @@ func gossipedObservationMessageIDs(t *testing.T, gossipBytes []byte) []string {
 	return messageIDs
 }
 
+// waitForProcessorGoroutinesToExit polls the goroutine stacks until no processor goroutine runs. The processor is the
+// only database user of the test guardian, and the supervisor has no join.
+func waitForProcessorGoroutinesToExit(t *testing.T) {
+	t.Helper()
+	processorFrame := []byte("pkg/processor.(*Processor)")
+	stackBuffer := make([]byte, 1<<24)
+	require.Eventually(t, func() bool {
+		stackLength := runtime.Stack(stackBuffer, true)
+		return !bytes.Contains(stackBuffer[:stackLength], processorFrame)
+	}, 10*time.Second, 10*time.Millisecond, "the processor goroutines did not exit after the cancel")
+}
+
 // F-33 regression through the guardiand wiring: the GuardianOptionWatchers per-chain forwarder, the options.go
 // processor guardian set wiring of the Canton watcher, and the processor from GuardianOptionProcessor.
 // A mock watcher on the Canton chain shares the forwarder with the Canton watcher and delivers the guardian set.
@@ -120,7 +134,11 @@ func TestCantonWatcherReadsTheLedgerOnlyAfterTheProcessorAcceptsObservations(t *
 	mockObservationC := make(chan *common.MessagePublication)
 	mockSetC := make(chan *common.GuardianSet)
 	db := guardianDB.OpenDb(nil, nil)
-	t.Cleanup(func() { _ = db.Close() })
+	// Runs after cancel (t.Cleanup is last in, first out).
+	t.Cleanup(func() {
+		waitForProcessorGoroutinesToExit(t)
+		require.NoError(t, db.Close())
+	})
 
 	watcherConfigs := []watchers.WatcherConfig{
 		&canton.WatcherConfig{NetworkID: "canton", ChainID: vaa.ChainIDCanton, Rpc: ledgerAddress},

@@ -230,11 +230,11 @@ var (
 			Name: "wormhole_canton_pruned_resume_skipped_offsets_total",
 			Help: "Participant offsets that pruned resume offsets skipped; reobservation must cover them",
 		})
-	cantonPrunedOffsetNotAboveResumeCursor = promauto.NewCounter(
+	cantonPrunedResumeOffsetKept = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "wormhole_canton_pruned_offset_not_above_resume_cursor_total",
-			Help: "Update stream restarts at a pruned resume offset because the participant pruned-up-to offset is at or below it",
-		})
+			Name: "wormhole_canton_pruned_resume_offset_kept_total",
+			Help: "Update stream restarts at a pruned resume offset, by reason: the participant pruned-up-to offset is at or below it, or its read failed",
+		}, []string{"reason"})
 	retiringPackageAcceptedUntilGauge = promauto.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "wormhole_canton_retiring_package_accepted_until_seconds",
@@ -242,7 +242,16 @@ var (
 		})
 )
 
-const prunedOffsetNotAboveResumeCursorMessage = "canton resume offset is pruned, but the participant pruned offset is not above it: the next run starts at the resume offset"
+// Reasons of wormhole_canton_pruned_resume_offset_kept_total.
+const (
+	prunedResumeOffsetKeptReasonNotAboveCursor = "pruned_offset_not_above_cursor"
+	prunedResumeOffsetKeptReasonReadFailed     = "pruned_offset_read_failed"
+)
+
+const (
+	prunedOffsetNotAboveResumeCursorMessage = "canton resume offset is pruned, but the participant pruned offset is not above it: the next run starts at the resume offset"
+	prunedOffsetReadFailedMessage           = "canton resume offset is pruned, and the pruned offset read failed: the next run starts at the resume offset"
+)
 
 const prunedResumeRangeSkippedMessage = "canton resume offset is pruned: the next run starts at the participant pruned-up-to offset; request reobservation of the skipped range"
 
@@ -851,12 +860,12 @@ func (e *Watcher) moveResumeCursorPastPrunedRange(ctx context.Context, logger *z
 	prunedUpToInclusive, err := client.GetParticipantPrunedUpToInclusive(ctx)
 	if err != nil {
 		p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
-		logger.Error("canton resume offset is pruned, and the pruned offset read failed: the next run starts at the resume offset",
+		logger.Error(prunedOffsetReadFailedMessage,
 			zap.Int64("resumeOffset", resumeOffset), zap.NamedError("streamError", streamErr), zap.Error(err))
 		return
 	}
 	if prunedUpToInclusive <= resumeOffset {
-		cantonPrunedOffsetNotAboveResumeCursor.Inc()
+		cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonNotAboveCursor).Inc()
 		p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
 		logger.Error(prunedOffsetNotAboveResumeCursorMessage,
 			zap.Int64("resumeOffset", resumeOffset), zap.Int64("participantPrunedUpToInclusive", prunedUpToInclusive), zap.Error(streamErr))

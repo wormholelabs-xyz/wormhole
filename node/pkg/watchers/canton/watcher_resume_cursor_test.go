@@ -251,18 +251,20 @@ func TestRunResumesPrunedCursorAtParticipantPrunedOffset(t *testing.T) {
 		wantSkipIncrease           float64
 		wantSkippedOffsetsIncrease float64
 		wantNotAboveCursorIncrease float64
+		wantReadFailedIncrease     float64
 	}{
 		{name: "pruned resume offset", streamErr: prunedStreamErr, prunedUpToInclusive: 300, wantBeginExclusive: 300, wantSkipIncrease: 1, wantSkippedOffsetsIncrease: 200},
 		{name: "pruned offset at the cursor keeps the cursor", streamErr: prunedStreamErr, prunedUpToInclusive: 100, wantBeginExclusive: 100, wantNotAboveCursorIncrease: 1},
 		{name: "pruned offset below the cursor keeps the cursor", streamErr: prunedStreamErr, prunedUpToInclusive: 80, wantBeginExclusive: 100, wantNotAboveCursorIncrease: 1},
-		{name: "pruned offset read error keeps the cursor", streamErr: prunedStreamErr, prunedUpToInclusiveErr: errors.New("unavailable"), wantBeginExclusive: 100},
+		{name: "pruned offset read error keeps the cursor", streamErr: prunedStreamErr, prunedUpToInclusiveErr: errors.New("unavailable"), wantBeginExclusive: 100, wantReadFailedIncrease: 1},
 		{name: "other stream error keeps the cursor", streamErr: status.Error(codes.Unavailable, "connection reset"), prunedUpToInclusive: 300, wantBeginExclusive: 100},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			skipsBefore := testutil.ToFloat64(cantonPrunedResumeOffsetSkips)
 			skippedOffsetsBefore := testutil.ToFloat64(cantonPrunedResumeSkippedOffsets)
-			notAboveCursorBefore := testutil.ToFloat64(cantonPrunedOffsetNotAboveResumeCursor)
+			notAboveCursorBefore := testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonNotAboveCursor))
+			readFailedBefore := testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonReadFailed))
 			fake := newFakeClient()
 			fake.ledgerEnd = 50
 			fake.participantPrunedUpToInclusive = tc.prunedUpToInclusive
@@ -279,7 +281,8 @@ func TestRunResumesPrunedCursorAtParticipantPrunedOffset(t *testing.T) {
 			requireResubscribedAt(t, fake, tc.wantBeginExclusive)
 			assert.Equal(t, tc.wantSkipIncrease, testutil.ToFloat64(cantonPrunedResumeOffsetSkips)-skipsBefore)
 			assert.Equal(t, tc.wantSkippedOffsetsIncrease, testutil.ToFloat64(cantonPrunedResumeSkippedOffsets)-skippedOffsetsBefore)
-			assert.Equal(t, tc.wantNotAboveCursorIncrease, testutil.ToFloat64(cantonPrunedOffsetNotAboveResumeCursor)-notAboveCursorBefore)
+			assert.Equal(t, tc.wantNotAboveCursorIncrease, testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonNotAboveCursor))-notAboveCursorBefore)
+			assert.Equal(t, tc.wantReadFailedIncrease, testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonReadFailed))-readFailedBefore)
 		})
 	}
 }
@@ -305,39 +308,53 @@ func TestPrunedResumeCursorSkipLogsTheSkippedRangeAtErrorLevel(t *testing.T) {
 	assert.Equal(t, int64(200), fields["skippedOffsetCount"])
 }
 
-// The participant reports the resume offset pruned, but its pruned-up-to offset is not above the cursor: each run
-// restarts at the same cursor. The metric and the error log show this restart loop.
-func TestPrunedOffsetNotAboveTheResumeCursorLogsAndCounts(t *testing.T) {
+// The participant reports the resume offset pruned, but the cursor stays: its pruned-up-to offset is not above the
+// cursor, or its read fails. Each run can restart at the same cursor. The metric and the error log show this loop.
+func TestPrunedResumeOffsetKeptLogsAndCounts(t *testing.T) {
 	testCases := []struct {
-		name                       string
-		prunedUpToInclusive        int64
-		wantNotAboveCursorIncrease float64
-		wantNotAboveCursorLogCount int
+		name                   string
+		prunedUpToInclusive    int64
+		prunedUpToInclusiveErr error
+		wantReason             string
+		wantLogMessage         string
 	}{
-		{name: "pruned offset at the cursor", prunedUpToInclusive: 100, wantNotAboveCursorIncrease: 1, wantNotAboveCursorLogCount: 1},
-		{name: "pruned offset below the cursor", prunedUpToInclusive: 80, wantNotAboveCursorIncrease: 1, wantNotAboveCursorLogCount: 1},
+		{name: "pruned offset at the cursor", prunedUpToInclusive: 100, wantReason: prunedResumeOffsetKeptReasonNotAboveCursor, wantLogMessage: prunedOffsetNotAboveResumeCursorMessage},
+		{name: "pruned offset below the cursor", prunedUpToInclusive: 80, wantReason: prunedResumeOffsetKeptReasonNotAboveCursor, wantLogMessage: prunedOffsetNotAboveResumeCursorMessage},
+		{name: "pruned offset read fails", prunedUpToInclusiveErr: errors.New("unavailable"), wantReason: prunedResumeOffsetKeptReasonReadFailed, wantLogMessage: prunedOffsetReadFailedMessage},
 		{name: "pruned offset above the cursor", prunedUpToInclusive: 101},
 	}
+	reasons := []string{prunedResumeOffsetKeptReasonNotAboveCursor, prunedResumeOffsetKeptReasonReadFailed}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			w := newCursorTestWatcher(t, make(chan *common.MessagePublication, 1), nil)
 			fake := newFakeClient()
 			fake.participantPrunedUpToInclusive = testCase.prunedUpToInclusive
+			fake.participantPrunedUpToInclusiveErr = testCase.prunedUpToInclusiveErr
 			runID, _, _ := w.resumeCursor.claimForRun(100)
 			observedCore, observedLogs := observer.New(zapcore.ErrorLevel)
-			notAboveCursorBefore := testutil.ToFloat64(cantonPrunedOffsetNotAboveResumeCursor)
+			countsBefore := map[string]float64{}
+			for _, reason := range reasons {
+				countsBefore[reason] = testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(reason))
+			}
 
 			w.moveResumeCursorPastPrunedRange(context.Background(), zap.New(observedCore), fake, runID,
 				status.Error(codes.FailedPrecondition, testPrunedStreamErrorMessage))
 
-			assert.Equal(t, testCase.wantNotAboveCursorIncrease, testutil.ToFloat64(cantonPrunedOffsetNotAboveResumeCursor)-notAboveCursorBefore)
-			entries := observedLogs.FilterMessage(prunedOffsetNotAboveResumeCursorMessage).All()
-			require.Len(t, entries, testCase.wantNotAboveCursorLogCount)
-			if testCase.wantNotAboveCursorLogCount == 1 {
-				fields := entries[0].ContextMap()
-				assert.Equal(t, int64(100), fields["resumeOffset"])
-				assert.Equal(t, testCase.prunedUpToInclusive, fields["participantPrunedUpToInclusive"])
+			for _, reason := range reasons {
+				wantIncrease := 0.0
+				if reason == testCase.wantReason {
+					wantIncrease = 1
+				}
+				assert.Equal(t, wantIncrease, testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(reason))-countsBefore[reason], reason)
 			}
+			if testCase.wantLogMessage == "" {
+				assert.Zero(t, observedLogs.FilterMessage(prunedOffsetNotAboveResumeCursorMessage).Len())
+				assert.Zero(t, observedLogs.FilterMessage(prunedOffsetReadFailedMessage).Len())
+				return
+			}
+			entries := observedLogs.FilterMessage(testCase.wantLogMessage).All()
+			require.Len(t, entries, 1)
+			assert.Equal(t, int64(100), entries[0].ContextMap()["resumeOffset"])
 		})
 	}
 }
