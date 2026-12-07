@@ -18,6 +18,10 @@
 //	  -namespace-admin-party <party id> -namespace-manager-id <NttGovernance nextId>
 //	go run ./hack/canton_localnet_vaa -kind ntt-accept-admin -signing-set-index 1 -signing-key-indices 1 -sequence 8 \
 //	  -manager-address <canton manager> -config-epoch <NttManager configEpoch>
+//	go run ./hack/canton_localnet_vaa -kind ntt-set-paused -signing-set-index 1 -signing-key-indices 1 -sequence 9 \
+//	  -manager-address <canton manager> -config-epoch <NttManager configEpoch> -new-paused=true
+//	go run ./hack/canton_localnet_vaa -kind ntt-propose-admin -signing-set-index 1 -signing-key-indices 1 -sequence 10 \
+//	  -manager-address <canton manager> -config-epoch <NttManager configEpoch> -new-admin-party <party id>
 package main
 
 import (
@@ -54,45 +58,69 @@ const (
 	vaaKindClaimedRootDigest  vaaKind = "claimed-root-digest"
 	vaaKindNttNamespace       vaaKind = "ntt-namespace"
 	vaaKindNttAcceptAdmin     vaaKind = "ntt-accept-admin"
+	vaaKindNttSetPaused       vaaKind = "ntt-set-paused"
+	vaaKindNttProposeAdmin    vaaKind = "ntt-propose-admin"
 )
 
 // Length of the key table in node/pkg/devnet.InsecureDeterministicEcdsaKeyByIndex.
 const devnetDeterministicKeyCount = 19
 
 type kindSpecificFlag struct {
-	ownerKind vaaKind
-	required  bool
+	ownerKinds []vaaKind
+	required   bool
 }
 
-// Flags that only one kind reads.
+func (specificFlag kindSpecificFlag) appliesToKind(kind vaaKind) bool {
+	for _, ownerKind := range specificFlag.ownerKinds {
+		if ownerKind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func (specificFlag kindSpecificFlag) ownerKindsText() string {
+	ownerKindTexts := make([]string, 0, len(specificFlag.ownerKinds))
+	for _, ownerKind := range specificFlag.ownerKinds {
+		ownerKindTexts = append(ownerKindTexts, string(ownerKind))
+	}
+	return strings.Join(ownerKindTexts, ", ")
+}
+
+// Kinds that relay an NTT manager governance action: they name the manager and its configEpoch.
+var nttManagerGovernanceKinds = []vaaKind{vaaKindNttAcceptAdmin, vaaKindNttSetPaused, vaaKindNttProposeAdmin}
+
+// Flags that only some kinds read.
 var kindSpecificFlags = map[string]kindSpecificFlag{
-	"fee":                        {ownerKind: vaaKindSetMessageFee, required: true},
-	"new-set-index":              {ownerKind: vaaKindGuardianSetUpgrade, required: true},
-	"new-key-indices":            {ownerKind: vaaKindGuardianSetUpgrade, required: true},
-	"transfer-amount":            {ownerKind: vaaKindTransferFees, required: true},
-	"transfer-recipient":         {ownerKind: vaaKindTransferFees, required: true},
-	"new-contract":               {ownerKind: vaaKindContractUpgrade, required: true},
-	"emitter-chain":              {ownerKind: vaaKindNttTransfer},
-	"emitter-address":            {ownerKind: vaaKindNttTransfer, required: true},
-	"source-manager":             {ownerKind: vaaKindNttTransfer, required: true},
-	"recipient-manager":          {ownerKind: vaaKindNttTransfer, required: true},
-	"ntt-sender":                 {ownerKind: vaaKindNttTransfer},
-	"ntt-message-id":             {ownerKind: vaaKindNttTransfer},
-	"trimmed-decimals":           {ownerKind: vaaKindNttTransfer},
-	"trimmed-amount":             {ownerKind: vaaKindNttTransfer, required: true},
-	"source-token":               {ownerKind: vaaKindNttTransfer, required: true},
-	"recipient-party":            {ownerKind: vaaKindNttTransfer, required: true},
-	"recipient-chain":            {ownerKind: vaaKindNttTransfer},
-	"admin-party":                {ownerKind: vaaKindNttInstrumentID, required: true},
-	"instrument-nonce":           {ownerKind: vaaKindNttInstrumentID, required: true},
-	"consumer-party":             {ownerKind: vaaKindClaimedRootDigest, required: true},
-	"namespace":                  {ownerKind: vaaKindClaimedRootDigest, required: true},
-	"namespace-instrument-admin": {ownerKind: vaaKindNttNamespace, required: true},
-	"namespace-instrument-id":    {ownerKind: vaaKindNttNamespace, required: true},
-	"namespace-admin-party":      {ownerKind: vaaKindNttNamespace, required: true},
-	"namespace-manager-id":       {ownerKind: vaaKindNttNamespace, required: true},
-	"manager-address":            {ownerKind: vaaKindNttAcceptAdmin, required: true},
-	"config-epoch":               {ownerKind: vaaKindNttAcceptAdmin, required: true},
+	"fee":                        {ownerKinds: []vaaKind{vaaKindSetMessageFee}, required: true},
+	"new-set-index":              {ownerKinds: []vaaKind{vaaKindGuardianSetUpgrade}, required: true},
+	"new-key-indices":            {ownerKinds: []vaaKind{vaaKindGuardianSetUpgrade}, required: true},
+	"transfer-amount":            {ownerKinds: []vaaKind{vaaKindTransferFees}, required: true},
+	"transfer-recipient":         {ownerKinds: []vaaKind{vaaKindTransferFees}, required: true},
+	"new-contract":               {ownerKinds: []vaaKind{vaaKindContractUpgrade}, required: true},
+	"emitter-chain":              {ownerKinds: []vaaKind{vaaKindNttTransfer}},
+	"emitter-address":            {ownerKinds: []vaaKind{vaaKindNttTransfer}, required: true},
+	"source-manager":             {ownerKinds: []vaaKind{vaaKindNttTransfer}, required: true},
+	"recipient-manager":          {ownerKinds: []vaaKind{vaaKindNttTransfer}, required: true},
+	"ntt-sender":                 {ownerKinds: []vaaKind{vaaKindNttTransfer}},
+	"ntt-message-id":             {ownerKinds: []vaaKind{vaaKindNttTransfer}},
+	"trimmed-decimals":           {ownerKinds: []vaaKind{vaaKindNttTransfer}},
+	"trimmed-amount":             {ownerKinds: []vaaKind{vaaKindNttTransfer}, required: true},
+	"source-token":               {ownerKinds: []vaaKind{vaaKindNttTransfer}, required: true},
+	"recipient-party":            {ownerKinds: []vaaKind{vaaKindNttTransfer}, required: true},
+	"recipient-chain":            {ownerKinds: []vaaKind{vaaKindNttTransfer}},
+	"admin-party":                {ownerKinds: []vaaKind{vaaKindNttInstrumentID}, required: true},
+	"instrument-nonce":           {ownerKinds: []vaaKind{vaaKindNttInstrumentID}, required: true},
+	"consumer-party":             {ownerKinds: []vaaKind{vaaKindClaimedRootDigest}, required: true},
+	"namespace":                  {ownerKinds: []vaaKind{vaaKindClaimedRootDigest}, required: true},
+	"namespace-instrument-admin": {ownerKinds: []vaaKind{vaaKindNttNamespace}, required: true},
+	"namespace-instrument-id":    {ownerKinds: []vaaKind{vaaKindNttNamespace}, required: true},
+	"namespace-admin-party":      {ownerKinds: []vaaKind{vaaKindNttNamespace}, required: true},
+	"namespace-manager-id":       {ownerKinds: []vaaKind{vaaKindNttNamespace}, required: true},
+	"manager-address":            {ownerKinds: nttManagerGovernanceKinds, required: true},
+	"config-epoch":               {ownerKinds: nttManagerGovernanceKinds, required: true},
+	"new-paused":                 {ownerKinds: []vaaKind{vaaKindNttSetPaused}, required: true},
+	"new-admin-party":            {ownerKinds: []vaaKind{vaaKindNttProposeAdmin}, required: true},
 }
 
 type vaaRequest struct {
@@ -124,9 +152,13 @@ type vaaRequest struct {
 	nttNamespaceInstrumentID    string
 	nttNamespaceAdminParty      string
 	nttNamespaceManagerID       uint64
-	// ntt-accept-admin only.
-	nttAcceptAdminManagerAddress [32]byte
-	nttAcceptAdminConfigEpoch    uint64
+	// ntt-accept-admin, ntt-set-paused and ntt-propose-admin.
+	nttGovernanceManagerAddress [32]byte
+	nttGovernanceConfigEpoch    uint64
+	// ntt-set-paused only.
+	nttGovernanceNewPaused bool
+	// ntt-propose-admin only.
+	nttGovernanceNewAdmin governancePartyID
 }
 
 type signedVAAOutput struct {
@@ -140,11 +172,12 @@ func parseVAAKind(kindText string) (vaaKind, error) {
 	switch kind := vaaKind(kindText); kind {
 	case vaaKindGuardianSetUpgrade, vaaKindSetMessageFee, vaaKindTransferFees, vaaKindContractUpgrade,
 		vaaKindMessage, vaaKindNttTransfer, vaaKindNttInstrumentID, vaaKindClaimedRootDigest,
-		vaaKindNttNamespace, vaaKindNttAcceptAdmin:
+		vaaKindNttNamespace, vaaKindNttAcceptAdmin, vaaKindNttSetPaused, vaaKindNttProposeAdmin:
 		return kind, nil
 	default:
 		return "", fmt.Errorf("unknown kind %q (use guardian-set-upgrade, set-message-fee, transfer-fees, contract-upgrade, "+
-			"message, ntt-transfer, ntt-instrument-id, claimed-root-digest, ntt-namespace or ntt-accept-admin)", kindText)
+			"message, ntt-transfer, ntt-instrument-id, claimed-root-digest, ntt-namespace, ntt-accept-admin, ntt-set-paused "+
+			"or ntt-propose-admin)", kindText)
 	}
 }
 
@@ -292,7 +325,7 @@ func parseSignerPositions(flagValue string, setSize int) ([]uint8, error) {
 func parseVAARequest(commandLine []string) (vaaRequest, error) {
 	flagSet := flag.NewFlagSet("canton_localnet_vaa", flag.ContinueOnError)
 	flagSet.SetOutput(io.Discard)
-	kindText := flagSet.String("kind", "", "guardian-set-upgrade, set-message-fee, transfer-fees, contract-upgrade, message, ntt-transfer, ntt-instrument-id, claimed-root-digest, ntt-namespace or ntt-accept-admin")
+	kindText := flagSet.String("kind", "", "guardian-set-upgrade, set-message-fee, transfer-fees, contract-upgrade, message, ntt-transfer, ntt-instrument-id, claimed-root-digest, ntt-namespace, ntt-accept-admin, ntt-set-paused or ntt-propose-admin")
 	messageFee := flagSet.Uint64("fee", 0, "set-message-fee only, required: the new fee in 10^-10 fee-instrument units")
 	signingSetIndexText := flagSet.String("signing-set-index", "0", "guardian set index the VAA names")
 	signingKeyIndicesText := flagSet.String("signing-key-indices", "0", "deterministic key indices of the signing set, in guardian order")
@@ -312,8 +345,10 @@ func parseVAARequest(commandLine []string) (vaaRequest, error) {
 	namespaceInstrumentID := flagSet.String("namespace-instrument-id", "", "ntt-namespace only, required: instrument id")
 	namespaceAdminParty := flagSet.String("namespace-admin-party", "", "ntt-namespace only, required: registering admin party id")
 	namespaceManagerID := flagSet.Uint64("namespace-manager-id", 0, "ntt-namespace only, required: NttGovernance nextId at registration")
-	acceptAdminManagerAddress := flagSet.String("manager-address", "", "ntt-accept-admin only, required: Canton manager address (32 bytes, lowercase hex)")
-	acceptAdminConfigEpoch := flagSet.Uint64("config-epoch", 0, "ntt-accept-admin only, required: the NttManager configEpoch")
+	governanceManagerAddress := flagSet.String("manager-address", "", "ntt-accept-admin, ntt-set-paused and ntt-propose-admin, required: Canton manager address (32 bytes, lowercase hex)")
+	governanceConfigEpoch := flagSet.Uint64("config-epoch", 0, "ntt-accept-admin, ntt-set-paused and ntt-propose-admin, required: the NttManager configEpoch")
+	governanceNewPaused := flagSet.Bool("new-paused", false, "ntt-set-paused only, required: true pauses, false unpauses")
+	governanceNewAdminParty := flagSet.String("new-admin-party", "", "ntt-propose-admin only, required: the proposed admin party id (ASCII, 1 to 255 bytes)")
 	if err := flagSet.Parse(commandLine); err != nil {
 		return vaaRequest{}, err
 	}
@@ -327,12 +362,12 @@ func parseVAARequest(commandLine []string) (vaaRequest, error) {
 	explicitFlags := make(map[string]bool)
 	flagSet.Visit(func(setFlag *flag.Flag) { explicitFlags[setFlag.Name] = true })
 	for flagName := range explicitFlags {
-		if specificFlag, kindSpecific := kindSpecificFlags[flagName]; kindSpecific && specificFlag.ownerKind != kind {
-			return vaaRequest{}, fmt.Errorf("flag -%s applies only to -kind %s", flagName, specificFlag.ownerKind)
+		if specificFlag, kindSpecific := kindSpecificFlags[flagName]; kindSpecific && !specificFlag.appliesToKind(kind) {
+			return vaaRequest{}, fmt.Errorf("flag -%s applies only to -kind %s", flagName, specificFlag.ownerKindsText())
 		}
 	}
 	for flagName, specificFlag := range kindSpecificFlags {
-		if specificFlag.required && specificFlag.ownerKind == kind && !explicitFlags[flagName] {
+		if specificFlag.required && specificFlag.appliesToKind(kind) && !explicitFlags[flagName] {
 			return vaaRequest{}, fmt.Errorf("-kind %s requires -%s", kind, flagName)
 		}
 	}
@@ -407,11 +442,19 @@ func parseVAARequest(commandLine []string) (vaaRequest, error) {
 		request.nttNamespaceAdminParty = *namespaceAdminParty
 		request.nttNamespaceManagerID = *namespaceManagerID
 	}
-	if kind == vaaKindNttAcceptAdmin {
-		if request.nttAcceptAdminManagerAddress, err = parseBytes32Hex(*acceptAdminManagerAddress); err != nil {
+	if kindSpecificFlags["manager-address"].appliesToKind(kind) {
+		if request.nttGovernanceManagerAddress, err = parseBytes32Hex(*governanceManagerAddress); err != nil {
 			return vaaRequest{}, fmt.Errorf("manager-address: %w", err)
 		}
-		request.nttAcceptAdminConfigEpoch = *acceptAdminConfigEpoch
+		request.nttGovernanceConfigEpoch = *governanceConfigEpoch
+	}
+	if kind == vaaKindNttSetPaused {
+		request.nttGovernanceNewPaused = *governanceNewPaused
+	}
+	if kind == vaaKindNttProposeAdmin {
+		if request.nttGovernanceNewAdmin, err = parseGovernancePartyID(*governanceNewAdminParty); err != nil {
+			return vaaRequest{}, fmt.Errorf("new-admin-party: %w", err)
+		}
 	}
 	return request, nil
 }
@@ -468,7 +511,13 @@ func buildPayload(request vaaRequest) (vaa.ChainID, vaa.Address, []byte, error) 
 		return request.nttEmitterChain, request.nttEmitterAddress, encodeWormholeTransceiverMessage(request.nttTransfer), nil
 	case vaaKindNttAcceptAdmin:
 		return vaa.GovernanceChain, vaa.GovernanceEmitter, encodeNttAcceptAdminToGovernance(uint16(vaa.ChainIDCanton),
-			request.nttAcceptAdminManagerAddress, request.nttAcceptAdminConfigEpoch), nil
+			request.nttGovernanceManagerAddress, request.nttGovernanceConfigEpoch), nil
+	case vaaKindNttSetPaused:
+		return vaa.GovernanceChain, vaa.GovernanceEmitter, encodeNttSetPausedByGovernance(uint16(vaa.ChainIDCanton),
+			request.nttGovernanceManagerAddress, request.nttGovernanceConfigEpoch, request.nttGovernanceNewPaused), nil
+	case vaaKindNttProposeAdmin:
+		return vaa.GovernanceChain, vaa.GovernanceEmitter, encodeNttProposeAdminTransferByGovernance(uint16(vaa.ChainIDCanton),
+			request.nttGovernanceManagerAddress, request.nttGovernanceConfigEpoch, request.nttGovernanceNewAdmin), nil
 	case vaaKindNttInstrumentID, vaaKindClaimedRootDigest, vaaKindNttNamespace:
 		return 0, vaa.Address{}, nil, fmt.Errorf("kind %q has no VAA payload", request.kind)
 	default:
