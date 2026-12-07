@@ -231,6 +231,34 @@ func ParseGuardianGovernanceReplayNamespace(text string) (ReplayNamespace, error
 	return ReplayNamespace{}, fmt.Errorf("replay namespace %q is outside the guardianGovernance namespace set", text)
 }
 
+// GuardianGovernanceKeepPriority ranks the GuardianGovernanceReplayNode families within a snapshot or index budget.
+// A lower value is kept first.
+type GuardianGovernanceKeepPriority int
+
+const (
+	KeepPriorityCoreGovernanceTrie GuardianGovernanceKeepPriority = iota + 1
+	KeepPriorityClaimedRootsAndNttGovernanceTries
+	KeepPriorityNttManagerTries
+)
+
+func (priority GuardianGovernanceKeepPriority) String() string {
+	switch priority {
+	case KeepPriorityCoreGovernanceTrie:
+		return "core_governance_trie"
+	case KeepPriorityClaimedRootsAndNttGovernanceTries:
+		return "claimed_roots_and_ntt_governance_tries"
+	case KeepPriorityNttManagerTries:
+		return "ntt_manager_tries"
+	default:
+		return fmt.Sprintf("unknown_guardian_governance_keep_priority_%d", int(priority))
+	}
+}
+
+// GuardianGovernanceKeepPriority is the keep priority of the trie family of namespace.
+func (namespace ReplayNamespace) GuardianGovernanceKeepPriority() GuardianGovernanceKeepPriority {
+	return KeepPriorityNttManagerTries
+}
+
 // IsCoreGovernanceReplayNamespace is true for the namespace of the core governance trie.
 func (namespace ReplayNamespace) IsCoreGovernanceReplayNamespace() bool {
 	return namespace.text == CoreGovernanceReplayNamespace

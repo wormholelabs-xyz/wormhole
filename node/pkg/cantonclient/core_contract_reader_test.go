@@ -620,7 +620,7 @@ func TestJoinTruncatedSnapshot(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			snapshot, err := joinTruncatedSnapshot(guardianGovernance, tc.replayNodeLimit, tc.replayNodes, tc.singletonSnapshot, tc.truncation)
+			snapshot, err := joinTruncatedSnapshot(guardianGovernance, tc.replayNodeLimit, tc.replayNodes, tc.singletonSnapshot, tc.truncation, false)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				assert.Equal(t, ActiveCoreContracts{}, snapshot)

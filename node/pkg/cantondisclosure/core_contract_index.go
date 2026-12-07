@@ -276,7 +276,7 @@ func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts [
 	index.bootstrapFullReadEndedEarly = replayNodeTruncation.EndsTheFullReadEarly()
 	// Singletons, then core governance trie nodes, then the other GuardianGovernanceReplayNodes: a node earlier in the snapshot
 	// must not take the bytes of a contract that a governance relay needs.
-	for _, admissionPhase := range []bootstrapAdmissionPhase{admitSingletons, admitCoreGovernanceReplayNodes, admitOtherReplayNodes} {
+	for _, admissionPhase := range []bootstrapAdmissionPhase{admitSingletons, admitCoreGovernanceReplayNodes, admitNttManagerReplayNodes} {
 		for contractIndex, contract := range contracts {
 			if bootstrapAdmissionPhaseOf(contract) != admissionPhase {
 				continue
@@ -335,7 +335,7 @@ func (index *CoreContractIndex) applyTransactionUpdates(offset int64, updates []
 		}
 		appliedUpdateCount++
 	}
-	for _, admissionPhase := range []bootstrapAdmissionPhase{admitSingletons, admitCoreGovernanceReplayNodes, admitOtherReplayNodes} {
+	for _, admissionPhase := range []bootstrapAdmissionPhase{admitSingletons, admitCoreGovernanceReplayNodes, admitNttManagerReplayNodes} {
 		for updateIndex, update := range updates {
 			if update.kind != cantonclient.CoreContractUpdateKindCreated || bootstrapAdmissionPhaseOf(update.created) != admissionPhase {
 				continue
@@ -367,7 +367,8 @@ type bootstrapAdmissionPhase int
 const (
 	admitSingletons bootstrapAdmissionPhase = iota + 1
 	admitCoreGovernanceReplayNodes
-	admitOtherReplayNodes
+	admitClaimedRootsAndNttGovernanceReplayNodes
+	admitNttManagerReplayNodes
 )
 
 func bootstrapAdmissionPhaseOf(contract IndexedCoreContract) bootstrapAdmissionPhase {
@@ -378,7 +379,7 @@ func bootstrapAdmissionPhaseOf(contract IndexedCoreContract) bootstrapAdmissionP
 	case location.namespace.IsCoreGovernanceReplayNamespace():
 		return admitCoreGovernanceReplayNodes
 	default:
-		return admitOtherReplayNodes
+		return admitNttManagerReplayNodes
 	}
 }
 
@@ -729,7 +730,8 @@ type frozenResnapshotState struct {
 	guardianGovernance cantonclient.PartyID
 	// liveContractsByID is a shallow copy of the live contracts: each blob is immutable and each other field is a value.
 	// Nil for frozenResnapshotVariantFullReadProbe.
-	liveContractsByID map[cantonclient.ContractID]IndexedCoreContract
+	liveContractsByID  map[cantonclient.ContractID]IndexedCoreContract
+	liveSingletonsByID map[cantonclient.ContractID]IndexedCoreContract
 }
 
 // freezeForResnapshot copies the compared state at the index offset. The index must be live, and a replay node

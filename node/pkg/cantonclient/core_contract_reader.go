@@ -169,6 +169,14 @@ func (snapshot ActiveCoreContracts) ReplayNodeTruncation() ReplayNodeTruncation 
 	return snapshot.replayNodeTruncation
 }
 
+// ReplayNodeTruncationCauses is every cause of ReplayNodesTruncated.
+func (snapshot ActiveCoreContracts) ReplayNodeTruncationCauses() []ReplayNodeTruncation {
+	if snapshot.replayNodeTruncation == ReplayNodeTruncationNone {
+		return []ReplayNodeTruncation{}
+	}
+	return []ReplayNodeTruncation{snapshot.replayNodeTruncation}
+}
+
 // activeCoreContractCollector keeps the GuardianGovernanceReplayNodes within replayNodeLimit and at most
 // maxActiveSingletonContractsPerTemplate instances of each singleton template.
 // The zero limit makes a singleton-only collector that refuses every GuardianGovernanceReplayNode.
@@ -523,7 +531,7 @@ func (reader *grpcCoreContractReader) ReadActiveCoreContracts(ctx context.Contex
 	if _, err := reader.receiveActiveCoreContracts(singletonCtx, activeAtOffset, reader.decoder.singletonEventFormat(), singletonCollector); err != nil {
 		return ActiveCoreContracts{}, fmt.Errorf("singleton read: %w", err)
 	}
-	snapshot, err := joinTruncatedSnapshot(reader.decoder.guardianGovernance, replayNodeLimit, collector.collectedReplayNodes(), singletonCollector.collectedActiveCoreContracts(), fullReadEnd)
+	snapshot, err := joinTruncatedSnapshot(reader.decoder.guardianGovernance, replayNodeLimit, collector.collectedReplayNodes(), singletonCollector.collectedActiveCoreContracts(), fullReadEnd, false)
 	if err != nil {
 		return ActiveCoreContracts{}, fmt.Errorf("GetActiveContracts(%d): %w", activeAtOffset, err)
 	}
@@ -552,7 +560,7 @@ func (reader *grpcCoreContractReader) receiveFullRead(ctx context.Context, activ
 
 // joinTruncatedSnapshot is the snapshot of a full read that ended early: the singletons of singletonSnapshot, then
 // replayNodes from the full read. It refuses inputs that the collectors cannot produce.
-func joinTruncatedSnapshot(guardianGovernance PartyID, replayNodeLimit ReplayNodeSnapshotLimit, replayNodes []CreatedCoreContract, singletonSnapshot ActiveCoreContracts, replayNodeTruncation ReplayNodeTruncation) (ActiveCoreContracts, error) {
+func joinTruncatedSnapshot(guardianGovernance PartyID, replayNodeLimit ReplayNodeSnapshotLimit, replayNodes []CreatedCoreContract, singletonSnapshot ActiveCoreContracts, replayNodeTruncation ReplayNodeTruncation, replayNodeLimitReachedBeforeTheEnd bool) (ActiveCoreContracts, error) {
 	if !replayNodeTruncation.EndsTheFullReadEarly() {
 		return ActiveCoreContracts{}, fmt.Errorf("truncation %s does not end the full read early", replayNodeTruncation)
 	}

@@ -283,7 +283,12 @@ func runTestWriter(t *testing.T, reader *fakeCoreContractLedgerReader, byteCapBy
 
 func runTestWriterOn(t *testing.T, reader *fakeCoreContractLedgerReader, served *ServedIndex, byteCapBytes int64, timing IndexWriterTiming) func() error {
 	t.Helper()
-	writer, err := NewCoreContractIndexWriter(reader, served, testPartyID(t, testGuardianGovernance), byteCapBytes, timing, zap.NewNop())
+	return runTestWriterOnWithLogger(t, reader, served, byteCapBytes, timing, zap.NewNop())
+}
+
+func runTestWriterOnWithLogger(t *testing.T, reader *fakeCoreContractLedgerReader, served *ServedIndex, byteCapBytes int64, timing IndexWriterTiming, logger *zap.Logger) func() error {
+	t.Helper()
+	writer, err := NewCoreContractIndexWriter(reader, served, testPartyID(t, testGuardianGovernance), byteCapBytes, timing, logger)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	runResult := make(chan error, 1)

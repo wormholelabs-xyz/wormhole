@@ -191,6 +191,16 @@ guardian_governance_replay_node_event() {
   jq -cn --arg cid "$1" --arg gg "$2" --arg namespace "$3" --arg prefix "$4" \
     '{contractId: $cid, createArgument: {guardianGovernance: $gg, namespace: $namespace, prefix: {value: $prefix}}}'
 }
+# guardian_governance_replay_node_event_with_text_prefix <contract-id> <guardian-governance> <namespace> <prefix>: the
+# prefix as plain text, the shape of a DigestNibblePrefix in some Ledger API JSON encodings.
+guardian_governance_replay_node_event_with_text_prefix() {
+  guardian_governance_replay_node_event "$1" "$2" "$3" "$4" | jq -c '.createArgument.prefix |= .value'
+}
+# guardian_governance_replay_node_event_with_numeric_prefix <contract-id> <guardian-governance> <namespace>: a prefix
+# in neither shape.
+guardian_governance_replay_node_event_with_numeric_prefix() {
+  guardian_governance_replay_node_event "$1" "$2" "$3" "" | jq -c '.createArgument.prefix = 7'
+}
 # integrator_replay_node_event <contract-id> <consumer> <guardian-governance> <namespace> <prefix>: ReplayNode shape.
 integrator_replay_node_event() {
   guardian_governance_replay_node_event "$1" "$3" "$4" "$5" | jq -c --arg consumer "$2" '.createArgument.consumer = $consumer'
@@ -223,6 +233,11 @@ readonly COVERING_GUARDIAN_GOVERNANCE_NODE_CASES=(
   "no node events|[]|wormhole-core:replay-roots|$DIGEST_STARTING_A|5|-|found 0"
   "uppercase digest|[$(guardian_governance_replay_node_event 00cc "$GG" "$NTT_MANAGER_NAMESPACE" "")]|$NTT_MANAGER_NAMESPACE|${DIGEST_STARTING_A^^}|1|-|replay digest is not 64 lowercase hex"
   "empty namespace|[$(guardian_governance_replay_node_event 00cc "$GG" "" "")]||$DIGEST_STARTING_A|1|-|replay namespace is empty"
+  "claimed-roots root with a text prefix|[$(guardian_governance_replay_node_event_with_text_prefix 00a1 "$GG" wormhole-core:replay-roots "")]|wormhole-core:replay-roots|$DIGEST_STARTING_A|0|00a1|-"
+  "NTT manager child with a text prefix after a split|[$(guardian_governance_replay_node_event_with_text_prefix 00a0 "$GG" "$NTT_MANAGER_NAMESPACE" a),$(guardian_governance_replay_node_event_with_text_prefix 00b0 "$GG" "$NTT_MANAGER_NAMESPACE" b)]|$NTT_MANAGER_NAMESPACE|$DIGEST_STARTING_A|0|00a0|-"
+  "text prefix that does not cover the digest|[$(guardian_governance_replay_node_event_with_text_prefix 00b0 "$GG" wormhole-core:replay-roots b)]|wormhole-core:replay-roots|$DIGEST_STARTING_A|5|-|expected one covering GuardianGovernanceReplayNode in wormhole-core:replay-roots, found 0"
+  "both prefix shapes cover the digest|[$(guardian_governance_replay_node_event 00aa "$GG" wormhole-core:replay-roots ""),$(guardian_governance_replay_node_event_with_text_prefix 00a0 "$GG" wormhole-core:replay-roots a)]|wormhole-core:replay-roots|$DIGEST_STARTING_A|5|-|expected one covering GuardianGovernanceReplayNode in wormhole-core:replay-roots, found 2"
+  "numeric prefix|[$(guardian_governance_replay_node_event_with_numeric_prefix 00cc "$GG" "$NTT_MANAGER_NAMESPACE")]|$NTT_MANAGER_NAMESPACE|$DIGEST_STARTING_A|5|-|prefix of 00cc is neither text nor {value: text}"
 )
 for covering_case in "${COVERING_GUARDIAN_GOVERNANCE_NODE_CASES[@]}"; do
   IFS='|' read -r case_name node_events namespace digest_hex expected_status expected_stdout stderr_fragment <<<"$covering_case"

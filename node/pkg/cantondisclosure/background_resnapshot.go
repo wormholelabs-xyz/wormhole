@@ -10,6 +10,8 @@ import (
 	"github.com/certusone/wormhole/node/pkg/cantonclient"
 )
 
+const logMessageResnapshotFullReadEndedEarly = "resnapshot full read ended early; the index keeps following the update stream without a comparison"
+
 // resnapshotOutcomeKind is what the writer does after a resnapshot comparison.
 type resnapshotOutcomeKind int
 
@@ -56,7 +58,7 @@ func rebuildResnapshotOutcome(reason IndexRebuildReason, err error, replayNodeTr
 	return resnapshotOutcome{kind: resnapshotOutcomeRebuild, rebuildReason: reason, err: err, replayNodeTruncation: replayNodeTruncation}
 }
 
-func suspendAndRebuildResnapshotOutcome(comparison SnapshotComparison) resnapshotOutcome {
+func suspendAndRebuildResnapshotOutcome(comparison SnapshotComparison, replayNodeTruncation cantonclient.ReplayNodeTruncation) resnapshotOutcome {
 	if comparison.MissingFromIndexCount() == 0 && comparison.StaleInIndexCount() == 0 {
 		panic("cantondisclosure: resnapshot suspension without a missing or stale contract")
 	}
@@ -129,7 +131,7 @@ func decideResnapshotOutcome(frozen frozenResnapshotState, snapshot convertedRes
 		panic("cantondisclosure: snapshot comparison at another offset than the frozen state")
 	}
 	if comparison.MissingFromIndexCount() > 0 || comparison.StaleInIndexCount() > 0 {
-		return suspendAndRebuildResnapshotOutcome(comparison)
+		return suspendAndRebuildResnapshotOutcome(comparison, truncation)
 	}
 	return noActionResnapshotOutcome(truncation, &comparison)
 }
@@ -222,7 +224,7 @@ func (writer *CoreContractIndexWriter) recordResnapshotOutcome(frozenOffset int6
 	truncation := outcome.replayNodeTruncation
 	if truncation.EndsTheFullReadEarly() {
 		snapshotReplayNodeTruncationsCounter.WithLabelValues(truncation.String()).Inc()
-		writer.logger.Warn("resnapshot full read ended early; the index keeps following the update stream without a comparison", zap.Int64("frozenOffset", frozenOffset), zap.String("cause", truncation.String()))
+		writer.logger.Warn(logMessageResnapshotFullReadEndedEarly, zap.Int64("frozenOffset", frozenOffset), zap.String("cause", truncation.String()))
 	}
 	if outcome.rebuildReason == IndexRebuildReasonSnapshotReplayNodeLimit {
 		snapshotReplayNodeTruncationsCounter.WithLabelValues(truncation.String()).Inc()
