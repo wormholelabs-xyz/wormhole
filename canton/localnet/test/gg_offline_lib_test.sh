@@ -444,6 +444,22 @@ check_case "retire: a new Emitter is created" 1 - "the retirement created 1 Emit
 check_case "retire: no events" 1 - "0 consuming RetireEmitter exercises on $RETIRED_EMITTER_CID" \
   check_emitter_retired_in '{"events": []}' "$RETIRED_EMITTER_CID"
 
+# Rejection helpers that core_retire_emitter.sh loads through gg_lib.sh.
+readonly RETIRED_CID_RESPONSE=$'{"code": "CONTRACT_NOT_FOUND", "cause": "Contract could not be found with id 00e1"}\n404'
+readonly ADDRESS_MISMATCH_RESPONSE=$'{"code": "DAML_FAILURE", "cause": "RetireEmitter address mismatch"}\n400'
+check_case "classify_submit_response: publish on the retired cid" 0 - - \
+  classify_submit_response "$RETIRED_CID_RESPONSE" "CONTRACT_NOT_FOUND"
+check_case "classify_submit_response: retire with another address" 0 - - \
+  classify_submit_response "$ADDRESS_MISMATCH_RESPONSE" "RetireEmitter address mismatch"
+check_case "classify_submit_response: another rejection" 1 - "lacks 'CONTRACT_NOT_FOUND'" \
+  classify_submit_response "$ADDRESS_MISMATCH_RESPONSE" "CONTRACT_NOT_FOUND"
+check_case "classify_submit_response: accepted command" 1 - "was accepted" \
+  classify_submit_response $'{"transaction": {}}\n200' "CONTRACT_NOT_FOUND"
+check_case "gg_lib.sh defines submit_local_expect_rejection" 0 - - \
+  grep -q '^submit_local_expect_rejection() {$' "$LOCALNET_TEST_DIR/../gg_lib.sh"
+check_case "ntt_lib.sh does not redefine submit_local_expect_rejection" 1 - - \
+  grep -q '^submit_local_expect_rejection() {$' "$LOCALNET_TEST_DIR/../ntt_lib.sh"
+
 if [[ "$failure_count" -ne 0 ]]; then
   echo "gg_offline_lib_test: $failure_count of $case_count cases failed" >&2
   exit 1
