@@ -295,6 +295,43 @@ ntt_requires_custody_party() {
   [[ "$1" == "0.11.0" ]]
 }
 
+# check_config_epoch_advanced_by_one <manager-before-json> <manager-after-json>: NttManager create arguments.
+check_config_epoch_advanced_by_one() {
+  local epoch_before epoch_after
+  epoch_before="$(jq -er '.configEpoch | tonumber' <<<"$1")" || { echo "configEpoch absent before" >&2; return 1; }
+  epoch_after="$(jq -er '.configEpoch | tonumber' <<<"$2")" || { echo "configEpoch absent after" >&2; return 1; }
+  if (( epoch_after != epoch_before + 1 )); then
+    echo "configEpoch $epoch_before -> $epoch_after, expected $((epoch_before + 1))" >&2
+    return 1
+  fi
+}
+
+# check_manager_paused_is <manager-json> <true|false>
+check_manager_paused_is() {
+  local actual_paused
+  [[ "$2" == true || "$2" == false ]] || { echo "expected paused true or false, got '$2'" >&2; return 1; }
+  actual_paused="$(jq -er '.paused | if type == "boolean" then tostring else error("paused is not a boolean") end' <<<"$1")" \
+    || return 1
+  [[ "$actual_paused" == "$2" ]] || { echo "paused is $actual_paused, expected $2" >&2; return 1; }
+}
+
+# check_manager_pending_admin_is <manager-json> <party>
+check_manager_pending_admin_is() {
+  local pending_admin
+  pending_admin="$(jq -r '.pendingAdmin' <<<"$1")"
+  [[ "$pending_admin" == "$2" ]] || { echo "pendingAdmin is $pending_admin, expected $2" >&2; return 1; }
+}
+
+# check_admin_handoff_completed <manager-json> <new-admin>: on lock/unlock the new admin also holds the reserve.
+check_admin_handoff_completed() {
+  local admin reserve_custodian
+  admin="$(jq -r .admin <<<"$1")"
+  reserve_custodian="$(jq -r .reserveCustodian <<<"$1")"
+  [[ "$admin" == "$2" ]] || { echo "admin is $admin, expected $2" >&2; return 1; }
+  [[ "$reserve_custodian" == "$2" ]] || { echo "reserveCustodian is $reserve_custodian, expected $2" >&2; return 1; }
+  jq -e '.pendingAdmin == null' <<<"$1" > /dev/null || { echo "pendingAdmin is not null after the handoff" >&2; return 1; }
+}
+
 # Amulet TransferPreapproval through a provider-accepted proposal (request_amulet_transfer_preapproval in ntt_lib.sh).
 # A custodian that is a wallet user loses its custody pot: the validator wallet automation merges its Amulets.
 # shellcheck disable=SC2034 # used by the scripts that source this file
