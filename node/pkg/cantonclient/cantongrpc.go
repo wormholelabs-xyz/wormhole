@@ -336,7 +336,7 @@ func checkStreamOffsetFollows(previousOffset int64, position UpdateStreamPositio
 	return true, nil
 }
 
-// VisitPublishesInRange keeps no transaction after its visit; memory is one received update (maxLedgerUpdateBytes).
+// VisitPublishesInRange holds one received update at a time, at most maxLedgerUpdateBytes.
 func (client *grpcClient) VisitPublishesInRange(ctx context.Context, beginExclusive int64, endInclusive int64, template TemplateID, choiceName string, visitTransaction func(CantonTransaction) error) error {
 	if beginExclusive < 0 {
 		return fmt.Errorf("GetUpdates: negative begin offset %d", beginExclusive)

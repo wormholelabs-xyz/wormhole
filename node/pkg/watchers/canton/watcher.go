@@ -340,7 +340,6 @@ func checkReadScopeAllowed(readScope cantonclient.ReadScope, unsafeDevMode bool)
 // defaultPackageMetadataRecheckInterval is the vetting metadata recheck period in production.
 const defaultPackageMetadataRecheckInterval = 60 * time.Second
 
-// defaultProcessorGuardianSetPollInterval is the poll period of the wait for the processor guardian set in production.
 const defaultProcessorGuardianSetPollInterval = time.Second
 
 // NewWatcher creates a new Canton watcher. Outside unsafe dev mode every
@@ -585,7 +584,7 @@ func (e *Watcher) Run(ctx context.Context) error {
 	reportAcceptedPackageIDs(logger, e.acceptedPackageIDs, time.Now())
 
 	// SECURITY: the processor drops observations until it has a guardian set, and the cursor would pass them (F-33).
-	// Assumes setC never carries nil: the processor stores a nil set in p.gs but not in its guardian set state.
+	// The processor keeps its set once it has one: it refuses a nil set from setC.
 	if err := e.waitForProcessorGuardianSet(ctx, logger); err != nil {
 		return err
 	}
@@ -693,7 +692,6 @@ func (e *Watcher) Run(ctx context.Context) error {
 	}
 }
 
-// processorGuardianSetWaitLogInterval is the period of the log line while Run waits for the processor guardian set.
 const processorGuardianSetWaitLogInterval = 30 * time.Second
 
 // waitForProcessorGuardianSet returns nil once the processor has a guardian set, or ctx.Err().
@@ -782,16 +780,17 @@ func (e *Watcher) publishStreamPosition(ctx context.Context, logger *zap.Logger,
 	if positionOffset <= 0 {
 		return 0, fmt.Errorf("canton_data_pump: stream offset %d is not positive", positionOffset)
 	}
+	// Matches the client's checkStreamOffsetFollows: the client forwards only positions above the previous one.
 	if positionOffset < streamOffset {
 		return 0, fmt.Errorf("canton_data_pump: stream offset %d precedes the committed offset %d", positionOffset, streamOffset)
+	}
+	if positionOffset == streamOffset {
+		return 0, fmt.Errorf("canton_data_pump: stream position repeats the committed offset %d", streamOffset)
 	}
 	switch streamPosition := position.(type) {
 	case cantonclient.OffsetCheckpoint, cantonclient.TransactionWithoutMessages:
 		return 0, nil
 	case cantonclient.CantonTransaction:
-		if positionOffset == streamOffset {
-			return 0, fmt.Errorf("canton_data_pump: transaction repeats the committed offset %d", streamOffset)
-		}
 		if len(streamPosition.Messages) == 0 {
 			return 0, fmt.Errorf("canton_data_pump: transaction at offset %d has no message", positionOffset)
 		}
@@ -857,8 +856,9 @@ func (e *Watcher) moveResumeCursorPastPrunedRange(ctx context.Context, logger *z
 		return
 	}
 	if prunedUpToInclusive <= resumeOffset {
+		cantonPrunedOffsetNotAboveResumeCursor.Inc()
 		p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
-		logger.Error("canton resume offset is pruned, but the participant pruned offset is not above it: the next run starts at the resume offset",
+		logger.Error(prunedOffsetNotAboveResumeCursorMessage,
 			zap.Int64("resumeOffset", resumeOffset), zap.Int64("participantPrunedUpToInclusive", prunedUpToInclusive), zap.Error(streamErr))
 		return
 	}

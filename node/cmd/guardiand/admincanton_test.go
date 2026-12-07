@@ -431,6 +431,17 @@ func TestParseCantonListingEndOffset(t *testing.T) {
 	}
 }
 
+func TestListPublishesRefusesAMissingListingEnd(t *testing.T) {
+	client := &fakeRangeClient{ledgerEnd: 20}
+	var output bytes.Buffer
+
+	err := listCantonPublishes(context.Background(), client, listedReadScope(t), 0, nil, listedPackageIDHex, &output)
+
+	require.ErrorContains(t, err, "the listing end is not set")
+	assert.Zero(t, output.Len())
+	assert.Empty(t, client.rangeRequests)
+}
+
 func TestParseListPublishesReadScope(t *testing.T) {
 	cases := []struct {
 		name        string
