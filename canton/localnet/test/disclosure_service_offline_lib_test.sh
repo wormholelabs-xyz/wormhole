@@ -170,6 +170,32 @@ check_case "created_replay_node_count_in of a split" 0 16 - created_replay_node_
 check_case "created_replay_node_count_in of another namespace" 0 1 - created_replay_node_count_in "$SPLIT_TRANSACTION" wormhole-core:replay-roots
 check_case "created_replay_node_count_in with no match" 0 0 - created_replay_node_count_in "$SPLIT_TRANSACTION" other
 
+# ClaimReplayRoot: consumes the gg claimed-roots node, creates its successor and the integrator root.
+CLAIM_TRANSACTION="$(jq -cn '{events: [
+    {ExercisedEvent: {templateId: "pkg:Wormhole.Core.State:ReplayRootRegistry", contractId: "registry", choice: "ClaimReplayRoot", consuming: false}},
+    {ExercisedEvent: {templateId: "pkg:Wormhole.Core.Replay:GuardianGovernanceReplayNode", contractId: "claimed-parent",
+      choice: "ConsumeGuardianGovernanceDigest", consuming: true}},
+    {CreatedEvent: {templateId: "pkg:Wormhole.Core.Replay:GuardianGovernanceReplayNode", contractId: "claimed-successor",
+      createArgument: {namespace: "wormhole-core:replay-roots"}}},
+    {CreatedEvent: {templateId: "pkg:Wormhole.Core.Replay:ReplayNode", contractId: "integrator-root", createArgument: {namespace: "ns"}}}]}')"
+# SubmitGovernanceVAA that splits the core governance root.
+GOVERNANCE_SPLIT_TRANSACTION="$(jq -cn '{events: ([
+    {ExercisedEvent: {templateId: "pkg:Wormhole.Core.Replay:GuardianGovernanceReplayNode", contractId: "governance-root",
+      choice: "ConsumeGuardianGovernanceDigest", consuming: true}}]
+    + [range(16) | {CreatedEvent: {templateId: "pkg:Wormhole.Core.Replay:GuardianGovernanceReplayNode", contractId: "governance-child-\(.)",
+      createArgument: {namespace: "wormhole-core:governance"}}}])}')"
+readonly OTHER_CONSUMING_EXERCISE='{"ExercisedEvent": {"templateId": "pkg:Wormhole.Core.State:Emitter", "contractId": "emitter", "choice": "PublishMessage", "consuming": true}}'
+check_case "archived_replay_node_ids of a claim lists the claimed-roots GuardianGovernanceReplayNode" 0 claimed-parent - \
+  archived_replay_node_ids "$CLAIM_TRANSACTION"
+check_case "archived_replay_node_ids of a governance split" 0 governance-root - archived_replay_node_ids "$GOVERNANCE_SPLIT_TRANSACTION"
+check_case "archived_replay_node_ids skips consuming exercises of other templates" 0 "" - \
+  archived_replay_node_ids "{\"events\": [$OTHER_CONSUMING_EXERCISE]}"
+check_case "created_replay_node_count_in counts the GuardianGovernanceReplayNode split" 0 16 - \
+  created_replay_node_count_in "$GOVERNANCE_SPLIT_TRANSACTION" wormhole-core:governance
+check_case "created_replay_node_count_in counts the claimed-roots successor" 0 1 - \
+  created_replay_node_count_in "$CLAIM_TRANSACTION" wormhole-core:replay-roots
+check_case "created_replay_node_count_in counts the integrator ReplayNode root" 0 1 - created_replay_node_count_in "$CLAIM_TRANSACTION" ns
+
 # Columns: case | outcome | requirement | expected status
 while IFS='|' read -r case_name outcome requirement expected_status; do
   check_case "check_hosting_change_outcome: $case_name" "$expected_status" - - check_hosting_change_outcome "$outcome" "$requirement"
