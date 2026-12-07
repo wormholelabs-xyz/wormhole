@@ -58,15 +58,6 @@ ntt_custody_signers_json() {
     'if length == 1 then {($party): (to_entries[0].value)} else error("expected one guardianGovernance signer entry, found \(length)") end'
 }
 
-# submit_local_expect_rejection <validator> <command-id> <act-as-json-array> <command-json> <disclosed-json> <expected-error-text>
-# Fails if the participant accepts the command, or if the rejection lacks the expected text.
-submit_local_expect_rejection() {
-  local response
-  response="$(submit_local_response "$1" "$2" "$3" "$4" "$5")" || return 1
-  classify_submit_response "$response" "$6" || return 1
-  echo "$2 rejected on $1 with '$6'"
-}
-
 # Wallet (validator) API, as the wallet user. validator_api_url <validator>
 validator_api_url() {
   echo "http://localhost:$(validator_port_prefix "$1")903/api/validator/v0"
