@@ -105,6 +105,7 @@ func TestEachMetricsRegistryGathersEveryDisclosureMetric(t *testing.T) {
 		"wormhole_canton_disclosure_read_party_hosting_read_failures_total", "wormhole_canton_disclosure_index_rebuilds_total",
 		"wormhole_canton_disclosure_index_build_failures_total", "wormhole_canton_disclosure_stream_reconnects_total",
 		"wormhole_canton_disclosure_resnapshot_differences_total", "wormhole_canton_disclosure_resnapshot_failures_total",
+		"wormhole_canton_disclosure_resnapshot_comparison_running", "wormhole_canton_disclosure_resnapshot_comparison_duration_seconds",
 		"wormhole_canton_disclosure_ledger_end_read_failures_total", "wormhole_canton_disclosure_snapshot_replay_node_truncations_total",
 	}
 	for registryIndex := 0; registryIndex < 2; registryIndex++ {

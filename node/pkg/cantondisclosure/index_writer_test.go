@@ -34,6 +34,8 @@ type fakeSubscriptionScript struct {
 	advances     []cantonclient.CoreContractLedgerAdvance
 	finalErr     error
 	advanceFeed  <-chan cantonclient.CoreContractLedgerAdvance
+	// finalErrGate, when not nil, holds finalErr until the gate closes.
+	finalErrGate chan struct{}
 }
 
 // fakeCoreContractLedgerReader replays scripted answers. The last snapshot response repeats; a subscribe
@@ -49,7 +51,13 @@ type fakeCoreContractLedgerReader struct {
 	subscribeBeginOffsets    []int64
 	ledgerEndReadCount       int
 	// snapshotReadGates[i], when not nil, holds snapshot read i until the gate closes.
-	snapshotReadGates     []chan struct{}
+	snapshotReadGates []chan struct{}
+	// gatedReadsIgnoreCancel: a gated read waits for its gate also after its ctx ends.
+	gatedReadsIgnoreCancel  bool
+	runningSnapshotReads    int
+	maxRunningSnapshotReads int
+	// onSubscribe, when not nil, runs at the start of each subscribe with the subscribe count, outside mutex.
+	onSubscribe           func(subscribeCount int)
 	readPartyUnhosted     bool
 	readPartyHostingErr   error
 	readPartyHostingReads int
@@ -111,17 +119,21 @@ func (reader *fakeCoreContractLedgerReader) ReadActiveCoreContracts(ctx context.
 	reader.mutex.Lock()
 	readIndex := len(reader.snapshotOffsets)
 	reader.snapshotOffsets = append(reader.snapshotOffsets, activeAtOffset)
+	reader.runningSnapshotReads++
+	reader.maxRunningSnapshotReads = max(reader.maxRunningSnapshotReads, reader.runningSnapshotReads)
+	defer func() {
+		reader.runningSnapshotReads--
+		reader.mutex.Unlock()
+	}()
 	if readIndex < len(reader.snapshotReadGates) && reader.snapshotReadGates[readIndex] != nil {
 		gate := reader.snapshotReadGates[readIndex]
 		reader.mutex.Unlock()
-		select {
-		case <-gate:
-		case <-ctx.Done():
-			return cantonclient.ActiveCoreContracts{}, ctx.Err()
-		}
+		gateErr := reader.waitForSnapshotReadGate(ctx, gate)
 		reader.mutex.Lock()
+		if gateErr != nil {
+			return cantonclient.ActiveCoreContracts{}, gateErr
+		}
 	}
-	defer reader.mutex.Unlock()
 	reader.snapshotReplayNodeLimits = append(reader.snapshotReplayNodeLimits, replayNodeLimit)
 	if len(reader.snapshotResponses) == 0 {
 		return cantonclient.ActiveCoreContracts{}, errors.New("fake reader: no scripted snapshot")
@@ -143,15 +155,35 @@ func (reader *fakeCoreContractLedgerReader) ReadActiveCoreContracts(ctx context.
 	return cantonclient.CollectActiveCoreContractsForTest(response.contracts, guardianGovernance, replayNodeLimit)
 }
 
+func (reader *fakeCoreContractLedgerReader) waitForSnapshotReadGate(ctx context.Context, gate chan struct{}) error {
+	reader.mutex.Lock()
+	ignoreCancel := reader.gatedReadsIgnoreCancel
+	reader.mutex.Unlock()
+	if ignoreCancel {
+		<-gate
+		return ctx.Err()
+	}
+	select {
+	case <-gate:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (reader *fakeCoreContractLedgerReader) SubscribeCoreContractUpdates(ctx context.Context, beginExclusive int64, out chan<- cantonclient.CoreContractLedgerAdvance) (*cantonclient.Subscription, error) {
 	reader.mutex.Lock()
 	reader.subscribeBeginOffsets = append(reader.subscribeBeginOffsets, beginExclusive)
+	subscribeCount, onSubscribe := len(reader.subscribeBeginOffsets), reader.onSubscribe
 	script := fakeSubscriptionScript{}
 	if len(reader.subscriptionScripts) > 0 {
 		script = reader.subscriptionScripts[0]
 		reader.subscriptionScripts = reader.subscriptionScripts[1:]
 	}
 	reader.mutex.Unlock()
+	if onSubscribe != nil {
+		onSubscribe(subscribeCount)
+	}
 	if script.subscribeErr != nil {
 		return nil, script.subscribeErr
 	}
@@ -167,6 +199,13 @@ func (reader *fakeCoreContractLedgerReader) SubscribeCoreContractUpdates(ctx con
 			}
 		}
 		if script.finalErr != nil {
+			if script.finalErrGate != nil {
+				select {
+				case <-streamCtx.Done():
+					return
+				case <-script.finalErrGate:
+				}
+			}
 			subscription.Fail(script.finalErr)
 			return
 		}
@@ -191,6 +230,24 @@ func (reader *fakeCoreContractLedgerReader) callCounts() (snapshotReads int, sub
 	reader.mutex.Lock()
 	defer reader.mutex.Unlock()
 	return len(reader.snapshotOffsets), len(reader.subscribeBeginOffsets)
+}
+
+func (reader *fakeCoreContractLedgerReader) recordedSnapshotOffsets() []int64 {
+	reader.mutex.Lock()
+	defer reader.mutex.Unlock()
+	return append([]int64(nil), reader.snapshotOffsets...)
+}
+
+func (reader *fakeCoreContractLedgerReader) recordedMaxRunningSnapshotReads() int {
+	reader.mutex.Lock()
+	defer reader.mutex.Unlock()
+	return reader.maxRunningSnapshotReads
+}
+
+func (reader *fakeCoreContractLedgerReader) setLedgerEnd(ledgerEnd int64) {
+	reader.mutex.Lock()
+	defer reader.mutex.Unlock()
+	reader.ledgerEnd = ledgerEnd
 }
 
 func (reader *fakeCoreContractLedgerReader) recordedSubscribeBeginOffsets() []int64 {
@@ -484,7 +541,7 @@ func TestWriterResnapshot(t *testing.T) {
 		}, expectedResnapshotFailed: true},
 		{name: "snapshot offset pruned", resnapshot: func(t *testing.T) fakeSnapshotResponse {
 			return fakeSnapshotResponse{err: status.Error(codes.FailedPrecondition, "PARTICIPANT_PRUNED_DATA_ACCESSED(9,0): pruned")}
-		}, expectRebuild: true},
+		}, expectedResnapshotFailed: true},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -500,12 +557,14 @@ func TestWriterResnapshot(t *testing.T) {
 				differencesBefore = testutil.ToFloat64(resnapshotDifferencesCounter.WithLabelValues(testCase.expectedDifferenceKind.String()))
 			}
 			failuresBefore := testutil.ToFloat64(resnapshotFailuresCounter)
+			prunedRebuildsBefore := rebuildCount(IndexRebuildReasonPrunedOffset)
 			served, stop := runTestWriter(t, reader, testLargeIndexByteCap, timing)
 			require.Eventually(t, func() bool {
 				snapshotReads, _ := reader.callCounts()
 				return snapshotReads >= 4
 			}, 5*time.Second, time.Millisecond)
 			require.NoError(t, stop())
+			require.Equal(t, prunedRebuildsBefore, rebuildCount(IndexRebuildReasonPrunedOffset), "a pruned resnapshot read starts no rebuild")
 
 			reader.mutex.Lock()
 			snapshotOffsets := append([]int64(nil), reader.snapshotOffsets...)

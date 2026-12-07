@@ -3,6 +3,7 @@ package cantondisclosure
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 
@@ -234,9 +235,14 @@ func (index *CoreContractIndex) CompareWithSnapshot(snapshotOffset int64, snapsh
 }
 
 func (index *CoreContractIndex) indexedContractsFromSnapshot(snapshot []cantonclient.CreatedCoreContract) ([]IndexedCoreContract, error) {
+	return indexedContractsFromSnapshotOf(snapshot, index.guardianGovernance)
+}
+
+// indexedContractsFromSnapshotOf converts every snapshot contract and requires guardianGovernance on each.
+func indexedContractsFromSnapshotOf(snapshot []cantonclient.CreatedCoreContract, guardianGovernance cantonclient.PartyID) ([]IndexedCoreContract, error) {
 	contracts := make([]IndexedCoreContract, 0, len(snapshot))
 	for contractIndex, created := range snapshot {
-		contract, err := indexedCoreContractFromCreated(created, index.guardianGovernance)
+		contract, err := indexedCoreContractFromCreated(created, guardianGovernance)
 		if err != nil {
 			return nil, fmt.Errorf("contract %d: %w", contractIndex, err)
 		}
@@ -702,6 +708,56 @@ func (index *CoreContractIndex) lookupResultLocked(contractID cantonclient.Contr
 		panic("cantondisclosure: live entry has another contract id than its key")
 	}
 	return CoreContractLookupResult{contract: contract, liveAtIndexOffset: index.offset}
+}
+
+// frozenResnapshotVariant is what a resnapshot read at the frozen offset decides.
+type frozenResnapshotVariant int
+
+const (
+	// frozenResnapshotVariantFullReadProbe: the bootstrap full read ended early. The read decides only whether a full
+	// read completes, so the frozen state holds no contracts.
+	frozenResnapshotVariantFullReadProbe frozenResnapshotVariant = iota + 1
+	// frozenResnapshotVariantComparableState: the frozen state holds the live contracts for a snapshot comparison.
+	frozenResnapshotVariantComparableState
+)
+
+// frozenResnapshotState is the compared state of an index at offset. The writer goroutine takes it; a background
+// comparison reads it while the index keeps applying advances.
+type frozenResnapshotState struct {
+	variant            frozenResnapshotVariant
+	offset             int64
+	guardianGovernance cantonclient.PartyID
+	// liveContractsByID is a shallow copy of the live contracts: each blob is immutable and each other field is a value.
+	// Nil for frozenResnapshotVariantFullReadProbe.
+	liveContractsByID map[cantonclient.ContractID]IndexedCoreContract
+}
+
+// freezeForResnapshot copies the compared state at the index offset. The index must be live, and a replay node
+// create skipped at the byte cap must be retried first, unless the bootstrap full read ended early.
+// The copy and the used-byte check are O(live contracts) under the read lock.
+func (index *CoreContractIndex) freezeForResnapshot() frozenResnapshotState {
+	index.mutex.RLock()
+	defer index.mutex.RUnlock()
+	if index.lifecycle != indexLifecycleLive {
+		panic(fmt.Sprintf("cantondisclosure: freeze an index with readiness %s for a resnapshot", index.readinessLocked()))
+	}
+	if index.bootstrapFullReadEndedEarly {
+		return frozenResnapshotState{variant: frozenResnapshotVariantFullReadProbe, offset: index.offset, guardianGovernance: index.guardianGovernance}
+	}
+	if index.replayNodeCreateSkippedAtByteCap {
+		panic("cantondisclosure: freeze an index that skipped a replay node create; retry the byte cap first")
+	}
+	index.checkUsedBytesMatchLiveContractsLocked()
+	liveContractsByID := maps.Clone(index.contractsByID)
+	if len(liveContractsByID) != len(index.contractsByID) {
+		panic("cantondisclosure: frozen live contracts differ in count from the index")
+	}
+	return frozenResnapshotState{
+		variant:            frozenResnapshotVariantComparableState,
+		offset:             index.offset,
+		guardianGovernance: index.guardianGovernance,
+		liveContractsByID:  liveContractsByID,
+	}
 }
 
 func (index *CoreContractIndex) compareWithIndexedSnapshot(snapshotOffset int64, snapshot []IndexedCoreContract) (SnapshotComparison, error) {

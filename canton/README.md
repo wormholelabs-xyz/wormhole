@@ -1004,11 +1004,12 @@ The index operates as follows:
    - The decoder refuses an update.
    - The connection attempts stop.
    - A periodic snapshot finds a contract that is missing from the index, or a contract that is stale in the index.
-5. A periodic event starts a background build: a byte cap retry, a snapshot difference, or a periodic snapshot that the participant pruned. The service continues to update the old index. It replaces the old index when the new index reaches the same offset.
-6. A snapshot difference stops all lookups of the old index until the replacement.
-7. If the ledger lag stays above `--ledgerLagBound` and the index offset does not move, the service connects the stream again.
-8. If a snapshot has more `GuardianGovernanceReplayNode` contracts than the replay node budget admits, the index keeps the nodes that fit. The service stops a snapshot read at 2^25 entries or after 15 minutes. Only the singletons and the `GuardianGovernanceReplayNode` contracts are in this count. The NTT manager tries are permissionless, so their growth can reach the limit. The service keeps the nodes that it received before the stop. Then it reads the three singletons again, with a time limit of 1 minute. The index gets the status `ready_full_read_ended_early`, and it follows the update stream. A lookup that finds no covering node gives 503. At each `--resnapshotInterval`, the service reads a new snapshot. If that read is complete, the service builds a new index. If that read stops early, the service keeps the index.
-9. The index accepts only the package IDs of the approved list in `guardiand`.
+5. At each `--resnapshotInterval`, the service compares a snapshot with the index in the background. It copies the live contracts of the index at the index offset, and it reads the snapshot at that offset. The index continues to apply updates during the read. A failed read changes nothing, also at a pruned offset. The service reads again at the next interval.
+6. A periodic event starts a background build: a byte cap retry or a snapshot difference. The service continues to update the old index. It replaces the old index when the new index reaches the same offset.
+7. A snapshot difference stops all lookups of the old index until the replacement.
+8. If the ledger lag stays above `--ledgerLagBound` and the index offset does not move, the service connects the stream again.
+9. If a snapshot has more `GuardianGovernanceReplayNode` contracts than the replay node budget admits, the index keeps the nodes that fit. The service stops a snapshot read at 2^25 entries or after 15 minutes. Only the singletons and the `GuardianGovernanceReplayNode` contracts are in this count. The NTT manager tries are permissionless, so their growth can reach the limit. The service keeps the nodes that it received before the stop. Then it reads the three singletons again, with a time limit of 1 minute. The index gets the status `ready_full_read_ended_early`, and it follows the update stream. A lookup that finds no covering node gives 503. At each `--resnapshotInterval`, the service reads a new snapshot. If that read is complete, the service builds a new index. If that read stops early, the service keeps the index.
+10. The index accepts only the package IDs of the approved list in `guardiand`.
 
 All routes accept `GET` only:
 
