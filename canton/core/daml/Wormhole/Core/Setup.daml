@@ -99,10 +99,9 @@ mkInitialReplayRootRegistry parties claimFee =
 -- SECURITY: the (guardianGovernance, namespace) claim of 'coreGovernanceReplayNamespace'
 -- and of each of @governanceNamespaces@ starts consumed, so no claim creates a second
 -- root of a governance trie.
-mkInitialClaimedRootsNode : Party -> [Text] -> ReplayNode
+mkInitialClaimedRootsNode : Party -> [Text] -> GuardianGovernanceReplayNode
 mkInitialClaimedRootsNode guardianGovernance governanceNamespaces =
-  ReplayNode with
-    consumer = guardianGovernance
+  GuardianGovernanceReplayNode with
     guardianGovernance
     namespace = claimedRootsNamespace
     prefix = parseHexTextOrAbort ""
@@ -110,18 +109,17 @@ mkInitialClaimedRootsNode guardianGovernance governanceNamespaces =
       [ parseHexTextOrAbort (hexTextOf (claimedRootDigest guardianGovernance governanceNamespace))
       | governanceNamespace <- coreGovernanceReplayNamespace :: governanceNamespaces ]
 
--- | Root of the governance trie @namespace@ of @guardianGovernance@ (consumer guardianGovernance).
+-- | Root of the governance trie @namespace@ of @guardianGovernance@.
 -- First genesis only; a re-genesis keeps the existing trie. Needs the @guardianGovernance@ signature.
-mkInitialGovernanceReplayNode : Party -> Text -> ReplayNode
+mkInitialGovernanceReplayNode : Party -> Text -> GuardianGovernanceReplayNode
 mkInitialGovernanceReplayNode guardianGovernance namespace =
-  ReplayNode with
-    consumer = guardianGovernance
+  GuardianGovernanceReplayNode with
     guardianGovernance
     namespace
     prefix = parseHexTextOrAbort ""
     consumed = Set.empty
 
 -- | Root of the core governance trie ('SubmitGovernanceVAA').
-mkInitialCoreGovernanceReplayNode : Party -> ReplayNode
+mkInitialCoreGovernanceReplayNode : Party -> GuardianGovernanceReplayNode
 mkInitialCoreGovernanceReplayNode guardianGovernance =
   mkInitialGovernanceReplayNode guardianGovernance coreGovernanceReplayNamespace

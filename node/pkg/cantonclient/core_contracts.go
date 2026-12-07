@@ -16,7 +16,7 @@ const (
 	CoreContractTemplateCoreState CoreContractTemplate = iota + 1
 	CoreContractTemplateEmitterRegistry
 	CoreContractTemplateReplayRootRegistry
-	CoreContractTemplateReplayNode
+	CoreContractTemplateGuardianGovernanceReplayNode
 )
 
 // Module names of canton/core/daml/Wormhole/Core/State.daml and Replay.daml.
@@ -30,7 +30,7 @@ var disclosedCoreContractTemplates = [...]CoreContractTemplate{
 	CoreContractTemplateCoreState,
 	CoreContractTemplateEmitterRegistry,
 	CoreContractTemplateReplayRootRegistry,
-	CoreContractTemplateReplayNode,
+	CoreContractTemplateGuardianGovernanceReplayNode,
 }
 
 // singletonCoreContractTemplates lists the disclosed core templates with one live instance per guardianGovernance.
@@ -40,7 +40,7 @@ var singletonCoreContractTemplates = [...]CoreContractTemplate{
 	CoreContractTemplateReplayRootRegistry,
 }
 
-// Compile-time assertion: the singleton templates are every disclosed template except ReplayNode.
+// Compile-time assertion: the singleton templates are every disclosed template except GuardianGovernanceReplayNode.
 var _ = [1]struct{}{}[len(disclosedCoreContractTemplates)-len(singletonCoreContractTemplates)-1]
 
 // ModuleName is the Daml module that declares the template.
@@ -48,7 +48,7 @@ func (template CoreContractTemplate) ModuleName() string {
 	switch template {
 	case CoreContractTemplateCoreState, CoreContractTemplateEmitterRegistry, CoreContractTemplateReplayRootRegistry:
 		return coreStateModuleName
-	case CoreContractTemplateReplayNode:
+	case CoreContractTemplateGuardianGovernanceReplayNode:
 		return coreReplayModuleName
 	default:
 		panic(fmt.Sprintf("cantonclient: unknown core contract template %d", int(template)))
@@ -64,8 +64,8 @@ func (template CoreContractTemplate) EntityName() string {
 		return "EmitterRegistry"
 	case CoreContractTemplateReplayRootRegistry:
 		return "ReplayRootRegistry"
-	case CoreContractTemplateReplayNode:
-		return "ReplayNode"
+	case CoreContractTemplateGuardianGovernanceReplayNode:
+		return "GuardianGovernanceReplayNode"
 	default:
 		panic(fmt.Sprintf("cantonclient: unknown core contract template %d", int(template)))
 	}
@@ -184,7 +184,7 @@ type ReplayNamespace struct {
 	text string
 }
 
-// ParseReplayNamespace applies the ReplayNode ensure rule. Daml T.length counts code points.
+// ParseReplayNamespace applies the namespace length rule of both trie templates. Daml T.length counts code points.
 func ParseReplayNamespace(text string) (ReplayNamespace, error) {
 	if !utf8.ValidString(text) {
 		return ReplayNamespace{}, errors.New("replay namespace is not valid UTF-8")
@@ -199,8 +199,37 @@ func ParseReplayNamespace(text string) (ReplayNamespace, error) {
 func (namespace ReplayNamespace) String() string { return namespace.text }
 
 // CoreGovernanceReplayNamespace is Daml Wormhole.Core.Replay.coreGovernanceReplayNamespace: the trie of
-// SubmitGovernanceVAA. Its nodes are kept ahead of the other ReplayNodes, so a governance relay always finds one.
+// SubmitGovernanceVAA. Its nodes are kept ahead of the other GuardianGovernanceReplayNodes, so a governance relay
+// always finds one.
 const CoreGovernanceReplayNamespace = "wormhole-core:governance"
+
+// Daml Wormhole.Core.Replay namespace constants of the closed GuardianGovernanceReplayNode namespace set.
+const (
+	ClaimedRootsReplayNamespace        = "wormhole-core:replay-roots"
+	NttManagerReplayNamespacePrefix    = "ntt:"
+	NttGovernanceReplayNamespacePrefix = "ntt-governance:"
+	nttReplayNamespaceHashNibbles      = 64
+)
+
+// ParseGuardianGovernanceReplayNamespace applies the GuardianGovernanceReplayNode ensure rule
+// (checkReplayNamespaceIsGuardianGovernanceOwned): the claimed-roots or core governance namespace, or an NTT manager
+// or NTT governance prefix followed by exactly 64 lowercase hex digits.
+func ParseGuardianGovernanceReplayNamespace(text string) (ReplayNamespace, error) {
+	namespace, err := ParseReplayNamespace(text)
+	if err != nil {
+		return ReplayNamespace{}, err
+	}
+	if text == ClaimedRootsReplayNamespace || text == CoreGovernanceReplayNamespace {
+		return namespace, nil
+	}
+	for _, namespacePrefix := range [...]string{NttManagerReplayNamespacePrefix, NttGovernanceReplayNamespacePrefix} {
+		hashNibbles, hasPrefix := strings.CutPrefix(text, namespacePrefix)
+		if hasPrefix && len(hashNibbles) == nttReplayNamespaceHashNibbles && IsLowercaseHex(hashNibbles) {
+			return namespace, nil
+		}
+	}
+	return ReplayNamespace{}, fmt.Errorf("replay namespace %q is outside the guardianGovernance namespace set", text)
+}
 
 // IsCoreGovernanceReplayNamespace is true for the namespace of the core governance trie.
 func (namespace ReplayNamespace) IsCoreGovernanceReplayNamespace() bool {
@@ -210,7 +239,7 @@ func (namespace ReplayNamespace) IsCoreGovernanceReplayNamespace() bool {
 // Wormhole.Core.Bytes.DigestNibblePrefix: 0 to 63 nibbles; "" is the trie root.
 const maxDigestNibblePrefixNibbles = 63
 
-// DigestNibblePrefix is the digest prefix that a ReplayNode covers, in lowercase hex nibbles.
+// DigestNibblePrefix is the digest prefix that a trie node covers, in lowercase hex nibbles.
 type DigestNibblePrefix struct {
 	nibbles string
 }
@@ -230,18 +259,15 @@ func (prefix DigestNibblePrefix) String() string { return prefix.nibbles }
 
 func (prefix DigestNibblePrefix) NibbleCount() int { return len(prefix.nibbles) }
 
-// ReplayNodeKey identifies the trie node of one (consumer, namespace) trie that covers prefix.
-type ReplayNodeKey struct {
-	consumer  PartyID
+// GuardianGovernanceReplayNodeKey identifies the node of the guardianGovernance trie namespace that covers prefix.
+type GuardianGovernanceReplayNodeKey struct {
 	namespace ReplayNamespace
 	prefix    DigestNibblePrefix
 }
 
-func (key ReplayNodeKey) Consumer() PartyID { return key.consumer }
+func (key GuardianGovernanceReplayNodeKey) Namespace() ReplayNamespace { return key.namespace }
 
-func (key ReplayNodeKey) Namespace() ReplayNamespace { return key.namespace }
-
-func (key ReplayNodeKey) Prefix() DigestNibblePrefix { return key.prefix }
+func (key GuardianGovernanceReplayNodeKey) Prefix() DigestNibblePrefix { return key.prefix }
 
 // CreatedCoreContract is one decoded active core contract.
 type CreatedCoreContract struct {
@@ -249,7 +275,7 @@ type CreatedCoreContract struct {
 	templateID         CoreTemplateID
 	synchronizerID     SynchronizerID
 	guardianGovernance PartyID
-	replayNodeKey      ReplayNodeKey
+	replayNodeKey      GuardianGovernanceReplayNodeKey
 	createdEventBlob   []byte
 }
 
@@ -261,10 +287,10 @@ func (contract CreatedCoreContract) SynchronizerID() SynchronizerID { return con
 
 func (contract CreatedCoreContract) GuardianGovernance() PartyID { return contract.guardianGovernance }
 
-// ReplayNodeKey is false for every template but ReplayNode.
-func (contract CreatedCoreContract) ReplayNodeKey() (ReplayNodeKey, bool) {
-	if contract.templateID.template != CoreContractTemplateReplayNode {
-		return ReplayNodeKey{}, false
+// GuardianGovernanceReplayNodeKey is false for every template but GuardianGovernanceReplayNode.
+func (contract CreatedCoreContract) GuardianGovernanceReplayNodeKey() (GuardianGovernanceReplayNodeKey, bool) {
+	if contract.templateID.template != CoreContractTemplateGuardianGovernanceReplayNode {
+		return GuardianGovernanceReplayNodeKey{}, false
 	}
 	return contract.replayNodeKey, true
 }
@@ -341,10 +367,10 @@ func (decoder coreContractDecoder) decodeCreatedCoreContract(event *apiv2.Create
 		guardianGovernance: guardianGovernance,
 		createdEventBlob:   createdEventBlob,
 	}
-	if templateID.template != CoreContractTemplateReplayNode {
+	if templateID.template != CoreContractTemplateGuardianGovernanceReplayNode {
 		return contract, nil
 	}
-	contract.replayNodeKey, err = decodeReplayNodeKey(createArguments, decoder.approved)
+	contract.replayNodeKey, err = decodeGuardianGovernanceReplayNodeKey(createArguments, decoder.approved)
 	if err != nil {
 		return CreatedCoreContract{}, fmt.Errorf("%s %s: %w", templateID, contractID, err)
 	}
@@ -377,21 +403,17 @@ var digestNibblePrefixVariant = singleConstructorVariant{
 	constructor: "DigestNibblePrefix",
 }
 
-// decodeReplayNodeKey reads consumer, namespace and prefix of Wormhole.Core.Replay.ReplayNode.
+// decodeGuardianGovernanceReplayNodeKey reads namespace and prefix of Wormhole.Core.Replay.GuardianGovernanceReplayNode.
 // The prefix variant can name the template package or, after party replication,
 // the representative package; both are approved core packages.
-func decodeReplayNodeKey(createArguments map[string]*apiv2.Value, approved ApprovedCorePackages) (ReplayNodeKey, error) {
-	consumer, err := partyIDField(createArguments, "consumer")
-	if err != nil {
-		return ReplayNodeKey{}, err
-	}
+func decodeGuardianGovernanceReplayNodeKey(createArguments map[string]*apiv2.Value, approved ApprovedCorePackages) (GuardianGovernanceReplayNodeKey, error) {
 	namespaceText, err := textField(createArguments, "namespace")
 	if err != nil {
-		return ReplayNodeKey{}, err
+		return GuardianGovernanceReplayNodeKey{}, err
 	}
-	namespace, err := ParseReplayNamespace(namespaceText)
+	namespace, err := ParseGuardianGovernanceReplayNamespace(namespaceText)
 	if err != nil {
-		return ReplayNodeKey{}, fmt.Errorf("field %q: %w", "namespace", err)
+		return GuardianGovernanceReplayNodeKey{}, fmt.Errorf("field %q: %w", "namespace", err)
 	}
 	prefixNibbles, err := singleConstructorVariantTextField(createArguments, "prefix", digestNibblePrefixVariant, func(variantPackageID string) error {
 		packageID, err := ParsePackageID(variantPackageID)
@@ -401,13 +423,13 @@ func decodeReplayNodeKey(createArguments map[string]*apiv2.Value, approved Appro
 		return approved.CheckCorePackageIDApproved(packageID)
 	})
 	if err != nil {
-		return ReplayNodeKey{}, err
+		return GuardianGovernanceReplayNodeKey{}, err
 	}
 	prefix, err := ParseDigestNibblePrefix(prefixNibbles)
 	if err != nil {
-		return ReplayNodeKey{}, fmt.Errorf("field %q: %w", "prefix", err)
+		return GuardianGovernanceReplayNodeKey{}, fmt.Errorf("field %q: %w", "prefix", err)
 	}
-	return ReplayNodeKey{consumer: consumer, namespace: namespace, prefix: prefix}, nil
+	return GuardianGovernanceReplayNodeKey{namespace: namespace, prefix: prefix}, nil
 }
 
 // recordFieldsByLabel requires a record with unique labels.

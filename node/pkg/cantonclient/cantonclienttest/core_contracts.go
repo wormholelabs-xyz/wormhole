@@ -26,12 +26,11 @@ type CoreContractLedger struct {
 }
 
 // CoreContractEvent describes one created or archived core contract event.
-// ConsumerText, NamespaceText and PrefixNibbles apply to ReplayNode only.
+// NamespaceText and PrefixNibbles apply to GuardianGovernanceReplayNode only.
 type CoreContractEvent struct {
 	Template               cantonclient.CoreContractTemplate
 	ContractIDHex          string
 	GuardianGovernanceText string
-	ConsumerText           string
 	NamespaceText          string
 	PrefixNibbles          string
 	CreatedEventBlob       []byte
@@ -46,7 +45,7 @@ func (ledger CoreContractLedger) readScope(t *testing.T) cantonclient.ReadScope 
 
 func (ledger CoreContractLedger) approvedCorePackages(t *testing.T) cantonclient.ApprovedCorePackages {
 	t.Helper()
-	approved, err := cantonclient.ParseApprovedCorePackages([]byte(`[{"packageId":"` + ledger.PackageIDHex + `","version":"0.14.0"}]`))
+	approved, err := cantonclient.ParseApprovedCorePackages([]byte(`[{"packageId":"` + ledger.PackageIDHex + `","version":"0.15.0"}]`))
 	require.NoError(t, err)
 	return approved
 }
@@ -69,14 +68,13 @@ func int64Value(number int64) *apiv2.Value {
 
 func (ledger CoreContractLedger) createArguments(event CoreContractEvent) *apiv2.Record {
 	fields := []*apiv2.RecordField{{Label: "guardianGovernance", Value: partyValue(event.GuardianGovernanceText)}}
-	if event.Template == cantonclient.CoreContractTemplateReplayNode {
+	if event.Template == cantonclient.CoreContractTemplateGuardianGovernanceReplayNode {
 		prefixVariant := &apiv2.Value{Sum: &apiv2.Value_Variant{Variant: &apiv2.Variant{
 			VariantId:   &apiv2.Identifier{PackageId: ledger.PackageIDHex, ModuleName: digestNibblePrefixModuleName, EntityName: digestNibblePrefixEntityName},
 			Constructor: digestNibblePrefixConstructor,
 			Value:       textValue(event.PrefixNibbles),
 		}}}
 		fields = append(fields,
-			&apiv2.RecordField{Label: "consumer", Value: partyValue(event.ConsumerText)},
 			&apiv2.RecordField{Label: "namespace", Value: textValue(event.NamespaceText)},
 			&apiv2.RecordField{Label: "prefix", Value: prefixVariant},
 		)

@@ -1,48 +1,56 @@
 -- | Per-consumer replay protection: a prefix trie of consumed VAA digests, one
 -- contract per node. A trie is scoped by (consumer, namespace): @consumer@ carries
 -- the authority and @namespace@ lets one consumer keep many independent tries.
--- Integrators (token bridge, NTT) consume app VAAs; core governance consumes into
--- 'coreGovernanceReplayNamespace' and NTT governance into its own gg-scoped trie.
 -- Each consumed digest stays recorded for the lifetime of the trie.
+--
+-- TEMPLATES: an integrator trie (consumer /= guardianGovernance) is made of
+-- 'ReplayNode's. A guardianGovernance trie is made of 'GuardianGovernanceReplayNode's:
+-- the claimed-roots tree, the core governance trie, each NTT governance trie and
+-- each NTT manager trie (closed namespace set, 'checkReplayNamespaceIsGuardianGovernanceOwned').
+-- A read as guardianGovernance filters by template, so a disclosure snapshot holds
+-- the guardianGovernance tries alone (F-32).
+-- 'consumeDigestIntoTrieNode' holds the consume and split rule of both templates.
 --
 -- Absence is proved without contract keys: on Daml-LF 2.3 a key lookup
 -- resolves against the submitter's readers and no confirmer re-checks a negative result.
 --
--- TRIE: a 'ReplayNode' holds a hex @prefix@ and the consumed digest suffixes
+-- TRIE: a node holds a hex @prefix@ and the consumed digest suffixes
 -- under it (a digest is 64 nibbles; a node at depth d stores (64 - d)-nibble
 -- suffixes). A trie starts as one root (empty prefix). When a node holds
 -- 'replayNodeSplitThreshold' entries, the next consume splits it into 16 children, one
 -- per first nibble, empty ones included.
--- INVARIANT: the active nodes of a consumer partition the digest space; each
+-- INVARIANT: the active nodes of a trie partition the digest space; each
 -- digest has exactly one covering node.
 --
 -- SOUNDNESS: absence is a positive statement about one named contract: fetch
--- the covering node, check the suffix is absent. 'ConsumeDigest' is consuming,
+-- the covering node, check the suffix is absent. The consume choices are consuming,
 -- so every confirmer validates activeness and a stale cid aborts. Archiving a
 -- node bricks its subspace (fail-closed).
 --
--- Node re-creation is the replay vector. @guardianGovernance@ co-signs every
+-- Node re-creation is the replay vector. @guardianGovernance@ signs every
 -- node (inherited from the 'ReplayRootRegistry' at the root and from the
--- archived parent at splits), and a claim needs the consumer's authority, so
+-- archived parent at splits), and an integrator claim needs the consumer's authority, so
 -- nobody can archive, re-create or fork another party's scope. A second root
--- for one (consumer, namespace) fails: 'ClaimReplayRoot' consumes
--- 'claimedRootDigest' in the claimed-roots tree (namespace
--- 'claimedRootsNamespace', consumer guardianGovernance).
--- When @consumer == guardianGovernance@ (NTT), guardianGovernance alone signs.
+-- for one (consumer, namespace) fails: each claim consumes
+-- 'claimedRootDigest' in the claimed-roots tree.
 --
--- GROWTH: 'ConsumeDigest' needs the consumer and guardianGovernance. In the core,
--- only 'VerifyAndConsumeVAA' (a verified VAA digest), 'ClaimReplayRoot' (the
--- claim digest) and 'SubmitGovernanceVAA' (a current-set governance VAA digest)
--- supply guardianGovernance authority, so each consume costs a verified VAA or a
--- claim fee. Do not exercise 'ConsumeDigest' from another body that holds
+-- GROWTH: each consume needs guardianGovernance authority. In the core, only these
+-- choices supply it, so each consume costs a verified VAA or a claim fee:
+--   * 'ConsumeDigest': 'VerifyAndConsumeVAA' (a verified VAA digest).
+--   * 'ConsumeGuardianGovernanceDigest': 'SubmitGovernanceVAA' ('consumeGovernanceDigest', a current-set governance
+--     VAA digest), 'ClaimReplayRoot' and 'ClaimGuardianGovernanceReplayRoot' ('consumeClaimedRootDigest', the
+--     claim digest), 'VerifyAndConsumeGuardianGovernanceVAA' ('consumeNttGuardianGovernanceTrieDigest', a verified
+--     VAA digest in an NTT namespace).
+-- Do not exercise either consume choice from another body that holds
 -- guardianGovernance authority (NTT choices hold it).
 --
 -- RESERVED: the core owns each namespace with prefix 'coreReplayNamespacePrefix';
--- 'VerifyAndConsumeVAA' and 'ClaimReplayRoot' reject them. Genesis records the claim
+-- 'VerifyAndConsumeVAA' and the claims reject them. Genesis records the claim
 -- digest of each governance namespace in the claimed-roots tree, so no second root exists.
 --
 -- OFF-LEDGER: a disclosure service locates the covering node by
--- (consumer, namespace, prefix); it is untrusted, a wrong node only fails.
+-- (consumer, namespace, prefix), or by (namespace, prefix) for a guardianGovernance trie;
+-- it is untrusted, a wrong node only fails.
 -- RETRY: racing consumes on one node conflict and one commits; re-resolve the
 -- covering node and resubmit. A blind retry of a committed consume fails the membership check.
 module Wormhole.Core.Replay where
@@ -66,7 +74,81 @@ replayNamespaceMinLength = 1
 replayNamespaceMaxLength : Int
 replayNamespaceMaxLength = 128
 
--- | One trie node: the consumed digest suffixes under @prefix@ (partition invariant in the module header).
+-- | Contents of one trie node: the consumed digest suffixes under @prefix@.
+data TrieNodeContent = TrieNodeContent with
+    prefix   : DigestNibblePrefix
+    consumed : Set DigestNibbleSuffix
+  deriving (Eq, Show)
+
+-- | The nodes after a consume: one node with the added suffix, or the 16 children of a split and the child that covers the digest.
+data TrieConsumeResult
+  = TrieNodeGrows with grownNode : TrieNodeContent
+  | TrieNodeSplits with childNodes : [TrieNodeContent]; coveringChildPrefix : DigestNibblePrefix
+  deriving (Eq, Show)
+
+-- | Trie node shape: each suffix has exactly (64 - |prefix|) nibbles. Shape only; not a trust boundary.
+-- @size consumed@ may exceed 'replayNodeSplitThreshold': a split can yield an over-full child.
+checkTrieNodeShapeIsWellFormed : DigestNibblePrefix -> Set DigestNibbleSuffix -> Bool
+checkTrieNodeShapeIsWellFormed prefix consumed =
+  checkHexValueIsWellFormed prefix
+    && all (\suffix -> checkHexValueIsWellFormed suffix
+              && nibbleCountOfSuffix suffix == digestNibbleCount - nibbleCountOfPrefix prefix)
+           (Set.toList consumed)
+
+-- | The namespace is copied into all 16 children, hence the upper bound.
+checkReplayNamespaceLengthIsInBounds : Text -> Bool
+checkReplayNamespaceLengthIsInBounds namespace =
+  T.length namespace >= replayNamespaceMinLength && T.length namespace <= replayNamespaceMaxLength
+
+-- | Records @digest@ in the node @(prefix, consumed)@, or fails if it is there. The one consume and split rule of
+-- both trie templates.
+consumeDigestIntoTrieNode : DigestNibblePrefix -> Set DigestNibbleSuffix -> VaaDigest -> Either Text TrieConsumeResult
+consumeDigestIntoTrieNode prefix consumed digest = do
+  -- membership is exact-text
+  assertMsg "digest is not a well-formed VaaDigest" (checkHexValueIsWellFormed digest)
+  let digestHex = hexTextOf digest
+      prefixHex = hexTextOf prefix
+  -- distinct from the replay failure: callers re-resolve here, drop the VAA there
+  assertMsg "replay node does not cover digest" (prefixHex `T.isPrefixOf` digestHex)
+  let suffix = parseHexTextOrAbort @DigestNibbleSuffix (T.drop (T.length prefixHex) digestHex)
+  -- SECURITY: the replay check precedes the split; a duplicate insert would be a silent no-op.
+  assertMsg "digest already consumed" (not (Set.member suffix consumed))
+  if Set.size consumed < replayNodeSplitThreshold || nibbleCountOfPrefix prefix == maximumPrefixNibbles
+    -- depth-63 nodes hold at most 16 single-nibble suffixes; children would be unrepresentable depth-64 nodes
+    then pure TrieNodeGrows with grownNode = TrieNodeContent with prefix, consumed = Set.insert suffix consumed
+    else do
+      -- all 16 children, empty ones included, so every subspace keeps a covering node
+      let addToBucket buckets suffixToBucket =
+            let suffixHex = hexTextOf suffixToBucket
+            in Map.insertWith Set.union (T.take 1 suffixHex)
+                 (Set.singleton (parseHexTextOrAbort @DigestNibbleSuffix (T.drop 1 suffixHex))) buckets
+          bucketsByNibble = addToBucket (foldl addToBucket Map.empty (Set.toList consumed)) suffix
+          childNodeOf nibble = TrieNodeContent with
+            prefix = parseHexTextOrAbort (prefixHex <> nibble)
+            consumed = fromOptional Set.empty (Map.lookup nibble bucketsByNibble)
+      pure TrieNodeSplits with
+        childNodes = map childNodeOf (T.explode "0123456789abcdef")
+        coveringChildPrefix = parseHexTextOrAbort (prefixHex <> T.take 1 (hexTextOf suffix))
+
+-- | Creates the nodes of @consumeResult@ with @createNode@ and returns the node that holds the digest.
+createTrieConsumeResult : (TrieNodeContent -> Update (ContractId node)) -> TrieConsumeResult -> Update (ContractId node)
+createTrieConsumeResult createNode consumeResult = case consumeResult of
+  TrieNodeGrows grownNode -> createNode grownNode
+  TrieNodeSplits childNodes coveringChildPrefix -> do
+    assertMsg "split does not yield 16 children" (length childNodes == 16)
+    childCids <- forA childNodes \childNode -> (,) childNode.prefix <$> createNode childNode
+    case lookup coveringChildPrefix childCids of
+      Some childCid -> pure childCid
+      None -> abort "unreachable: split lost the covering child"
+
+checkTrieNodeRecordsDigest : DigestNibblePrefix -> Set DigestNibbleSuffix -> VaaDigest -> Bool
+checkTrieNodeRecordsDigest prefix consumed digest =
+  let digestHex = hexTextOf digest
+      prefixHex = hexTextOf prefix
+  in prefixHex `T.isPrefixOf` digestHex
+       && Set.member (parseHexTextOrAbort @DigestNibbleSuffix (T.drop (T.length prefixHex) digestHex)) consumed
+
+-- | One integrator trie node (partition invariant in the module header).
 -- guardianGovernance co-signs every node, so every guardian participant sees it; a node holds digests of public VAAs.
 template ReplayNode
   with
@@ -77,15 +159,9 @@ template ReplayNode
     consumed       : Set DigestNibbleSuffix     -- each exactly (64 − |prefix|) nibbles
   where
     signatory consumer, guardianGovernance
-    -- Shape invariants only; not a trust boundary (signatories can sign a well-formed shadow node).
-    -- The namespace is copied into all 16 children, hence the upper bound.
-    -- @size consumed@ may exceed 'replayNodeSplitThreshold': a split can yield an over-full child.
-    ensure T.length namespace >= replayNamespaceMinLength
-        && T.length namespace <= replayNamespaceMaxLength
-        && checkHexValueIsWellFormed prefix
-        && all (\suffix -> checkHexValueIsWellFormed suffix
-                  && nibbleCountOfSuffix suffix == digestNibbleCount - nibbleCountOfPrefix prefix)
-               (Set.toList consumed)
+    ensure consumer /= guardianGovernance
+        && checkReplayNamespaceLengthIsInBounds namespace
+        && checkTrieNodeShapeIsWellFormed prefix consumed
 
     -- | Record @digest@ as consumed, or fail if it already was. Returns the node
     -- now holding the digest: the recreated node, or on a split the covering child.
@@ -98,44 +174,83 @@ template ReplayNode
         digest : VaaDigest
       controller consumer, guardianGovernance
       do
-        -- membership is exact-text
-        assertMsg "digest is not a well-formed VaaDigest" (checkHexValueIsWellFormed digest)
-        let digestHex = hexTextOf digest
-            prefixHex = hexTextOf prefix
-        -- distinct from the replay failure: callers re-resolve here, drop the VAA there
-        assertMsg "replay node does not cover digest" (prefixHex `T.isPrefixOf` digestHex)
-        let suffix = parseHexTextOrAbort @DigestNibbleSuffix (T.drop (T.length prefixHex) digestHex)
-        -- SECURITY: the replay check precedes the split; a duplicate insert would be a silent no-op.
-        assertMsg "digest already consumed" (not (Set.member suffix consumed))
-        if Set.size consumed < replayNodeSplitThreshold || nibbleCountOfPrefix prefix == maximumPrefixNibbles
-          -- depth-63 nodes hold at most 16 single-nibble suffixes; children would be unrepresentable depth-64 nodes
-          then create this with consumed = Set.insert suffix consumed
-          else do
-            -- all 16 children, empty ones included, so every subspace keeps a covering node
-            let addToBucket buckets suffixToBucket =
-                  let suffixHex = hexTextOf suffixToBucket
-                  in Map.insertWith Set.union (T.take 1 suffixHex)
-                       (Set.singleton (parseHexTextOrAbort @DigestNibbleSuffix (T.drop 1 suffixHex))) buckets
-                bucketsByNibble = addToBucket (foldl addToBucket Map.empty (Set.toList consumed)) suffix
-                createChild nibble = create this with
-                  prefix = parseHexTextOrAbort (prefixHex <> nibble)
-                  consumed = fromOptional Set.empty (Map.lookup nibble bucketsByNibble)
-            childCids <- forA (T.explode "0123456789abcdef") (\nibble -> (,) nibble <$> createChild nibble)
-            case lookup (T.take 1 (hexTextOf suffix)) childCids of
-              Some childCid -> pure childCid
-              None -> abort "unreachable: split lost the covering child"
+        consumeResult <- either assertFail pure (consumeDigestIntoTrieNode prefix consumed digest)
+        createTrieConsumeResult (\content -> create this with prefix = content.prefix, consumed = content.consumed) consumeResult
+
+-- | One guardianGovernance trie node (partition invariant in the module header): the claimed-roots tree, the
+-- governance tries and the NTT manager tries ('checkReplayNamespaceIsGuardianGovernanceOwned').
+-- SECURITY: a separate template, so a guardianGovernance read filters these tries from the integrator tries (F-32).
+template GuardianGovernanceReplayNode
+  with
+    guardianGovernance : Party
+    namespace          : Text                     -- one of 'checkReplayNamespaceIsGuardianGovernanceOwned'
+    prefix             : DigestNibblePrefix       -- "" at the root
+    consumed           : Set DigestNibbleSuffix   -- each exactly (64 − |prefix|) nibbles
+  where
+    signatory guardianGovernance
+    ensure checkReplayNamespaceIsGuardianGovernanceOwned namespace
+        && checkReplayNamespaceLengthIsInBounds namespace
+        && checkTrieNodeShapeIsWellFormed prefix consumed
+
+    -- | 'ConsumeDigest' of a guardianGovernance trie.
+    --
+    -- SECURITY: guardianGovernance is the sole controller; the core choices of the module header (GROWTH) exercise it.
+    choice ConsumeGuardianGovernanceDigest : ContractId GuardianGovernanceReplayNode
+      with
+        digest : VaaDigest
+      controller guardianGovernance
+      do
+        consumeResult <- either assertFail pure (consumeDigestIntoTrieNode prefix consumed digest)
+        createTrieConsumeResult (\content -> create this with prefix = content.prefix, consumed = content.consumed) consumeResult
 
 -- | Prefix of every core-owned namespace.
 coreReplayNamespacePrefix : Text
 coreReplayNamespacePrefix = "wormhole-core:"
 
--- | Namespace of the claimed-roots tree (one per guardianGovernance, @consumer == guardianGovernance@); claims of it fail.
+-- | Namespace of the claimed-roots tree (one per guardianGovernance); claims of it fail.
 claimedRootsNamespace : Text
 claimedRootsNamespace = "wormhole-core:replay-roots"
 
--- | Namespace of the core governance trie (one per guardianGovernance, @consumer == guardianGovernance@).
+-- | Namespace of the core governance trie (one per guardianGovernance).
 coreGovernanceReplayNamespace : Text
 coreGovernanceReplayNamespace = "wormhole-core:governance"
+
+-- | Prefix of the namespace of each NTT manager trie (NTT @nttNamespaceFor@).
+nttManagerReplayNamespacePrefix : Text
+nttManagerReplayNamespacePrefix = "ntt:"
+
+-- | Prefix of the namespace of each NTT governance trie (NTT @nttGovernanceReplayNamespaceFor@).
+nttGovernanceReplayNamespacePrefix : Text
+nttGovernanceReplayNamespacePrefix = "ntt-governance:"
+
+-- | Hex digits after an NTT namespace prefix: one 32-byte hash.
+nttReplayNamespaceHashNibbles : Int
+nttReplayNamespaceHashNibbles = 64
+
+-- | @namespacePrefix@ followed by exactly 64 lowercase hex digits.
+checkReplayNamespaceIsPrefixedHash : Text -> Text -> Bool
+checkReplayNamespaceIsPrefixedHash namespacePrefix namespace =
+  namespacePrefix `T.isPrefixOf` namespace
+    && T.length namespace == T.length namespacePrefix + nttReplayNamespaceHashNibbles
+    && checkIsLowercaseHex (T.drop (T.length namespacePrefix) namespace)
+
+checkReplayNamespaceIsNttManager : Text -> Bool
+checkReplayNamespaceIsNttManager = checkReplayNamespaceIsPrefixedHash nttManagerReplayNamespacePrefix
+
+checkReplayNamespaceIsNttGovernance : Text -> Bool
+checkReplayNamespaceIsNttGovernance = checkReplayNamespaceIsPrefixedHash nttGovernanceReplayNamespacePrefix
+
+-- | The NTT namespaces that 'Wormhole.Core.State.VerifyAndConsumeGuardianGovernanceVAA' consumes into.
+checkReplayNamespaceIsNttGuardianGovernanceTrie : Text -> Bool
+checkReplayNamespaceIsNttGuardianGovernanceTrie namespace =
+  checkReplayNamespaceIsNttManager namespace || checkReplayNamespaceIsNttGovernance namespace
+
+-- | The closed namespace set of 'GuardianGovernanceReplayNode'.
+checkReplayNamespaceIsGuardianGovernanceOwned : Text -> Bool
+checkReplayNamespaceIsGuardianGovernanceOwned namespace =
+  namespace == claimedRootsNamespace
+    || namespace == coreGovernanceReplayNamespace
+    || checkReplayNamespaceIsNttGuardianGovernanceTrie namespace
 
 checkReplayNamespaceIsOutsideTheCore : Text -> Bool
 checkReplayNamespaceIsOutsideTheCore namespace = not (coreReplayNamespacePrefix `T.isPrefixOf` namespace)
@@ -156,11 +271,10 @@ claimedRootDigest consumer namespace
       in if checkHexValueIsWellFormed digest then digest else error "claimedRootDigest: malformed digest"
 
 checkReplayNodeRecordsDigest : ReplayNode -> VaaDigest -> Bool
-checkReplayNodeRecordsDigest node digest =
-  let digestHex = hexTextOf digest
-      prefixHex = hexTextOf node.prefix
-  in prefixHex `T.isPrefixOf` digestHex
-       && Set.member (parseHexTextOrAbort @DigestNibbleSuffix (T.drop (T.length prefixHex) digestHex)) node.consumed
+checkReplayNodeRecordsDigest node = checkTrieNodeRecordsDigest node.prefix node.consumed
+
+checkGuardianGovernanceReplayNodeRecordsDigest : GuardianGovernanceReplayNode -> VaaDigest -> Bool
+checkGuardianGovernanceReplayNodeRecordsDigest node = checkTrieNodeRecordsDigest node.prefix node.consumed
 
 -- | Nibbles in a 'VaaDigest'.
 digestNibbleCount : Int

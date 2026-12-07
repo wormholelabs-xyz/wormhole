@@ -95,7 +95,7 @@ minimumRegistrationFee : Int
 minimumRegistrationFee = 1
 
 -- | Floor of 'ReplayRootRegistry.claimFee', in 10^-10 units. Genesis sets the real fee.
--- SECURITY: each claim contends on the claimed-roots tree and adds a 'ReplayNode'; the fee bounds that cost.
+-- SECURITY: each claim contends on the claimed-roots tree and adds a trie root; the fee bounds that cost.
 minimumClaimFee : Int
 minimumClaimFee = 1
 
@@ -217,6 +217,8 @@ template CoreState
         checkVaaSubmissionIsWellFormed encodedVAA
         now <- getTime
         vaa <- either assertFail pure (verifyEncoded this encodedVAA now)
+        -- SECURITY: guardianGovernance tries are 'GuardianGovernanceReplayNode's ('VerifyAndConsumeGuardianGovernanceVAA').
+        assertMsg "replay consumer is guardianGovernance" (consumer /= guardianGovernance)
         replayNode <- fetch replayNodeCid
         -- SECURITY: the governance tries take only their governance choices' consumes.
         assertMsg "replay namespace is reserved for the core" (checkReplayNamespaceIsOutsideTheCore namespace)
@@ -229,6 +231,22 @@ template CoreState
         successorNodeCid <- exercise replayNodeCid ConsumeDigest with digest = vaa.hash
         pure (vaa, successorNodeCid)
 
+    -- | 'VerifyAndConsumeVAA' into the guardianGovernance trie @namespace@: an NTT manager or NTT governance trie.
+    -- Callers hold guardianGovernance authority (NTT choice bodies). The core governance trie and the
+    -- claimed-roots tree take only 'SubmitGovernanceVAA' and the claims.
+    nonconsuming choice VerifyAndConsumeGuardianGovernanceVAA : (VAA, ContractId GuardianGovernanceReplayNode)
+      with
+        encodedVAA    : EncodedVaa
+        namespace     : Text
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
+      controller guardianGovernance
+      do
+        checkVaaSubmissionIsWellFormed encodedVAA
+        now <- getTime
+        vaa <- either assertFail pure (verifyEncoded this encodedVAA now)
+        successorNodeCid <- consumeNttGuardianGovernanceTrieDigest guardianGovernance namespace replayNodeCid vaa.hash
+        pure (vaa, successorNodeCid)
+
     -- | Apply a governance VAA and record its digest in the core governance replay
     -- trie. Permissionless: the guardian signatures are the authority. A
     -- non-stakeholder submitter needs this contract and the covering node disclosed.
@@ -236,7 +254,7 @@ template CoreState
       with
         submitter               : Party
         encodedVAA              : EncodedVaa
-        governanceReplayNodeCid : ContractId ReplayNode  -- covers the VAA digest in the 'coreGovernanceReplayNamespace' trie
+        governanceReplayNodeCid : ContractId GuardianGovernanceReplayNode  -- covers the VAA digest in the 'coreGovernanceReplayNamespace' trie
       controller submitter
       do
         checkVaaSubmissionIsWellFormed encodedVAA
@@ -361,7 +379,7 @@ data GovernanceOutcome = GovernanceOutcome with
 -- replay node that now records the VAA digest (the next submit's covering node when it covers that digest).
 data GovernanceSubmission = GovernanceSubmission with
     coreStateCid     : ContractId CoreState
-    recordingNodeCid : ContractId ReplayNode
+    recordingNodeCid : ContractId GuardianGovernanceReplayNode
   deriving (Eq, Show)
 
 -- | Check a governance VAA against the current set and the governance emitter,
@@ -393,7 +411,7 @@ governanceOutcomeFor before now encodedVAA = do
       _ -> None
 
 -- | Runs inside 'SubmitGovernanceVAA'; the archived contract's signatories authorize the consume and both creates.
-createGovernanceOutcome : CoreState -> EncodedVaa -> ContractId ReplayNode -> Update GovernanceSubmission
+createGovernanceOutcome : CoreState -> EncodedVaa -> ContractId GuardianGovernanceReplayNode -> Update GovernanceSubmission
 createGovernanceOutcome before encodedVAA governanceReplayNodeCid = do
   now <- getTime
   outcome <- either assertFail pure (governanceOutcomeFor before now encodedVAA)
@@ -407,19 +425,34 @@ createGovernanceOutcome before encodedVAA governanceReplayNodeCid = do
 -- SECURITY: runs with the 'CoreState' signatories' authority, on the digest of a
 -- current-set governance VAA that 'governanceOutcomeFor' checked. The node pin runs
 -- before the exercise, so this authority never consumes into another trie.
-consumeGovernanceDigest : Party -> ContractId ReplayNode -> VaaDigest -> Update (ContractId ReplayNode)
+consumeGovernanceDigest : Party -> ContractId GuardianGovernanceReplayNode -> VaaDigest -> Update (ContractId GuardianGovernanceReplayNode)
 consumeGovernanceDigest guardianGovernance governanceReplayNodeCid digest = do
   governanceNode <- fetch governanceReplayNodeCid
-  assertMsg "governance replay node consumer mismatch" (governanceNode.consumer == guardianGovernance)
   assertMsg "governance replay node guardianGovernance mismatch" (governanceNode.guardianGovernance == guardianGovernance)
   assertMsg "governance replay node namespace mismatch" (governanceNode.namespace == coreGovernanceReplayNamespace)
   assertMsg "governance replay node does not cover the VAA digest"
     (hexTextOf governanceNode.prefix `T.isPrefixOf` hexTextOf digest)
-  assertMsg "governance: action already consumed" (not (checkReplayNodeRecordsDigest governanceNode digest))
-  recordingNodeCid <- exercise governanceReplayNodeCid ConsumeDigest with digest
+  assertMsg "governance: action already consumed" (not (checkGuardianGovernanceReplayNodeRecordsDigest governanceNode digest))
+  recordingNodeCid <- exercise governanceReplayNodeCid ConsumeGuardianGovernanceDigest with digest
   recordingNode <- fetch recordingNodeCid
-  assertMsg "governance: VAA digest not recorded" (checkReplayNodeRecordsDigest recordingNode digest)
+  assertMsg "governance: VAA digest not recorded" (checkGuardianGovernanceReplayNodeRecordsDigest recordingNode digest)
   assertMsg "governance replay node namespace changed" (recordingNode.namespace == coreGovernanceReplayNamespace)
+  pure recordingNodeCid
+
+-- | Records the verified VAA @digest@ in the NTT manager or NTT governance trie @namespace@ of @guardianGovernance@.
+--
+-- SECURITY: runs with guardianGovernance authority, on the digest of a VAA that 'verifyEncoded' checked. The
+-- namespace and node pins run before the exercise, so this authority never consumes into a core trie.
+consumeNttGuardianGovernanceTrieDigest : Party -> Text -> ContractId GuardianGovernanceReplayNode -> VaaDigest -> Update (ContractId GuardianGovernanceReplayNode)
+consumeNttGuardianGovernanceTrieDigest guardianGovernance namespace replayNodeCid digest = do
+  assertMsg "replay namespace is not an NTT guardianGovernance trie" (checkReplayNamespaceIsNttGuardianGovernanceTrie namespace)
+  replayNode <- fetch replayNodeCid
+  assertMsg "replay node guardianGovernance mismatch" (replayNode.guardianGovernance == guardianGovernance)
+  assertMsg "replay node namespace mismatch" (replayNode.namespace == namespace)
+  recordingNodeCid <- exercise replayNodeCid ConsumeGuardianGovernanceDigest with digest
+  recordingNode <- fetch recordingNodeCid
+  assertMsg "replay node did not record the VAA digest" (checkGuardianGovernanceReplayNodeRecordsDigest recordingNode digest)
+  assertMsg "replay node namespace changed" (recordingNode.namespace == namespace)
   pure recordingNodeCid
 
 checkGovernanceKeepsGenesisFields : CoreState -> CoreState -> Either Text ()
@@ -686,7 +719,7 @@ template EmitterRegistry
 -- 'RegisterEmitter'); its disclosure is cacheable until 'SetClaimFee' or
 -- 'ReplaceReplayRootRegistryFeeAdmin'. One per guardianGovernance, created at genesis
 -- ('mkInitialReplayRootRegistry'). It lives here because the claim fee is charged
--- through 'CoreState', which references 'ReplayNode' (import cycle otherwise).
+-- through 'CoreState', which references the trie templates (import cycle otherwise).
 --
 -- One root per (consumer, namespace): a claim consumes 'claimedRootDigest' in the
 -- claimed-roots tree, so a repeated pair fails with @digest already consumed@.
@@ -730,8 +763,9 @@ template ReplayRootRegistry
           (successorRegistry.guardianGovernance == guardianGovernance)
         pure successor
 
-    -- | Claims the root of a (consumer, namespace) replay trie. @payer@ funds the
+    -- | Claims the root of an integrator (consumer, namespace) replay trie. @payer@ funds the
     -- fee and co-controls, as in 'RegisterEmitter'; a direct claimant is its own payer.
+    -- A guardianGovernance trie takes 'ClaimGuardianGovernanceReplayRoot'.
     nonconsuming choice ClaimReplayRoot : ContractId ReplayNode
       with
         consumer       : Party
@@ -740,42 +774,88 @@ template ReplayRootRegistry
         coreStateCid   : ContractId CoreState
         feeAllocation  : (ContractId Allocation, ExtraArgs)
         expectedGuardianGovernance : Party  -- aborts unless it is this registry's guardianGovernance
-        claimedRootsNodeCid : ContractId ReplayNode  -- covers 'claimedRootDigest' of the pair
+        claimedRootsNodeCid : ContractId GuardianGovernanceReplayNode  -- covers 'claimedRootDigest' of the pair
       controller consumer, payer
       do
-        assertMsg "replay root registry guardianGovernance mismatch"
-          (expectedGuardianGovernance == guardianGovernance)
-        assertMsg "replay namespace must not be empty"
-          (T.length namespace >= replayNamespaceMinLength)
-        assertMsg "replay namespace exceeds 128 chars"
-          (T.length namespace <= replayNamespaceMaxLength)
-        assertMsg "replay namespace is reserved for the core" (checkReplayNamespaceIsOutsideTheCore namespace)
-        assertMsg "claim fee below minimumClaimFee" (claimFee >= minimumClaimFee)
-        claimedRootsNode <- fetch claimedRootsNodeCid
-        assertMsg "claimed roots node guardianGovernance mismatch"
-          (claimedRootsNode.guardianGovernance == guardianGovernance)
-        assertMsg "claimed roots node consumer mismatch" (claimedRootsNode.consumer == guardianGovernance)
-        assertMsg "claimed roots node namespace mismatch" (claimedRootsNode.namespace == claimedRootsNamespace)
-        -- runs with the registry's guardianGovernance authority; consumer == guardianGovernance in this tree
-        let pairDigest = claimedRootDigest consumer namespace
-        recordingNodeCid <- exercise claimedRootsNodeCid ConsumeDigest with digest = pairDigest
-        recordingNode <- fetch recordingNodeCid
-        assertMsg "claimed roots tree did not record the pair" (checkReplayNodeRecordsDigest recordingNode pairDigest)
-        assertMsg "claimed roots tree changed namespace" (recordingNode.namespace == claimedRootsNamespace)
-        -- SECURITY: the gg pin runs before the charge, so a shadow CoreState cannot redirect the fee (README §4.2)
-        coreStateGovernance <- exercise coreStateCid GetGuardianGovernance with reader = consumer
-        assertMsg "core state guardianGovernance mismatch" (coreStateGovernance == guardianGovernance)
-        chargedGovernance <- exercise coreStateCid ChargeFee with
-          payer
-          fee = claimFee
-          feeAllocation = Some feeAllocation
-        assertMsg "core state guardianGovernance mismatch after charge" (chargedGovernance == guardianGovernance)
+        assertMsg "replay consumer is guardianGovernance" (consumer /= guardianGovernance)
+        consumeClaimedRootDigestAndChargeClaimFee this ReplayRootClaim with
+          consumer, namespace, payer, coreStateCid, feeAllocation, expectedGuardianGovernance, claimedRootsNodeCid
         create ReplayNode with
           consumer
           guardianGovernance
           namespace
           prefix = parseHexTextOrAbort ""
           consumed = Set.empty
+
+    -- | Claims the root of the guardianGovernance trie @namespace@: an NTT manager or NTT governance trie
+    -- ('checkReplayNamespaceIsNttGuardianGovernanceTrie'). Callers hold guardianGovernance authority (NTT
+    -- registration bodies); @payer@ funds the fee and co-controls.
+    nonconsuming choice ClaimGuardianGovernanceReplayRoot : ContractId GuardianGovernanceReplayNode
+      with
+        namespace      : Text
+        payer          : Party  -- funds claimFee
+        coreStateCid   : ContractId CoreState
+        feeAllocation  : (ContractId Allocation, ExtraArgs)
+        expectedGuardianGovernance : Party  -- aborts unless it is this registry's guardianGovernance
+        claimedRootsNodeCid : ContractId GuardianGovernanceReplayNode  -- covers 'claimedRootDigest' of (guardianGovernance, namespace)
+      controller guardianGovernance, payer
+      do
+        assertMsg "replay namespace is not an NTT guardianGovernance trie" (checkReplayNamespaceIsNttGuardianGovernanceTrie namespace)
+        consumeClaimedRootDigestAndChargeClaimFee this ReplayRootClaim with
+          consumer = guardianGovernance, namespace, payer, coreStateCid, feeAllocation, expectedGuardianGovernance, claimedRootsNodeCid
+        create GuardianGovernanceReplayNode with
+          guardianGovernance
+          namespace
+          prefix = parseHexTextOrAbort ""
+          consumed = Set.empty
+
+-- | Arguments of a root claim; a record so the parties cannot be swapped.
+data ReplayRootClaim = ReplayRootClaim with
+    consumer                   : Party
+    namespace                  : Text
+    payer                      : Party
+    coreStateCid               : ContractId CoreState
+    feeAllocation              : (ContractId Allocation, ExtraArgs)
+    expectedGuardianGovernance : Party
+    claimedRootsNodeCid        : ContractId GuardianGovernanceReplayNode
+
+-- | Shared body of 'ClaimReplayRoot' and 'ClaimGuardianGovernanceReplayRoot': records 'claimedRootDigest' of the
+-- pair in the claimed-roots tree, then charges the claim fee.
+consumeClaimedRootDigestAndChargeClaimFee : ReplayRootRegistry -> ReplayRootClaim -> Update ()
+consumeClaimedRootDigestAndChargeClaimFee registry claim = do
+  assertMsg "replay root registry guardianGovernance mismatch"
+    (claim.expectedGuardianGovernance == registry.guardianGovernance)
+  assertMsg "replay namespace must not be empty"
+    (T.length claim.namespace >= replayNamespaceMinLength)
+  assertMsg "replay namespace exceeds 128 chars"
+    (T.length claim.namespace <= replayNamespaceMaxLength)
+  assertMsg "replay namespace is reserved for the core" (checkReplayNamespaceIsOutsideTheCore claim.namespace)
+  assertMsg "claim fee below minimumClaimFee" (registry.claimFee >= minimumClaimFee)
+  _ <- consumeClaimedRootDigest registry.guardianGovernance claim.claimedRootsNodeCid (claimedRootDigest claim.consumer claim.namespace)
+  -- SECURITY: the gg pin runs before the charge, so a shadow CoreState cannot redirect the fee (README §4.2)
+  coreStateGovernance <- exercise claim.coreStateCid GetGuardianGovernance with reader = claim.payer
+  assertMsg "core state guardianGovernance mismatch" (coreStateGovernance == registry.guardianGovernance)
+  chargedGovernance <- exercise claim.coreStateCid ChargeFee with
+    payer = claim.payer
+    fee = registry.claimFee
+    feeAllocation = Some claim.feeAllocation
+  assertMsg "core state guardianGovernance mismatch after charge" (chargedGovernance == registry.guardianGovernance)
+
+-- | Records @pairDigest@ in the claimed-roots tree of @guardianGovernance@, or fails if it is there.
+--
+-- SECURITY: runs with the registry's guardianGovernance authority. The node pin runs before the exercise,
+-- so this authority never consumes into another trie.
+consumeClaimedRootDigest : Party -> ContractId GuardianGovernanceReplayNode -> VaaDigest -> Update (ContractId GuardianGovernanceReplayNode)
+consumeClaimedRootDigest guardianGovernance claimedRootsNodeCid pairDigest = do
+  claimedRootsNode <- fetch claimedRootsNodeCid
+  assertMsg "claimed roots node guardianGovernance mismatch"
+    (claimedRootsNode.guardianGovernance == guardianGovernance)
+  assertMsg "claimed roots node namespace mismatch" (claimedRootsNode.namespace == claimedRootsNamespace)
+  recordingNodeCid <- exercise claimedRootsNodeCid ConsumeGuardianGovernanceDigest with digest = pairDigest
+  recordingNode <- fetch recordingNodeCid
+  assertMsg "claimed roots tree did not record the pair" (checkGuardianGovernanceReplayNodeRecordsDigest recordingNode pairDigest)
+  assertMsg "claimed roots tree changed namespace" (recordingNode.namespace == claimedRootsNamespace)
+  pure recordingNodeCid
 
 -- | A registered emitter: the per-emitter sequence counter (Sui @EmitterCap@).
 template Emitter

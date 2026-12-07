@@ -52,7 +52,7 @@ The last step of each hosting procedure and each key procedure is the custody ho
 | Hosting permission | `Confirmation` on every guardian participant. Never `Submission`. |
 | Confirmation threshold | Greater than 1, and a majority of the hosts. One participant cannot confirm for `gg` alone. |
 | Owner keys | One Ed25519 key for each guardian. A threshold of owner keys controls the `gg` namespace. |
-| Signatory of | `CoreState`, `EmitterRegistry`, `ReplayRootRegistry`, every `Emitter`, every `ReplayNode`, `NttGovernance`, every NTT manager and each `FeeWithdrawalAuthorization`. |
+| Signatory of | `CoreState`, `EmitterRegistry`, `ReplayRootRegistry`, every `Emitter`, every `ReplayNode`, every `GuardianGovernanceReplayNode`, `NttGovernance`, every NTT manager and each `FeeWithdrawalAuthorization`. |
 | Messages | Each `PublishMessage` runs on an `Emitter` that `gg` signs. Thus guardians see each message. |
 | Other roles | Mint authority for Wormhole-administered tokens. |
 | Watcher | `guardiand` reads the update stream as `gg` (`--cantonReadAsParty`). |
@@ -451,13 +451,16 @@ To unvet a package is to remove the vetting of that package from your participan
 2. Do not use automatic vetting for packages that are not Splice packages.
 3. Record each vetting change with the package ID, the date and the reason.
 4. Do not vet or unvet a package in an LSU freeze window.
-5. Vet no package whose code runs with `gg` authority and can create a `ReplayNode` or exercise `ClaimReplayRoot` with `consumer = gg`.
-   The `gg` claimed-roots tree binds only `ClaimReplayRoot`.
-   Such code can create a `ReplayNode` with `consumer = gg` in the namespace of a live deployment.
+5. Vet no package with `gg` authority that can create a `GuardianGovernanceReplayNode` or exercise `ClaimGuardianGovernanceReplayRoot`.
+   This rule applies to each package other than `wormhole-core`, `ntt` and `wormhole-genesis`.
+   The `gg` claimed-roots tree binds only the two root claims.
+   Such code can create a `GuardianGovernanceReplayNode` in the namespace of a live deployment.
    That opens a second trie, so one inbound VAA can mint or release two times.
    Such code can also claim the pair of a future deployment first. Then that registration fails.
-6. Vet no package whose code runs with `gg` authority and exercises `ConsumeDigest`, except `wormhole-core`.
-   Such code can grow the `ReplayNode` contracts of `gg` without a checked VAA or a claim fee.
+6. Vet no package whose code runs with `gg` authority and exercises `ConsumeDigest` or `ConsumeGuardianGovernanceDigest`, except `wormhole-core`.
+   Such code can grow the trie contracts of `gg` without a checked VAA or a claim fee.
+7. Vet no package whose code runs with `gg` authority and exercises `VerifyAndConsumeGuardianGovernanceVAA`, except `ntt`.
+   Such code can consume an inbound VAA into the trie of a live NTT deployment first. Then the redemption of that VAA fails.
 
 ### 6.2 Package classes
 
@@ -862,7 +865,7 @@ Before the ceremony:
 5. Make sure that each guardian participant vets the agreed package IDs of `wormhole-core`, `ntt`, `wormhole-genesis` and `token-cip0056`.
 6. Make sure that your participant vets no other `wormhole-core` package.
 7. Get the agreed parameter file from the genesis coordinator. Compare each value with your own record.
-8. For a first genesis, make sure that your participant shows no active `CoreState`, `EmitterRegistry`, `NttGovernance` or `ReplayNode` with the consumer `gg`.
+8. For a first genesis, make sure that your participant shows no active `CoreState`, `EmitterRegistry`, `NttGovernance` or `GuardianGovernanceReplayNode`.
    The ledger cannot detect a second first genesis. One `gg` has one `FirstGenesis`: this is a guardian rule.
    Each first genesis creates a claimed-roots tree. Two first geneses of one `gg` make two trees, and a registration then registers one time in each tree.
 
@@ -882,7 +885,7 @@ Check the offer:
 10. For a first genesis, make sure that `firstEmitterId` and `firstNttManagerId` are 0.
 11. For a first genesis, make sure that `messageFeeGovernanceTimestampSeconds` is `null`.
     The `CoreState` precondition requires a key for each guardian only at the genesis guardian set index.
-12. Make sure that no earlier genesis of `gg` exists: your participant shows no `CoreState` and no `ReplayNode` of `gg`.
+12. Make sure that no earlier genesis of `gg` exists: your participant shows no `CoreState` and no `GuardianGovernanceReplayNode` of `gg`.
     A second first genesis of one `gg` makes a second set of governance replay tries.
 
 Check the prepared transaction:
@@ -903,7 +906,7 @@ After genesis:
 3. Make sure that your participant shows exactly one `ReplayRootRegistry`. Its only signatory is `gg`.
 4. Make sure that your participant shows exactly one `NttGovernance`. Its signatories are `gg` and `nttCustody`.
 5. Make sure that your participant shows exactly one `CoinFactory` with the admin `gg`.
-   Make sure that your participant shows exactly three `ReplayNode` contracts with the consumer `gg`. Each has the prefix `""`:
+   Make sure that your participant shows exactly three `GuardianGovernanceReplayNode` contracts. Each has the prefix `""`:
    - namespace `wormhole-core:replay-roots`: the root of the `gg` claimed-roots tree (`claimedRootsNodeCid`);
    - namespace `wormhole-core:governance`: the root of the core governance trie (`coreGovernanceReplayNodeCid`);
    - namespace `ntt-governance:<rootIdentity>`: the root of the NTT governance trie (`nttGovernanceReplayNodeCid`).
@@ -986,7 +989,7 @@ The Daml Script test `Test.TestCore:testGuardianSetUpgradeExpiry` checks the exp
 #### 7.3.1 Relay a governance VAA
 
 `CoreState` records each applied governance digest in the core governance trie.
-The trie is the `ReplayNode` trie of consumer `gg` and namespace `wormhole-core:governance`.
+The trie is the `GuardianGovernanceReplayNode` trie with the namespace `wormhole-core:governance`.
 It keeps each digest, so each governance VAA applies once. Timestamp order does not apply, except for `SetMessageFee` (§4.4 of `canton/README.md`).
 A governance VAA that fails consumes nothing. You can submit it again after you correct the cause.
 
@@ -1000,7 +1003,7 @@ To relay a governance VAA, do these steps:
 
 If no disclosure service answers, read the node on a `gg` host.
 Use the Ledger API endpoint `/v2/state/active-contracts` as `gg`.
-Select the `ReplayNode` with consumer `gg`, `guardianGovernance` `gg` and namespace `wormhole-core:governance`.
+Select the `GuardianGovernanceReplayNode` with `guardianGovernance` `gg` and namespace `wormhole-core:governance`.
 Its `prefix` must start the digest. Exactly one node meets these conditions.
 
 On LocalNet, this command shows the contract ID:
@@ -1415,14 +1418,15 @@ The service also has its own limits:
 | `index_inconsistent` | The index refused an update. The service builds a new index. |
 | `index_resnapshot_difference` | A periodic snapshot found a stale or missing contract. The service builds a new index. |
 
-The status `ready_byte_cap_reached` gives 200. In this state, the index skipped a `ReplayNode` create.
+The status `ready_byte_cap_reached` gives 200. In this state, the index skipped a `GuardianGovernanceReplayNode` create.
 The nodes that the index holds continue to serve.
 A lookup that finds no covering node gives 503, not 404.
 At each `--resnapshotInterval`, the service builds a new index and tries again.
 To serve all nodes again, increase `--indexByteCapBytes`.
 
 The status `ready_full_read_ended_early` gives 200. In this state, the snapshot read of the index stopped early.
-The read stops at 2^25 entries or after 15 minutes. The `ReplayNode` contracts of other consumers are in this count.
+The read stops at 2^25 entries or after 15 minutes. Only the singletons and the `GuardianGovernanceReplayNode` contracts are in this count.
+The integrator `ReplayNode` contracts are outside the read. The NTT manager tries are in the read, and their growth can reach the limit.
 The index keeps the `gg` nodes that it received before the stop, and it gets new nodes from the update stream.
 A lookup that finds no covering node gives 503, not 404.
 At each `--resnapshotInterval`, the service reads a new snapshot. A read that stops early does not change the index.
@@ -1434,7 +1438,7 @@ The service builds a new index in the background after these causes (the `reason
 - `byte_cap_retry`: a byte cap retry.
 - `full_read_completed`: a complete periodic snapshot of an index whose snapshot read stopped early.
 - `resnapshot_difference`: a snapshot difference.
-- `snapshot_replay_node_limit`: a periodic snapshot with more `ReplayNode` contracts than the replay node budget holds.
+- `snapshot_replay_node_limit`: a periodic snapshot with more `GuardianGovernanceReplayNode` contracts than the replay node budget holds.
 - `pruned_offset`: a periodic snapshot at a pruned offset.
 - `read_party_rehosted`: a new hosting of `gg`.
 
@@ -1451,16 +1455,16 @@ The update stream can stop without an error. The service then reconnects the str
 Thus the reconnect occurs about `--ledgerLagBound` plus 2 minutes after the last update. With the default bound, this is 5 minutes.
 
 The index uses the blob bytes plus 1536 bytes for each contract.
-A `ReplayNode` blob has about 66 bytes for each digest, plus the fixed bytes of the node.
+A trie node blob has about 66 bytes for each digest, plus the fixed bytes of the node.
 From 8.4 M to 134 M digests in one trie, the trie has about 1.05 M live nodes (`canton/README.md` §4.6).
 Thus the index uses about 1.05 M x (1536 + F) bytes plus 66 bytes for each digest. F is the fixed blob bytes of a node.
 Each live node uses 1536 + F bytes, also if it covers few digests. Thus many small tries increase the bytes for each digest.
-The index holds only the tries whose consumer is `gg`.
+The index holds only the `GuardianGovernanceReplayNode` tries.
 With F = 1 KiB, the replay node budget of the default cap (90 % of 4 GiB) holds about 17 M digests.
 Measure F on your participant, and set `--indexByteCapBytes` from the result.
 
 During a rebuild, the old index, the snapshot and the new index are in memory together.
-The snapshot keeps `ReplayNode` blobs plus 1536 bytes for each node up to 90 % of `--indexByteCapBytes`.
+The snapshot keeps `GuardianGovernanceReplayNode` blobs plus 1536 bytes for each node up to 90 % of `--indexByteCapBytes`.
 Thus the live data can be 3 times `--indexByteCapBytes`. For the default cap, this is 12 GiB.
 The Go garbage collector needs more memory than the live data. With the default `GOGC` of 100, the heap can grow to 2 times the live data.
 Thus plan for a peak memory of 6 times `--indexByteCapBytes`, or set `GOMEMLIMIT` below the memory limit of the container.

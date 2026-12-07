@@ -100,7 +100,7 @@ func (notReady IndexNotReadyError) Error() string {
 
 func (notReady IndexNotReadyError) Is(target error) bool { return target == ErrIndexNotReady }
 
-// MultipleCoveringReplayNodesError: two or more live nodes of one (consumer, namespace) trie cover the digest.
+// MultipleCoveringReplayNodesError: two or more live nodes of one namespace trie cover the digest.
 type MultipleCoveringReplayNodesError struct {
 	CoveringNodeCount int
 }
