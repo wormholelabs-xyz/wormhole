@@ -916,7 +916,8 @@ A relayer on `sv` submits each VAA (NTT governance action 5, `SetPausedByGoverna
 | 1 | `SetPausedByVaa` pauses the manager. The `configEpoch` increases by 1. |
 | 2 | A `Transfer` on the paused manager fails with `ntt: deployment is paused`. |
 | 3 | The same pause VAA again fails with `digest already consumed`. |
-| 4 | `SetPausedByVaa` unpauses the manager. The `configEpoch` increases by 1. |
+| 4 | A new unpause VAA for the `configEpoch` before the pause fails with `ntt governance: wrong config epoch`. |
+| 5 | `SetPausedByVaa` unpauses the manager. The `configEpoch` increases by 1. |
 
 ### Admin handoff from guardianGovernance by VAA
 

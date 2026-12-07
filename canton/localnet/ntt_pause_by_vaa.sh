@@ -85,7 +85,16 @@ submit_local_expect_rejection sv "ntt-set-paused-replay-$run_label" "$relayer_on
   "$(set_paused_command "$(jq -r .contractId <<<"$manager_event")" "$pause_vaa" "$replay_node_cid")" \
   "$(set_paused_disclosures "$(jq -r .contractId <<<"$manager_event")" "$replay_node_cid")" "digest already consumed"
 
-echo "== 4. SetPausedByVaa unpause, relayed by the relayer on sv"
+echo "== 4. A fresh unpause VAA for the configEpoch before the pause is rejected"
+stale_config_epoch="$(( $(jq -er .configEpoch <<<"$manager_json") - 1 ))"
+stale_epoch_vaa="$(ntt_manager_governance_vaa ntt-set-paused "$((run_label + 2))" "$manager_address" \
+  "$stale_config_epoch" "-new-paused=false")"
+replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -er .digestHex <<<"$stale_epoch_vaa")")"
+submit_local_expect_rejection sv "ntt-set-paused-stale-epoch-$run_label" "$relayer_only" \
+  "$(set_paused_command "$(jq -r .contractId <<<"$manager_event")" "$stale_epoch_vaa" "$replay_node_cid")" \
+  "$(set_paused_disclosures "$(jq -r .contractId <<<"$manager_event")" "$replay_node_cid")" "ntt governance: wrong config epoch"
+
+echo "== 5. SetPausedByVaa unpause, relayed by the relayer on sv"
 relay_set_paused unpause false 1
 
 echo "pause and unpause by VAA passed on manager ${manager_address:0:16}"
