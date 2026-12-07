@@ -426,6 +426,24 @@ check_case "merged_disclosures: one contract id with two blobs" 1 - "two differe
   merged_disclosures "[$AMULET_RULES_DISCLOSURE]" "[$(jq -c '.createdEventBlob = "Q0M="' <<<"$AMULET_RULES_DISCLOSURE")]"
 check_case "merged_disclosures: argument not an array" 1 - "disclosures are not a JSON array" merged_disclosures "{}"
 
+# check_emitter_retired_in: core_retire_emitter.sh.
+readonly RETIRED_EMITTER_CID="00e1"
+retire_exercise_event() {
+  jq -cn --arg cid "$1" --argjson consuming "$2" '{ExercisedEvent: {contractId: $cid, consuming: $consuming,
+    templateId: "pkg:Wormhole.Core.State:Emitter", choice: "RetireEmitter", exerciseResult: {}}}'
+}
+readonly EMITTER_CREATED_EVENT='{"CreatedEvent": {"contractId": "00e2", "templateId": "pkg:Wormhole.Core.State:Emitter", "createArgument": {}}}'
+check_case "retire: one consuming RetireEmitter and no new Emitter" 0 - - \
+  check_emitter_retired_in "{\"events\": [$(retire_exercise_event "$RETIRED_EMITTER_CID" true)]}" "$RETIRED_EMITTER_CID"
+check_case "retire: RetireEmitter on another cid" 1 - "1 consuming RetireEmitter exercises of other contracts" \
+  check_emitter_retired_in "{\"events\": [$(retire_exercise_event 00e9 true)]}" "$RETIRED_EMITTER_CID"
+check_case "retire: nonconsuming RetireEmitter" 1 - "0 consuming RetireEmitter exercises on $RETIRED_EMITTER_CID" \
+  check_emitter_retired_in "{\"events\": [$(retire_exercise_event "$RETIRED_EMITTER_CID" false)]}" "$RETIRED_EMITTER_CID"
+check_case "retire: a new Emitter is created" 1 - "the retirement created 1 Emitter" \
+  check_emitter_retired_in "{\"events\": [$(retire_exercise_event "$RETIRED_EMITTER_CID" true), $EMITTER_CREATED_EVENT]}" "$RETIRED_EMITTER_CID"
+check_case "retire: no events" 1 - "0 consuming RetireEmitter exercises on $RETIRED_EMITTER_CID" \
+  check_emitter_retired_in '{"events": []}' "$RETIRED_EMITTER_CID"
+
 if [[ "$failure_count" -ne 0 ]]; then
   echo "gg_offline_lib_test: $failure_count of $case_count cases failed" >&2
   exit 1

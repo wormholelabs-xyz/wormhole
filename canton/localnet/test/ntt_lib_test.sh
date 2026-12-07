@@ -557,6 +557,41 @@ check_case "wallet installs of a plain party: none" 0 '[]' - \
 check_case "the preapproval wait is bounded at 120 s" 0 - - \
   test "$((PREAPPROVAL_WAIT_MAX_POLLS * PREAPPROVAL_WAIT_POLL_SECONDS))" -eq 120
 
+# Manager governance checks of ntt_pause_by_vaa.sh and ntt_admin_handoff_by_vaa.sh.
+readonly GG_PARTY_FIXTURE="guardianGovernance::1220$(printf 'd%.0s' {1..64})"
+readonly NEW_ADMIN_FIXTURE="NttHandoffAdmin-1::1220$(printf 'e%.0s' {1..64})"
+readonly CUSTODY_PARTY_FIXTURE="nttCustody::1220$(printf 'f%.0s' {1..64})"
+manager_fixture() {
+  jq -cn --arg admin "$1" --arg custodian "$2" --argjson pendingAdmin "$3" --argjson paused "$4" --arg epoch "$5" \
+    '{admin: $admin, reserveCustodian: $custodian, pendingAdmin: $pendingAdmin, paused: $paused, configEpoch: $epoch}'
+}
+gg_manager_epoch_3="$(manager_fixture "$GG_PARTY_FIXTURE" "$CUSTODY_PARTY_FIXTURE" null false 3)"
+gg_manager_epoch_4_paused="$(manager_fixture "$GG_PARTY_FIXTURE" "$CUSTODY_PARTY_FIXTURE" null true 4)"
+gg_manager_epoch_5="$(manager_fixture "$GG_PARTY_FIXTURE" "$CUSTODY_PARTY_FIXTURE" null false 5)"
+gg_manager_epoch_4_pending="$(manager_fixture "$GG_PARTY_FIXTURE" "$CUSTODY_PARTY_FIXTURE" "\"$NEW_ADMIN_FIXTURE\"" false 4)"
+handed_off_manager="$(manager_fixture "$NEW_ADMIN_FIXTURE" "$NEW_ADMIN_FIXTURE" null false 5)"
+check_case "config epoch 3 to 4" 0 - - check_config_epoch_advanced_by_one "$gg_manager_epoch_3" "$gg_manager_epoch_4_paused"
+check_case "config epoch 3 to 3 is refused" 1 - "configEpoch 3 -> 3, expected 4" \
+  check_config_epoch_advanced_by_one "$gg_manager_epoch_3" "$gg_manager_epoch_3"
+check_case "config epoch 3 to 5 is refused" 1 - "configEpoch 3 -> 5, expected 4" \
+  check_config_epoch_advanced_by_one "$gg_manager_epoch_3" "$gg_manager_epoch_5"
+check_case "config epoch absent is refused" 1 - "configEpoch" check_config_epoch_advanced_by_one '{}' "$gg_manager_epoch_3"
+check_case "paused manager is paused" 0 - - check_manager_paused_is "$gg_manager_epoch_4_paused" true
+check_case "unpaused manager is not paused" 0 - - check_manager_paused_is "$gg_manager_epoch_5" false
+check_case "unpaused manager is refused as paused" 1 - "paused is false, expected true" check_manager_paused_is "$gg_manager_epoch_5" true
+check_case "paused flag other than true or false is refused" 1 - "expected paused true or false" \
+  check_manager_paused_is "$gg_manager_epoch_5" yes
+check_case "pending admin is the new admin" 0 - - check_manager_pending_admin_is "$gg_manager_epoch_4_pending" "$NEW_ADMIN_FIXTURE"
+check_case "no pending admin is refused" 1 - "pendingAdmin is null, expected $NEW_ADMIN_FIXTURE" \
+  check_manager_pending_admin_is "$gg_manager_epoch_3" "$NEW_ADMIN_FIXTURE"
+check_case "handoff completed" 0 - - check_admin_handoff_completed "$handed_off_manager" "$NEW_ADMIN_FIXTURE"
+check_case "handoff with gg still admin is refused" 1 - "admin is $GG_PARTY_FIXTURE, expected $NEW_ADMIN_FIXTURE" \
+  check_admin_handoff_completed "$gg_manager_epoch_5" "$NEW_ADMIN_FIXTURE"
+check_case "handoff with nttCustody still custodian is refused" 1 - "reserveCustodian is $CUSTODY_PARTY_FIXTURE, expected $NEW_ADMIN_FIXTURE" \
+  check_admin_handoff_completed "$(manager_fixture "$NEW_ADMIN_FIXTURE" "$CUSTODY_PARTY_FIXTURE" null false 5)" "$NEW_ADMIN_FIXTURE"
+check_case "handoff with a pending admin left is refused" 1 - "pendingAdmin is not null" \
+  check_admin_handoff_completed "$(manager_fixture "$NEW_ADMIN_FIXTURE" "$NEW_ADMIN_FIXTURE" "\"$GG_PARTY_FIXTURE\"" false 5)" "$NEW_ADMIN_FIXTURE"
+
 if [[ "$failure_count" -ne 0 ]]; then
   echo "ntt_lib_test.sh: $failure_count failures" >&2
   exit 1
