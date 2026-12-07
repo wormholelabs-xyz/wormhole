@@ -592,6 +592,21 @@ check_case "handoff with nttCustody still custodian is refused" 1 - "reserveCust
 check_case "handoff with a pending admin left is refused" 1 - "pendingAdmin is not null" \
   check_admin_handoff_completed "$(manager_fixture "$NEW_ADMIN_FIXTURE" "$NEW_ADMIN_FIXTURE" "\"$GG_PARTY_FIXTURE\"" false 5)" "$NEW_ADMIN_FIXTURE"
 
+# check_tracked_holdings_total_equals_balance: ntt_admin_handoff_by_vaa.sh step 5.
+readonly NEW_ADMIN_HOLDINGS='[{"contractId":"00a1","amount":"1.5000000000"},{"contractId":"00a2","amount":"0.5"},{"contractId":"00a9","amount":"9.0"}]'
+check_case "tracked holdings total equals the balance" 0 - - \
+  check_tracked_holdings_total_equals_balance "$NEW_ADMIN_HOLDINGS" '["00a1","00a2"]' "2.0" 10
+check_case "tracked holdings total above the balance" 1 - "tracked holdings total 20000000000 units, LockedLedger balance 19000000000 units" \
+  check_tracked_holdings_total_equals_balance "$NEW_ADMIN_HOLDINGS" '["00a1","00a2"]' "1.9" 10
+check_case "tracked holdings total below the balance" 1 - "tracked holdings total 20000000000 units, LockedLedger balance 20000000001 units" \
+  check_tracked_holdings_total_equals_balance "$NEW_ADMIN_HOLDINGS" '["00a1","00a2"]' "2.0000000001" 10
+check_case "tracked holding not held by the party" 1 - "tracked holdings that the party does not hold: [\"00b7\"]" \
+  check_tracked_holdings_total_equals_balance "$NEW_ADMIN_HOLDINGS" '["00a1","00b7"]' "1.5" 10
+check_case "no tracked holdings" 1 - "expected a non-empty array of distinct contract ids" \
+  check_tracked_holdings_total_equals_balance "$NEW_ADMIN_HOLDINGS" '[]' "0" 10
+check_case "a tracked holding twice" 1 - "expected a non-empty array of distinct contract ids" \
+  check_tracked_holdings_total_equals_balance "$NEW_ADMIN_HOLDINGS" '["00a1","00a1"]' "3.0" 10
+
 if [[ "$failure_count" -ne 0 ]]; then
   echo "ntt_lib_test.sh: $failure_count failures" >&2
   exit 1
