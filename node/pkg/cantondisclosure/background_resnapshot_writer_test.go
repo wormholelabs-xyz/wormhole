@@ -1,7 +1,6 @@
 package cantondisclosure
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -415,19 +414,26 @@ func TestWriterAppliesAResnapshotOutcomeBeforeTheResubscribe(t *testing.T) {
 	timing.RebuildInitialDelay = time.Hour
 	timing.RebuildMaxDelay = time.Hour
 	rebuildsBefore := rebuildCount(IndexRebuildReasonResnapshotDifference)
-	served, stop := runTestWriter(t, reader, testLargeIndexByteCap, timing)
+	served, err := NewServedIndex(time.Minute)
+	require.NoError(t, err)
+	indexReadinessAtResubscribe := make(chan IndexReadiness, 1)
+	reader.onSubscribe = func(subscribeCount int) {
+		if subscribeCount == 2 {
+			indexReadinessAtResubscribe <- served.ServiceReadiness().IndexReadiness
+		}
+	}
+	stop := runTestWriterOn(t, reader, served, testLargeIndexByteCap, timing)
 	requireEventuallySnapshotReads(t, reader, 2)
 
 	close(streamFailureGate)
 	require.Eventually(t, func() bool { return !served.ServiceReadiness().StreamConnected }, 5*time.Second, time.Millisecond, "the writer sees the stream failure during the comparison")
 	close(comparisonGate)
-	require.Eventually(t, func() bool {
-		_, subscribes := reader.callCounts()
-		return subscribes >= 2
-	}, 5*time.Second, time.Millisecond)
-	callSequence := reader.recordedLedgerCallSequence()
-	secondSubscribe := slices.Index(callSequence[2:], "subscribe") + 2
-	require.Equal(t, []string{"snapshot", "subscribe", "snapshot", "snapshot"}, callSequence[:secondSubscribe], "the replacement read starts before the resubscribe")
+	select {
+	case indexReadiness := <-indexReadinessAtResubscribe:
+		require.Equal(t, IndexReadinessResnapshotDifference, indexReadiness, "the outcome applies before the resubscribe")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the writer did not resubscribe")
+	}
 	requireEventuallyServiceStatus(t, served, ServiceReadinessStatusReady)
 	require.NoError(t, stop())
 	require.Equal(t, rebuildsBefore+1, rebuildCount(IndexRebuildReasonResnapshotDifference))

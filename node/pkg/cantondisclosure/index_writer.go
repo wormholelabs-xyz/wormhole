@@ -291,7 +291,7 @@ func (writer *CoreContractIndexWriter) waitForBackgroundStop(done <-chan struct{
 }
 
 // pollLedgerEnd records a ledger end read every LedgerEndPollInterval until ctx ends, also while the writer
-// builds, resnapshots or reconnects.
+// builds or reconnects, and while a background resnapshot comparison runs.
 func (writer *CoreContractIndexWriter) pollLedgerEnd(ctx context.Context) {
 	ticker := time.NewTicker(writer.timing.LedgerEndPollInterval)
 	defer ticker.Stop()
@@ -491,10 +491,13 @@ type replacementBuildResult struct {
 }
 
 // ledgerFollowSession is the state of one followLedger call. Only the writer goroutine uses it.
+// SECURITY: only the writer goroutine mutates the followed index; background tasks read frozen copies or build new indexes.
 type ledgerFollowSession struct {
 	writer      *CoreContractIndexWriter
 	followed    *followedIndex
 	replacement *replacementBuild
+	// comparison is the running resnapshot comparison; it stays after a cancel until its goroutine ends.
+	comparison *resnapshotComparison
 	// stallStartedAt is the first stall check that saw the lag above the bound at stallStartOffset; zero otherwise.
 	stallStartedAt   time.Time
 	stallStartOffset int64
@@ -504,6 +507,7 @@ type ledgerFollowSession struct {
 func (writer *CoreContractIndexWriter) followLedger(ctx context.Context, followed *followedIndex) followOutcome {
 	session := &ledgerFollowSession{writer: writer, followed: followed}
 	defer session.stopReplacementBuild()
+	defer session.stopResnapshotComparison()
 	session.swapServedIndexWhenCaughtUp()
 	consecutiveReconnectAttempts := 0
 	resnapshotTicker := time.NewTicker(writer.timing.ResnapshotInterval)
@@ -521,6 +525,8 @@ func (writer *CoreContractIndexWriter) followLedger(ctx context.Context, followe
 				return followOutcome{err: ctx.Err()}
 			}
 		}
+		// An outcome that arrived during the reconnect starts its replacement before the subscribe.
+		session.applyReadyResnapshotOutcome(ctx)
 		advances := make(chan cantonclient.CoreContractLedgerAdvance, advanceChannelCapacity)
 		subscription, err := writer.reader.SubscribeCoreContractUpdates(ctx, followed.index.Status().Offset, advances)
 		if err != nil {
@@ -566,8 +572,8 @@ type subscriptionOutcome struct {
 	appliedAdvanceCount int
 }
 
-// consumeSubscription applies advances, runs the resnapshot, checks for a stalled stream and collects
-// a replacement build until the subscription ends or a rebuild is due.
+// consumeSubscription applies advances, starts and collects the background resnapshot comparison, checks for a stalled
+// stream and collects a replacement build until the subscription ends or a rebuild is due.
 func (session *ledgerFollowSession) consumeSubscription(
 	ctx context.Context,
 	subscription *cantonclient.Subscription,
@@ -601,13 +607,9 @@ func (session *ledgerFollowSession) consumeSubscription(
 			}
 			session.startRehostReplacementBuildWhenDue(ctx)
 		case <-resnapshotTicks:
-			if session.replacement != nil || session.followed.swapPending {
-				continue
-			}
-			if rebuildReason, err := writer.resnapshotAndCompare(ctx, session.followed.index); rebuildReason != "" {
-				writer.logger.Warn("building a replacement core disclosure index", zap.String("reason", string(rebuildReason)), zap.Error(err))
-				session.startReplacementBuild(ctx, rebuildReason)
-			}
+			session.handleResnapshotTick(ctx)
+		case outcome := <-session.resnapshotOutcomes():
+			session.applyResnapshotOutcome(ctx, outcome)
 		case result := <-replacementResults:
 			reason := session.replacement.reason
 			session.replacement = nil
@@ -705,9 +707,14 @@ func (session *ledgerFollowSession) startRehostReplacementBuildWhenDue(ctx conte
 }
 
 // startReplacementBuild bootstraps a new index in the background and follows it until it reaches the served offset.
+// It cancels a running resnapshot comparison and returns at once; the loop drops that comparison's outcome.
 func (session *ledgerFollowSession) startReplacementBuild(ctx context.Context, reason IndexRebuildReason) {
 	if session.replacement != nil {
 		panic("cantondisclosure: second replacement build")
+	}
+	session.cancelResnapshotComparison()
+	if session.comparison != nil && !session.comparison.canceled {
+		panic("cantondisclosure: replacement build beside a live resnapshot comparison")
 	}
 	buildCtx, cancel := context.WithCancel(ctx)
 	build := &replacementBuild{reason: reason, cancel: cancel, result: make(chan replacementBuildResult, 1), done: make(chan struct{})}
@@ -829,71 +836,6 @@ func (writer *CoreContractIndexWriter) logReadPartyHostingTransition(transition 
 	default:
 		panic(fmt.Sprintf("cantondisclosure: unknown hosting transition %d", int(transition)))
 	}
-}
-
-// resnapshotAndCompare reads the active contracts at the index offset and compares them with the index.
-// Applies wait meanwhile. A non-empty reason requests a replacement build. A stale or missing contract
-// suspends every lookup of index until the replacement serves.
-// SECURITY: a resnapshot whose full read ends early does not rebuild: its snapshot can lack nodes that the index
-// learned from the update stream. An index whose bootstrap full read ended early rebuilds after a resnapshot full read
-// completes, and refuses a replacement whose full read ends early.
-func (writer *CoreContractIndexWriter) resnapshotAndCompare(ctx context.Context, index *CoreContractIndex) (IndexRebuildReason, error) {
-	indexStatus := index.Status()
-	if indexStatus.ReplayNodeCreateSkippedAtByteCap && !indexStatus.BootstrapFullReadEndedEarly {
-		return IndexRebuildReasonByteCapRetry, nil
-	}
-	snapshot, err := writer.reader.ReadActiveCoreContracts(ctx, indexStatus.Offset, writer.snapshotReplayNodeLimit, writer.snapshotReadTimeouts)
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", nil
-		}
-		if cantonclient.IsPrunedOffsetError(err) {
-			return IndexRebuildReasonPrunedOffset, err
-		}
-		resnapshotFailuresCounter.Inc()
-		writer.logger.Warn("resnapshot read failed", zap.Int64("indexOffset", indexStatus.Offset), zap.Error(err))
-		return "", nil
-	}
-	replayNodeTruncation := snapshot.ReplayNodeTruncation()
-	if replayNodeTruncation.EndsTheFullReadEarly() {
-		snapshotReplayNodeTruncationsCounter.WithLabelValues(replayNodeTruncation.String()).Inc()
-		writer.logger.Warn("resnapshot full read ended early; the index keeps following the update stream without a comparison", zap.Int64("indexOffset", indexStatus.Offset), zap.String("cause", replayNodeTruncation.String()))
-		return "", nil
-	}
-	if indexStatus.BootstrapFullReadEndedEarly {
-		return IndexRebuildReasonFullReadCompleted, nil
-	}
-	if snapshot.ReplayNodesTruncated() {
-		snapshotReplayNodeTruncationsCounter.WithLabelValues(replayNodeTruncation.String()).Inc()
-		return IndexRebuildReasonSnapshotReplayNodeLimit, nil
-	}
-	snapshotContracts := snapshot.Contracts()
-	comparison, err := index.CompareWithSnapshot(indexStatus.Offset, snapshotContracts)
-	if err != nil {
-		resnapshotFailuresCounter.Inc()
-		writer.logger.Error("resnapshot comparison failed", zap.Int64("indexOffset", indexStatus.Offset), zap.Error(err))
-		return IndexRebuildReasonResnapshotDifference, err
-	}
-	if comparison.Offset() != indexStatus.Offset {
-		panic("cantondisclosure: snapshot comparison at another offset than the index")
-	}
-	recordSnapshotComparisonMetrics(comparison)
-	if comparison.MatchesIndex() {
-		writer.logger.Info("resnapshot matches the index", zap.Int64("indexOffset", indexStatus.Offset), zap.Int("snapshotContracts", len(snapshotContracts)))
-		return "", nil
-	}
-	writer.logger.Warn("resnapshot differs from the index",
-		zap.Int64("indexOffset", indexStatus.Offset),
-		zap.Int("missingFromIndex", comparison.MissingFromIndexCount()),
-		zap.Int("staleInIndex", comparison.StaleInIndexCount()),
-		zap.Int("contentMismatch", comparison.ContentMismatchCount()),
-		zap.Any("firstDifferences", firstSnapshotDifferencesForLog(comparison)),
-	)
-	if comparison.MissingFromIndexCount() > 0 || comparison.StaleInIndexCount() > 0 {
-		index.SuspendLookupsUntilReplaced()
-		return IndexRebuildReasonResnapshotDifference, nil
-	}
-	return "", nil
 }
 
 // maxLoggedSnapshotDifferences bounds the differences in one log line.

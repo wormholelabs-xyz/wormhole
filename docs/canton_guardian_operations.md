@@ -1439,11 +1439,15 @@ The service builds a new index in the background after these causes (the `reason
 - `full_read_completed`: a complete periodic snapshot of an index whose snapshot read stopped early.
 - `resnapshot_difference`: a snapshot difference.
 - `snapshot_replay_node_limit`: a periodic snapshot with more `GuardianGovernanceReplayNode` contracts than the replay node budget holds.
-- `pruned_offset`: a periodic snapshot at a pruned offset.
 - `read_party_rehosted`: a new hosting of `gg`.
 
 During this build, the old index continues to follow the ledger, and `/v1/readyz` shows its state.
 The new index replaces the old index when it reaches the same offset.
+The periodic snapshot comparison also runs in the background.
+The service copies the live contracts of the index at the index offset. Then it reads the snapshot at that offset.
+The index continues to apply updates during the read. Thus the ledger lag and `/v1/readyz` stay correct.
+A failed snapshot read changes nothing, also at a pruned offset. The service reads again at the next interval.
+A background build stops a comparison that runs.
 After other rebuild causes, the status is `stream_disconnected` until the new index is complete.
 The service reads the ledger end and the hosting of `gg` every 5 seconds, also during a build.
 The update stream can stop without an error. The service then reconnects the stream when these conditions continue for 2 minutes:
@@ -1466,8 +1470,11 @@ Measure F on your participant, and set `--indexByteCapBytes` from the result.
 During a rebuild, the old index, the snapshot and the new index are in memory together.
 The snapshot keeps `GuardianGovernanceReplayNode` blobs plus 1536 bytes for each node up to 90 % of `--indexByteCapBytes`.
 Thus the live data can be 3 times `--indexByteCapBytes`. For the default cap, this is 12 GiB.
+During a snapshot comparison, the copy of the live contracts is also in memory. The copy uses about 285 MB for each 1 M contracts.
+The copy keeps the blobs of the contracts that the index archives during the comparison.
+Thus the live data can be 4 times `--indexByteCapBytes` plus the copy.
 The Go garbage collector needs more memory than the live data. With the default `GOGC` of 100, the heap can grow to 2 times the live data.
-Thus plan for a peak memory of 6 times `--indexByteCapBytes`, or set `GOMEMLIMIT` below the memory limit of the container.
+Thus plan for a peak memory of 8 times `--indexByteCapBytes` plus 2 times the copy, or set `GOMEMLIMIT` below the memory limit of the container.
 
 Only the 503 for the lookup limit (`service busy, retry`) has the header `Retry-After: 1`.
 A 503 for an index or hosting status has no `Retry-After` header. A short wait cannot clear these statuses.
@@ -1490,6 +1497,9 @@ After one second without a 503 of that cause, the next request writes the last s
 | `wormhole_canton_disclosure_read_party_hosting_read_failures_total` | The value increases for 1 minute. After `--ledgerLagBound` without a successful read, `/v1/readyz` shows `read_party_hosting_unknown`. |
 | `wormhole_canton_disclosure_index_rebuilds_total` | The value increases. The `reason` label shows the cause. |
 | `wormhole_canton_disclosure_resnapshot_differences_total` | The value increases. The `kind` label shows the difference. |
+| `wormhole_canton_disclosure_resnapshot_failures_total` | The value increases at each interval. The snapshot reads fail. |
+| `wormhole_canton_disclosure_resnapshot_comparison_running` | The value is 1 for more than 20 minutes. A comparison does not end. |
+| `wormhole_canton_disclosure_resnapshot_comparison_duration_seconds` | The duration nears 15 minutes, the time limit of a snapshot read. |
 | `wormhole_canton_disclosure_index_ignored_unknown_archives` | The value increases. |
 | `wormhole_canton_disclosure_index_singletons_above_reserve` | The value is 1. The singletons use more than 10 % of `--indexByteCapBytes`. The service also writes a warning at each index build. Increase `--indexByteCapBytes`. |
 | `wormhole_canton_disclosure_index_skipped_replay_node_creates` | The value increases. The index is at its replay node budget. A miss of a skipped node gives 503 until a rebuild. Increase `--indexByteCapBytes`. |

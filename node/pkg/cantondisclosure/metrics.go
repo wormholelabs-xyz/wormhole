@@ -45,6 +45,8 @@ func (served *ServedIndex) NewMetricsRegistry() (*prometheus.Registry, error) {
 		streamReconnectsCounter,
 		resnapshotDifferencesCounter,
 		resnapshotFailuresCounter,
+		resnapshotComparisonRunningGauge,
+		resnapshotComparisonDurationHistogram,
 		ledgerEndReadFailuresCounter,
 		snapshotReplayNodeTruncationsCounter,
 	}
@@ -173,6 +175,16 @@ var (
 	resnapshotFailuresCounter = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "wormhole_canton_disclosure_resnapshot_failures_total",
 		Help: "Periodic snapshots that failed to read or compare",
+	})
+	resnapshotComparisonRunningGauge = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "wormhole_canton_disclosure_resnapshot_comparison_running",
+		Help: "1 while a background resnapshot comparison runs, also after a cancel until its read ends",
+	})
+	// Buckets from 1 s to 4096 s, above the 15 min snapshot read timeout.
+	resnapshotComparisonDurationHistogram = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "wormhole_canton_disclosure_resnapshot_comparison_duration_seconds",
+		Help:    "Duration of each background resnapshot comparison, from its start to the end of its goroutine",
+		Buckets: prometheus.ExponentialBuckets(1, 2, 13),
 	})
 	snapshotReplayNodeTruncationsCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "wormhole_canton_disclosure_snapshot_replay_node_truncations_total",

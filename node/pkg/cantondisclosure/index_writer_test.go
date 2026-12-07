@@ -56,8 +56,8 @@ type fakeCoreContractLedgerReader struct {
 	gatedReadsIgnoreCancel  bool
 	runningSnapshotReads    int
 	maxRunningSnapshotReads int
-	// ledgerCallSequence lists "snapshot" and "subscribe" in call order.
-	ledgerCallSequence    []string
+	// onSubscribe, when not nil, runs at the start of each subscribe with the subscribe count, outside mutex.
+	onSubscribe           func(subscribeCount int)
 	readPartyUnhosted     bool
 	readPartyHostingErr   error
 	readPartyHostingReads int
@@ -119,7 +119,6 @@ func (reader *fakeCoreContractLedgerReader) ReadActiveCoreContracts(ctx context.
 	reader.mutex.Lock()
 	readIndex := len(reader.snapshotOffsets)
 	reader.snapshotOffsets = append(reader.snapshotOffsets, activeAtOffset)
-	reader.ledgerCallSequence = append(reader.ledgerCallSequence, "snapshot")
 	reader.runningSnapshotReads++
 	reader.maxRunningSnapshotReads = max(reader.maxRunningSnapshotReads, reader.runningSnapshotReads)
 	defer func() {
@@ -175,13 +174,16 @@ func (reader *fakeCoreContractLedgerReader) waitForSnapshotReadGate(ctx context.
 func (reader *fakeCoreContractLedgerReader) SubscribeCoreContractUpdates(ctx context.Context, beginExclusive int64, out chan<- cantonclient.CoreContractLedgerAdvance) (*cantonclient.Subscription, error) {
 	reader.mutex.Lock()
 	reader.subscribeBeginOffsets = append(reader.subscribeBeginOffsets, beginExclusive)
-	reader.ledgerCallSequence = append(reader.ledgerCallSequence, "subscribe")
+	subscribeCount, onSubscribe := len(reader.subscribeBeginOffsets), reader.onSubscribe
 	script := fakeSubscriptionScript{}
 	if len(reader.subscriptionScripts) > 0 {
 		script = reader.subscriptionScripts[0]
 		reader.subscriptionScripts = reader.subscriptionScripts[1:]
 	}
 	reader.mutex.Unlock()
+	if onSubscribe != nil {
+		onSubscribe(subscribeCount)
+	}
 	if script.subscribeErr != nil {
 		return nil, script.subscribeErr
 	}
@@ -240,12 +242,6 @@ func (reader *fakeCoreContractLedgerReader) recordedMaxRunningSnapshotReads() in
 	reader.mutex.Lock()
 	defer reader.mutex.Unlock()
 	return reader.maxRunningSnapshotReads
-}
-
-func (reader *fakeCoreContractLedgerReader) recordedLedgerCallSequence() []string {
-	reader.mutex.Lock()
-	defer reader.mutex.Unlock()
-	return append([]string(nil), reader.ledgerCallSequence...)
 }
 
 func (reader *fakeCoreContractLedgerReader) setLedgerEnd(ledgerEnd int64) {
