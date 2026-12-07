@@ -198,9 +198,8 @@ type activeCoreContractCollector struct {
 	// contracts holds the kept contracts in snapshot order; an evicted position holds the zero value.
 	contracts            []CreatedCoreContract
 	evictedContractCount int
-	// keptOrEvictedContractIDs keeps the id of an evicted node, so a repeat of it fails the read. At most
-	// maxKeptOrEvictedContractCount entries.
-	keptOrEvictedContractIDs map[ContractID]bool
+	// keptContractIDs holds the ids of the kept contracts; at most maxKeptContractCount entries.
+	keptContractIDs map[ContractID]bool
 	// replayNodeCount and replayNodeChargedBytes count the kept nodes outside the core governance trie.
 	replayNodeCount           int
 	governanceReplayNodeCount int
@@ -243,7 +242,7 @@ func newCollectorWithReplayNodeLimit(guardianGovernance PartyID, replayNodeLimit
 		replayNodeLimit:           replayNodeLimit,
 		maxFullReadEntryCount:     maxFullReadEntryCount,
 		contracts:                 []CreatedCoreContract{},
-		keptOrEvictedContractIDs:  map[ContractID]bool{},
+		keptContractIDs:           map[ContractID]bool{},
 		singletonCountsByTemplate: map[CoreContractTemplate]int{},
 	}
 }
@@ -274,9 +273,10 @@ func (collector *activeCoreContractCollector) admitReceivedEntry() (entryCeiling
 // keepActiveContract keeps a GuardianGovernanceReplayNode outside the core governance trie within the count and
 // byte limit. A node at the limit evicts the latest kept nodes of lower keep priorities, the lowest priority first,
 // when that makes room; otherwise the node is left out. A core governance trie above
-// MaxCoreGovernanceReplayNodesPerSnapshot fails the read. A contract id kept or evicted before fails the read.
+// MaxCoreGovernanceReplayNodesPerSnapshot fails the read. A repeat of a kept contract id fails the read.
 func (collector *activeCoreContractCollector) keepActiveContract(contract CreatedCoreContract) error {
-	if collector.keptOrEvictedContractIDs[contract.ContractID()] {
+	// A dropped node, left out or evicted, is not in the snapshot, so a repeat of its id can neither duplicate nor replace a kept node.
+	if collector.keptContractIDs[contract.ContractID()] {
 		return fmt.Errorf("repeats contract id %s on synchronizer %s", contract.ContractID(), contract.SynchronizerID())
 	}
 	template := contract.TemplateID().Template()
@@ -343,7 +343,6 @@ func (collector *activeCoreContractCollector) keepReplayNodeWithinTheLimit(contr
 		panic(fmt.Sprintf("cantonclient: keep priority %s is outside the replay node limit", keepPriority))
 	}
 	if !collector.replayNodeFitsTheLimit(nodeChargedBytes) {
-		// A left-out node is not in the snapshot, so a repeat of its id can neither duplicate nor replace a kept node.
 		collector.replayNodesTruncated = true
 		return nil
 	}
@@ -367,17 +366,9 @@ func (collector *activeCoreContractCollector) keepReplayNodeWithinTheLimit(contr
 	return nil
 }
 
-// maxEvictedReplayNodeCount bounds the evictions of one read. Below the count limit an eviction replaces one node
-// with one node of a higher tier, so at most maxReplayNodeCount NTT manager and maxReplayNodeCount claimed-roots nodes
-// are evicted. Byte-limit evictions past the bound leave the node out.
-func (collector *activeCoreContractCollector) maxEvictedReplayNodeCount() int {
-	return 2 * collector.replayNodeLimit.maxReplayNodeCount
-}
-
-// maxKeptOrEvictedContractCount bounds keptOrEvictedContractIDs.
-func (collector *activeCoreContractCollector) maxKeptOrEvictedContractCount() int {
-	return collector.replayNodeLimit.maxReplayNodeCount + collector.maxEvictedReplayNodeCount() +
-		MaxCoreGovernanceReplayNodesPerSnapshot + maxActiveSingletonContractsPerSnapshot
+// maxKeptContractCount bounds keptContractIDs.
+func (collector *activeCoreContractCollector) maxKeptContractCount() int {
+	return collector.replayNodeLimit.maxReplayNodeCount + MaxCoreGovernanceReplayNodesPerSnapshot + maxActiveSingletonContractsPerSnapshot
 }
 
 // evictionCountToFit is the number of latest kept nodes of evictableTiers, the lowest tier first, whose eviction makes
@@ -401,14 +392,14 @@ func (collector *activeCoreContractCollector) evictionCountToFit(nodeChargedByte
 }
 
 // evictLowerPriorityReplayNodesToFit evicts the latest kept nodes of the tiers below keepPriority, the lowest tier
-// first, until a node of nodeChargedBytes fits. It evicts only when that makes room within maxEvictedReplayNodeCount.
+// first, until a node of nodeChargedBytes fits. It evicts only when evicting all of them makes room.
 func (collector *activeCoreContractCollector) evictLowerPriorityReplayNodesToFit(nodeChargedBytes int64, keepPriority GuardianGovernanceKeepPriority) {
 	if collector.replayNodeFitsTheLimit(nodeChargedBytes) {
 		return
 	}
 	evictableTiers := collector.evictableReplayNodeTiersBelow(keepPriority)
 	evictionCount, fits := collector.evictionCountToFit(nodeChargedBytes, evictableTiers)
-	if !fits || collector.evictedContractCount+evictionCount > collector.maxEvictedReplayNodeCount() {
+	if !fits {
 		return
 	}
 	evictedCountBefore := collector.evictedContractCount
@@ -435,6 +426,7 @@ func (collector *activeCoreContractCollector) evictLatestReplayNodeOf(tier *evic
 		panic("cantonclient: eviction of an evicted position")
 	}
 	evictedChargedBytes := collector.replayNodeChargedBytesOf(evictedNode)
+	delete(collector.keptContractIDs, evictedNode.ContractID())
 	collector.contracts[position] = CreatedCoreContract{}
 	collector.evictedContractCount++
 	collector.replayNodeCount--
@@ -450,18 +442,15 @@ func (collector *activeCoreContractCollector) evictLatestReplayNodeOf(tier *evic
 	if collector.replayNodeChargedBytes > collector.replayNodeLimit.maxChargedBytes {
 		panic("cantonclient: kept replay node bytes exceed the byte limit after an eviction")
 	}
-	if collector.evictedContractCount > collector.maxEvictedReplayNodeCount() {
-		panic("cantonclient: evictions exceed the eviction bound")
-	}
 }
 
 func (collector *activeCoreContractCollector) appendKeptContract(contract CreatedCoreContract) error {
-	if collector.keptOrEvictedContractIDs[contract.ContractID()] {
+	if collector.keptContractIDs[contract.ContractID()] {
 		return fmt.Errorf("repeats contract id %s on synchronizer %s", contract.ContractID(), contract.SynchronizerID())
 	}
-	collector.keptOrEvictedContractIDs[contract.ContractID()] = true
-	if len(collector.keptOrEvictedContractIDs) > collector.maxKeptOrEvictedContractCount() {
-		panic("cantonclient: kept or evicted contract ids exceed their bound")
+	collector.keptContractIDs[contract.ContractID()] = true
+	if len(collector.keptContractIDs) > collector.maxKeptContractCount() {
+		panic("cantonclient: kept contract ids exceed their bound")
 	}
 	collector.contracts = append(collector.contracts, contract)
 	return nil
@@ -480,11 +469,11 @@ func (collector *activeCoreContractCollector) collectedActiveCoreContracts() Act
 	if len(keptContracts) != len(collector.contracts)-collector.evictedContractCount {
 		panic("cantonclient: evicted position count differs from the eviction count")
 	}
-	if len(keptContracts) != len(collector.keptOrEvictedContractIDs)-collector.evictedContractCount {
+	if len(keptContracts) != len(collector.keptContractIDs) {
 		panic("cantonclient: kept contract count differs from the kept contract ids")
 	}
-	if len(collector.keptOrEvictedContractIDs) > collector.maxKeptOrEvictedContractCount() {
-		panic("cantonclient: kept or evicted contract ids exceed their bound")
+	if len(collector.keptContractIDs) > collector.maxKeptContractCount() {
+		panic("cantonclient: kept contract ids exceed their bound")
 	}
 	singletonCount := 0
 	for _, templateCount := range collector.singletonCountsByTemplate {
