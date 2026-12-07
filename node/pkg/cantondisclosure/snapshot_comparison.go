@@ -128,3 +128,47 @@ func compareSnapshotWithLiveContracts(offset int64, snapshot []IndexedCoreContra
 	}
 	return comparison, nil
 }
+
+// compareEarlyEndedSnapshotSingletons compares the singletons of a snapshot whose full read ended early with the live
+// singletons of an index at the same offset, exactly. The singleton reread is complete, so a missing or stale
+// singleton is a difference. It refuses a repeated contract id among all snapshot contracts.
+func compareEarlyEndedSnapshotSingletons(offset int64, snapshot []IndexedCoreContract, liveSingletonsByID map[cantonclient.ContractID]IndexedCoreContract) (SnapshotComparison, error) {
+	if len(snapshot) > cantonclient.MaxActiveCoreContractsPerSnapshot {
+		return SnapshotComparison{}, fmt.Errorf("cantondisclosure: snapshot of %d contracts exceeds %d", len(snapshot), cantonclient.MaxActiveCoreContractsPerSnapshot)
+	}
+	snapshotContractIDs := make(map[cantonclient.ContractID]struct{}, len(snapshot))
+	snapshotSingletons := []IndexedCoreContract{}
+	for _, snapshotContract := range snapshot {
+		if _, isRepeated := snapshotContractIDs[snapshotContract.contractID]; isRepeated {
+			return SnapshotComparison{}, fmt.Errorf("%w: %s", ErrSnapshotRepeatsContractID, snapshotContract.contractID)
+		}
+		snapshotContractIDs[snapshotContract.contractID] = struct{}{}
+		if _, isReplayNode := snapshotContract.replayNodeLocationOf(); !isReplayNode {
+			snapshotSingletons = append(snapshotSingletons, snapshotContract)
+		}
+	}
+	return compareSnapshotWithLiveContracts(offset, snapshotSingletons, liveSingletonsByID)
+}
+
+// recordReceivedReplayNodeDifferences records each GuardianGovernanceReplayNode of an early-ended snapshot that
+// liveContractsByID lacks or holds with other content. Live nodes that the read did not receive are outside the check.
+// Do not call it for an index whose bootstrap full read ended early: that index lacks nodes by design.
+func (comparison *SnapshotComparison) recordReceivedReplayNodeDifferences(snapshot []IndexedCoreContract, liveContractsByID map[cantonclient.ContractID]IndexedCoreContract) {
+	staleInIndexCountBefore := comparison.staleInIndexCount
+	for _, snapshotContract := range snapshot {
+		if _, isReplayNode := snapshotContract.replayNodeLocationOf(); !isReplayNode {
+			continue
+		}
+		liveContract, isLive := liveContractsByID[snapshotContract.contractID]
+		if !isLive {
+			comparison.recordDifference(SnapshotDifference{Kind: SnapshotDifferenceMissingFromIndex, ContractID: snapshotContract.contractID, Template: snapshotContract.template})
+			continue
+		}
+		if !liveContract.hasEqualContent(snapshotContract) {
+			comparison.recordDifference(SnapshotDifference{Kind: SnapshotDifferenceContentMismatch, ContractID: snapshotContract.contractID, Template: liveContract.template})
+		}
+	}
+	if comparison.staleInIndexCount != staleInIndexCountBefore {
+		panic("cantondisclosure: received replay node check recorded a stale contract")
+	}
+}

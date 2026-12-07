@@ -6,6 +6,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
+
+	"github.com/certusone/wormhole/node/pkg/cantonclient"
 )
 
 // IndexRebuildReason is the metric label of one index rebuild.
@@ -207,6 +209,24 @@ var allIndexReadinessValues = [...]IndexReadiness{
 	IndexReadinessInconsistent,
 	IndexReadinessResnapshotDifference,
 	IndexReadinessFullReadEndedEarly,
+}
+
+// recordSnapshotReplayNodeTruncationCauses counts each cause of one snapshot truncation under its own label.
+func recordSnapshotReplayNodeTruncationCauses(truncationCauses []cantonclient.ReplayNodeTruncation) {
+	if len(truncationCauses) == 0 {
+		panic("cantondisclosure: snapshot truncation without a cause")
+	}
+	for _, truncationCause := range truncationCauses {
+		snapshotReplayNodeTruncationsCounter.WithLabelValues(truncationCause.String()).Inc()
+	}
+}
+
+func replayNodeTruncationCauseTexts(truncationCauses []cantonclient.ReplayNodeTruncation) []string {
+	causeTexts := make([]string, 0, len(truncationCauses))
+	for _, truncationCause := range truncationCauses {
+		causeTexts = append(causeTexts, truncationCause.String())
+	}
+	return causeTexts
 }
 
 func recordSnapshotComparisonMetrics(comparison SnapshotComparison) {

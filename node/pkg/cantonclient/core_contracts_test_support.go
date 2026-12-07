@@ -72,7 +72,7 @@ func joinWithSingletonContracts(contracts []CreatedCoreContract, guardianGoverna
 	if err != nil {
 		return ActiveCoreContracts{}, err
 	}
-	return joinTruncatedSnapshot(guardianGovernance, replayNodeLimit, collector.collectedReplayNodes(), singletonSnapshot, fullReadEnd, false)
+	return joinTruncatedSnapshot(guardianGovernance, replayNodeLimit, collector.collectedReplayNodes(), singletonSnapshot, fullReadEnd, collector.replayNodesTruncated)
 }
 
 func collectSingletonContracts(contracts []CreatedCoreContract, guardianGovernance PartyID) (ActiveCoreContracts, error) {

@@ -274,9 +274,9 @@ func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts [
 	}
 	index.replayNodeCreateSkippedAtByteCap = replayNodeTruncation == cantonclient.ReplayNodeTruncationReplayNodeLimit
 	index.bootstrapFullReadEndedEarly = replayNodeTruncation.EndsTheFullReadEarly()
-	// Singletons, then core governance trie nodes, then the other GuardianGovernanceReplayNodes: a node earlier in the snapshot
-	// must not take the bytes of a contract that a governance relay needs.
-	for _, admissionPhase := range []bootstrapAdmissionPhase{admitSingletons, admitCoreGovernanceReplayNodes, admitNttManagerReplayNodes} {
+	// Singletons, then the GuardianGovernanceReplayNodes in GuardianGovernanceKeepPriority order: a node earlier in the
+	// snapshot must not take the bytes of a contract of a higher priority.
+	for _, admissionPhase := range bootstrapAdmissionPhases {
 		for contractIndex, contract := range contracts {
 			if bootstrapAdmissionPhaseOf(contract) != admissionPhase {
 				continue
@@ -324,7 +324,7 @@ func (index *CoreContractIndex) applyTransactionUpdates(offset int64, updates []
 		}
 	}
 	// SECURITY: archives free bytes first; then creates in the bootstrap admission order, so that a replay node
-	// create cannot take the bytes of a singleton or a core governance trie node of the same transaction.
+	// create cannot take the bytes of a singleton or a node of a higher keep priority in the same transaction.
 	appliedUpdateCount := 0
 	for updateIndex, update := range updates {
 		if update.kind != cantonclient.CoreContractUpdateKindArchived {
@@ -335,7 +335,7 @@ func (index *CoreContractIndex) applyTransactionUpdates(offset int64, updates []
 		}
 		appliedUpdateCount++
 	}
-	for _, admissionPhase := range []bootstrapAdmissionPhase{admitSingletons, admitCoreGovernanceReplayNodes, admitNttManagerReplayNodes} {
+	for _, admissionPhase := range bootstrapAdmissionPhases {
 		for updateIndex, update := range updates {
 			if update.kind != cantonclient.CoreContractUpdateKindCreated || bootstrapAdmissionPhaseOf(update.created) != admissionPhase {
 				continue
@@ -371,15 +371,29 @@ const (
 	admitNttManagerReplayNodes
 )
 
+// bootstrapAdmissionPhases is the create order of a bootstrap snapshot and of one transaction.
+var bootstrapAdmissionPhases = [...]bootstrapAdmissionPhase{
+	admitSingletons,
+	admitCoreGovernanceReplayNodes,
+	admitClaimedRootsAndNttGovernanceReplayNodes,
+	admitNttManagerReplayNodes,
+}
+
 func bootstrapAdmissionPhaseOf(contract IndexedCoreContract) bootstrapAdmissionPhase {
 	location, isReplayNode := contract.replayNodeLocationOf()
-	switch {
-	case !isReplayNode:
+	if !isReplayNode {
 		return admitSingletons
-	case location.namespace.IsCoreGovernanceReplayNamespace():
+	}
+	keepPriority := location.namespace.GuardianGovernanceKeepPriority()
+	switch keepPriority {
+	case cantonclient.KeepPriorityCoreGovernanceTrie:
 		return admitCoreGovernanceReplayNodes
-	default:
+	case cantonclient.KeepPriorityClaimedRootsAndNttGovernanceTries:
+		return admitClaimedRootsAndNttGovernanceReplayNodes
+	case cantonclient.KeepPriorityNttManagerTries:
 		return admitNttManagerReplayNodes
+	default:
+		panic(fmt.Sprintf("cantondisclosure: unknown keep priority %s", keepPriority))
 	}
 }
 
@@ -715,8 +729,8 @@ func (index *CoreContractIndex) lookupResultLocked(contractID cantonclient.Contr
 type frozenResnapshotVariant int
 
 const (
-	// frozenResnapshotVariantFullReadProbe: the bootstrap full read ended early. The read decides only whether a full
-	// read completes, so the frozen state holds no contracts.
+	// frozenResnapshotVariantFullReadProbe: the bootstrap full read ended early. A complete read rebuilds; an early-ended
+	// read compares the singletons, so the frozen state holds the singletons only.
 	frozenResnapshotVariantFullReadProbe frozenResnapshotVariant = iota + 1
 	// frozenResnapshotVariantComparableState: the frozen state holds the live contracts for a snapshot comparison.
 	frozenResnapshotVariantComparableState
@@ -730,7 +744,8 @@ type frozenResnapshotState struct {
 	guardianGovernance cantonclient.PartyID
 	// liveContractsByID is a shallow copy of the live contracts: each blob is immutable and each other field is a value.
 	// Nil for frozenResnapshotVariantFullReadProbe.
-	liveContractsByID  map[cantonclient.ContractID]IndexedCoreContract
+	liveContractsByID map[cantonclient.ContractID]IndexedCoreContract
+	// liveSingletonsByID is a copy of the live singletons, in both variants.
 	liveSingletonsByID map[cantonclient.ContractID]IndexedCoreContract
 }
 
@@ -743,8 +758,14 @@ func (index *CoreContractIndex) freezeForResnapshot() frozenResnapshotState {
 	if index.lifecycle != indexLifecycleLive {
 		panic(fmt.Sprintf("cantondisclosure: freeze an index with readiness %s for a resnapshot", index.readinessLocked()))
 	}
+	liveSingletonsByID := index.copyLiveSingletonsLocked()
 	if index.bootstrapFullReadEndedEarly {
-		return frozenResnapshotState{variant: frozenResnapshotVariantFullReadProbe, offset: index.offset, guardianGovernance: index.guardianGovernance}
+		return frozenResnapshotState{
+			variant:            frozenResnapshotVariantFullReadProbe,
+			offset:             index.offset,
+			guardianGovernance: index.guardianGovernance,
+			liveSingletonsByID: liveSingletonsByID,
+		}
 	}
 	if index.replayNodeCreateSkippedAtByteCap {
 		panic("cantondisclosure: freeze an index that skipped a replay node create; retry the byte cap first")
@@ -759,7 +780,26 @@ func (index *CoreContractIndex) freezeForResnapshot() frozenResnapshotState {
 		offset:             index.offset,
 		guardianGovernance: index.guardianGovernance,
 		liveContractsByID:  liveContractsByID,
+		liveSingletonsByID: liveSingletonsByID,
 	}
+}
+
+// copyLiveSingletonsLocked copies the live singletons of every singleton template.
+func (index *CoreContractIndex) copyLiveSingletonsLocked() map[cantonclient.ContractID]IndexedCoreContract {
+	liveSingletonsByID := map[cantonclient.ContractID]IndexedCoreContract{}
+	for _, contractIDs := range index.singletonContractIDsByTemplate {
+		for contractID := range contractIDs {
+			singleton, isLive := index.contractsByID[contractID]
+			if !isLive {
+				panic(fmt.Sprintf("cantondisclosure: singleton %s is not live", contractID))
+			}
+			if _, isReplayNode := singleton.replayNodeLocationOf(); isReplayNode {
+				panic(fmt.Sprintf("cantondisclosure: singleton entry %s is a replay node", contractID))
+			}
+			liveSingletonsByID[contractID] = singleton
+		}
+	}
+	return liveSingletonsByID
 }
 
 func (index *CoreContractIndex) compareWithIndexedSnapshot(snapshotOffset int64, snapshot []IndexedCoreContract) (SnapshotComparison, error) {
