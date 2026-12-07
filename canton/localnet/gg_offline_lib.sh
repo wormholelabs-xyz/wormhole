@@ -416,6 +416,30 @@ fee_allocation_argument() {
   jq -cn --arg cid "$1" --argjson extraArgs "$(registry_extra_args "$2")" '{_1: $cid, _2: $extraArgs}'
 }
 
+# check_emitter_retired_in <transaction-json> <emitter-cid>: exactly one consuming RetireEmitter on that cid, none on
+# another contract, and no Emitter created.
+check_emitter_retired_in() {
+  local retire_count other_retire_count created_emitter_count
+  retire_count="$(jq -er --arg cid "$2" '[.events[] | .ExercisedEvent? // empty
+      | select(.choice == "RetireEmitter" and .contractId == $cid and .consuming == true)] | length' <<<"$1")" || return 1
+  other_retire_count="$(jq -er --arg cid "$2" '[.events[] | .ExercisedEvent? // empty
+      | select(.choice == "RetireEmitter" and .contractId != $cid and .consuming == true)] | length' <<<"$1")" || return 1
+  created_emitter_count="$(jq -er '[.events[] | .CreatedEvent? // empty
+      | select(.templateId | endswith(":Wormhole.Core.State:Emitter"))] | length' <<<"$1")" || return 1
+  if [[ "$other_retire_count" != 0 ]]; then
+    echo "$other_retire_count consuming RetireEmitter exercises of other contracts" >&2
+    return 1
+  fi
+  if [[ "$retire_count" != 1 ]]; then
+    echo "$retire_count consuming RetireEmitter exercises on $2, expected 1" >&2
+    return 1
+  fi
+  if [[ "$created_emitter_count" != 0 ]]; then
+    echo "the retirement created $created_emitter_count Emitter contracts, expected 0" >&2
+    return 1
+  fi
+}
+
 # merged_disclosures [<disclosures-json-array>...]: one DisclosedContract for each contract id, first occurrence order.
 merged_disclosures() {
   local disclosures all_disclosures conflicting_cids
@@ -432,4 +456,28 @@ merged_disclosures() {
   fi
   jq -c 'reduce .[] as $entry ([]; if any(.[]; .contractId == $entry.contractId) then . else . + [$entry] end)' \
     <<<"$all_disclosures"
+}
+
+# classify_submit_response <response-body-and-status> <expected-error-text>: succeeds only for a non-200
+# response whose body has the expected text. The last line of the response is the HTTP status.
+classify_submit_response() {
+  local response="$1" expected_error_text="$2" http_status response_body
+  if [[ -z "$expected_error_text" ]]; then
+    echo "classify_submit_response: the expected text is empty" >&2
+    return 1
+  fi
+  http_status="$(tail -n 1 <<<"$response")"
+  if [[ ! "$http_status" =~ ^[0-9]{3}$ ]]; then
+    echo "the last line of the response is not an HTTP status: $http_status" >&2
+    return 1
+  fi
+  response_body="$(sed '$d' <<<"$response")"
+  if [[ "$http_status" == "200" ]]; then
+    echo "the command was accepted; expected a rejection with '$expected_error_text'" >&2
+    return 1
+  fi
+  if ! grep -qF -- "$expected_error_text" <<<"$response_body"; then
+    echo "HTTP $http_status rejection lacks '$expected_error_text': $response_body" >&2
+    return 1
+  fi
 }

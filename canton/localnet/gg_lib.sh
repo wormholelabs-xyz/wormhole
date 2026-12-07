@@ -340,6 +340,15 @@ submit_local_response() {
         transactionShape: "TRANSACTION_SHAPE_LEDGER_EFFECTS"}}')"
 }
 
+# submit_local_expect_rejection <validator> <command-id> <act-as-json-array> <command-json> <disclosed-json> <expected-error-text>
+# Fails if the participant accepts the command, or if the rejection lacks the expected text.
+submit_local_expect_rejection() {
+  local response
+  response="$(submit_local_response "$1" "$2" "$3" "$4" "$5")" || return 1
+  classify_submit_response "$response" "$6" || return 1
+  echo "$2 rejected on $1 with '$6'"
+}
+
 readonly LOCAL_COMPLETION_POLL_MAX_ATTEMPTS=120
 # submit_local_and_await_completion <validator> <command-id> <act-as-json-array> <command-json> [disclosed-json]
 # Asynchronous submission, then the command completion, so a synchronizer verdict such as a mediator timeout is

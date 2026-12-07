@@ -195,8 +195,8 @@ func TestParseVAARequestNttAcceptAdmin(t *testing.T) {
 	request, err := parseVAARequest(strings.Fields(complete))
 	require.NoError(t, err)
 	require.Equal(t, vaaKindNttAcceptAdmin, request.kind)
-	require.Equal(t, mustHex32(t, managerHex), request.nttAcceptAdminManagerAddress)
-	require.Equal(t, uint64(3), request.nttAcceptAdminConfigEpoch)
+	require.Equal(t, mustHex32(t, managerHex), request.nttGovernanceManagerAddress)
+	require.Equal(t, uint64(3), request.nttGovernanceConfigEpoch)
 
 	emitterChain, emitterAddress, payload, err := buildPayload(request)
 	require.NoError(t, err)
@@ -216,6 +216,155 @@ func TestParseVAARequestNttAcceptAdmin(t *testing.T) {
 		{"negative config epoch", strings.Replace(complete, "-config-epoch 3", "-config-epoch -1", 1), "invalid value"},
 		{"manager address on message", "-kind message -manager-address " + managerHex, "flag -manager-address applies only to -kind ntt-accept-admin"},
 		{"config epoch on message", "-kind message -config-epoch 1", "flag -config-epoch applies only to -kind ntt-accept-admin"},
+	}
+	for _, testCase := range failures {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := parseVAARequest(strings.Fields(testCase.commandLine))
+			require.ErrorContains(t, err, testCase.expectedErrorMessage)
+		})
+	}
+}
+
+const (
+	nttGovernanceModuleHex = "00000000000000000000000000000000000000000000000000000000004e7474"
+	managerAddress5dHex    = "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d"
+)
+
+// Vectors built by hand from the action 5 layout in Wormhole.Ntt.Payload (NTT f113fce1):
+// module(32) ‖ action(1)=5 ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) ‖ newPaused(1).
+func TestEncodeNttSetPausedByGovernanceVectors(t *testing.T) {
+	tests := []struct {
+		name        string
+		configEpoch uint64
+		newPaused   bool
+		expectedHex string
+	}{
+		{"pause at epoch 3", 3, true, nttGovernanceModuleHex + "05" + "004b" + managerAddress5dHex + "0000000000000003" + "01"},
+		{"unpause at epoch 4", 4, false, nttGovernanceModuleHex + "05" + "004b" + managerAddress5dHex + "0000000000000004" + "00"},
+		{"pause at max epoch", math.MaxUint64, true, nttGovernanceModuleHex + "05" + "004b" + managerAddress5dHex + "ffffffffffffffff" + "01"},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			encoded := encodeNttSetPausedByGovernance(uint16(vaa.ChainIDCanton), mustHex32(t, managerAddress5dHex), testCase.configEpoch, testCase.newPaused)
+			require.Equal(t, testCase.expectedHex, hex.EncodeToString(encoded))
+			require.Len(t, encoded, nttGovernanceSetPausedPayloadLength)
+		})
+	}
+}
+
+func mustGovernancePartyID(t *testing.T, partyText string) governancePartyID {
+	t.Helper()
+	partyID, err := parseGovernancePartyID(partyText)
+	require.NoError(t, err)
+	return partyID
+}
+
+// Vectors built by hand from the action 6 layout in Wormhole.Ntt.Payload (NTT f113fce1):
+// module(32) ‖ action(1)=6 ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) ‖ partyLength(2) ‖ newAdmin(partyLength).
+func TestEncodeNttProposeAdminTransferByGovernanceVectors(t *testing.T) {
+	longestPartyText := "Alice::1220" + strings.Repeat("a", maxGovernancePartyIDBytes-len("Alice::1220"))
+	tests := []struct {
+		name        string
+		configEpoch uint64
+		partyText   string
+		expectedHex string
+	}{
+		{"13-byte party at epoch 7", 7, "Alice::1220ab",
+			nttGovernanceModuleHex + "06" + "004b" + managerAddress5dHex + "0000000000000007" + "000d" + "416c6963653a3a3132323061" + "62"},
+		{"1-byte party", 0, "a",
+			nttGovernanceModuleHex + "06" + "004b" + managerAddress5dHex + "0000000000000000" + "0001" + "61"},
+		{"255-byte party", 1, longestPartyText,
+			nttGovernanceModuleHex + "06" + "004b" + managerAddress5dHex + "0000000000000001" + "00ff" + hex.EncodeToString([]byte(longestPartyText))},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			encoded := encodeNttProposeAdminTransferByGovernance(uint16(vaa.ChainIDCanton), mustHex32(t, managerAddress5dHex),
+				testCase.configEpoch, mustGovernancePartyID(t, testCase.partyText))
+			require.Equal(t, testCase.expectedHex, hex.EncodeToString(encoded))
+			require.Len(t, encoded, nttGovernanceProposeAdminTransferFixedLength+len(testCase.partyText))
+		})
+	}
+}
+
+func TestParseGovernancePartyIDRejectsMalformedParties(t *testing.T) {
+	tests := []struct {
+		name                 string
+		partyText            string
+		expectedErrorMessage string
+	}{
+		{"0 bytes", "", "party id length 0 is outside 1 to 255"},
+		{"256 bytes", strings.Repeat("a", 256), "party id length 256 is outside 1 to 255"},
+		{"non-ASCII byte", "Ålice::1220ab", "byte 0 of the party id is not ASCII"},
+		{"non-ASCII last byte", "alice::1220é", "byte 11 of the party id is not ASCII"},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := parseGovernancePartyID(testCase.partyText)
+			require.ErrorContains(t, err, testCase.expectedErrorMessage)
+		})
+	}
+}
+
+func TestParseVAARequestNttSetPaused(t *testing.T) {
+	complete := "-kind ntt-set-paused -signing-set-index 1 -signing-key-indices 1 -sequence 9 -manager-address " + managerAddress5dHex +
+		" -config-epoch 3 -new-paused=true"
+	request, err := parseVAARequest(strings.Fields(complete))
+	require.NoError(t, err)
+	require.Equal(t, vaaKindNttSetPaused, request.kind)
+	require.True(t, request.nttGovernanceNewPaused)
+	emitterChain, emitterAddress, payload, err := buildPayload(request)
+	require.NoError(t, err)
+	require.Equal(t, vaa.GovernanceChain, emitterChain)
+	require.Equal(t, vaa.GovernanceEmitter, emitterAddress)
+	require.Equal(t, encodeNttSetPausedByGovernance(uint16(vaa.ChainIDCanton), mustHex32(t, managerAddress5dHex), 3, true), payload)
+
+	unpause, err := parseVAARequest(strings.Fields(strings.Replace(complete, "-new-paused=true", "-new-paused=false", 1)))
+	require.NoError(t, err)
+	require.False(t, unpause.nttGovernanceNewPaused)
+
+	failures := []struct {
+		name                 string
+		commandLine          string
+		expectedErrorMessage string
+	}{
+		{"without new-paused", strings.Replace(complete, " -new-paused=true", "", 1), "-kind ntt-set-paused requires -new-paused"},
+		{"without manager address", strings.Replace(complete, " -manager-address "+managerAddress5dHex, "", 1), "-kind ntt-set-paused requires -manager-address"},
+		{"without config epoch", strings.Replace(complete, " -config-epoch 3", "", 1), "-kind ntt-set-paused requires -config-epoch"},
+		{"new-paused on accept-admin", "-kind ntt-accept-admin -manager-address " + managerAddress5dHex + " -config-epoch 1 -new-paused=true",
+			"flag -new-paused applies only to -kind ntt-set-paused"},
+		{"new-admin-party on set-paused", complete + " -new-admin-party a", "flag -new-admin-party applies only to -kind ntt-propose-admin"},
+	}
+	for _, testCase := range failures {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := parseVAARequest(strings.Fields(testCase.commandLine))
+			require.ErrorContains(t, err, testCase.expectedErrorMessage)
+		})
+	}
+}
+
+func TestParseVAARequestNttProposeAdmin(t *testing.T) {
+	complete := "-kind ntt-propose-admin -signing-set-index 1 -signing-key-indices 1 -sequence 9 -manager-address " + managerAddress5dHex +
+		" -config-epoch 3 -new-admin-party Alice::1220ab"
+	request, err := parseVAARequest(strings.Fields(complete))
+	require.NoError(t, err)
+	require.Equal(t, vaaKindNttProposeAdmin, request.kind)
+	emitterChain, emitterAddress, payload, err := buildPayload(request)
+	require.NoError(t, err)
+	require.Equal(t, vaa.GovernanceChain, emitterChain)
+	require.Equal(t, vaa.GovernanceEmitter, emitterAddress)
+	require.Equal(t, encodeNttProposeAdminTransferByGovernance(uint16(vaa.ChainIDCanton), mustHex32(t, managerAddress5dHex), 3,
+		mustGovernancePartyID(t, "Alice::1220ab")), payload)
+
+	failures := []struct {
+		name                 string
+		commandLine          string
+		expectedErrorMessage string
+	}{
+		{"without new admin party", strings.Replace(complete, " -new-admin-party Alice::1220ab", "", 1), "-kind ntt-propose-admin requires -new-admin-party"},
+		{"empty new admin party", strings.Replace(complete, "-new-admin-party Alice::1220ab", "-new-admin-party=", 1), "party id length 0 is outside 1 to 255"},
+		{"256-byte new admin party", strings.Replace(complete, "Alice::1220ab", strings.Repeat("a", 256), 1), "party id length 256 is outside 1 to 255"},
+		{"non-ASCII new admin party", strings.Replace(complete, "Alice::1220ab", "Ålice::1220ab", 1), "is not ASCII"},
+		{"without config epoch", strings.Replace(complete, " -config-epoch 3", "", 1), "-kind ntt-propose-admin requires -config-epoch"},
 	}
 	for _, testCase := range failures {
 		t.Run(testCase.name, func(t *testing.T) {

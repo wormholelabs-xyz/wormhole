@@ -44,6 +44,17 @@ created_contract_argument() {
      | if length == 1 then .[0] else error("expected exactly one created \($suffix), found \(length)") end' <<<"$1"
 }
 
+# surviving_created_contract_argument <transaction-json> <qualified-template-suffix>: create arguments of the one such
+# created event that no consuming exercise in the same transaction archives.
+surviving_created_contract_argument() {
+  jq -ec --arg suffix "$2" \
+    '[.events[] | .ExercisedEvent? // empty | select(.consuming == true) | .contractId] as $archived
+     | [.events[] | .CreatedEvent? // empty | select(.templateId | endswith($suffix))
+        | select(.contractId as $cid | $archived | index($cid) | not) | .createArgument]
+     | if length == 1 then .[0] else error("expected exactly one surviving created \($suffix), found \(length)") end' \
+    <<<"$1" || return 1
+}
+
 # external_party_signers_json <party> <key-file> <fingerprint>
 external_party_signers_json() {
   jq -n --arg party "$1" --arg keyFile "$2" --arg fingerprint "$3" '{($party): [{keyFile: $keyFile, fingerprint: $fingerprint}]}'
@@ -227,6 +238,29 @@ json_decimal_array_total_units() {
   decimal_texts_total_units "$decimals" $decimal_texts
 }
 
+# check_tracked_holdings_total_equals_balance <holdings-json> <tracked-cids-json> <balance-decimal> <decimals>
+# holdings-json: [{contractId, amount}] of the party (amulet_holdings). Each tracked cid is a holding of the party, and
+# the tracked amounts add up to the LockedLedger balance exactly.
+check_tracked_holdings_total_equals_balance() {
+  local holdings="$1" tracked_cids="$2" balance_units tracked_units tracked_amounts missing_cids
+  jq -e 'type == "array" and length > 0 and (unique | length) == length and all(.[]; type == "string")' \
+    <<<"$tracked_cids" > /dev/null || { echo "tracked cids: expected a non-empty array of distinct contract ids" >&2; return 1; }
+  missing_cids="$(jq -c --argjson tracked "$tracked_cids" '[.[].contractId] as $held | [$tracked[] | select(. as $cid | $held | index($cid) | not)]' \
+    <<<"$holdings")" || return 1
+  if [[ "$missing_cids" != "[]" ]]; then
+    echo "tracked holdings that the party does not hold: $missing_cids" >&2
+    return 1
+  fi
+  tracked_amounts="$(jq -c --argjson tracked "$tracked_cids" '[.[] | select(.contractId as $cid | $tracked | index($cid)) | .amount]' \
+    <<<"$holdings")" || return 1
+  tracked_units="$(json_decimal_array_total_units "$4" "$tracked_amounts")" || return 1
+  balance_units="$(decimal_to_units "$3" "$4")" || return 1
+  if [[ "$tracked_units" != "$balance_units" ]]; then
+    echo "tracked holdings total $tracked_units units, LockedLedger balance $balance_units units" >&2
+    return 1
+  fi
+}
+
 # subject_auth_header_file <subject>: path of a 0600 header file in $gg_work_dir with a token for that subject.
 subject_auth_header_file() {
   local subject="$1" header_file
@@ -249,30 +283,6 @@ check_release_after_rounds() {
   [[ "$1" =~ ^[0-9]{1,3}$ ]] && (( 10#$1 <= MAX_RELEASE_AFTER_ROUNDS ))
 }
 
-# classify_submit_response <response-body-and-status> <expected-error-text>: succeeds only for a non-200
-# response whose body has the expected text. The last line of the response is the HTTP status.
-classify_submit_response() {
-  local response="$1" expected_error_text="$2" http_status response_body
-  if [[ -z "$expected_error_text" ]]; then
-    echo "classify_submit_response: the expected text is empty" >&2
-    return 1
-  fi
-  http_status="$(tail -n 1 <<<"$response")"
-  if [[ ! "$http_status" =~ ^[0-9]{3}$ ]]; then
-    echo "the last line of the response is not an HTTP status: $http_status" >&2
-    return 1
-  fi
-  response_body="$(sed '$d' <<<"$response")"
-  if [[ "$http_status" == "200" ]]; then
-    echo "the command was accepted; expected a rejection with '$expected_error_text'" >&2
-    return 1
-  fi
-  if ! grep -qF -- "$expected_error_text" <<<"$response_body"; then
-    echo "HTTP $http_status rejection lacks '$expected_error_text': $response_body" >&2
-    return 1
-  fi
-}
-
 # NTT commit of the pinned ntt and wormhole-genesis DARs. Build both DARs from it in NTT_REPO_DIR.
 # Branch canton/migrate-ntt-layer of wormholelabs-xyz/native-token-transfers (PR #125 merge).
 # shellcheck disable=SC2034 # used by the scripts that source this file
@@ -293,6 +303,43 @@ ntt_pinned_package_id() {
 # ntt_requires_custody_party <ntt-version>: NttGovernance and NttManager have the signatory nttCustody.
 ntt_requires_custody_party() {
   [[ "$1" == "0.11.0" ]]
+}
+
+# check_config_epoch_advanced_by_one <manager-before-json> <manager-after-json>: NttManager create arguments.
+check_config_epoch_advanced_by_one() {
+  local epoch_before epoch_after
+  epoch_before="$(jq -er '.configEpoch | tonumber' <<<"$1")" || { echo "configEpoch absent before" >&2; return 1; }
+  epoch_after="$(jq -er '.configEpoch | tonumber' <<<"$2")" || { echo "configEpoch absent after" >&2; return 1; }
+  if (( epoch_after != epoch_before + 1 )); then
+    echo "configEpoch $epoch_before -> $epoch_after, expected $((epoch_before + 1))" >&2
+    return 1
+  fi
+}
+
+# check_manager_paused_is <manager-json> <true|false>
+check_manager_paused_is() {
+  local actual_paused
+  [[ "$2" == true || "$2" == false ]] || { echo "expected paused true or false, got '$2'" >&2; return 1; }
+  actual_paused="$(jq -er '.paused | if type == "boolean" then tostring else error("paused is not a boolean") end' <<<"$1")" \
+    || return 1
+  [[ "$actual_paused" == "$2" ]] || { echo "paused is $actual_paused, expected $2" >&2; return 1; }
+}
+
+# check_manager_pending_admin_is <manager-json> <party>
+check_manager_pending_admin_is() {
+  local pending_admin
+  pending_admin="$(jq -r '.pendingAdmin' <<<"$1")"
+  [[ "$pending_admin" == "$2" ]] || { echo "pendingAdmin is $pending_admin, expected $2" >&2; return 1; }
+}
+
+# check_admin_handoff_completed <manager-json> <new-admin>: on lock/unlock the new admin also holds the reserve.
+check_admin_handoff_completed() {
+  local admin reserve_custodian
+  admin="$(jq -r .admin <<<"$1")"
+  reserve_custodian="$(jq -r .reserveCustodian <<<"$1")"
+  [[ "$admin" == "$2" ]] || { echo "admin is $admin, expected $2" >&2; return 1; }
+  [[ "$reserve_custodian" == "$2" ]] || { echo "reserveCustodian is $reserve_custodian, expected $2" >&2; return 1; }
+  jq -e '.pendingAdmin == null' <<<"$1" > /dev/null || { echo "pendingAdmin is not null after the handoff" >&2; return 1; }
 }
 
 # Amulet TransferPreapproval through a provider-accepted proposal (request_amulet_transfer_preapproval in ntt_lib.sh).

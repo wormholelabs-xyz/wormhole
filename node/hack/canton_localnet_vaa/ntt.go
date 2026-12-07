@@ -23,7 +23,34 @@ const (
 	nttGovernanceAcceptAdminAction = 1
 	// module(32) ‖ action(1) ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8).
 	nttGovernanceAcceptAdminPayloadLength = 75
+	nttGovernanceSetPausedAction          = 5
+	// The accept-admin layout ‖ newPaused(1).
+	nttGovernanceSetPausedPayloadLength     = 76
+	nttGovernanceProposeAdminTransferAction = 6
+	// The accept-admin layout ‖ partyLength(2), before the party id bytes.
+	nttGovernanceProposeAdminTransferFixedLength = 77
+	// Wormhole.Ntt.Payload.minGovernancePartyIdBytes and maxGovernancePartyIdBytes.
+	minGovernancePartyIDBytes = 1
+	maxGovernancePartyIDBytes = 255
 )
+
+// governancePartyID is a party id that Wormhole.Ntt.Payload.parseAsciiPartyId accepts by length and byte range.
+// Construct it only with parseGovernancePartyID. Daml partyFromText can still reject an id that this parser accepts.
+type governancePartyID struct {
+	text string
+}
+
+func parseGovernancePartyID(partyText string) (governancePartyID, error) {
+	if len(partyText) < minGovernancePartyIDBytes || len(partyText) > maxGovernancePartyIDBytes {
+		return governancePartyID{}, fmt.Errorf("party id length %d is outside %d to %d", len(partyText), minGovernancePartyIDBytes, maxGovernancePartyIDBytes)
+	}
+	for byteOffset := 0; byteOffset < len(partyText); byteOffset++ {
+		if partyText[byteOffset] >= 0x80 {
+			return governancePartyID{}, fmt.Errorf("byte %d of the party id is not ASCII", byteOffset)
+		}
+	}
+	return governancePartyID{text: partyText}, nil
+}
 
 const (
 	nttRecipientAddressTag = "wormhole:v1"
@@ -116,15 +143,47 @@ func nttInstrumentIDForAdminText(adminPartyText string, instrumentNonce uint64) 
 	return nttInstrumentIDPrefix + hex.EncodeToString(ethcrypto.Keccak256(preimage))
 }
 
-// encodeNttAcceptAdminToGovernance is the AcceptAdminToGovernance case of Wormhole.Ntt.Payload.encodeNttGovernance.
-func encodeNttAcceptAdminToGovernance(chain uint16, managerAddress [32]byte, configEpoch uint64) []byte {
+// encodeNttManagerGovernanceHeader is module ‖ action ‖ chain ‖ managerAddress ‖ configEpoch, shared by actions 1, 5 and 6.
+func encodeNttManagerGovernanceHeader(action byte, chain uint16, managerAddress [32]byte, configEpoch uint64) []byte {
 	encoded := append([]byte{}, nttGovernanceModule[:]...)
-	encoded = append(encoded, nttGovernanceAcceptAdminAction)
+	encoded = append(encoded, action)
 	encoded = binary.BigEndian.AppendUint16(encoded, chain)
 	encoded = append(encoded, managerAddress[:]...)
 	encoded = binary.BigEndian.AppendUint64(encoded, configEpoch)
 	if len(encoded) != nttGovernanceAcceptAdminPayloadLength {
-		panic("ntt: accept-admin payload is not 75 bytes")
+		panic("ntt: manager governance header is not 75 bytes")
+	}
+	return encoded
+}
+
+// encodeNttAcceptAdminToGovernance is the AcceptAdminToGovernance case of Wormhole.Ntt.Payload.encodeNttGovernance.
+func encodeNttAcceptAdminToGovernance(chain uint16, managerAddress [32]byte, configEpoch uint64) []byte {
+	return encodeNttManagerGovernanceHeader(nttGovernanceAcceptAdminAction, chain, managerAddress, configEpoch)
+}
+
+// encodeNttSetPausedByGovernance is the SetPausedByGovernance case of Wormhole.Ntt.Payload.encodeNttGovernance.
+func encodeNttSetPausedByGovernance(chain uint16, managerAddress [32]byte, configEpoch uint64, newPaused bool) []byte {
+	newPausedByte := byte(0)
+	if newPaused {
+		newPausedByte = 1
+	}
+	encoded := append(encodeNttManagerGovernanceHeader(nttGovernanceSetPausedAction, chain, managerAddress, configEpoch), newPausedByte)
+	if len(encoded) != nttGovernanceSetPausedPayloadLength {
+		panic("ntt: set-paused payload is not 76 bytes")
+	}
+	return encoded
+}
+
+// encodeNttProposeAdminTransferByGovernance is the ProposeAdminTransferByGovernance case of
+// Wormhole.Ntt.Payload.encodeNttGovernance.
+func encodeNttProposeAdminTransferByGovernance(chain uint16, managerAddress [32]byte, configEpoch uint64, newAdmin governancePartyID) []byte {
+	if len(newAdmin.text) < minGovernancePartyIDBytes || len(newAdmin.text) > maxGovernancePartyIDBytes {
+		panic("ntt: governance party id length outside 1 to 255")
+	}
+	encoded := encodeNttManagerGovernanceHeader(nttGovernanceProposeAdminTransferAction, chain, managerAddress, configEpoch)
+	encoded = appendUint16LengthPrefixed(encoded, []byte(newAdmin.text))
+	if len(encoded) != nttGovernanceProposeAdminTransferFixedLength+len(newAdmin.text) {
+		panic("ntt: propose-admin payload length is not 77 plus the party id")
 	}
 	return encoded
 }
