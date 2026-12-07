@@ -141,7 +141,8 @@ done
 
 # name|version|expected status|expected package id
 readonly NTT_PIN_CASES=(
-  "ntt 0.11.0|0.11.0|0|613e71d04f9db7799e01ed66f7e032b70ce353ec75030c69db39501110896989"
+  "ntt 0.12.0|0.12.0|0|c6964fe35f223228822d389cd85b1384cf65f5ee9a01b5e7cc1849a5d307850e"
+  "replaced 0.11.0 on core 0.14.0|0.11.0|1|-"
   "replaced 0.10.0 on core 0.13.0|0.10.0|1|-"
   "replaced 0.9.1 on core 0.12.6|0.9.1|1|-"
   "replaced 0.9.0 on core 0.12.5|0.9.0|1|-"
@@ -162,8 +163,9 @@ for pin_case in "${NTT_PIN_CASES[@]}"; do
   IFS='|' read -r case_name pin_version expected_status expected_package_id <<<"$pin_case"
   check_case "ntt_pinned_package_id $case_name" "$expected_status" "$expected_package_id" - ntt_pinned_package_id "$pin_version"
 done
-check_case "ntt_pinned_package_id names the pinned versions" 1 - "pinned versions: 0.11.0" ntt_pinned_package_id 9.9.9
-check_case "ntt_requires_custody_party 0.11.0" 0 - - ntt_requires_custody_party 0.11.0
+check_case "ntt_pinned_package_id names the pinned versions" 1 - "pinned versions: 0.12.0" ntt_pinned_package_id 9.9.9
+check_case "ntt_requires_custody_party 0.12.0" 0 - - ntt_requires_custody_party 0.12.0
+check_case "ntt_requires_custody_party 0.11.0" 1 - - ntt_requires_custody_party 0.11.0
 check_case "ntt_requires_custody_party 0.10.0" 1 - - ntt_requires_custody_party 0.10.0
 check_case "ntt_requires_custody_party 0.9.1" 1 - - ntt_requires_custody_party 0.9.1
 check_case "ntt_requires_custody_party 0.9.0" 1 - - ntt_requires_custody_party 0.9.0
@@ -346,8 +348,10 @@ pinned_ntt_version="$(sed -nE 's/^readonly NTT_VERSION="\$\{NTT_PIN_VERSION:-([0
 pinned_ntt_package_id="$(ntt_pinned_package_id "$pinned_ntt_version")" || failure_count=$((failure_count + 1))
 pinned_genesis_package_id="$(pinned_value_in_ntt_lib WORMHOLE_GENESIS_PACKAGE_ID)" || failure_count=$((failure_count + 1))
 pinned_genesis_version="$(pinned_value_in_ntt_lib WORMHOLE_GENESIS_VERSION)" || failure_count=$((failure_count + 1))
-check_case "pinned core id is the SDK 3.7.3 0.14.0 build 019a56e7" 0 - - \
-  test "$pinned_core_package_id" == "019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a"
+check_case "pinned core id is the SDK 3.7.3 0.15.0 build 1c9e2ffa" 0 - - \
+  test "$pinned_core_package_id" == "1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225"
+check_case "pinned core id is not the replaced SDK 3.7.3 0.14.0 build 019a56e7" 0 - - \
+  test "$pinned_core_package_id" != "019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a"
 check_case "pinned core id is not the replaced SDK 3.7.3 0.13.0 build 2b142817" 0 - - \
   test "$pinned_core_package_id" != "2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f"
 check_case "pinned core id is not the replaced SDK 3.7.3 0.12.6 build 929e95ce" 0 - - \
@@ -374,7 +378,7 @@ check_case "pinned core id is not the replaced SDK 3.7.3 0.9.0 build a562ac78" 0
   test "$pinned_core_package_id" != "a562ac78ce2617dda9dc1ccd8c7500b4e523ff7ae1d216e28f8836b1fb264034"
 check_case "pinned core id is not the replaced SDK 3.5.1 0.9.0 build bba94798" 0 - - \
   test "$pinned_core_package_id" != "bba94798a73c0fafadd836ec6754cab75205cb09556d13263813151bd748006a"
-check_case "pinned core version" 0 - - test "$pinned_core_version" == "0.14.0"
+check_case "pinned core version" 0 - - test "$pinned_core_version" == "0.15.0"
 check_case "pinned core id is not the replaced first 0.9.0 build dd75f777" 0 - - \
   test "$pinned_core_package_id" != "dd75f77780f2b93e5a30f12a04f54f9e4577c12ebcaf1720a413f09cc229af1d"
 check_case "pinned core id is not the replaced second 0.9.0 build ec382591" 0 - - \
@@ -389,8 +393,10 @@ check_case "pinned core id is not the withdrawn 0.8.1 4a214c80" 0 - - \
   test "$pinned_core_package_id" != "$CORE_0_8_1_PACKAGE_ID"
 check_case "pinned core id is not the withdrawn 0.8.2 132d32bf" 0 - - \
   test "$pinned_core_package_id" != "$CORE_0_8_2_PACKAGE_ID"
-check_case "pinned ntt id is 0.11.0 613e71d0" 0 - - \
-  test "$pinned_ntt_package_id" == "613e71d04f9db7799e01ed66f7e032b70ce353ec75030c69db39501110896989"
+check_case "pinned ntt id is 0.12.0 c6964fe3" 0 - - \
+  test "$pinned_ntt_package_id" == "c6964fe35f223228822d389cd85b1384cf65f5ee9a01b5e7cc1849a5d307850e"
+check_case "pinned ntt id is not the replaced 0.11.0 613e71d0" 0 - - \
+  test "$pinned_ntt_package_id" != "613e71d04f9db7799e01ed66f7e032b70ce353ec75030c69db39501110896989"
 check_case "pinned ntt id is not the replaced 0.10.0 561e2eb3" 0 - - \
   test "$pinned_ntt_package_id" != "561e2eb3f9493a13dc19b3c09688e93fbc2e80f4f0120e41797a9bd9adb2c430"
 check_case "pinned ntt id is not the replaced 0.9.1 fb8acee0" 0 - - \
@@ -409,16 +415,18 @@ check_case "pinned ntt id is not the replaced 0.5.0 449925fb" 0 - - \
   test "$pinned_ntt_package_id" != "449925fb667ed1169fac61165fa236a03cc798a6b873bbc0c605ea062961d62e"
 check_case "pinned ntt id is not the replaced 0.5.0 build 9e08a8e6" 0 - - \
   test "${pinned_ntt_package_id:0:8}" != "9e08a8e6"
-check_case "default ntt pin version" 0 - - test "$pinned_ntt_version" == "0.11.0"
-check_case "pinned wormhole-genesis id is 0.7.0 cf884c29" 0 - - \
-  test "$pinned_genesis_package_id" == "cf884c295af367d820d23935e57d5a8472553f170a278ad645f60b608b72d98d"
+check_case "default ntt pin version" 0 - - test "$pinned_ntt_version" == "0.12.0"
+check_case "pinned wormhole-genesis id is 0.8.0 7fcfcff4" 0 - - \
+  test "$pinned_genesis_package_id" == "7fcfcff4387461e4bd96f6e6175847f1e6cfde79b202c6147b3583ba2fdc062a"
+check_case "pinned wormhole-genesis id is not the replaced 0.7.0 cf884c29" 0 - - \
+  test "$pinned_genesis_package_id" != "cf884c295af367d820d23935e57d5a8472553f170a278ad645f60b608b72d98d"
 check_case "pinned wormhole-genesis id is not the replaced 0.6.0 4c213196" 0 - - \
   test "$pinned_genesis_package_id" != "4c2131966de7a4b7bd432fd7c9688befcf5cd5923b6b5abcb31cd659f3d0170b"
 check_case "pinned wormhole-genesis id is not the replaced 0.5.1 fbab0ef9" 0 - - \
   test "$pinned_genesis_package_id" != "fbab0ef9e3730735191320841cf7db14ad06facdaf0dba131d2b61ae2ae3eee6"
 check_case "pinned wormhole-genesis id is not the replaced 0.5.0 0d18ada6" 0 - - \
   test "$pinned_genesis_package_id" != "0d18ada624abac23cbaac92d79a49e3c5214f5ba9f07e1e43d91eb252d7bb4db"
-check_case "pinned wormhole-genesis version" 0 - - test "$pinned_genesis_version" == "0.7.0"
+check_case "pinned wormhole-genesis version" 0 - - test "$pinned_genesis_version" == "0.8.0"
 check_case "pinned wormhole-genesis id is not the replaced 0.3.1 48c33d2e" 0 - - \
   test "$pinned_genesis_package_id" != "48c33d2e4c2d6395e87352ded4681fda8d4e63def2e209378933ccc87b7d1709"
 check_case "pinned wormhole-genesis id is not the replaced 0.2.2 4a69c9c0" 0 - - \
@@ -457,6 +465,31 @@ check_case "package list entry refuses two entries of one name" 5 - "2 entries n
   guardian_package_list_entry "$duplicate_entry_package_list" wormhole-core
 check_case "package list entry refuses an absent name" 5 - "0 entries named absent-package" \
   guardian_package_list_entry "$GUARDIAN_LOCALNET_PACKAGE_LIST" absent-package
+mutated_id_package_list="$work_dir/mutated-id-packages.json"
+jq '(.packages[] | select(.name == "wormhole-core") | .packageId) |= .[0:63] + (if .[63:] == "0" then "1" else "0" end)' "$GUARDIAN_LOCALNET_PACKAGE_LIST" > "$mutated_id_package_list"
+check_case "package list entry with a mutated core id differs from the ntt_lib.sh pin" 1 - - \
+  test "$(guardian_package_list_entry "$mutated_id_package_list" wormhole-core)" == "$pinned_core_version $pinned_core_package_id"
+
+check_case "NTT_PINNED_COMMIT is the NTT #129 merge 0eeb172e" 0 - - \
+  test "$NTT_PINNED_COMMIT" == "0eeb172e5b0bb52ecec550a769c6abec84ac5cb3"
+check_case "NTT_PINNED_COMMIT is not the replaced NTT #125 merge f113fce1" 0 - - \
+  test "$NTT_PINNED_COMMIT" != "f113fce12ba3d04fa3d8503e0de46bfe124b541e"
+
+# rehearsal_dar_version <dar-name-prefix>: the version in the one default DAR path of that name in localnet_rehearsal.sh.
+rehearsal_dar_version() {
+  local dar_versions
+  dar_versions="$(sed -nE "s|.*/$1-([0-9]+\.[0-9]+\.[0-9]+)\.dar\}\"\$|\1|p" "$REPOSITORY_ROOT/canton/guardian/test/localnet_rehearsal.sh")"
+  if [[ "$(grep -c . <<<"$dar_versions")" -ne 1 ]]; then
+    echo "localnet_rehearsal.sh has $(grep -c . <<<"$dar_versions") default $1 DAR paths, expected 1" >&2
+    return 1
+  fi
+  echo "$dar_versions"
+}
+check_case "localnet_rehearsal.sh ntt DAR is the pinned ntt version" 0 "$pinned_ntt_version" - rehearsal_dar_version ntt
+check_case "localnet_rehearsal.sh wormhole-genesis DAR is the pinned genesis version" 0 "$pinned_genesis_version" - \
+  rehearsal_dar_version wormhole-genesis
+check_case "rehearsal_dar_version refuses an absent DAR name" 1 - "0 default absent-package DAR paths" \
+  rehearsal_dar_version absent-package
 
 readonly FIXTURE_CORE_PACKAGE_ID="1111111111111111111111111111111111111111111111111111111111111111"
 readonly FIXTURE_PRIM_PACKAGE_ID="2222222222222222222222222222222222222222222222222222222222222222"

@@ -7,7 +7,7 @@ readonly GENESIS_OFFER_MODULE_ENTITY="Wormhole.Genesis:WormholeGenesisOffer"
 readonly CORE_STATE_TEMPLATE="#wormhole-core:Wormhole.Core.State:CoreState"
 readonly EMITTER_REGISTRY_TEMPLATE="#wormhole-core:Wormhole.Core.State:EmitterRegistry"
 readonly REPLAY_ROOT_REGISTRY_TEMPLATE="#wormhole-core:Wormhole.Core.State:ReplayRootRegistry"
-readonly REPLAY_NODE_TEMPLATE="#wormhole-core:Wormhole.Core.Replay:ReplayNode"
+readonly GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE="#wormhole-core:Wormhole.Core.Replay:GuardianGovernanceReplayNode"
 readonly NTT_GOVERNANCE_TEMPLATE="#ntt:Wormhole.Ntt.Governance:NttGovernance"
 readonly COIN_FACTORY_TEMPLATE="#token-cip0056:Token.CIP0056.CoinFactory:CoinFactory"
 # Wormhole.Core.Replay.claimedRootsNamespace: the namespace of the guardianGovernance claimed-roots tree.

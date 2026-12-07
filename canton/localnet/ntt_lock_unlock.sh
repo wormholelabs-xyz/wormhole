@@ -114,7 +114,7 @@ register_transaction="$(submit_local app-provider "ntt-register-lock-unlock-$run
     "$(gg_disclosure :Wormhole.Ntt.Governance:NttGovernance "$governance_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:EmitterRegistry "$emitter_registry_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:ReplayRootRegistry "$replay_root_registry_cid")" \
-    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$claimed_roots_node_cid")" \
+    "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$claimed_roots_node_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")" \
     "$(jq -c .disclosures <<<"$emitter_fee")" "$(jq -c .disclosures <<<"$claim_fee")")")"
 register_result="$(exercise_result "$register_transaction" :Wormhole.Ntt.Governance:NttGovernance RegisterManager)"
@@ -213,7 +213,7 @@ release_vaa="$(ntt_transfer_vaa -sequence "$run_label" -emitter-chain "$PEER_CHA
   -emitter-address "$PEER_TRANSCEIVER_ADDRESS" -source-manager "$PEER_MANAGER_ADDRESS" -recipient-manager "$manager_address" \
   -source-token "$PEER_TOKEN_ADDRESS" -recipient-party "$recipient_party" -ntt-message-id "$run_label" \
   -trimmed-decimals 8 -trimmed-amount "$RELEASE_TRIMMED_AMOUNT")"
-replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$release_vaa")")"
+replay_node_cid="$(covering_guardian_governance_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$release_vaa")")"
 release_registry="$(amulet_transfer_factory "$custodian_party" "$recipient_party" "$RELEASE_AMOUNT" "$(jq -n --arg pot "$pot_cid" '[$pot]')")"
 echo "custodian-to-recipient kind $(jq -r .transferKind <<<"$release_registry")"
 # release_command <vaa-json> <replay-node-cid> <ledger-cid> <registry-json>
@@ -230,7 +230,7 @@ release_disclosures() {
   jq -c '. + $registry' --argjson registry "$(registry_disclosures "$4")" <<<"$(json_array \
     "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$manager_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")" \
-    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$1")" \
+    "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$1")" \
     "$(gg_disclosure :Wormhole.Ntt.Ledger:LockedLedger "$2")" \
     "$(disclosed_contract app-provider "$custodian_party" :Splice.Amulet:Amulet "$3")")"
 }
@@ -259,7 +259,7 @@ fi
 echo "== 5a. The same Release VAA again is rejected"
 ledger_cid="$(created_contract_id "$release_transaction" ":Wormhole.Ntt.Ledger:LockedLedger")"
 pot_cid="$(only_custody_holding_cid "$ledger_after_release")"
-replay_node_cid="$(covering_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$release_vaa")")"
+replay_node_cid="$(covering_guardian_governance_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$release_vaa")")"
 replay_registry="$(amulet_transfer_factory "$custodian_party" "$recipient_party" "$RELEASE_AMOUNT" "$(jq -n --arg pot "$pot_cid" '[$pot]')")"
 submit_local_expect_rejection sv "ntt-release-replay-$run_label" "$relayer_only" \
   "$(release_command "$release_vaa" "$replay_node_cid" "$ledger_cid" "$replay_registry")" \

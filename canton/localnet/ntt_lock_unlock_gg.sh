@@ -68,7 +68,7 @@ register_transaction="$(submit_interactive "ntt-register-lock-unlock-gg-$run_lab
     "$(gg_disclosure :Wormhole.Ntt.Governance:NttGovernance "$governance_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:EmitterRegistry "$emitter_registry_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:ReplayRootRegistry "$replay_root_registry_cid")" \
-    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$claimed_roots_node_cid")" \
+    "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$claimed_roots_node_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")" \
     "$(jq -c .disclosures <<<"$emitter_fee")" "$(jq -c .disclosures <<<"$claim_fee")")")"
 register_result="$(exercise_result "$register_transaction" :Wormhole.Ntt.Governance:NttGovernance RegisterManager)"
@@ -127,18 +127,18 @@ else
   accept_admin_disclosures() {
     json_array "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$proposed_manager_cid")" \
       "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")" \
-      "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$1")" \
+      "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$1")" \
       "$(gg_disclosure :Wormhole.Ntt.Ledger:LockedLedger "$registered_ledger_cid")"
   }
   stale_epoch_vaa="$(accept_admin_vaa "$((run_label + 1))" "$((registered_config_epoch + 1))")"
-  replay_node_cid="$(covering_replay_node "$registered_namespace" "$(jq -r .digestHex <<<"$stale_epoch_vaa")")"
+  replay_node_cid="$(covering_guardian_governance_replay_node "$registered_namespace" "$(jq -r .digestHex <<<"$stale_epoch_vaa")")"
   submit_local_expect_rejection sv "ntt-lock-unlock-gg-accept-admin-stale-epoch-$run_label" "$relayer_only" \
     "$(accept_admin_command "$stale_epoch_vaa" "$replay_node_cid")" "$(accept_admin_disclosures "$replay_node_cid")" \
     "ntt governance: wrong config epoch"
 
   echo "== 2c. AcceptAdminTransferByVaa by a relayer on sv with a VAA of configEpoch $registered_config_epoch"
   accept_admin_vaa_json="$(accept_admin_vaa "$run_label" "$registered_config_epoch")"
-  replay_node_cid="$(covering_replay_node "$registered_namespace" "$(jq -r .digestHex <<<"$accept_admin_vaa_json")")"
+  replay_node_cid="$(covering_guardian_governance_replay_node "$registered_namespace" "$(jq -r .digestHex <<<"$accept_admin_vaa_json")")"
   transfer_admin_transaction="$(submit_local sv "ntt-lock-unlock-gg-accept-admin-$run_label" "$relayer_only" \
     "$(accept_admin_command "$accept_admin_vaa_json" "$replay_node_cid")" "$(accept_admin_disclosures "$replay_node_cid")")"
   jq -e --argjson relayers "$relayer_only" '[.events[] | .ExercisedEvent? // empty

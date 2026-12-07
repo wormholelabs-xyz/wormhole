@@ -97,11 +97,12 @@ created_event() {
     | if length == 1 then .[0] else error("expected one created \($suffix), found \(length)") end' <<<"$1"
 }
 
-# created_replay_node_in <transaction-json> <namespace>: the one ReplayNode that the transaction created in that namespace.
+# created_replay_node_in <transaction-json> <template-suffix> <namespace>: the one node of that replay node template that
+# the transaction created in that namespace.
 created_replay_node_in() {
-  jq -ec --arg namespace "$2" '[.events[] | .CreatedEvent? // empty
-      | select((.templateId | endswith(":Wormhole.Core.Replay:ReplayNode")) and .createArgument.namespace == $namespace)]
-    | if length == 1 then .[0] else error("expected one created ReplayNode in \($namespace), found \(length)") end' <<<"$1"
+  jq -ec --arg suffix "$2" --arg namespace "$3" '[.events[] | .CreatedEvent? // empty
+      | select((.templateId | endswith($suffix)) and .createArgument.namespace == $namespace)]
+    | if length == 1 then .[0] else error("expected one created \($suffix) in \($namespace), found \(length)") end' <<<"$1"
 }
 
 # last_created_event <transaction-json> <qualified-template-suffix>: the last created event of that template. A
@@ -295,7 +296,7 @@ claim_replay_root_command() {
 # claim_replay_root_disclosures <claimed-roots-node-cid> <amulet-fee-allocation-json>
 claim_replay_root_disclosures() {
   merged_disclosures "$(json_array "$(gg_disclosure :Wormhole.Core.State:ReplayRootRegistry "$replay_registry_cid")" \
-    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$1")" "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")" \
+    "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$1")" "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")" \
     "$(jq -c .disclosures <<<"$2")"
 }
 claim_fee="$(amulet_fee_allocation sv "$core_integrator" "" "$(claim_fee_units)" "oi-claim-fee-$run_label")"
@@ -303,10 +304,11 @@ claimed_roots_node_cid="$(claimed_roots_node_covering "$core_integrator" "$repla
 claim_transaction="$(submit_local sv "oi-claim-$run_label" "$(json_array "\"$core_integrator\"")" \
   "$(claim_replay_root_command "$claimed_roots_node_cid" "$claim_fee")" \
   "$(claim_replay_root_disclosures "$claimed_roots_node_cid" "$claim_fee")")"
-replay_root_event="$(created_replay_node_in "$claim_transaction" "$replay_namespace")"
+replay_root_event="$(created_replay_node_in "$claim_transaction" "$REPLAY_NODE_TEMPLATE_SUFFIX" "$replay_namespace")"
 check_sorted_parties_equal "ReplayNode signatories" "$(jq -c .signatories <<<"$replay_root_event")" "$core_integrator" "$GG_PARTY"
-check_sorted_parties_equal "claimed-roots ReplayNode successor signatories" \
-  "$(created_replay_node_in "$claim_transaction" "$CLAIMED_ROOTS_NAMESPACE" | jq -c .signatories)" "$GG_PARTY"
+check_sorted_parties_equal "claimed-roots GuardianGovernanceReplayNode successor signatories" \
+  "$(created_replay_node_in "$claim_transaction" "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$CLAIMED_ROOTS_NAMESPACE" \
+    | jq -c .signatories)" "$GG_PARTY"
 pass 9 "ReplayNode signatories [CoreIntegrator, gg], namespace $replay_namespace; the claimed-roots tree recorded the pair"
 # The second claim pays its fee, so the consumed digest is the rejection cause.
 second_claim_fee="$(amulet_fee_allocation sv "$core_integrator" "" "$(claim_fee_units)" "oi-claim-again-fee-$run_label")"
@@ -348,7 +350,7 @@ relay() {
     "$(relay_governance_vaa_command "$relay_core_state_cid" "$governance_relayer" "$(jq -er .vaaHex <<<"$3")" \
       "$relay_governance_node_cid")" \
     "$(merged_disclosures "$(core_state_disclosures "$(gg_disclosure :Wormhole.Core.State:CoreState "$relay_core_state_cid")" \
-      "$relay_core_state_cid")" "$(json_array "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$relay_governance_node_cid")")")"
+      "$relay_core_state_cid")" "$(json_array "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$relay_governance_node_cid")")")"
 }
 # check_relay_acting_parties <step> <transaction-json>: the SubmitGovernanceVAA exercise has exactly GovernanceRelayer as actor.
 check_relay_acting_parties() {
@@ -411,7 +413,7 @@ register_manager_transaction="$(submit_local "$NTT_WALLET_VALIDATOR" "oi-ntt-reg
     "$(gg_disclosure :Wormhole.Ntt.Governance:NttGovernance "$governance_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:EmitterRegistry "$registry_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:ReplayRootRegistry "$replay_registry_cid")" \
-    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$claimed_roots_node_cid")" \
+    "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$claimed_roots_node_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")")" \
     "$(jq -c .disclosures <<<"$emitter_fee")" "$(jq -c .disclosures <<<"$claim_fee")")")"
 manager_event="$(created_event "$register_manager_transaction" :Wormhole.Ntt.Manager:NttManager)"
@@ -423,10 +425,11 @@ ledger_cid="$(jq -r .contractId <<<"$ledger_event")"
 manager_address="$(byte_variant_hex NttManagerAddress "$(jq -c .createArgument.managerAddress <<<"$manager_event")")"
 manager_namespace="$(jq -r .createArgument.namespace <<<"$manager_event")"
 check_sorted_parties_equal "NTT replay root signatories" \
-  "$(created_replay_node_in "$register_manager_transaction" "$manager_namespace" | jq -c .signatories)" "$GG_PARTY"
-created_replay_node_in "$register_manager_transaction" "$CLAIMED_ROOTS_NAMESPACE" > /dev/null
+  "$(created_replay_node_in "$register_manager_transaction" "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$manager_namespace" \
+    | jq -c .signatories)" "$GG_PARTY"
+created_replay_node_in "$register_manager_transaction" "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$CLAIMED_ROOTS_NAMESPACE" > /dev/null
 transceiver_emitter_address="$(byte_variant_hex EmitterAddress "$(jq -c .createArgument.emitterAddress <<<"$transceiver_emitter_event")")"
-pass 14 "NttManager ${manager_cid:0:16}, LockedLedger, transceiver Emitter (gg), ReplayNode created"
+pass 14 "NttManager ${manager_cid:0:16}, LockedLedger, transceiver Emitter (gg), GuardianGovernanceReplayNode created"
 
 step 15 "SetPeer by NttAdmin"
 transceiver_emitter_cid="$(jq -r .contractId <<<"$transceiver_emitter_event")"
@@ -479,11 +482,7 @@ release_vaa="$(generate_vaa -kind ntt-transfer -signing-set-index "$current_set_
   -sequence "$run_label" -emitter-chain "$PEER_CHAIN_ID" -emitter-address "$PEER_TRANSCEIVER_ADDRESS" \
   -source-manager "$PEER_MANAGER_ADDRESS" -recipient-manager "$manager_address" -source-token "$PEER_TOKEN_ADDRESS" \
   -recipient-party "$ntt_recipient" -ntt-message-id "$run_label" -trimmed-decimals 8 -trimmed-amount "$RELEASE_TRIMMED_AMOUNT")"
-release_replay_node_cid="$(active_contracts "$SUBMITTING_VALIDATOR" "$GG_PARTY" :Wormhole.Core.Replay:ReplayNode \
-  | jq -er --arg gg "$GG_PARTY" --arg ns "$manager_namespace" --arg digest "$(jq -r .digestHex <<<"$release_vaa")" \
-    '[.[] | select(.createArgument.consumer == $gg and .createArgument.namespace == $ns)
-           | select(.createArgument.prefix.value as $prefix | $digest | startswith($prefix))]
-     | if length == 1 then .[0].contractId else error("expected one covering replay node, found \(length)") end')"
+release_replay_node_cid="$(covering_guardian_governance_replay_node "$manager_namespace" "$(jq -r .digestHex <<<"$release_vaa")")"
 release_registry="$(amulet_transfer_factory "$ntt_admin" "$ntt_recipient" "$RELEASE_AMOUNT" "$(jq -n --arg pot "$pot_cid" '[$pot]')")"
 release_transaction="$(submit_local sv "oi-ntt-release-$run_label" "$(json_array "\"$ntt_relayer\"")" \
   "$(exercise_command "$NTT_MANAGER_TEMPLATE" "$manager_cid" Release "$(jq -n --arg relayer "$ntt_relayer" \
@@ -495,7 +494,7 @@ release_transaction="$(submit_local sv "oi-ntt-release-$run_label" "$(json_array
   "$(jq -c '. + $registry' --argjson registry "$(registry_disclosures "$release_registry")" <<<"$(json_array \
     "$(gg_disclosure :Wormhole.Ntt.Manager:NttManager "$manager_cid")" \
     "$(gg_disclosure :Wormhole.Core.State:CoreState "$core_state_cid")" \
-    "$(gg_disclosure :Wormhole.Core.Replay:ReplayNode "$release_replay_node_cid")" \
+    "$(gg_disclosure "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" "$release_replay_node_cid")" \
     "$(gg_disclosure :Wormhole.Ntt.Ledger:LockedLedger "$ledger_cid")" \
     "$(disclosed_contract "$NTT_WALLET_VALIDATOR" "$ntt_admin" :Splice.Amulet:Amulet "$pot_cid")")")")"
 ledger_after_release="$(created_event "$release_transaction" :Wormhole.Ntt.Ledger:LockedLedger)"

@@ -70,9 +70,9 @@ check_no_roots() {
     count="$(gg_contracts "$template" | jq length)"
     [[ "$count" -eq 0 ]] || die "your participant shows $count active ${template##*:} of guardianGovernance: a genesis ran before. Do not sign."
   done
-  count="$(gg_contracts "$REPLAY_NODE_TEMPLATE" | jq --arg gg "$GG_PARTY" \
-    '[.[] | select(.createArgument.consumer == $gg)] | length')"
-  [[ "$count" -eq 0 ]] || die "your participant shows $count ReplayNode of the consumer guardianGovernance: a genesis ran before. Do not sign."
+  count="$(gg_contracts "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE" | jq --arg gg "$GG_PARTY" \
+    '[.[] | select(.createArgument.guardianGovernance == $gg)] | length')"
+  [[ "$count" -eq 0 ]] || die "your participant shows $count GuardianGovernanceReplayNode of guardianGovernance: a genesis ran before. Do not sign."
   echo "PASS: no bridge root contract of guardianGovernance exists"
 }
 
@@ -170,8 +170,8 @@ run_review() {
       expect(all($nodes[]; .key == "create" or .key == "fetch" or .key == "exercise"); "the transaction has a node that is not a create, a fetch or an exercise"),
       expect(([$nodes[] | select(.key == "exercise")] | length) == 1; "the transaction has more than one exercise"),
       expect(([($prepared.metadata.inputContracts // [])[] | .v1.contractId]) == [$offer]; "the input contracts are not exactly the offer"),
-      expect(($creates | map(template) | sort) == ["Token.CIP0056.CoinFactory:CoinFactory", "Wormhole.Core.Replay:ReplayNode",
-          "Wormhole.Core.Replay:ReplayNode", "Wormhole.Core.Replay:ReplayNode", "Wormhole.Core.State:CoreState",
+      expect(($creates | map(template) | sort) == ["Token.CIP0056.CoinFactory:CoinFactory", "Wormhole.Core.Replay:GuardianGovernanceReplayNode",
+          "Wormhole.Core.Replay:GuardianGovernanceReplayNode", "Wormhole.Core.Replay:GuardianGovernanceReplayNode", "Wormhole.Core.State:CoreState",
           "Wormhole.Core.State:EmitterRegistry", "Wormhole.Core.State:ReplayRootRegistry", "Wormhole.Ntt.Governance:NttGovernance"];
         "the transaction creates \($creates | map(template) | sort | join(", ")), expected the eight bridge root contracts"),
       expect(all($creates[]; ((.signatories + .stakeholders) | index($operator)) == null); "the operator is a stakeholder of a created contract"),
@@ -248,16 +248,16 @@ case "$step" in
     replay_root_registry="$(one_contract "$REPLAY_ROOT_REGISTRY_TEMPLATE" 'true' "$gg_only")"
     ntt_governance="$(one_contract "$NTT_GOVERNANCE_TEMPLATE" 'true' "$(jq -nc --arg gg "$GG_PARTY" --arg ntt "$NTT_CUSTODY_PARTY" '[$gg, $ntt] | sort')")"
     coin_factory="$(one_contract "$COIN_FACTORY_TEMPLATE" '.createArgument.admin == $gg' "$gg_only")"
-    claimed_roots_node="$(one_contract "$REPLAY_NODE_TEMPLATE" '.createArgument.consumer == $gg and .createArgument.namespace == $namespace' "$gg_only")"
-    core_governance_replay_node="$(one_contract "$REPLAY_NODE_TEMPLATE" \
-      '.createArgument.consumer == $gg and .createArgument.namespace == $coreGovernanceNamespace and .createArgument.prefix.value == ""' "$gg_only")"
+    claimed_roots_node="$(one_contract "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE" '.createArgument.guardianGovernance == $gg and .createArgument.namespace == $namespace' "$gg_only")"
+    core_governance_replay_node="$(one_contract "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE" \
+      '.createArgument.guardianGovernance == $gg and .createArgument.namespace == $coreGovernanceNamespace and .createArgument.prefix.value == ""' "$gg_only")"
     NTT_ROOT_IDENTITY_HEX="$(jq -er '.createArgument.rootIdentity | if type == "object" then .value else . end' <<<"$ntt_governance")" ||
       die "NttGovernance has no rootIdentity"
-    ntt_governance_replay_node="$(one_contract "$REPLAY_NODE_TEMPLATE" \
-      '.createArgument.consumer == $gg and .createArgument.namespace == $nttGovernanceNamespace and .createArgument.prefix.value == ""' "$gg_only")"
+    ntt_governance_replay_node="$(one_contract "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE" \
+      '.createArgument.guardianGovernance == $gg and .createArgument.namespace == $nttGovernanceNamespace and .createArgument.prefix.value == ""' "$gg_only")"
     [[ "$(jq -r .createArgument.nextId <<<"$emitter_registry")" == "0" ]] || die "EmitterRegistry has nextId $(jq -r .createArgument.nextId <<<"$emitter_registry"), expected 0"
     [[ "$(jq -r .createArgument.feeRecipient <<<"$core_state")" == "$FEE_CUSTODY_PARTY" ]] || die "the CoreState fee recipient is not feeCustody"
-    echo "PASS: one CoreState, EmitterRegistry (nextId 0), ReplayRootRegistry, NttGovernance, CoinFactory, claimed-roots ReplayNode and two governance trie roots, with the expected signatories"
+    echo "PASS: one CoreState, EmitterRegistry (nextId 0), ReplayRootRegistry, NttGovernance, CoinFactory, claimed-roots GuardianGovernanceReplayNode and two governance trie roots, with the expected signatories"
     if [[ -f "$WORK_DIR/genesis-signed.json" ]]; then
       operator="$(jq -r .operator "$WORK_DIR/genesis-signed.json")"
       jq -e --arg operator "$operator" 'all(.[]; ((.signatories + (.observers // [])) | index($operator)) == null)' \

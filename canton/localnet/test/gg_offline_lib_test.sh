@@ -169,8 +169,8 @@ readonly RELAY_GOVERNANCE_CASES=(
   "VAA with a 0x prefix|$CORE_STATE_CID|$RELAYER|0x0100|$GOVERNANCE_NODE_CID|1|governance VAA is not lowercase hex"
   "empty CoreState cid||$RELAYER|$VAA_HEX|$GOVERNANCE_NODE_CID|1|CoreState contract id is not"
   "empty submitter|$CORE_STATE_CID||$VAA_HEX|$GOVERNANCE_NODE_CID|1|submitter is not"
-  "empty governance node cid|$CORE_STATE_CID|$RELAYER|$VAA_HEX||1|governance ReplayNode contract id is not"
-  "governance node cid without 00|$CORE_STATE_CID|$RELAYER|$VAA_HEX|beef01|1|governance ReplayNode contract id is not"
+  "empty governance node cid|$CORE_STATE_CID|$RELAYER|$VAA_HEX||1|governance GuardianGovernanceReplayNode contract id is not"
+  "governance node cid without 00|$CORE_STATE_CID|$RELAYER|$VAA_HEX|beef01|1|governance GuardianGovernanceReplayNode contract id is not"
 )
 for relay_case in "${RELAY_GOVERNANCE_CASES[@]}"; do
   IFS='|' read -r case_name core_state_cid submitter vaa_hex governance_node_cid expected_status stderr_fragment <<<"$relay_case"
@@ -186,24 +186,48 @@ done
 
 DIGEST_STARTING_A="a$(printf '%63s' '' | tr ' ' 0)"
 readonly DIGEST_STARTING_A
-governance_node_event() {
-  jq -cn --arg cid "$1" --arg consumer "$2" --arg gg "$3" --arg namespace "$4" --arg prefix "$5" \
-    '{contractId: $cid, createArgument: {consumer: $consumer, guardianGovernance: $gg, namespace: $namespace, prefix: {value: $prefix}}}'
+# guardian_governance_replay_node_event <contract-id> <guardian-governance> <namespace> <prefix>: GuardianGovernanceReplayNode shape.
+guardian_governance_replay_node_event() {
+  jq -cn --arg cid "$1" --arg gg "$2" --arg namespace "$3" --arg prefix "$4" \
+    '{contractId: $cid, createArgument: {guardianGovernance: $gg, namespace: $namespace, prefix: {value: $prefix}}}'
 }
-# Columns: case | replay node events JSON | digest | expected status | expected stdout | stderr fragment
+# integrator_replay_node_event <contract-id> <consumer> <guardian-governance> <namespace> <prefix>: ReplayNode shape.
+integrator_replay_node_event() {
+  guardian_governance_replay_node_event "$1" "$3" "$4" "$5" | jq -c --arg consumer "$2" '.createArgument.consumer = $consumer'
+}
+# Columns: case | node events JSON | digest | expected status | expected stdout | stderr fragment
 readonly COVERING_GOVERNANCE_NODE_CASES=(
-  "root|[$(governance_node_event 00aa "$GG" "$GG" wormhole-core:governance "")]|$DIGEST_STARTING_A|0|00aa|-"
-  "covering child after a split|[$(governance_node_event 00a0 "$GG" "$GG" wormhole-core:governance a),$(governance_node_event 00b0 "$GG" "$GG" wormhole-core:governance b)]|$DIGEST_STARTING_A|0|00a0|-"
-  "only another namespace|[$(governance_node_event 00aa "$GG" "$GG" wormhole-core:replay-roots "")]|$DIGEST_STARTING_A|5|-|expected one covering core governance node, found 0"
-  "another consumer|[$(governance_node_event 00aa "$RELAYER" "$GG" wormhole-core:governance "")]|$DIGEST_STARTING_A|5|-|expected one covering core governance node, found 0"
-  "another guardianGovernance|[$(governance_node_event 00aa "$GG" "$RELAYER" wormhole-core:governance "")]|$DIGEST_STARTING_A|5|-|expected one covering core governance node, found 0"
-  "two covering nodes|[$(governance_node_event 00aa "$GG" "$GG" wormhole-core:governance ""),$(governance_node_event 00a0 "$GG" "$GG" wormhole-core:governance a)]|$DIGEST_STARTING_A|5|-|expected one covering core governance node, found 2"
-  "short digest|[$(governance_node_event 00aa "$GG" "$GG" wormhole-core:governance "")]|abc|1|-|governance VAA digest is not 64 lowercase hex"
+  "root|[$(guardian_governance_replay_node_event 00aa "$GG" wormhole-core:governance "")]|$DIGEST_STARTING_A|0|00aa|-"
+  "covering child after a split|[$(guardian_governance_replay_node_event 00a0 "$GG" wormhole-core:governance a),$(guardian_governance_replay_node_event 00b0 "$GG" wormhole-core:governance b)]|$DIGEST_STARTING_A|0|00a0|-"
+  "only another namespace|[$(guardian_governance_replay_node_event 00aa "$GG" wormhole-core:replay-roots "")]|$DIGEST_STARTING_A|5|-|expected one covering GuardianGovernanceReplayNode in wormhole-core:governance, found 0"
+  "integrator ReplayNode with a consumer field|[$(integrator_replay_node_event 00aa "$GG" "$GG" wormhole-core:governance "")]|$DIGEST_STARTING_A|5|-|expected one covering GuardianGovernanceReplayNode in wormhole-core:governance, found 0"
+  "another guardianGovernance|[$(guardian_governance_replay_node_event 00aa "$RELAYER" wormhole-core:governance "")]|$DIGEST_STARTING_A|5|-|expected one covering GuardianGovernanceReplayNode in wormhole-core:governance, found 0"
+  "two covering nodes|[$(guardian_governance_replay_node_event 00aa "$GG" wormhole-core:governance ""),$(guardian_governance_replay_node_event 00a0 "$GG" wormhole-core:governance a)]|$DIGEST_STARTING_A|5|-|expected one covering GuardianGovernanceReplayNode in wormhole-core:governance, found 2"
+  "short digest|[$(guardian_governance_replay_node_event 00aa "$GG" wormhole-core:governance "")]|abc|1|-|replay digest is not 64 lowercase hex"
 )
 for covering_case in "${COVERING_GOVERNANCE_NODE_CASES[@]}"; do
   IFS='|' read -r case_name node_events digest_hex expected_status expected_stdout stderr_fragment <<<"$covering_case"
   check_case "covering_core_governance_node_id: $case_name" "$expected_status" "$expected_stdout" "$stderr_fragment" \
     covering_core_governance_node_id "$node_events" "$GG" "$digest_hex"
+done
+
+NTT_MANAGER_NAMESPACE="ntt:$(printf '%64s' '' | tr ' ' c)"
+readonly NTT_MANAGER_NAMESPACE
+# Columns: case | node events JSON | namespace | digest | expected status | expected stdout | stderr fragment
+readonly COVERING_GUARDIAN_GOVERNANCE_NODE_CASES=(
+  "NTT manager trie root|[$(guardian_governance_replay_node_event 00cc "$GG" "$NTT_MANAGER_NAMESPACE" "")]|$NTT_MANAGER_NAMESPACE|$DIGEST_STARTING_A|0|00cc|-"
+  "claimed-roots child after a split|[$(guardian_governance_replay_node_event 00a0 "$GG" wormhole-core:replay-roots a),$(guardian_governance_replay_node_event 00b0 "$GG" wormhole-core:replay-roots b)]|wormhole-core:replay-roots|$DIGEST_STARTING_A|0|00a0|-"
+  "NTT manager trie of another guardianGovernance|[$(guardian_governance_replay_node_event 00cc "$RELAYER" "$NTT_MANAGER_NAMESPACE" "")]|$NTT_MANAGER_NAMESPACE|$DIGEST_STARTING_A|5|-|expected one covering GuardianGovernanceReplayNode in $NTT_MANAGER_NAMESPACE, found 0"
+  "integrator ReplayNode of guardianGovernance in the manager namespace|[$(integrator_replay_node_event 00cc "$GG" "$GG" "$NTT_MANAGER_NAMESPACE" "")]|$NTT_MANAGER_NAMESPACE|$DIGEST_STARTING_A|5|-|expected one covering GuardianGovernanceReplayNode in $NTT_MANAGER_NAMESPACE, found 0"
+  "no node covers the digest|[$(guardian_governance_replay_node_event 00b0 "$GG" wormhole-core:replay-roots b)]|wormhole-core:replay-roots|$DIGEST_STARTING_A|5|-|expected one covering GuardianGovernanceReplayNode in wormhole-core:replay-roots, found 0"
+  "no node events|[]|wormhole-core:replay-roots|$DIGEST_STARTING_A|5|-|found 0"
+  "uppercase digest|[$(guardian_governance_replay_node_event 00cc "$GG" "$NTT_MANAGER_NAMESPACE" "")]|$NTT_MANAGER_NAMESPACE|${DIGEST_STARTING_A^^}|1|-|replay digest is not 64 lowercase hex"
+  "empty namespace|[$(guardian_governance_replay_node_event 00cc "$GG" "" "")]||$DIGEST_STARTING_A|1|-|replay namespace is empty"
+)
+for covering_case in "${COVERING_GUARDIAN_GOVERNANCE_NODE_CASES[@]}"; do
+  IFS='|' read -r case_name node_events namespace digest_hex expected_status expected_stdout stderr_fragment <<<"$covering_case"
+  check_case "covering_guardian_governance_replay_node_id: $case_name" "$expected_status" "$expected_stdout" "$stderr_fragment" \
+    covering_guardian_governance_replay_node_id "$node_events" "$GG" "$namespace" "$digest_hex"
 done
 
 # Columns: case | CoreState cid | submitter | guardian set index | public keys JSON array | expected status | stderr fragment

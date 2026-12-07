@@ -68,7 +68,6 @@ readonly HOSTING_SETTLE_SECONDS=$((RESNAPSHOT_INTERVAL_SECONDS * 3))
 readonly HOSTING_CONSUMES_AFTER_CHANGE=3
 readonly INDEX_ENTRY_OVERHEAD_BYTES=1536
 readonly INACTIVE_CONTRACT_ERROR="LOCAL_VERDICT_INACTIVE_CONTRACTS"
-readonly REPLAY_NODE_SUFFIX=":Wormhole.Core.Replay:ReplayNode"
 readonly APPROVED_CORE_PACKAGES_FILE="$REPO_ROOT/node/pkg/cantonclient/approved_core_packages.json"
 (( IDLE_LAG_SECONDS >= IDLE_LAG_MINIMUM_SECONDS && IDLE_LAG_SECONDS <= 3600 )) \
   || fail "DISCLOSURE_IDLE_LAG_SECONDS must be $IDLE_LAG_MINIMUM_SECONDS to 3600"
@@ -361,7 +360,7 @@ submit_consume_response() {
 # integrator_covering_node <digest>: the contract id of the integrator ReplayNode that covers the digest, from the ACS of
 # the integrator. The core service does not serve the nodes of a consumer other than guardianGovernance.
 integrator_covering_node() {
-  covering_replay_node_in_acs "$(active_contracts "$SUBMITTING_VALIDATOR" "$integrator_party" "$REPLAY_NODE_SUFFIX")" \
+  covering_replay_node_in_acs "$(active_contracts "$SUBMITTING_VALIDATOR" "$integrator_party" "$REPLAY_NODE_TEMPLATE_SUFFIX")" \
     "$integrator_party" "$replay_namespace" "$1"
 }
 
@@ -534,9 +533,9 @@ check_claim_from_app_user() {
 
 # core_governance_trie_node_count: the live nodes of the core governance trie of guardianGovernance on sv.
 core_governance_trie_node_count() {
-  active_contracts "$CORE_ROLE_VALIDATOR" "$GG_PARTY" "$REPLAY_NODE_SUFFIX" \
+  active_contracts "$CORE_ROLE_VALIDATOR" "$GG_PARTY" "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" \
     | jq -er --arg gg "$GG_PARTY" --arg namespace "$CORE_GOVERNANCE_REPLAY_NAMESPACE" \
-      '[.[] | select(.createArgument.consumer == $gg and .createArgument.namespace == $namespace)] | length'
+      '[.[] | select(.createArgument.guardianGovernance == $gg and .createArgument.namespace == $namespace)] | length'
 }
 
 # current_message_fee: the messageFee of the CoreState of guardianGovernance on sv.
@@ -705,14 +704,15 @@ check_core_package_count() {
   fi
 }
 
-# measure_replay_node_blob_sizes: createdEventBlob bytes of each active ReplayNode of guardianGovernance on sv, with the
+# measure_replay_node_blob_sizes: createdEventBlob bytes of each active GuardianGovernanceReplayNode on sv, with the
 # size of its consumed set. Writes replay-node-blob-sizes.json. The intercept of the least-squares line is the fixed
 # bytes per node.
 measure_replay_node_blob_sizes() {
   local rows_file node_events summary
   rows_file="$gg_work_dir/replay-node-blob-sizes.jsonl"
   : > "$rows_file"
-  node_events="$(active_contracts_with_blobs "$SUBMITTING_VALIDATOR" "$GG_PARTY" "$REPLAY_NODE_SUFFIX")"
+  node_events="$(active_contracts_with_blobs "$SUBMITTING_VALIDATOR" "$GG_PARTY" "$GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX" \
+    | jq -c --arg gg "$GG_PARTY" '[.[] | select(.createArgument.guardianGovernance == $gg)]')"
   while IFS=$'\t' read -r consumed_count namespace blob; do
     jq -cn --argjson consumed "$consumed_count" --arg namespace "$namespace" \
       --argjson bytes "$(printf '%s' "$blob" | base64 -d | wc -c | tr -d ' ')" \
@@ -727,7 +727,7 @@ measure_replay_node_blob_sizes() {
        bytesPerConsumedDigest: $slope, fixedBytesPerNode: (if $slope == null then null else $meanBytes - $slope * $meanConsumed end),
        rows: .}' "$rows_file")"
   write_evidence_json replay-node-blob-sizes.json "$summary"
-  record_check D7 OBSERVED "ReplayNode createdEventBlob bytes: $(jq -c 'del(.rows)' <<<"$summary")" "$(jq -c 'del(.rows)' <<<"$summary")"
+  record_check D7 OBSERVED "GuardianGovernanceReplayNode createdEventBlob bytes: $(jq -c 'del(.rows)' <<<"$summary")" "$(jq -c 'del(.rows)' <<<"$summary")"
 }
 
 # --- D8, D9 ---

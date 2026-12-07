@@ -329,7 +329,7 @@ Keep the logs as the evidence of each run.
    Then two owner keys for each of `guardianGovernance`, `feeCustody` and `nttCustody` sign one `AcceptGenesis`.
    It creates `CoreState`, `EmitterRegistry`, `ReplayRootRegistry`, `NttGovernance` and the `guardianGovernance`
    `CoinFactory`, and archives the offer. `feeRecipient` is `feeCustody`.
-   It also creates three root `ReplayNode` contracts of `guardianGovernance`: the claimed-roots tree (`claimedRootsNodeCid`),
+   It also creates three root `GuardianGovernanceReplayNode` contracts of `guardianGovernance`: the claimed-roots tree (`claimedRootsNodeCid`),
    the core governance trie (`coreGovernanceReplayNodeCid`) and the NTT governance trie (`nttGovernanceReplayNodeCid`).
    The script writes the root contract IDs to `../localnet-state/core-contracts.json`
    (keys `claimedRootsNode`, `coreGovernanceReplayNode` and `nttGovernanceReplayNode`).
@@ -740,15 +740,17 @@ after the `nttCustody` change.
 ## NTT end-to-end run
 
 These scripts run the Wormhole NTT layer on LocalNet.
-The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `f113fce1`
+The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `0eeb172e`
 (`NTT_PINNED_COMMIT` in `ntt_offline_lib.sh`).
 Set `NTT_REPO_DIR` to the root of that checkout.
 The default is `../ntt`, next to this repository.
-`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.14.0, `ntt` 0.11.0, `wormhole-genesis` 0.7.0 and `token-cip0056` 0.2.0.
-`ntt` 0.11.0 is not upgrade-compatible with earlier `ntt` versions. Use participants that have no earlier `ntt` package.
+`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.15.0, `ntt` 0.12.0, `wormhole-genesis` 0.8.0 and `token-cip0056` 0.2.0.
+`ntt` 0.12.0 is not upgrade-compatible with earlier `ntt` versions. Use participants that have no earlier `ntt` package.
 The party address tag is `wormhole:v1`. `Transfer` takes `expectedManagerAddress` and `expectedRecipientManagerAddress`.
 `Release` reads the custody holdings that the `LockedLedger` tracks.
-The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.14.0.
+The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.15.0.
+The `guardianGovernance` replay tries (claimed roots, core and NTT governance, NTT managers) are
+`GuardianGovernanceReplayNode` contracts. The scripts read and disclose them with that template.
 `ntt_upload_dars.sh` stops if a DAR has a different package ID.
 `ntt_pinned_package_id` in `ntt_offline_lib.sh` holds the package ID of each `ntt` version.
 `nttCustody` is a signatory of `NttGovernance` and `NttManager`.
@@ -779,7 +781,7 @@ To run one step only, use the step script. Run the steps in the sequence of the 
 
 | Step | Script | Result |
 | --- | --- | --- |
-| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.14.0. |
+| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.15.0. |
 | 2 | `ntt_governance.sh` | One `NttGovernance` root and one `CoinFactory` exist. The script records the `rootIdentity` of the root. |
 | 3 | `ntt_watcher.sh start` | The watcher harness reads `app-provider`. |
 | 4 | `ntt_burn_mint.sh` | A relayer mints 2.5 tokens to a user. The user burns 1.0 token. |
@@ -1166,7 +1168,7 @@ The change stays until you reset LocalNet.
 | D4 | At or after the claim offset, the service gives the claimed-roots node that the ledger shows. It does not give the node that the claim archived. The service gives no archived claimed-roots node. |
 | D5 | Each `ClaimReplayRoot` with the blobs of the service commits. The integrator consumes 136 VAAs with the served `CoreState`. It reads its covering node from its own ACS. The 129th consume splits the root node (split threshold 128). A party on `app-user` claims a root with the blobs of the service. It is not a stakeholder of the registry or of the claimed-roots node. A claimed-roots node blob from before a claim fails with `LOCAL_VERDICT_INACTIVE_CONTRACTS`. |
 | D6 | `hosting-change` only. The script runs instances on `sv` and `app-user`. It replicates the parties to `guardian4` with `party_replication.sh`, starts an instance on `guardian4`, and removes `app-user` as a host. After three resnapshot intervals, the instances on `sv` and `guardian4` must have the outcome `consistent`. This outcome is a ready instance with the answers of the ledger. The instance on `app-user` must give 503 `read_party_not_hosted`. The script records the outcome and the resnapshot metrics of each instance. |
-| D7 | During 300 seconds without core transactions, each `/v1/readyz` sample gives 200. The ledger lag stays below the default bound of the service, 180 seconds. The index offset moves on offset checkpoints. Each resnapshot matches the index. The package upgrade row is `NOT_TESTED` while the approved list has one core package. The script records the blob size of each `ReplayNode`. |
+| D7 | During 300 seconds without core transactions, each `/v1/readyz` sample gives 200. The ledger lag stays below the default bound of the service, 180 seconds. The index offset moves on offset checkpoints. Each resnapshot matches the index. The package upgrade row is `NOT_TESTED` while the approved list has one core package. The script records the blob size of each `GuardianGovernanceReplayNode`. |
 | D8 | After a restart, the service gives the same answers. Each answer has a contract ID. |
 | D9 | With a byte cap that holds only the singletons, `/v1/readyz` gives `ready_byte_cap_reached`. The singleton routes give 200. The index skips each claimed-roots node, thus `/v1/claimed-roots-node` gives 503. |
 | D10 | `/v1/replay-node` for the integrator, a consumer other than `guardianGovernance`, gives 404. The body has the fixed message `the service serves only guardianGovernance replay nodes; read your replay nodes from your own participant`. The service does not index the tries of other consumers. |
