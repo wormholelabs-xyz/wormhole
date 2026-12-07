@@ -2,6 +2,7 @@ package cantonclient
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -199,17 +200,25 @@ type activeCoreContractCollector struct {
 	contracts            []CreatedCoreContract
 	evictedContractCount int
 	keptContractIDs      map[ContractID]bool
+	// receivedContractIDDigests holds the SHA-256 of each received contract id, kept or not; at most
+	// maxReceivedEntryCount entries.
+	receivedContractIDDigests map[[sha256.Size]byte]struct{}
 	// replayNodeCount and replayNodeChargedBytes count the kept nodes outside the core governance trie.
 	replayNodeCount           int
 	governanceReplayNodeCount int
 	replayNodeChargedBytes    int64
-	// nttManagerReplayNodePositions are the contracts positions of the kept KeepPriorityNttManagerTries nodes, in
-	// keep order; eviction takes the last one first.
-	nttManagerReplayNodePositions    []int
-	nttManagerReplayNodeChargedBytes int64
-	replayNodesTruncated             bool
-	singletonCountsByTemplate        map[CoreContractTemplate]int
-	receivedEntryCount               int
+	claimedRootsReplayNodes   evictableReplayNodeTier
+	nttManagerReplayNodes     evictableReplayNodeTier
+	replayNodesTruncated      bool
+	singletonCountsByTemplate map[CoreContractTemplate]int
+	receivedEntryCount        int
+}
+
+// evictableReplayNodeTier is the kept nodes of one evictable keep priority: their contracts positions in keep order,
+// and their charged bytes. Eviction takes the last position first.
+type evictableReplayNodeTier struct {
+	positions    []int
+	chargedBytes int64
 }
 
 // newActiveCoreContractCollector requires maxFullReadEntryCount in [1, maxReceivedEntriesPerFullRead].
@@ -237,6 +246,7 @@ func newCollectorWithReplayNodeLimit(guardianGovernance PartyID, replayNodeLimit
 		maxFullReadEntryCount:     maxFullReadEntryCount,
 		contracts:                 []CreatedCoreContract{},
 		keptContractIDs:           map[ContractID]bool{},
+		receivedContractIDDigests: map[[sha256.Size]byte]struct{}{},
 		singletonCountsByTemplate: map[CoreContractTemplate]int{},
 	}
 }
@@ -265,10 +275,13 @@ func (collector *activeCoreContractCollector) admitReceivedEntry() (entryCeiling
 }
 
 // keepActiveContract keeps a GuardianGovernanceReplayNode outside the core governance trie within the count and
-// byte limit. A KeepPriorityNttGovernanceTries node at the limit evicts the latest kept
-// KeepPriorityNttManagerTries nodes when that makes room; otherwise the node is left out. A core governance trie
-// above MaxCoreGovernanceReplayNodesPerSnapshot fails the read.
+// byte limit. A node at the limit evicts the latest kept nodes of lower keep priorities, the lowest priority first,
+// when that makes room; otherwise the node is left out. A core governance trie above
+// MaxCoreGovernanceReplayNodesPerSnapshot fails the read. A contract id received twice fails the read.
 func (collector *activeCoreContractCollector) keepActiveContract(contract CreatedCoreContract) error {
+	if err := collector.recordReceivedContractID(contract); err != nil {
+		return err
+	}
 	template := contract.TemplateID().Template()
 	if template != CoreContractTemplateGuardianGovernanceReplayNode {
 		if collector.singletonCountsByTemplate[template] == maxActiveSingletonContractsPerTemplate {
@@ -292,14 +305,39 @@ func (collector *activeCoreContractCollector) keepActiveContract(contract Create
 		}
 		collector.governanceReplayNodeCount++
 		return collector.appendKeptContract(contract)
-	case KeepPriorityNttGovernanceTries:
+	case KeepPriorityNttGovernanceTries, KeepPriorityClaimedRootsTree, KeepPriorityNttManagerTries:
 		nodeChargedBytes := collector.replayNodeChargedBytesOf(contract)
-		collector.evictNttManagerReplayNodesToFit(nodeChargedBytes)
+		collector.evictLowerPriorityReplayNodesToFit(nodeChargedBytes, keepPriority)
 		return collector.keepReplayNodeWithinTheLimit(contract, nodeChargedBytes, keepPriority)
-	case KeepPriorityNttManagerTries:
-		return collector.keepReplayNodeWithinTheLimit(contract, collector.replayNodeChargedBytesOf(contract), keepPriority)
 	default:
 		panic(fmt.Sprintf("cantonclient: unknown keep priority %s", keepPriority))
+	}
+}
+
+// recordReceivedContractID refuses a contract id that the read received before, also after its eviction.
+func (collector *activeCoreContractCollector) recordReceivedContractID(contract CreatedCoreContract) error {
+	contractIDDigest := sha256.Sum256([]byte(contract.ContractID().String()))
+	if _, isRepeated := collector.receivedContractIDDigests[contractIDDigest]; isRepeated {
+		return fmt.Errorf("repeats contract id %s on synchronizer %s", contract.ContractID(), contract.SynchronizerID())
+	}
+	if len(collector.receivedContractIDDigests) == collector.maxReceivedEntryCount() {
+		return fmt.Errorf("more than %d received contract ids", collector.maxReceivedEntryCount())
+	}
+	collector.receivedContractIDDigests[contractIDDigest] = struct{}{}
+	return nil
+}
+
+// evictableReplayNodeTiersBelow is the tiers that a node of keepPriority evicts, in eviction order.
+func (collector *activeCoreContractCollector) evictableReplayNodeTiersBelow(keepPriority GuardianGovernanceKeepPriority) []*evictableReplayNodeTier {
+	switch keepPriority {
+	case KeepPriorityNttGovernanceTries:
+		return []*evictableReplayNodeTier{&collector.nttManagerReplayNodes, &collector.claimedRootsReplayNodes}
+	case KeepPriorityClaimedRootsTree:
+		return []*evictableReplayNodeTier{&collector.nttManagerReplayNodes}
+	case KeepPriorityNttManagerTries:
+		return nil
+	default:
+		panic(fmt.Sprintf("cantonclient: keep priority %s is outside the replay node limit", keepPriority))
 	}
 }
 
@@ -317,7 +355,7 @@ func (collector *activeCoreContractCollector) replayNodeFitsTheLimit(nodeCharged
 
 // keepReplayNodeWithinTheLimit keeps a node outside the core governance trie, or leaves it out above the limit.
 func (collector *activeCoreContractCollector) keepReplayNodeWithinTheLimit(contract CreatedCoreContract, nodeChargedBytes int64, keepPriority GuardianGovernanceKeepPriority) error {
-	if keepPriority != KeepPriorityNttGovernanceTries && keepPriority != KeepPriorityNttManagerTries {
+	if keepPriority != KeepPriorityNttGovernanceTries && keepPriority != KeepPriorityClaimedRootsTree && keepPriority != KeepPriorityNttManagerTries {
 		panic(fmt.Sprintf("cantonclient: keep priority %s is outside the replay node limit", keepPriority))
 	}
 	if !collector.replayNodeFitsTheLimit(nodeChargedBytes) {
@@ -330,46 +368,73 @@ func (collector *activeCoreContractCollector) keepReplayNodeWithinTheLimit(contr
 	}
 	collector.replayNodeCount++
 	collector.replayNodeChargedBytes += nodeChargedBytes
-	if keepPriority == KeepPriorityNttManagerTries {
-		collector.nttManagerReplayNodePositions = append(collector.nttManagerReplayNodePositions, position)
-		collector.nttManagerReplayNodeChargedBytes += nodeChargedBytes
+	var keptTier *evictableReplayNodeTier
+	switch keepPriority {
+	case KeepPriorityClaimedRootsTree:
+		keptTier = &collector.claimedRootsReplayNodes
+	case KeepPriorityNttManagerTries:
+		keptTier = &collector.nttManagerReplayNodes
+	default:
+		return nil
 	}
+	keptTier.positions = append(keptTier.positions, position)
+	keptTier.chargedBytes += nodeChargedBytes
 	return nil
 }
 
-// evictNttManagerReplayNodesToFit evicts the latest kept NTT manager trie nodes until a node of nodeChargedBytes fits.
-// It evicts only when evicting all of them makes room.
-func (collector *activeCoreContractCollector) evictNttManagerReplayNodesToFit(nodeChargedBytes int64) {
+// evictLowerPriorityReplayNodesToFit evicts the latest kept nodes of the tiers below keepPriority, the lowest tier
+// first, until a node of nodeChargedBytes fits. It evicts only when evicting all of them makes room.
+func (collector *activeCoreContractCollector) evictLowerPriorityReplayNodesToFit(nodeChargedBytes int64, keepPriority GuardianGovernanceKeepPriority) {
 	if collector.replayNodeFitsTheLimit(nodeChargedBytes) {
 		return
 	}
-	countAfterEvictingAll := collector.replayNodeCount - len(collector.nttManagerReplayNodePositions)
-	chargedBytesAfterEvictingAll := collector.replayNodeChargedBytes - collector.nttManagerReplayNodeChargedBytes
+	evictableTiers := collector.evictableReplayNodeTiersBelow(keepPriority)
+	countAfterEvictingAll := collector.replayNodeCount
+	chargedBytesAfterEvictingAll := collector.replayNodeChargedBytes
+	for _, tier := range evictableTiers {
+		countAfterEvictingAll -= len(tier.positions)
+		chargedBytesAfterEvictingAll -= tier.chargedBytes
+	}
 	fitsAfterEvictingAll := countAfterEvictingAll < collector.replayNodeLimit.maxReplayNodeCount &&
 		chargedBytesAfterEvictingAll+nodeChargedBytes <= collector.replayNodeLimit.maxChargedBytes
 	if !fitsAfterEvictingAll {
 		return
 	}
-	// Bounded by the kept NTT manager trie nodes.
-	for evictionCount := len(collector.nttManagerReplayNodePositions); evictionCount > 0 && !collector.replayNodeFitsTheLimit(nodeChargedBytes); evictionCount-- {
-		lastIndex := len(collector.nttManagerReplayNodePositions) - 1
-		position := collector.nttManagerReplayNodePositions[lastIndex]
-		collector.nttManagerReplayNodePositions = collector.nttManagerReplayNodePositions[:lastIndex]
-		evictedNode := collector.contracts[position]
-		evictedChargedBytes := collector.replayNodeChargedBytesOf(evictedNode)
-		delete(collector.keptContractIDs, evictedNode.ContractID())
-		collector.contracts[position] = CreatedCoreContract{}
-		collector.evictedContractCount++
-		collector.replayNodeCount--
-		collector.replayNodeChargedBytes -= evictedChargedBytes
-		collector.nttManagerReplayNodeChargedBytes -= evictedChargedBytes
-		collector.replayNodesTruncated = true
+	for _, tier := range evictableTiers {
+		// Bounded by the kept nodes of the tier.
+		for evictionCount := len(tier.positions); evictionCount > 0 && !collector.replayNodeFitsTheLimit(nodeChargedBytes); evictionCount-- {
+			collector.evictLatestReplayNodeOf(tier)
+		}
 	}
 	if !collector.replayNodeFitsTheLimit(nodeChargedBytes) {
-		panic("cantonclient: eviction of every NTT manager trie node left no room")
+		panic("cantonclient: eviction of every lower-priority node left no room")
 	}
-	if collector.nttManagerReplayNodeChargedBytes < 0 || collector.replayNodeCount < 0 {
+}
+
+func (collector *activeCoreContractCollector) evictLatestReplayNodeOf(tier *evictableReplayNodeTier) {
+	lastIndex := len(tier.positions) - 1
+	position := tier.positions[lastIndex]
+	tier.positions = tier.positions[:lastIndex]
+	evictedNode := collector.contracts[position]
+	if evictedNode.ContractID() == (ContractID{}) {
+		panic("cantonclient: eviction of an evicted position")
+	}
+	evictedChargedBytes := collector.replayNodeChargedBytesOf(evictedNode)
+	delete(collector.keptContractIDs, evictedNode.ContractID())
+	collector.contracts[position] = CreatedCoreContract{}
+	collector.evictedContractCount++
+	collector.replayNodeCount--
+	collector.replayNodeChargedBytes -= evictedChargedBytes
+	tier.chargedBytes -= evictedChargedBytes
+	collector.replayNodesTruncated = true
+	if tier.chargedBytes < 0 || collector.replayNodeCount < 0 || collector.replayNodeChargedBytes < 0 {
 		panic("cantonclient: eviction counted below zero")
+	}
+	if collector.replayNodeCount > collector.replayNodeLimit.maxReplayNodeCount {
+		panic("cantonclient: kept replay nodes exceed the count limit after an eviction")
+	}
+	if collector.replayNodeChargedBytes > collector.replayNodeLimit.maxChargedBytes {
+		panic("cantonclient: kept replay node bytes exceed the byte limit after an eviction")
 	}
 }
 
@@ -407,6 +472,9 @@ func (collector *activeCoreContractCollector) collectedActiveCoreContracts() Act
 	}
 	if collector.replayNodeChargedBytes > collector.replayNodeLimit.maxChargedBytes {
 		panic("cantonclient: kept replay node bytes exceed the limit")
+	}
+	if collector.replayNodeCount > collector.replayNodeLimit.maxReplayNodeCount {
+		panic("cantonclient: kept replay nodes exceed the count limit")
 	}
 	isSingletonOnly := collector.isSingletonOnly()
 	if isSingletonOnly && collector.replayNodeCount+collector.governanceReplayNodeCount != 0 {

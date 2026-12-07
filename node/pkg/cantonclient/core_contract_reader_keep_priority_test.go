@@ -209,7 +209,7 @@ func TestReadActiveCoreContractsKeepsTheReplayNodeFamiliesInPriorityOrderAtTheBy
 }
 
 // 2^12 manager trie nodes before and 2^12 after the claimed-roots and NTT governance nodes, at a limit of 8 nodes.
-func TestReadActiveCoreContractsKeepsTheClaimedRootsAndNttGovernanceNodesAgainstManyManagerNodes(t *testing.T) {
+func TestReadActiveCoreContractsKeepsTheClaimedRootsAndNttGovernanceNodesAgainstAManagerFlood(t *testing.T) {
 	const managerNodeCountPerSide = 1 << 12
 	const maxReplayNodes = 8
 	const claimedRootsSerial = 1

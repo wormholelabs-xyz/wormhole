@@ -233,16 +233,18 @@ func ParseGuardianGovernanceReplayNamespace(text string) (ReplayNamespace, error
 
 // GuardianGovernanceKeepPriority ranks the GuardianGovernanceReplayNode families within a snapshot or index budget.
 // A lower value is kept first.
-// SECURITY: NTT manager tries are permissionless; they rank last, so their growth cannot take the budget of the
-// core governance trie, the claimed-roots tree or an NTT governance trie.
+// SECURITY: NTT manager tries and claims into the claimed-roots tree are permissionless; they rank below the NTT
+// governance tries, which grow only with guardian-signed VAAs, so their growth cannot take that budget.
 type GuardianGovernanceKeepPriority int
 
 const (
 	// KeepPriorityCoreGovernanceTrie: SubmitGovernanceVAA needs a covering node.
 	KeepPriorityCoreGovernanceTrie GuardianGovernanceKeepPriority = iota + 1
+	// KeepPriorityNttGovernanceTries: NTT governance VAAs need a covering node.
 	KeepPriorityNttGovernanceTries
+	// KeepPriorityClaimedRootsTree: ClaimReplayRoot and NTT deployment need a covering node.
 	KeepPriorityClaimedRootsTree
-	// KeepPriorityNttManagerTries: the NTT manager tries and every namespace outside the other two families.
+	// KeepPriorityNttManagerTries: the NTT manager tries and every namespace outside the other three families.
 	KeepPriorityNttManagerTries
 )
 
@@ -266,8 +268,11 @@ func (namespace ReplayNamespace) GuardianGovernanceKeepPriority() GuardianGovern
 	if namespace.IsCoreGovernanceReplayNamespace() {
 		return KeepPriorityCoreGovernanceTrie
 	}
-	if namespace.text == ClaimedRootsReplayNamespace || namespace.isNttGovernanceReplayNamespace() {
+	if namespace.isNttGovernanceReplayNamespace() {
 		return KeepPriorityNttGovernanceTries
+	}
+	if namespace.text == ClaimedRootsReplayNamespace {
+		return KeepPriorityClaimedRootsTree
 	}
 	return KeepPriorityNttManagerTries
 }

@@ -276,7 +276,7 @@ func (writer *CoreContractIndexWriter) recordResnapshotOutcome(frozenOffset int6
 	}
 	if outcome.rebuildReason == IndexRebuildReasonResnapshotDifference && outcome.err != nil {
 		resnapshotFailuresCounter.Inc()
-		writer.logger.Error(logMessageResnapshotComparisonFailed, zap.Int64("frozenOffset", frozenOffset), zap.Error(outcome.err))
+		writer.logger.Error(logMessageResnapshotComparisonFailed, zap.Int64("frozenOffset", frozenOffset), zap.String("truncation", truncation.String()), zap.Error(outcome.err))
 	}
 	if outcome.comparison == nil {
 		return

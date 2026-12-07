@@ -377,6 +377,7 @@ var bootstrapAdmissionPhases = [...]bootstrapAdmissionPhase{
 	admitSingletons,
 	admitCoreGovernanceReplayNodes,
 	admitNttGovernanceReplayNodes,
+	admitClaimedRootsReplayNodes,
 	admitNttManagerReplayNodes,
 }
 
@@ -391,6 +392,8 @@ func bootstrapAdmissionPhaseOf(contract IndexedCoreContract) bootstrapAdmissionP
 		return admitCoreGovernanceReplayNodes
 	case cantonclient.KeepPriorityNttGovernanceTries:
 		return admitNttGovernanceReplayNodes
+	case cantonclient.KeepPriorityClaimedRootsTree:
+		return admitClaimedRootsReplayNodes
 	case cantonclient.KeepPriorityNttManagerTries:
 		return admitNttManagerReplayNodes
 	default:

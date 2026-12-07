@@ -30,7 +30,7 @@ func indexHoldsContract(index *CoreContractIndex, contractID cantonclient.Contra
 	return isLive
 }
 
-func TestClaimedRootsAndNttGovernanceNodesAreAdmittedBeforeNttManagerNodes(t *testing.T) {
+func TestClaimedRootsAndNttGovernanceNodesAreEachAdmittedBeforeNttManagerNodes(t *testing.T) {
 	priorityNodeCases := []struct {
 		name          string
 		namespaceText string
