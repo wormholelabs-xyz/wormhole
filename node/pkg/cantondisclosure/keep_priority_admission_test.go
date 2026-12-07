@@ -92,10 +92,10 @@ func TestBootstrapAdmissionPhaseOfEachReplayNodeFamily(t *testing.T) {
 		}, expectedPhase: admitCoreGovernanceReplayNodes},
 		{name: "claimed-roots tree", contract: func(t *testing.T) IndexedCoreContract {
 			return newTestReplayNodeContract(t, 1, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
-		}, expectedPhase: admitClaimedRootsAndNttGovernanceReplayNodes},
+		}, expectedPhase: admitClaimedRootsReplayNodes},
 		{name: "NTT governance trie", contract: func(t *testing.T) IndexedCoreContract {
 			return newTestReplayNodeContract(t, 1, testNttGovernanceNamespace, "", testReplayNodeBlobBytes)
-		}, expectedPhase: admitClaimedRootsAndNttGovernanceReplayNodes},
+		}, expectedPhase: admitNttGovernanceReplayNodes},
 		{name: "NTT manager trie", contract: func(t *testing.T) IndexedCoreContract {
 			return newTestReplayNodeContract(t, 1, testNamespace, "", testReplayNodeBlobBytes)
 		}, expectedPhase: admitNttManagerReplayNodes},
@@ -103,6 +103,38 @@ func TestBootstrapAdmissionPhaseOfEachReplayNodeFamily(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			require.Equal(t, testCase.expectedPhase, bootstrapAdmissionPhaseOf(testCase.contract(t)))
+		})
+	}
+	require.Equal(t, [...]bootstrapAdmissionPhase{admitSingletons, admitCoreGovernanceReplayNodes, admitNttGovernanceReplayNodes,
+		admitClaimedRootsReplayNodes, admitNttManagerReplayNodes}, bootstrapAdmissionPhases)
+}
+
+func TestNttGovernanceNodesAreAdmittedBeforeClaimedRootsNodes(t *testing.T) {
+	admissionCases := []struct {
+		name  string
+		apply func(t *testing.T, filler IndexedCoreContract, claimedRootsNode IndexedCoreContract, nttGovernanceNode IndexedCoreContract) *CoreContractIndex
+	}{
+		{name: "bootstrap snapshot", apply: func(t *testing.T, filler IndexedCoreContract, claimedRootsNode IndexedCoreContract, nttGovernanceNode IndexedCoreContract) *CoreContractIndex {
+			return newBootstrappedTestIndex(t, testScopeByteCapBytes, filler, claimedRootsNode, nttGovernanceNode)
+		}},
+		{name: "transaction", apply: func(t *testing.T, filler IndexedCoreContract, claimedRootsNode IndexedCoreContract, nttGovernanceNode IndexedCoreContract) *CoreContractIndex {
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, filler)
+			require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+1,
+				[]coreContractIndexUpdate{createdIndexUpdate(claimedRootsNode), createdIndexUpdate(nttGovernanceNode)}))
+			return index
+		}},
+	}
+	for _, admissionCase := range admissionCases {
+		t.Run(admissionCase.name, func(t *testing.T) {
+			filler := newTestFillerOfAllButOneReplayNode(t, testScopeByteCapBytes)
+			claimedRootsNode := newTestReplayNodeContract(t, 2, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
+			nttGovernanceNode := newTestReplayNodeContract(t, 3, testNttGovernanceNamespace, "", testReplayNodeBlobBytes)
+			index := admissionCase.apply(t, filler, claimedRootsNode, nttGovernanceNode)
+
+			require.Equal(t, 2, index.Status().LiveReplayNodeCount)
+			require.Equal(t, uint64(1), index.Status().SkippedReplayNodeCreateCount)
+			require.True(t, indexHoldsContract(index, nttGovernanceNode.ContractID()), "the NTT governance node takes the last room")
+			require.False(t, indexHoldsContract(index, claimedRootsNode.ContractID()), "the claimed-roots node is skipped")
 		})
 	}
 }

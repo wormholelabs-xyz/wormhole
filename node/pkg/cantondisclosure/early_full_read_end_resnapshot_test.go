@@ -1,6 +1,7 @@
 package cantondisclosure
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -187,4 +188,22 @@ func TestWriterReportsEveryCauseOfAnEarlyFullReadEndAboveTheReplayNodeLimit(t *t
 		require.NotEmpty(t, entries, message)
 		require.Equal(t, expectedCauses, entries[0].ContextMap()["causes"], message)
 	}
+}
+
+func TestRecordResnapshotOutcomeCountsAConversionFailureOfAnEarlyEndedRead(t *testing.T) {
+	fullReadProbe := newEarlyFullReadEndTestIndex(t).freezeForResnapshot()
+	conversionErr := fmt.Errorf("cantondisclosure: snapshot at offset %d: %w", testBootstrapOffset, ErrDuplicateCreate)
+	outcome := decideResnapshotOutcome(fullReadProbe, convertedResnapshotRead{replayNodeTruncation: cantonclient.ReplayNodeTruncationEntryCeiling, conversionErr: conversionErr})
+	require.Equal(t, resnapshotOutcomeRebuild, outcome.kind)
+	require.Equal(t, IndexRebuildReasonResnapshotDifference, outcome.rebuildReason)
+
+	observedCore, observedLogs := observer.New(zapcore.WarnLevel)
+	writer := &CoreContractIndexWriter{logger: zap.New(observedCore)}
+	failuresBefore := testutil.ToFloat64(resnapshotFailuresCounter)
+	writer.recordResnapshotOutcome(testBootstrapOffset, outcome, []cantonclient.ReplayNodeTruncation{cantonclient.ReplayNodeTruncationEntryCeiling})
+	require.Equal(t, failuresBefore+1, testutil.ToFloat64(resnapshotFailuresCounter))
+	failureEntries := observedLogs.FilterMessage(logMessageResnapshotComparisonFailed).All()
+	require.Len(t, failureEntries, 1)
+	require.Equal(t, zapcore.ErrorLevel, failureEntries[0].Level)
+	require.Equal(t, cantonclient.ReplayNodeTruncationEntryCeiling.String(), failureEntries[0].ContextMap()["truncation"])
 }

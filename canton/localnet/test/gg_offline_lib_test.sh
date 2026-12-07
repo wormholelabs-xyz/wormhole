@@ -201,6 +201,11 @@ guardian_governance_replay_node_event_with_text_prefix() {
 guardian_governance_replay_node_event_with_numeric_prefix() {
   guardian_governance_replay_node_event "$1" "$2" "$3" "" | jq -c '.createArgument.prefix = 7'
 }
+# guardian_governance_replay_node_event_with_prefix_json <contract-id> <guardian-governance> <namespace> <prefix-json>:
+# the prefix replaced by any JSON value.
+guardian_governance_replay_node_event_with_prefix_json() {
+  guardian_governance_replay_node_event "$1" "$2" "$3" "" | jq -c --argjson prefix "$4" '.createArgument.prefix = $prefix'
+}
 # integrator_replay_node_event <contract-id> <consumer> <guardian-governance> <namespace> <prefix>: ReplayNode shape.
 integrator_replay_node_event() {
   guardian_governance_replay_node_event "$1" "$3" "$4" "$5" | jq -c --arg consumer "$2" '.createArgument.consumer = $consumer'
@@ -238,6 +243,10 @@ readonly COVERING_GUARDIAN_GOVERNANCE_NODE_CASES=(
   "text prefix that does not cover the digest|[$(guardian_governance_replay_node_event_with_text_prefix 00b0 "$GG" wormhole-core:replay-roots b)]|wormhole-core:replay-roots|$DIGEST_STARTING_A|5|-|expected one covering GuardianGovernanceReplayNode in wormhole-core:replay-roots, found 0"
   "both prefix shapes cover the digest|[$(guardian_governance_replay_node_event 00aa "$GG" wormhole-core:replay-roots ""),$(guardian_governance_replay_node_event_with_text_prefix 00a0 "$GG" wormhole-core:replay-roots a)]|wormhole-core:replay-roots|$DIGEST_STARTING_A|5|-|expected one covering GuardianGovernanceReplayNode in wormhole-core:replay-roots, found 2"
   "numeric prefix|[$(guardian_governance_replay_node_event_with_numeric_prefix 00cc "$GG" "$NTT_MANAGER_NAMESPACE")]|$NTT_MANAGER_NAMESPACE|$DIGEST_STARTING_A|5|-|prefix of 00cc is neither text nor {value: text}"
+  "null prefix|[$(guardian_governance_replay_node_event_with_prefix_json 00cc "$GG" "$NTT_MANAGER_NAMESPACE" null)]|$NTT_MANAGER_NAMESPACE|$DIGEST_STARTING_A|5|-|prefix of 00cc is neither text nor {value: text}"
+  "missing prefix|[$(guardian_governance_replay_node_event 00cc "$GG" "$NTT_MANAGER_NAMESPACE" "" | jq -c 'del(.createArgument.prefix)')]|$NTT_MANAGER_NAMESPACE|$DIGEST_STARTING_A|5|-|prefix of 00cc is neither text nor {value: text}"
+  "numeric prefix value|[$(guardian_governance_replay_node_event_with_prefix_json 00cc "$GG" "$NTT_MANAGER_NAMESPACE" '{"value":7}')]|$NTT_MANAGER_NAMESPACE|$DIGEST_STARTING_A|5|-|prefix of 00cc is neither text nor {value: text}"
+  "empty prefix object|[$(guardian_governance_replay_node_event_with_prefix_json 00cc "$GG" "$NTT_MANAGER_NAMESPACE" '{}')]|$NTT_MANAGER_NAMESPACE|$DIGEST_STARTING_A|5|-|prefix of 00cc is neither text nor {value: text}"
 )
 for covering_case in "${COVERING_GUARDIAN_GOVERNANCE_NODE_CASES[@]}"; do
   IFS='|' read -r case_name node_events namespace digest_hex expected_status expected_stdout stderr_fragment <<<"$covering_case"

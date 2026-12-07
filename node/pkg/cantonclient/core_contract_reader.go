@@ -265,7 +265,7 @@ func (collector *activeCoreContractCollector) admitReceivedEntry() (entryCeiling
 }
 
 // keepActiveContract keeps a GuardianGovernanceReplayNode outside the core governance trie within the count and
-// byte limit. A KeepPriorityClaimedRootsAndNttGovernanceTries node at the limit evicts the latest kept
+// byte limit. A KeepPriorityNttGovernanceTries node at the limit evicts the latest kept
 // KeepPriorityNttManagerTries nodes when that makes room; otherwise the node is left out. A core governance trie
 // above MaxCoreGovernanceReplayNodesPerSnapshot fails the read.
 func (collector *activeCoreContractCollector) keepActiveContract(contract CreatedCoreContract) error {
@@ -292,7 +292,7 @@ func (collector *activeCoreContractCollector) keepActiveContract(contract Create
 		}
 		collector.governanceReplayNodeCount++
 		return collector.appendKeptContract(contract)
-	case KeepPriorityClaimedRootsAndNttGovernanceTries:
+	case KeepPriorityNttGovernanceTries:
 		nodeChargedBytes := collector.replayNodeChargedBytesOf(contract)
 		collector.evictNttManagerReplayNodesToFit(nodeChargedBytes)
 		return collector.keepReplayNodeWithinTheLimit(contract, nodeChargedBytes, keepPriority)
@@ -317,7 +317,7 @@ func (collector *activeCoreContractCollector) replayNodeFitsTheLimit(nodeCharged
 
 // keepReplayNodeWithinTheLimit keeps a node outside the core governance trie, or leaves it out above the limit.
 func (collector *activeCoreContractCollector) keepReplayNodeWithinTheLimit(contract CreatedCoreContract, nodeChargedBytes int64, keepPriority GuardianGovernanceKeepPriority) error {
-	if keepPriority != KeepPriorityClaimedRootsAndNttGovernanceTries && keepPriority != KeepPriorityNttManagerTries {
+	if keepPriority != KeepPriorityNttGovernanceTries && keepPriority != KeepPriorityNttManagerTries {
 		panic(fmt.Sprintf("cantonclient: keep priority %s is outside the replay node limit", keepPriority))
 	}
 	if !collector.replayNodeFitsTheLimit(nodeChargedBytes) {

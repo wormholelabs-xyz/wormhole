@@ -367,7 +367,8 @@ type bootstrapAdmissionPhase int
 const (
 	admitSingletons bootstrapAdmissionPhase = iota + 1
 	admitCoreGovernanceReplayNodes
-	admitClaimedRootsAndNttGovernanceReplayNodes
+	admitNttGovernanceReplayNodes
+	admitClaimedRootsReplayNodes
 	admitNttManagerReplayNodes
 )
 
@@ -375,7 +376,7 @@ const (
 var bootstrapAdmissionPhases = [...]bootstrapAdmissionPhase{
 	admitSingletons,
 	admitCoreGovernanceReplayNodes,
-	admitClaimedRootsAndNttGovernanceReplayNodes,
+	admitNttGovernanceReplayNodes,
 	admitNttManagerReplayNodes,
 }
 
@@ -388,8 +389,8 @@ func bootstrapAdmissionPhaseOf(contract IndexedCoreContract) bootstrapAdmissionP
 	switch keepPriority {
 	case cantonclient.KeepPriorityCoreGovernanceTrie:
 		return admitCoreGovernanceReplayNodes
-	case cantonclient.KeepPriorityClaimedRootsAndNttGovernanceTries:
-		return admitClaimedRootsAndNttGovernanceReplayNodes
+	case cantonclient.KeepPriorityNttGovernanceTries:
+		return admitNttGovernanceReplayNodes
 	case cantonclient.KeepPriorityNttManagerTries:
 		return admitNttManagerReplayNodes
 	default:

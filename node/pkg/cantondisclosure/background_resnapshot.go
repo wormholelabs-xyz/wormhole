@@ -12,6 +12,8 @@ import (
 
 const logMessageResnapshotFullReadEndedEarly = "resnapshot full read ended early; compared the singletons and, for an index with a complete bootstrap read, the received replay nodes"
 
+const logMessageResnapshotComparisonFailed = "resnapshot comparison failed"
+
 // resnapshotOutcomeKind is what the writer does after a resnapshot comparison.
 type resnapshotOutcomeKind int
 
@@ -274,7 +276,7 @@ func (writer *CoreContractIndexWriter) recordResnapshotOutcome(frozenOffset int6
 	}
 	if outcome.rebuildReason == IndexRebuildReasonResnapshotDifference && outcome.err != nil {
 		resnapshotFailuresCounter.Inc()
-		writer.logger.Error("resnapshot comparison failed", zap.Int64("frozenOffset", frozenOffset), zap.Error(outcome.err))
+		writer.logger.Error(logMessageResnapshotComparisonFailed, zap.Int64("frozenOffset", frozenOffset), zap.Error(outcome.err))
 	}
 	if outcome.comparison == nil {
 		return

@@ -56,8 +56,8 @@ func TestGuardianGovernanceKeepPriorityOfReplayNamespace(t *testing.T) {
 		wantPriority  GuardianGovernanceKeepPriority
 	}{
 		{name: "core governance trie", namespaceText: CoreGovernanceReplayNamespace, wantPriority: KeepPriorityCoreGovernanceTrie},
-		{name: "claimed-roots tree", namespaceText: ClaimedRootsReplayNamespace, wantPriority: KeepPriorityClaimedRootsAndNttGovernanceTries},
-		{name: "NTT governance trie", namespaceText: testNttGovernanceReplayNamespace, wantPriority: KeepPriorityClaimedRootsAndNttGovernanceTries},
+		{name: "claimed-roots tree", namespaceText: ClaimedRootsReplayNamespace, wantPriority: KeepPriorityClaimedRootsTree},
+		{name: "NTT governance trie", namespaceText: testNttGovernanceReplayNamespace, wantPriority: KeepPriorityNttGovernanceTries},
 		{name: "NTT manager trie", namespaceText: testNttManagerReplayNamespace, wantPriority: KeepPriorityNttManagerTries},
 		{name: "NTT governance prefix with 63 nibbles", namespaceText: NttGovernanceReplayNamespacePrefix + strings.Repeat("d", 63), wantPriority: KeepPriorityNttManagerTries},
 		{name: "NTT governance prefix with 65 nibbles", namespaceText: NttGovernanceReplayNamespacePrefix + strings.Repeat("d", 65), wantPriority: KeepPriorityNttManagerTries},
@@ -81,18 +81,20 @@ func TestGuardianGovernanceKeepPriorityOrderAndText(t *testing.T) {
 		wantText string
 	}{
 		{priority: KeepPriorityCoreGovernanceTrie, wantText: "core_governance_trie"},
-		{priority: KeepPriorityClaimedRootsAndNttGovernanceTries, wantText: "claimed_roots_and_ntt_governance_tries"},
+		{priority: KeepPriorityNttGovernanceTries, wantText: "ntt_governance_tries"},
+		{priority: KeepPriorityClaimedRootsTree, wantText: "claimed_roots_tree"},
 		{priority: KeepPriorityNttManagerTries, wantText: "ntt_manager_tries"},
 		{priority: GuardianGovernanceKeepPriority(0), wantText: "unknown_guardian_governance_keep_priority_0"},
-		{priority: GuardianGovernanceKeepPriority(4), wantText: "unknown_guardian_governance_keep_priority_4"},
+		{priority: GuardianGovernanceKeepPriority(5), wantText: "unknown_guardian_governance_keep_priority_5"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.wantText, func(t *testing.T) {
 			assert.Equal(t, tc.wantText, tc.priority.String())
 		})
 	}
-	assert.Less(t, KeepPriorityCoreGovernanceTrie, KeepPriorityClaimedRootsAndNttGovernanceTries)
-	assert.Less(t, KeepPriorityClaimedRootsAndNttGovernanceTries, KeepPriorityNttManagerTries)
+	assert.Less(t, KeepPriorityCoreGovernanceTrie, KeepPriorityNttGovernanceTries)
+	assert.Less(t, KeepPriorityNttGovernanceTries, KeepPriorityClaimedRootsTree)
+	assert.Less(t, KeepPriorityClaimedRootsTree, KeepPriorityNttManagerTries)
 }
 
 func TestReadActiveCoreContractsKeepsTheReplayNodeFamiliesInPriorityOrder(t *testing.T) {
@@ -126,8 +128,23 @@ func TestReadActiveCoreContractsKeepsTheReplayNodeFamiliesInPriorityOrder(t *tes
 		{name: "claimed-roots node does not take an NTT governance slot", maxReplayNodes: 1,
 			responses:       []*apiv2.GetActiveContractsResponse{nttGovernanceReplayNodeResponse(1), claimedRootsReplayNodeResponse(2)},
 			wantContractIDs: snapshotContractIDHexes(1), wantTruncated: true},
-		{name: "NTT governance node does not take a claimed-roots slot", maxReplayNodes: 1,
-			responses:       []*apiv2.GetActiveContractsResponse{claimedRootsReplayNodeResponse(1), nttGovernanceReplayNodeResponse(2)},
+		{name: "NTT governance node takes the latest claimed-roots slot", maxReplayNodes: 2,
+			responses:       []*apiv2.GetActiveContractsResponse{claimedRootsReplayNodeResponse(1), claimedRootsReplayNodeResponse(2), nttGovernanceReplayNodeResponse(3)},
+			wantContractIDs: snapshotContractIDHexes(1, 3), wantTruncated: true},
+		{name: "NTT governance node takes the latest manager slots before a claimed-roots slot", maxReplayNodes: 3,
+			responses: []*apiv2.GetActiveContractsResponse{manager(1), claimedRootsReplayNodeResponse(2), manager(3),
+				nttGovernanceReplayNodeResponse(4), nttGovernanceReplayNodeResponse(5), nttGovernanceReplayNodeResponse(6)},
+			wantContractIDs: snapshotContractIDHexes(4, 5, 6), wantTruncated: true},
+		{name: "second NTT governance node takes the claimed-roots slot after the manager slot", maxReplayNodes: 2,
+			responses: []*apiv2.GetActiveContractsResponse{claimedRootsReplayNodeResponse(1), manager(2),
+				nttGovernanceReplayNodeResponse(3), nttGovernanceReplayNodeResponse(4)},
+			wantContractIDs: snapshotContractIDHexes(3, 4), wantTruncated: true},
+		{name: "claimed-roots node takes a manager slot and keeps the other claimed-roots node", maxReplayNodes: 2,
+			responses: []*apiv2.GetActiveContractsResponse{claimedRootsReplayNodeResponse(1), manager(2), claimedRootsReplayNodeResponse(3),
+				claimedRootsReplayNodeResponse(4)},
+			wantContractIDs: snapshotContractIDHexes(1, 3), wantTruncated: true},
+		{name: "NTT governance node does not take an NTT governance slot", maxReplayNodes: 1,
+			responses:       []*apiv2.GetActiveContractsResponse{nttGovernanceReplayNodeResponse(1), nttGovernanceReplayNodeResponse(2)},
 			wantContractIDs: snapshotContractIDHexes(1), wantTruncated: true},
 		{name: "core governance trie stays outside the limit", maxReplayNodes: 1,
 			responses:       []*apiv2.GetActiveContractsResponse{manager(1), coreGovernanceReplayNodeResponse(2), claimedRootsReplayNodeResponse(3)},
@@ -173,6 +190,10 @@ func TestReadActiveCoreContractsKeepsTheReplayNodeFamiliesInPriorityOrderAtTheBy
 			responses: []*apiv2.GetActiveContractsResponse{nttGovernanceReplayNodeResponse(1), nttGovernanceReplayNodeResponse(2), manager(3),
 				withCreatedEventBlobByteCount(claimedRootsReplayNodeResponse(4), 2*len(testCreatedEventBlob))},
 			wantContractIDs: snapshotContractIDHexes(1, 2, 3)},
+		{name: "a large NTT governance node takes the bytes of the manager node, then of the latest claimed-roots node", maxChargedBytes: 3 * nodeChargedBytes,
+			responses: []*apiv2.GetActiveContractsResponse{claimedRootsReplayNodeResponse(1), claimedRootsReplayNodeResponse(2), manager(3),
+				withCreatedEventBlobByteCount(nttGovernanceReplayNodeResponse(4), 2*len(testCreatedEventBlob)+overheadBytesPerNode)},
+			wantContractIDs: snapshotContractIDHexes(1, 4)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,6 +316,99 @@ func TestJoinTruncatedSnapshotReportsTheReplayNodeLimitReachedBeforeTheEnd(t *te
 			require.NoError(t, err)
 			assert.Equal(t, tc.truncation, snapshot.ReplayNodeTruncation())
 			assert.Equal(t, tc.wantCauses, snapshot.ReplayNodeTruncationCauses())
+		})
+	}
+}
+
+// 2^12 claimed-roots nodes before and 2^12 after an NTT governance node, at a limit of 8 nodes: claims are
+// permissionless, so the claimed-roots tree must not take the room of an NTT governance trie.
+func TestReadActiveCoreContractsKeepsTheNttGovernanceNodeAgainstAClaimsFlood(t *testing.T) {
+	const claimedRootsNodeCountPerSide = 1 << 12
+	const maxReplayNodes = 8
+	const nttGovernanceSerial = 1
+	const firstClaimedRootsSerial = 10
+	responses := make([]*apiv2.GetActiveContractsResponse, 0, 2*claimedRootsNodeCountPerSide+1)
+	for serial := firstClaimedRootsSerial; serial < firstClaimedRootsSerial+claimedRootsNodeCountPerSide; serial++ {
+		responses = append(responses, claimedRootsReplayNodeResponse(serial))
+	}
+	responses = append(responses, nttGovernanceReplayNodeResponse(nttGovernanceSerial))
+	for serial := firstClaimedRootsSerial + claimedRootsNodeCountPerSide; serial < firstClaimedRootsSerial+2*claimedRootsNodeCountPerSide; serial++ {
+		responses = append(responses, claimedRootsReplayNodeResponse(serial))
+	}
+	reader, _ := testCoreContractReaderWithSnapshot(t, responses...)
+	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, maxReplayNodes), testReadTimeouts(t))
+	require.NoError(t, err)
+	assert.True(t, snapshot.ReplayNodesTruncated())
+	wantContractIDs := []string{}
+	for serial := firstClaimedRootsSerial; serial < firstClaimedRootsSerial+maxReplayNodes-1; serial++ {
+		wantContractIDs = append(wantContractIDs, snapshotContractIDHex(serial))
+	}
+	wantContractIDs = append(wantContractIDs, snapshotContractIDHex(nttGovernanceSerial))
+	assert.Equal(t, wantContractIDs, snapshotContractIDsOf(snapshot))
+}
+
+func TestReadActiveCoreContractsRefusesAContractIDRepeatedAfterItsEviction(t *testing.T) {
+	cases := []struct {
+		name      string
+		responses []*apiv2.GetActiveContractsResponse
+	}{
+		{name: "evicted manager node received again", responses: []*apiv2.GetActiveContractsResponse{
+			guardianGovernanceReplayNodeResponse(1), claimedRootsReplayNodeResponse(2), guardianGovernanceReplayNodeResponse(1)}},
+		{name: "evicted claimed-roots node received again", responses: []*apiv2.GetActiveContractsResponse{
+			claimedRootsReplayNodeResponse(1), nttGovernanceReplayNodeResponse(2), claimedRootsReplayNodeResponse(1)}},
+		{name: "left-out manager node received again", responses: []*apiv2.GetActiveContractsResponse{
+			nttGovernanceReplayNodeResponse(1), guardianGovernanceReplayNodeResponse(2), guardianGovernanceReplayNodeResponse(2)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reader, _ := testCoreContractReaderWithSnapshot(t, tc.responses...)
+			snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 3, replayNodeCountLimit(t, 1), testReadTimeouts(t))
+			require.ErrorContains(t, err, "repeats contract id")
+			assert.Equal(t, ActiveCoreContracts{}, snapshot)
+		})
+	}
+}
+
+func TestReadActiveCoreContractsReportsBothCausesWhenAnEvictionPrecedesTheEarlyEnd(t *testing.T) {
+	const maxFullReadEntryCount = 3
+	responses := []*apiv2.GetActiveContractsResponse{
+		guardianGovernanceReplayNodeResponse(1), claimedRootsReplayNodeResponse(2), nttGovernanceReplayNodeResponse(3), guardianGovernanceReplayNodeResponse(4),
+	}
+	reader, service := testCoreContractReaderWithSnapshot(t, responses...)
+	reader.maxFullReadEntryCount = maxFullReadEntryCount
+	service.singletonStream = &scriptedCoreContractStream[apiv2.GetActiveContractsResponse]{responses: singletonSnapshotResponses()}
+	snapshot, err := reader.ReadActiveCoreContracts(context.Background(), 7, replayNodeCountLimit(t, 1), testReadTimeouts(t))
+	require.NoError(t, err)
+	assert.Equal(t, []ReplayNodeTruncation{ReplayNodeTruncationEntryCeiling, ReplayNodeTruncationReplayNodeLimit}, snapshot.ReplayNodeTruncationCauses())
+	assert.Equal(t, append(snapshotContractIDHexes(100, 101, 102), snapshotContractIDHex(3)), snapshotContractIDsOf(snapshot))
+}
+
+// The decoder applies ParseGuardianGovernanceReplayNamespace, so a malformed NTT governance namespace never reaches
+// the keep priority; GuardianGovernanceKeepPriority ranks it last for namespaces from ParseReplayNamespace.
+func TestParseGuardianGovernanceReplayNamespaceRefusesMalformedNttGovernanceNamespaces(t *testing.T) {
+	cases := []struct {
+		name          string
+		namespaceText string
+		wantErr       bool
+	}{
+		{name: "64 lowercase nibbles", namespaceText: testNttGovernanceReplayNamespace},
+		{name: "63 nibbles", namespaceText: NttGovernanceReplayNamespacePrefix + strings.Repeat("d", 63), wantErr: true},
+		{name: "65 nibbles", namespaceText: NttGovernanceReplayNamespacePrefix + strings.Repeat("d", 65), wantErr: true},
+		{name: "uppercase nibbles", namespaceText: NttGovernanceReplayNamespacePrefix + strings.Repeat("D4", 32), wantErr: true},
+		{name: "non-hex nibbles", namespaceText: NttGovernanceReplayNamespacePrefix + strings.Repeat("g4", 32), wantErr: true},
+		{name: "prefix only", namespaceText: NttGovernanceReplayNamespacePrefix, wantErr: true},
+		{name: "prefix without the colon", namespaceText: "ntt-governance" + strings.Repeat("d4", 32), wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			namespace, err := ParseGuardianGovernanceReplayNamespace(tc.namespaceText)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "outside the guardianGovernance namespace set")
+				assert.Equal(t, ReplayNamespace{}, namespace)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, KeepPriorityNttGovernanceTries, namespace.GuardianGovernanceKeepPriority())
 		})
 	}
 }

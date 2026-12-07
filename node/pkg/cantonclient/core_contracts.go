@@ -240,8 +240,8 @@ type GuardianGovernanceKeepPriority int
 const (
 	// KeepPriorityCoreGovernanceTrie: SubmitGovernanceVAA needs a covering node.
 	KeepPriorityCoreGovernanceTrie GuardianGovernanceKeepPriority = iota + 1
-	// KeepPriorityClaimedRootsAndNttGovernanceTries: ClaimReplayRoot, NTT deployment and NTT governance need a covering node.
-	KeepPriorityClaimedRootsAndNttGovernanceTries
+	KeepPriorityNttGovernanceTries
+	KeepPriorityClaimedRootsTree
 	// KeepPriorityNttManagerTries: the NTT manager tries and every namespace outside the other two families.
 	KeepPriorityNttManagerTries
 )
@@ -250,8 +250,10 @@ func (priority GuardianGovernanceKeepPriority) String() string {
 	switch priority {
 	case KeepPriorityCoreGovernanceTrie:
 		return "core_governance_trie"
-	case KeepPriorityClaimedRootsAndNttGovernanceTries:
-		return "claimed_roots_and_ntt_governance_tries"
+	case KeepPriorityNttGovernanceTries:
+		return "ntt_governance_tries"
+	case KeepPriorityClaimedRootsTree:
+		return "claimed_roots_tree"
 	case KeepPriorityNttManagerTries:
 		return "ntt_manager_tries"
 	default:
@@ -265,7 +267,7 @@ func (namespace ReplayNamespace) GuardianGovernanceKeepPriority() GuardianGovern
 		return KeepPriorityCoreGovernanceTrie
 	}
 	if namespace.text == ClaimedRootsReplayNamespace || namespace.isNttGovernanceReplayNamespace() {
-		return KeepPriorityClaimedRootsAndNttGovernanceTries
+		return KeepPriorityNttGovernanceTries
 	}
 	return KeepPriorityNttManagerTries
 }
