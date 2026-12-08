@@ -54,12 +54,6 @@ theorem equal_int_eq (left right : Int) : Builtin.equal (α := Int) left right =
 theorem bindM_ok_value {α : Type u} {β : Type v} {value : α} {continuation : α → M β} :
     bindM (.ok value) continuation = continuation value := rfl
 
-theorem equal_string_eq (left right : String) :
-    Builtin.equal (α := String) left right = .ok (decide (left = right)) := by
-  have hcompare : Builtin.equal (α := String) left right = .ok (compare left right == .eq) := rfl
-  rw [hcompare]
-  by_cases hequal : left = right <;> simp [hequal]
-
 deriving instance DecidableEq for Bytes.NttManagerAddress
 
 theorem managerAddressEqual_eq (left right : Bytes.NttManagerAddress) :
@@ -67,6 +61,22 @@ theorem managerAddressEqual_eq (left right : Bytes.NttManagerAddress) :
   obtain ⟨leftText⟩ := left
   obtain ⟨rightText⟩ := right
   by_cases hequal : leftText = rightText <;> simp [Bytes.«$$c$u003d$u003d3», hequal]
+
+abbrev GeneratedInstrumentId := LF_splice_api_token_holding_v1_1_0_0_718a0f77.Splice.Api.Token.HoldingV1.InstrumentId
+
+deriving instance DecidableEq for LF_splice_api_token_holding_v1_1_0_0_718a0f77.Splice.Api.Token.HoldingV1.InstrumentId
+
+theorem instrumentIdEqual_eq (left right : GeneratedInstrumentId) :
+    bindM (LF_splice_api_token_holding_v1_1_0_0_718a0f77.Splice.Api.Token.HoldingV1.«$$c$u003d$u003d1» left)
+      (fun withRight => withRight right) = .ok (decide (left = right)) := by
+  obtain ⟨leftAdmin, leftId⟩ := left
+  obtain ⟨rightAdmin, rightId⟩ := right
+  by_cases hadmin : leftAdmin = rightAdmin
+  · by_cases hid : leftId = rightId <;>
+      simp [LF_splice_api_token_holding_v1_1_0_0_718a0f77.Splice.Api.Token.HoldingV1.«$$c$u003d$u003d1»,
+        equal_party_eq, hadmin, hid]
+  · simp [LF_splice_api_token_holding_v1_1_0_0_718a0f77.Splice.Api.Token.HoldingV1.«$$c$u003d$u003d1»,
+      equal_party_eq, hadmin, pureM]
 
 /-- Manager.daml:416-420 `resolveLedger`: the run fetched the ledger, with the manager's gg and address. -/
 theorem ranOk_resolveLedger {manager : GeneratedManager} {ledgerCid : ContractId GeneratedLedger}
@@ -285,5 +295,34 @@ theorem adoptCustodyHoldings_writes_own_ledger (self : ContractId GeneratedManag
     intro _ _
     harvest_facts
     refine ⟨_, by assumption, by assumption, by assumption⟩
+
+abbrev GeneratedPreapproval := Deposit.DepositPreapproval
+
+/-- `managerDeposits` (Manager.daml:1270-1274): Deposit only on a pre-approval the run fetched, for the recipient and
+the manager's instrument. -/
+def DepositsOnOwnInstrument (manager : GeneratedManager) (recipient : Party) : LoggedEventKind → Prop
+  | .exercised templateId choiceName _ _ target _ _ =>
+      templateId = preapprovalTemplateId → choiceName = "Deposit" →
+        ∃ preapproval : GeneratedPreapproval, FetchedAs preapprovalTemplateId target preapproval ∧
+          preapproval.owner = recipient ∧ preapproval.instrumentId = manager.instrumentId
+  | .created _ _ _ => True
+
+theorem mint_deposits_on_own_instrument (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.Mint) :
+    ComputedChildrenWithin (DepositsOnOwnInstrument this arg.recipient)
+      (managerChoiceAction Manager.NttManager.«$choice_Mint».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_Mint».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [DepositsOnOwnInstrument, preapprovalTemplateId]; done)
+  all_goals
+    simp only [DepositsOnOwnInstrument]
+    intro _ _
+    harvest_facts
+    refine ⟨_, by assumption, ?_, ?_⟩
+    · simp only [equal_party_eq, Except.ok.injEq, decide_eq_true_eq] at *
+      assumption
+    · simp only [instrumentIdEqual_eq, Except.ok.injEq, decide_eq_true_eq] at *
+      assumption
 
 end Refinement.NttPins

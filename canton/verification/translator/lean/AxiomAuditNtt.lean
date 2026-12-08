@@ -65,3 +65,4 @@ cannot import both. -/
 #print axioms Refinement.NttPins.replaceCustodyByDonation_writes_own_ledger
 #print axioms Refinement.NttPins.replaceCustodyHoldings_writes_own_ledger
 #print axioms Refinement.NttPins.adoptCustodyHoldings_writes_own_ledger
+#print axioms Refinement.NttPins.mint_deposits_on_own_instrument
