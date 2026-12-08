@@ -868,3 +868,165 @@ func TestSolanaRequestedAuditSpacing(t *testing.T) {
 	assert.False(t, b.requestedAuditIsDue(start.Add(minSolanaRequestedAuditSpacing-time.Second)))
 	assert.True(t, b.requestedAuditIsDue(start.Add(minSolanaRequestedAuditSpacing)))
 }
+
+// plainHistory gives addr count successful transactions with no commit log, newest first.
+func plainHistory(conn *MockAccountantSolanaConn, addr solana.PublicKey, count int) []solana.Signature {
+	sigs := make([]solana.Signature, count)
+	for idx := range sigs {
+		sigs[idx] = solana.Signature{0x10, byte(idx >> 8), byte(idx), 0x01}
+		conn.SetTransaction(sigs[idx], &solacctconn.TransactionResult{LogMessages: []string{}})
+	}
+	conn.SetSignaturesForAddress(addr, sigs)
+	return sigs
+}
+
+// lastSignatureListStart returns the before of the last GetSignaturesForAddress call for addr.
+func lastSignatureListStart(t *testing.T, conn *MockAccountantSolanaConn, addr solana.PublicKey) solana.Signature {
+	t.Helper()
+	for idx := len(conn.GetSignaturesForAddressCalls) - 1; idx >= 0; idx-- {
+		if call := conn.GetSignaturesForAddressCalls[idx]; call.Addr == addr {
+			return call.Before
+		}
+	}
+	t.Fatalf("no GetSignaturesForAddress call for %s", addr)
+	return solana.Signature{}
+}
+
+func TestSolanaHistoryCursorsRotate(t *testing.T) {
+	unsearched, saved, ended, idle := solana.PublicKey{1}, solana.PublicKey{2}, solana.PublicKey{3}, solana.PublicKey{4}
+	unsearchedSig, savedSig, endedSig, idleSig, newSig := solana.Signature{1}, solana.Signature{2}, solana.Signature{3}, solana.Signature{4}, solana.Signature{5}
+	c := solanaHistoryCursors{previous: map[solana.PublicKey]solanaHistoryCursor{
+		unsearched: {oldestExamined: unsearchedSig, idleAudits: 2},
+		saved:      {oldestExamined: savedSig, idleAudits: 5},
+		ended:      {oldestExamined: endedSig},
+		idle:       {oldestExamined: idleSig, idleAudits: maxHistoryCursorIdleAudits},
+	}}
+	require.False(t, c.recordFetchFailure(unsearched, solana.Signature{9}))
+	require.False(t, c.recordFetchFailure(idle, solana.Signature{9}))
+
+	require.True(t, c.save(saved, newSig))
+	c.end(ended)
+	c.rotate()
+
+	assert.Equal(t, map[solana.PublicKey]solanaHistoryCursor{
+		unsearched: {oldestExamined: unsearchedSig, idleAudits: 3},
+		saved:      {oldestExamined: newSig},
+	}, c.previous)
+	assert.Contains(t, c.failures, unsearched, "a carried cursor keeps its failure count")
+	assert.NotContains(t, c.failures, idle, "an evicted cursor drops its failure count")
+	assert.Equal(t, unsearchedSig, c.before(unsearched))
+	assert.True(t, c.before(ended).IsZero())
+}
+
+func TestSolanaHistoryCursorsRotateKeepsSavesFirstAtTheCap(t *testing.T) {
+	var c solanaHistoryCursors
+	c.previous = make(map[solana.PublicKey]solanaHistoryCursor, maxHistoryCursors)
+	for idx := range maxHistoryCursors {
+		c.previous[solana.PublicKey{0xaa, byte(idx >> 8), byte(idx)}] = solanaHistoryCursor{oldestExamined: solana.Signature{1}}
+	}
+	for idx := range maxHistoryCursors {
+		require.True(t, c.save(solana.PublicKey{0xbb, byte(idx >> 8), byte(idx)}, solana.Signature{2}))
+	}
+	c.rotate()
+	require.Len(t, c.previous, maxHistoryCursors)
+	for addr := range c.previous {
+		assert.Equal(t, byte(0xbb), addr[0], "a carried cursor displaced a saved one")
+	}
+}
+
+func TestSolanaHistoryCursorSurvivesAnAuditWithAnAccountReadError(t *testing.T) {
+	ctx := context.Background()
+	f := newSolanaAuditFixture(t, ctx)
+	f.markAccounted(t)
+	sigs := plainHistory(f.conn, f.pending, 2*pendingAccountCommitLogSearchLimits.maxTransactionFetchesPerAddress)
+	lastExaminedByAuditOne := sigs[pendingAccountCommitLogSearchLimits.maxTransactionFetchesPerAddress-1]
+
+	f.acct.runSolanaAudit(ctx, f.acct.solana)
+	require.Equal(t, lastExaminedByAuditOne, f.acct.solana.historyCursors.before(f.pending))
+
+	f.conn.GetOwnedAccountsErr = errors.New("rpc down")
+	f.acct.runSolanaAudit(ctx, f.acct.solana)
+	f.conn.GetOwnedAccountsErr = nil
+
+	f.acct.runSolanaAudit(ctx, f.acct.solana)
+	assert.Equal(t, lastExaminedByAuditOne, lastSignatureListStart(t, f.conn, f.pending))
+}
+
+func TestSolanaHistoryCursorSurvivesASignatureListError(t *testing.T) {
+	ctx := context.Background()
+	f := newSolanaAuditFixture(t, ctx)
+	f.markAccounted(t)
+	sigs := plainHistory(f.conn, f.pending, 2*pendingAccountCommitLogSearchLimits.maxTransactionFetchesPerAddress)
+	lastExaminedByAuditOne := sigs[pendingAccountCommitLogSearchLimits.maxTransactionFetchesPerAddress-1]
+
+	f.acct.runSolanaAudit(ctx, f.acct.solana)
+	f.conn.SignaturesForAddressErr = map[solana.PublicKey]error{f.pending: errors.New("rpc down")}
+	f.acct.runSolanaAudit(ctx, f.acct.solana)
+	f.conn.SignaturesForAddressErr = nil
+
+	f.acct.runSolanaAudit(ctx, f.acct.solana)
+	assert.Equal(t, lastExaminedByAuditOne, lastSignatureListStart(t, f.conn, f.pending))
+}
+
+func TestSolanaHistorySearchRestartsAtNewestEntryAfterLapEnd(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name        string
+		searched    func(f *solanaAuditFixture) solana.PublicKey
+		setUp       func(t *testing.T, f *solanaAuditFixture)
+		wantRelease bool
+	}{
+		{
+			name:     "history end",
+			searched: func(f *solanaAuditFixture) solana.PublicKey { return f.pending },
+			setUp: func(t *testing.T, f *solanaAuditFixture) {
+				plainHistory(f.conn, f.pending, 3)
+			},
+		},
+		{
+			name:     "floor",
+			searched: func(f *solanaAuditFixture) solana.PublicKey { return f.bucket },
+			setUp: func(t *testing.T, f *solanaAuditFixture) {
+				f.conn.SetSignatureEntries(f.bucket, []solacctconn.SignatureEntry{{Signature: solana.Signature{0x21}, BlockTime: time.Unix(1, 0)}})
+			},
+		},
+		{
+			name:     "found",
+			searched: func(f *solanaAuditFixture) solana.PublicKey { return f.pending },
+			setUp: func(t *testing.T, f *solanaAuditFixture) {
+				f.conn.SetSignaturesForAddress(f.pending, []solana.Signature{{0x22}})
+				f.conn.SetTransaction(solana.Signature{0x22}, f.commitTransaction(f.pe.solanaFields.contentDigest))
+			},
+			wantRelease: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newSolanaAuditFixture(t, ctx)
+			f.markAccounted(t)
+			searched := tt.searched(f)
+			f.acct.solana.historyCursors.previous = map[solana.PublicKey]solanaHistoryCursor{searched: {}}
+			tt.setUp(t, f)
+
+			f.acct.runSolanaAudit(ctx, f.acct.solana)
+
+			require.NotEmpty(t, f.conn.GetSignaturesForAddressCalls)
+			lastSignatureListStart(t, f.conn, searched)
+			assert.NotContains(t, f.acct.solana.historyCursors.previous, searched)
+			assert.Equal(t, tt.wantRelease, len(f.msgChan) == 1)
+		})
+	}
+}
+
+func TestSolanaHistorySearchRestartsAfterUnknownCursor(t *testing.T) {
+	ctx := context.Background()
+	f := newSolanaAuditFixture(t, ctx)
+	f.markAccounted(t)
+	plainHistory(f.conn, f.pending, 3)
+	f.acct.solana.historyCursors.previous = map[solana.PublicKey]solanaHistoryCursor{f.pending: {oldestExamined: solana.Signature{0x7f}}}
+
+	f.acct.runSolanaAudit(ctx, f.acct.solana)
+	assert.Equal(t, solana.Signature{0x7f}, lastSignatureListStart(t, f.conn, f.pending))
+	f.acct.runSolanaAudit(ctx, f.acct.solana)
+	assert.True(t, lastSignatureListStart(t, f.conn, f.pending).IsZero())
+}
