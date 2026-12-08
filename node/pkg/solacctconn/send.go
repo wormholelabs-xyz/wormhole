@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/gagliardetto/solana-go"
 	"github.com/gagliardetto/solana-go/rpc"
@@ -46,6 +47,22 @@ func (c *ClientConn) GetBlockHeight(ctx context.Context) (uint64, error) {
 		return 0, fmt.Errorf("getBlockHeight: %w", err)
 	}
 	return height, nil
+}
+
+// FirstAvailableBlockTime reads the block time of the oldest block the node still holds.
+func (c *ClientConn) FirstAvailableBlockTime(ctx context.Context) (time.Time, error) {
+	slot, err := c.rpc.GetFirstAvailableBlock(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("getFirstAvailableBlock: %w", err)
+	}
+	blockTime, err := c.rpc.GetBlockTime(ctx, slot)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("getBlockTime %d: %w", slot, err)
+	}
+	if blockTime == nil {
+		return time.Time{}, fmt.Errorf("getBlockTime %d: block time unavailable", slot)
+	}
+	return blockTime.Time(), nil
 }
 
 // SendTransaction submits a signed transaction with preflight at confirmed commitment. A

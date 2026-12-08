@@ -42,6 +42,9 @@ type Conn interface {
 
 	// Lamport balance at confirmed commitment.
 	GetBalance(ctx context.Context, addr solana.PublicKey) (uint64, error)
+
+	// Block time of the oldest block the node still holds.
+	FirstAvailableBlockTime(ctx context.Context) (time.Time, error)
 }
 
 // Commitment is the commitment level of an account read. Use CommitmentConfirmed or

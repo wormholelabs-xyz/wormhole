@@ -76,6 +76,7 @@ type solanaBackendMetrics struct {
 	failedTxSkipped    prometheus.Counter
 	connectionErrors   prometheus.Counter
 	auditErrors        prometheus.Counter
+	unreachableCommits prometheus.Gauge
 }
 
 func newSolanaBackendMetrics(family solanaProgramFamily) solanaBackendMetrics {
@@ -91,6 +92,7 @@ func newSolanaBackendMetrics(family solanaProgramFamily) solanaBackendMetrics {
 		failedTxSkipped:    solanaFailedTxSkipped.WithLabelValues(label),
 		connectionErrors:   solanaConnectionErrors.WithLabelValues(label),
 		auditErrors:        solanaAuditErrors.WithLabelValues(label),
+		unreachableCommits: solanaUnreachableCommits.WithLabelValues(label),
 	}
 }
 
@@ -110,6 +112,7 @@ type solanaBackend struct {
 	priorityFee uint64
 	// The audit goroutine of this backend owns it.
 	historyCursors solanaHistoryCursors
+	commitSearch   solanaCommitSearchTracker
 	// Address after which the next program-account pass starts. The audit goroutine of this
 	// backend owns it.
 	programAuditCursor solana.PublicKey
