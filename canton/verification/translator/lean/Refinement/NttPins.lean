@@ -15,6 +15,7 @@ open LF_ntt_0_13_0_7cdf5682.Wormhole.Ntt
 open LF_daml_stdlib_3_7_3_dcdd7130
 
 abbrev GeneratedEmitter := LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.State.Emitter
+abbrev GeneratedLedger := Ledger.LockedLedger
 
 /-- A successful `fetch @T` of `target` in some ledger state returned `payload`. -/
 def FetchedAs {α : Type} [DamlType α] (templateId : String) (target : Nat) (payload : α) : Prop :=
@@ -53,17 +54,59 @@ theorem equal_int_eq (left right : Int) : Builtin.equal (α := Int) left right =
 theorem bindM_ok_value {α : Type u} {β : Type v} {value : α} {continuation : α → M β} :
     bindM (.ok value) continuation = continuation value := rfl
 
+theorem equal_string_eq (left right : String) :
+    Builtin.equal (α := String) left right = .ok (decide (left = right)) := by
+  have hcompare : Builtin.equal (α := String) left right = .ok (compare left right == .eq) := rfl
+  rw [hcompare]
+  by_cases hequal : left = right <;> simp [hequal]
+
+deriving instance DecidableEq for Bytes.NttManagerAddress
+
+theorem managerAddressEqual_eq (left right : Bytes.NttManagerAddress) :
+    bindM (Bytes.«$$c$u003d$u003d3» left) (fun withRight => withRight right) = .ok (decide (left = right)) := by
+  obtain ⟨leftText⟩ := left
+  obtain ⟨rightText⟩ := right
+  by_cases hequal : leftText = rightText <;> simp [Bytes.«$$c$u003d$u003d3», hequal]
+
+/-- Manager.daml:416-420 `resolveLedger`: the run fetched the ledger, with the manager's gg and address. -/
+theorem ranOk_resolveLedger {manager : GeneratedManager} {ledgerCid : ContractId GeneratedLedger}
+    {ledger : GeneratedLedger}
+    (hran : RanOk (Ledger.ofM (bindM (Manager.resolveLedger manager) fun resolve => resolve ledgerCid) >>=
+      fun update => update) ledger) :
+    FetchedAs ledgerTemplateId ledgerCid.raw ledger ∧ ledger.guardianGovernance = manager.guardianGovernance ∧
+      ledger.managerAddress = manager.managerAddress := by
+  obtain ⟨context, state, final, hrun⟩ := hran
+  obtain ⟨update, hupdate, hupdateRun⟩ := ofM_join_ok hrun
+  simp only [Manager.resolveLedger, bindM_pureM] at hupdate
+  have hupdateEq := pureM_ok hupdate
+  subst hupdateEq
+  obtain ⟨fetched, afterFetch, hfetch, hrest⟩ := bind_ok hupdateRun
+  obtain ⟨_, afterOwner, howner, hrest⟩ := bind_ok hrest
+  obtain ⟨_, afterAdmin, _, hreturn⟩ := bind_ok hrest
+  have hresult := (pure_ok hreturn).1
+  subst hresult
+  have hfetched := ranOk_fetched ⟨context, state, afterFetch, hfetch⟩
+  have hfact := ranOk_asserted ⟨context, afterFetch, afterOwner, howner⟩
+  simp only [equal_party_eq, managerAddressEqual_eq, bindM_ok_value] at hfact
+  split at hfact
+  · simp only [decide_eq_true_eq, Except.ok.injEq] at *
+    exact ⟨hfetched, by assumption, hfact⟩
+  · simp [pureM] at hfact
+
 open Lean Meta Elab Tactic in
 /-- Adds the plain form of every `RanOk` fact of a fetch or an assertion: `FetchedAs` or `condition = .ok true`. -/
 elab "harvest_facts" : tactic => withMainContext do
   for declaration in (← getLCtx) do
     if declaration.isImplementationDetail then continue
-    unless (← instantiateMVars declaration.type).isAppOf ``RanOk do continue
-    for extractor in [``ranOk_fetched, ``ranOk_asserted] do
+    let factType ← instantiateMVars declaration.type
+    unless factType.isAppOf ``RanOk do continue
+    let extractors := if (factType.find? (·.isConstOf ``Manager.resolveLedger)).isSome
+      then [``ranOk_resolveLedger] else [``ranOk_fetched, ``ranOk_asserted]
+    for extractor in extractors do
       try
         let proof ← mkAppM extractor #[declaration.toExpr]
         let (_, goal) ← (← (← getMainGoal).assert `hfact (← inferType proof) proof).intro1P
-        replaceMainGoal [goal]
+        replaceMainGoal [← goal.casesAnd]
         break
       catch _ => pure ()
 
@@ -132,5 +175,115 @@ theorem transfer_publishes_on_own_transceiver (self : ContractId GeneratedManage
     harvest_facts
     refine ⟨_, by assumption, ?_⟩
     close_asserted_conjunction
+
+/-- The LockedLedger choices (Ledger.daml). -/
+def ledgerChoiceNames : List String := ["Credit", "Debit", "SetCustodyHoldings", "RecordConsolidation", "SetAdmin"]
+
+/-- `managerWritesLedger` (Manager.daml:416-420): a LockedLedger choice only on a ledger the run resolved, with the
+manager's gg and address. -/
+def WritesOwnLedger (manager : GeneratedManager) : LoggedEventKind → Prop
+  | .exercised templateId choiceName _ _ target _ _ =>
+      templateId = ledgerTemplateId → choiceName ∈ ledgerChoiceNames →
+        ∃ ledger : GeneratedLedger, FetchedAs ledgerTemplateId target ledger ∧
+          ledger.guardianGovernance = manager.guardianGovernance ∧ ledger.managerAddress = manager.managerAddress
+  | .created _ _ _ => True
+
+theorem transfer_writes_own_ledger (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.Transfer) :
+    ComputedChildrenWithin (WritesOwnLedger this)
+      (managerChoiceAction Manager.NttManager.«$choice_Transfer».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_Transfer».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [WritesOwnLedger, ledgerTemplateId, ledgerChoiceNames]; done)
+  all_goals
+    simp only [WritesOwnLedger]
+    intro _ _
+    harvest_facts
+    refine ⟨_, by assumption, by assumption, by assumption⟩
+
+theorem release_writes_own_ledger (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.Release) :
+    ComputedChildrenWithin (WritesOwnLedger this)
+      (managerChoiceAction Manager.NttManager.«$choice_Release».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_Release».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [WritesOwnLedger, ledgerTemplateId, ledgerChoiceNames]; done)
+  all_goals
+    simp only [WritesOwnLedger]
+    intro _ _
+    harvest_facts
+    refine ⟨_, by assumption, by assumption, by assumption⟩
+
+theorem consolidateCustody_writes_own_ledger (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.ConsolidateCustody) :
+    ComputedChildrenWithin (WritesOwnLedger this)
+      (managerChoiceAction Manager.NttManager.«$choice_ConsolidateCustody».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_ConsolidateCustody».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [WritesOwnLedger, ledgerTemplateId, ledgerChoiceNames]; done)
+  all_goals
+    simp only [WritesOwnLedger]
+    intro _ _
+    harvest_facts
+    refine ⟨_, by assumption, by assumption, by assumption⟩
+
+theorem topUpCustody_writes_own_ledger (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.TopUpCustody) :
+    ComputedChildrenWithin (WritesOwnLedger this)
+      (managerChoiceAction Manager.NttManager.«$choice_TopUpCustody».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_TopUpCustody».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [WritesOwnLedger, ledgerTemplateId, ledgerChoiceNames]; done)
+  all_goals
+    simp only [WritesOwnLedger]
+    intro _ _
+    harvest_facts
+    refine ⟨_, by assumption, by assumption, by assumption⟩
+
+theorem replaceCustodyByDonation_writes_own_ledger (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.ReplaceCustodyByDonation) :
+    ComputedChildrenWithin (WritesOwnLedger this)
+      (managerChoiceAction Manager.NttManager.«$choice_ReplaceCustodyByDonation».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_ReplaceCustodyByDonation».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [WritesOwnLedger, ledgerTemplateId, ledgerChoiceNames]; done)
+  all_goals
+    simp only [WritesOwnLedger]
+    intro _ _
+    harvest_facts
+    refine ⟨_, by assumption, by assumption, by assumption⟩
+
+theorem replaceCustodyHoldings_writes_own_ledger (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.ReplaceCustodyHoldings) :
+    ComputedChildrenWithin (WritesOwnLedger this)
+      (managerChoiceAction Manager.NttManager.«$choice_ReplaceCustodyHoldings».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_ReplaceCustodyHoldings».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [WritesOwnLedger, ledgerTemplateId, ledgerChoiceNames]; done)
+  all_goals
+    simp only [WritesOwnLedger]
+    intro _ _
+    harvest_facts
+    refine ⟨_, by assumption, by assumption, by assumption⟩
+
+theorem adoptCustodyHoldings_writes_own_ledger (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.AdoptCustodyHoldings) :
+    ComputedChildrenWithin (WritesOwnLedger this)
+      (managerChoiceAction Manager.NttManager.«$choice_AdoptCustodyHoldings».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_AdoptCustodyHoldings».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [WritesOwnLedger, ledgerTemplateId, ledgerChoiceNames]; done)
+  all_goals
+    simp only [WritesOwnLedger]
+    intro _ _
+    harvest_facts
+    refine ⟨_, by assumption, by assumption, by assumption⟩
 
 end Refinement.NttPins

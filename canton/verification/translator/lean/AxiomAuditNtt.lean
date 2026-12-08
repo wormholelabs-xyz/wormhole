@@ -57,3 +57,11 @@ cannot import both. -/
 #print axioms Refinement.NttPins.setPeer_publishes_on_own_transceiver
 #print axioms Refinement.NttPins.setPeerByVaa_publishes_on_own_transceiver
 #print axioms Refinement.NttPins.transfer_publishes_on_own_transceiver
+#print axioms Refinement.NttPins.ranOk_resolveLedger
+#print axioms Refinement.NttPins.transfer_writes_own_ledger
+#print axioms Refinement.NttPins.release_writes_own_ledger
+#print axioms Refinement.NttPins.consolidateCustody_writes_own_ledger
+#print axioms Refinement.NttPins.topUpCustody_writes_own_ledger
+#print axioms Refinement.NttPins.replaceCustodyByDonation_writes_own_ledger
+#print axioms Refinement.NttPins.replaceCustodyHoldings_writes_own_ledger
+#print axioms Refinement.NttPins.adoptCustodyHoldings_writes_own_ledger
