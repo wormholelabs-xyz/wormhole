@@ -107,7 +107,7 @@ func (reader *fakeCoreContractLedgerReader) GetLedgerEnd(context.Context) (int64
 	readDuration := reader.ledgerEndReadDuration
 	reader.mutex.Unlock()
 	if readDuration > 0 {
-		time.Sleep(readDuration)
+		<-time.After(readDuration)
 	}
 	reader.mutex.Lock()
 	defer reader.mutex.Unlock()
@@ -252,10 +252,10 @@ func (reader *fakeCoreContractLedgerReader) recordedMaxRunningSnapshotReads() in
 	return reader.maxRunningSnapshotReads
 }
 
-func (reader *fakeCoreContractLedgerReader) setLedgerEnd(ledgerEnd int64) {
+func (reader *fakeCoreContractLedgerReader) setLedgerEndTwoOffsetsPastBootstrap() {
 	reader.mutex.Lock()
 	defer reader.mutex.Unlock()
-	reader.ledgerEnd = ledgerEnd
+	reader.ledgerEnd = testBootstrapOffset + 2
 }
 
 func (reader *fakeCoreContractLedgerReader) recordedSubscribeBeginOffsets() []int64 {
@@ -692,8 +692,8 @@ func TestNewCoreContractIndexWriterRejects(t *testing.T) {
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			writer, err := NewCoreContractIndexWriter(testCase.reader, testCase.served, testCase.party, testCase.byteCapBytes, testCase.timing(), zap.NewNop())
-			require.Error(t, err)
+			writer, constructionErr := NewCoreContractIndexWriter(testCase.reader, testCase.served, testCase.party, testCase.byteCapBytes, testCase.timing(), zap.NewNop())
+			require.Error(t, constructionErr)
 			require.Nil(t, writer)
 		})
 	}
@@ -1298,8 +1298,8 @@ func TestWriterRebuildsWhenTheReadPartyIsHostedAgain(t *testing.T) {
 
 	reader.setReadPartyHosting(false, nil)
 	require.Eventually(t, func() bool {
-		snapshotReads, _ := reader.callCounts()
-		return snapshotReads == 2
+		snapshotReadsAfterRegain, _ := reader.callCounts()
+		return snapshotReadsAfterRegain == 2
 	}, 5*time.Second, time.Millisecond, "the hosting regained starts a replacement build")
 	require.Equal(t, ServiceReadinessStatusReadPartyRehosted, served.ServiceReadiness().Status())
 	_, err = served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
@@ -1447,7 +1447,7 @@ func TestWriterRecordsHostingReadsInTheOrderTheyStart(t *testing.T) {
 
 	// The bootstrap read answered hosted; the party is lost before that answer arrives, and a poll starts meanwhile.
 	reader.setReadPartyHosting(true, nil)
-	time.Sleep(timing.LedgerEndPollInterval + timing.LedgerEndPollInterval/2)
+	<-time.After(timing.LedgerEndPollInterval + timing.LedgerEndPollInterval/2)
 	close(bootstrapHostingReadGate)
 	require.Eventually(t, func() bool {
 		snapshotReads, _ := reader.callCounts()

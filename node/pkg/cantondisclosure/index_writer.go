@@ -31,8 +31,6 @@ const (
 	maxConsecutiveAttemptLimit = 64
 	// advanceChannelCapacity bounds the advances that the stream goroutine buffers while the writer applies.
 	advanceChannelCapacity = 64
-	// subscriptionStopTimeout bounds the wait for the stream goroutine after Unsubscribe.
-	subscriptionStopTimeout = 10 * time.Second
 	// backgroundStopTimeout bounds the wait for the ledger end poller and a replacement build after cancellation.
 	backgroundStopTimeout = 10 * time.Second
 )
@@ -63,21 +61,35 @@ type IndexWriterTiming struct {
 	StalledStreamTimeout time.Duration
 }
 
+// Production writer timing.
+const (
+	productionSnapshotReadTimeout             = 15 * time.Minute
+	productionSnapshotSingletonRereadTimeout  = time.Minute
+	productionReconnectInitialDelay           = 500 * time.Millisecond
+	productionReconnectMaxDelay               = 30 * time.Second
+	productionMaxConsecutiveReconnectAttempts = 8
+	productionRebuildInitialDelay             = time.Second
+	productionRebuildMaxDelay                 = 2 * time.Minute
+	productionMaxConsecutiveRebuildAttempts   = 8
+	productionStableFollowDuration            = 10 * time.Minute
+	productionStalledStreamTimeout            = 2 * time.Minute
+)
+
 // ProductionIndexWriterTiming is the production timing with resnapshotInterval.
 func ProductionIndexWriterTiming(resnapshotInterval time.Duration) IndexWriterTiming {
 	return IndexWriterTiming{
 		LedgerEndPollInterval:           ProductionLedgerEndPollInterval,
 		ResnapshotInterval:              resnapshotInterval,
-		SnapshotReadTimeout:             15 * time.Minute,
-		SnapshotSingletonRereadTimeout:  time.Minute,
-		ReconnectInitialDelay:           500 * time.Millisecond,
-		ReconnectMaxDelay:               30 * time.Second,
-		MaxConsecutiveReconnectAttempts: 8,
-		RebuildInitialDelay:             time.Second,
-		RebuildMaxDelay:                 2 * time.Minute,
-		MaxConsecutiveRebuildAttempts:   8,
-		StableFollowDuration:            10 * time.Minute,
-		StalledStreamTimeout:            2 * time.Minute,
+		SnapshotReadTimeout:             productionSnapshotReadTimeout,
+		SnapshotSingletonRereadTimeout:  productionSnapshotSingletonRereadTimeout,
+		ReconnectInitialDelay:           productionReconnectInitialDelay,
+		ReconnectMaxDelay:               productionReconnectMaxDelay,
+		MaxConsecutiveReconnectAttempts: productionMaxConsecutiveReconnectAttempts,
+		RebuildInitialDelay:             productionRebuildInitialDelay,
+		RebuildMaxDelay:                 productionRebuildMaxDelay,
+		MaxConsecutiveRebuildAttempts:   productionMaxConsecutiveRebuildAttempts,
+		StableFollowDuration:            productionStableFollowDuration,
+		StalledStreamTimeout:            productionStalledStreamTimeout,
 	}
 }
 
@@ -370,6 +382,10 @@ func earlyFullReadEndAcceptanceOf(reason IndexRebuildReason) earlyFullReadEndAcc
 	switch reason {
 	case IndexRebuildReasonByteCapRetry, IndexRebuildReasonSnapshotReplayNodeLimit, IndexRebuildReasonFullReadCompleted:
 		return earlyFullReadEndRefused
+	case IndexRebuildReasonInconsistentIndex, IndexRebuildReasonIndexUpdateRefused, IndexRebuildReasonPrunedOffset,
+		IndexRebuildReasonFailedPrecondition, IndexRebuildReasonStreamDecodeFailure, IndexRebuildReasonReconnectsExhausted,
+		IndexRebuildReasonResnapshotDifference, IndexRebuildReasonReadPartyRehosted:
+		return earlyFullReadEndAccepted
 	default:
 		return earlyFullReadEndAccepted
 	}
@@ -737,7 +753,7 @@ func (session *ledgerFollowSession) startReplacementBuild(ctx context.Context, r
 			replacement.swapPending = true
 			err = writer.catchUpReplacementIndex(buildCtx, replacement.index)
 		}
-		build.result <- replacementBuildResult{replacement: replacement, err: err}
+		build.result <- replacementBuildResult{replacement: replacement, err: err} //nolint:channelcheck // capacity 1, one send per build
 	}()
 	session.replacement = build
 }

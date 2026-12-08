@@ -92,7 +92,7 @@ func appendLengthPrefixed(preimage []byte, field []byte) []byte {
 		panic(fmt.Sprintf("cantondisclosure: length-prefixed field of %d bytes exceeds 4 bytes of length", len(field)))
 	}
 	lengthPrefixedStart := len(preimage)
-	preimage = binary.BigEndian.AppendUint32(preimage, uint32(len(field)))
+	preimage = binary.BigEndian.AppendUint32(preimage, uint32(len(field))) //nolint:gosec // len(field) <= math.MaxUint32 asserted above
 	preimage = append(preimage, field...)
 	if len(preimage)-lengthPrefixedStart != 4+len(field) {
 		panic("cantondisclosure: length-prefixed field has a wrong byte count")

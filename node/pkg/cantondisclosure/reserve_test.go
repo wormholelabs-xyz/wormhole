@@ -27,9 +27,9 @@ func TestReserveWarningAtEachBuild(t *testing.T) {
 		{name: "singletons above the reserve", byteCapBytes: testSmallByteCapBytes, expectReserveExceeded: true},
 		{name: "singletons within the reserve", byteCapBytes: testLargeIndexByteCap, expectReserveExceeded: false},
 		{name: "singletons and core governance nodes above the reserve", byteCapBytes: testParityByteCapBytes, expectReserveExceeded: true,
-			coreGovernanceNodes: []cantonclienttest.CoreContractEvent{decodedReplayNodeEventIn(1, cantonclient.CoreGovernanceReplayNamespace, "", 6_000)}},
+			coreGovernanceNodes: []cantonclienttest.CoreContractEvent{decodedReplayNodeEventIn(1, cantonclient.CoreGovernanceReplayNamespace, 6_000)}},
 		{name: "singletons and core governance nodes within the reserve", byteCapBytes: testParityByteCapBytes, expectReserveExceeded: false,
-			coreGovernanceNodes: []cantonclienttest.CoreContractEvent{decodedReplayNodeEventIn(1, cantonclient.CoreGovernanceReplayNamespace, "", testReplayNodeBlobBytes)}},
+			coreGovernanceNodes: []cantonclienttest.CoreContractEvent{decodedReplayNodeEventIn(1, cantonclient.CoreGovernanceReplayNamespace, testReplayNodeBlobBytes)}},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {

@@ -20,8 +20,8 @@ func testParityReplayNodeBudgetBytes() int64 {
 	return replayNodeByteBudgetBytesOf(testParityByteCapBytes)
 }
 
-func decodedReplayNodeEventIn(serial int, namespaceText string, prefixNibbles string, blobByteCount int64) cantonclienttest.CoreContractEvent {
-	event := decodedReplayNodeEvent(serial, prefixNibbles)
+func decodedReplayNodeEventIn(serial int, namespaceText string, blobByteCount int64) cantonclienttest.CoreContractEvent {
+	event := decodedReplayNodeEvent(serial, "")
 	event.NamespaceText = namespaceText
 	event.CreatedEventBlob = testBlob(serial, int(blobByteCount))
 	return event
@@ -31,10 +31,10 @@ func decodedReplayNodeEventIn(serial int, namespaceText string, prefixNibbles st
 // bytes sum to exactly the replay node byte budget of testParityByteCapBytes.
 func decodedSnapshotWithNonCoreNodesAtTheBudget(t *testing.T) []cantonclient.CreatedCoreContract {
 	t.Helper()
-	coreGovernanceNode := decodedReplayNodeEventIn(1, cantonclient.CoreGovernanceReplayNamespace, "", testReplayNodeBlobBytes)
+	coreGovernanceNode := decodedReplayNodeEventIn(1, cantonclient.CoreGovernanceReplayNamespace, testReplayNodeBlobBytes)
 	fillerBlobBytes := testParityReplayNodeBudgetBytes() - 2*indexEntryOverheadBytes - testReplayNodeBlobBytes
-	fillerManagerNode := decodedReplayNodeEventIn(2, testNamespace, "", fillerBlobBytes)
-	lastManagerNode := decodedReplayNodeEventIn(3, testOtherNamespace, "", testReplayNodeBlobBytes)
+	fillerManagerNode := decodedReplayNodeEventIn(2, testNamespace, fillerBlobBytes)
+	lastManagerNode := decodedReplayNodeEventIn(3, testOtherNamespace, testReplayNodeBlobBytes)
 	return decodedGenesisSnapshot(t, testDecodingLedger(), coreGovernanceNode, fillerManagerNode, lastManagerNode)
 }
 

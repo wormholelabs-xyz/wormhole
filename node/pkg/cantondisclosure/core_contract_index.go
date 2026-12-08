@@ -19,6 +19,9 @@ const maxIndexByteCapBytes int64 = 1 << 40
 // byteCapWarningPercent is the used-byte percentage of the cap at which readiness is IndexReadinessReadyNearByteCap.
 const byteCapWarningPercent = 80
 
+// percentDenominator converts a percent to a fraction.
+const percentDenominator = 100
+
 // replayNodeByteBudgetPercent is the share of the cap that the ReplayNodes outside the core governance trie can use.
 // The rest of the cap is the reserve of the singletons and the core governance trie nodes.
 const replayNodeByteBudgetPercent = 90
@@ -26,7 +29,7 @@ const replayNodeByteBudgetPercent = 90
 // replayNodeByteBudgetBytesOf is the bytes that the ReplayNodes outside the core governance trie can use.
 // SECURITY: the snapshot reader charges the same nodes against the same limit, so that a complete snapshot fits.
 func replayNodeByteBudgetBytesOf(byteCapBytes int64) int64 {
-	return byteCapBytes * replayNodeByteBudgetPercent / 100
+	return byteCapBytes * replayNodeByteBudgetPercent / percentDenominator
 }
 
 // maxCoreContractUpdatesPerTransaction bounds one ApplyTransaction call.
@@ -720,7 +723,7 @@ func (index *CoreContractIndex) readinessLocked() IndexReadiness {
 	if index.replayNodesLeftOutAtByteBudget {
 		return IndexReadinessByteCapReached
 	}
-	if index.usedBytes*100 >= index.byteCapBytes*byteCapWarningPercent {
+	if index.usedBytes*percentDenominator >= index.byteCapBytes*byteCapWarningPercent {
 		return IndexReadinessReadyNearByteCap
 	}
 	return IndexReadinessReady

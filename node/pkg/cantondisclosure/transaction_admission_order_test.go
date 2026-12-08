@@ -8,9 +8,9 @@ import (
 	"github.com/certusone/wormhole/node/pkg/cantonclient"
 )
 
-// The genesis singletons use genesisUsedBytes = 4908, above the 2000-byte singleton reserve of testSmallByteCapBytes.
-// The app node fills the replay node byte budget at the genesis bytes.
-const testAppNodeFillingBudgetBlobBytes = int(18_000 - genesisUsedBytes - indexEntryOverheadBytes)
+// The genesis singletons use genesisUsedBytes = 4908, above the 2000-byte reserve of testSmallByteCapBytes, so the
+// byte cap binds before the replay node byte budget. The app node leaves 2000 bytes free below the cap.
+const testAppNodeLeavingReserveSizeFreeBlobBytes = int(18_000 - genesisUsedBytes - indexEntryOverheadBytes)
 
 type transactionUpdateRole int
 
@@ -77,11 +77,13 @@ func TestSingletonCreatesApplyBeforeReplayNodeCreatesInOneTransaction(t *testing
 			current, err := index.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 			require.NoError(t, err)
 			replacement := newTestSingletonContract(t, 800, cantonclient.CoreContractTemplateCoreState, testCase.replacementBlobBytes)
-			appNode := newTestReplayNodeContract(t, 801, testNamespace, "", testAppNodeFillingBudgetBlobBytes)
+			appNode := newTestReplayNodeContract(t, 801, testNamespace, "", testAppNodeLeavingReserveSizeFreeBlobBytes)
+			governanceRoot := newTestReplayNodeContract(t, 802, cantonclient.CoreGovernanceReplayNamespace, "", testReplayNodeBlobBytes)
 			updatesByRole := map[transactionUpdateRole]coreContractIndexUpdate{
-				appReplayNodeCreate:        createdIndexUpdate(appNode),
-				coreStateArchive:           archivedIndexUpdate(current.Contract()),
-				coreStateReplacementCreate: createdIndexUpdate(replacement),
+				appReplayNodeCreate:            createdIndexUpdate(appNode),
+				coreStateArchive:               archivedIndexUpdate(current.Contract()),
+				coreStateReplacementCreate:     createdIndexUpdate(replacement),
+				coreGovernanceReplayNodeCreate: createdIndexUpdate(governanceRoot),
 			}
 			updates := make([]coreContractIndexUpdate, 0, len(testCase.updateOrder))
 			for _, role := range testCase.updateOrder {
@@ -122,10 +124,15 @@ func TestCoreGovernanceReplayNodeCreatesApplyBeforeAppNodeCreatesInOneTransactio
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			index := newBootstrappedTestIndex(t, testSmallByteCapBytes)
-			appNode := newTestReplayNodeContract(t, 801, testNamespace, "", testAppNodeFillingBudgetBlobBytes)
+			current, err := index.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
+			require.NoError(t, err)
+			replacement := newTestSingletonContract(t, 800, cantonclient.CoreContractTemplateCoreState, testSingletonBlobBytes)
+			appNode := newTestReplayNodeContract(t, 801, testNamespace, "", testAppNodeLeavingReserveSizeFreeBlobBytes)
 			governanceRoot := newTestReplayNodeContract(t, 802, cantonclient.CoreGovernanceReplayNamespace, "", governanceRootBlobBytes)
 			updatesByRole := map[transactionUpdateRole]coreContractIndexUpdate{
 				appReplayNodeCreate:            createdIndexUpdate(appNode),
+				coreStateArchive:               archivedIndexUpdate(current.Contract()),
+				coreStateReplacementCreate:     createdIndexUpdate(replacement),
 				coreGovernanceReplayNodeCreate: createdIndexUpdate(governanceRoot),
 			}
 			updates := make([]coreContractIndexUpdate, 0, len(testCase.updateOrder))
