@@ -1,0 +1,186 @@
+# Daml-LF to Lean 4 translator
+
+## Purpose
+
+The translator reads the Daml-LF packages of a DAR and writes Lean 4 code.
+The Lean code has the same behavior as the Daml code that Canton runs.
+Proofs about the Lean code then apply to the deployed Daml code.
+The phase 1 hand models stay as the specification.
+Refinement theorems connect the generated code to the hand models.
+
+## Components
+
+| Path | Function |
+| --- | --- |
+| `translate.py` | Command line entry point. |
+| `lf/protobuf_wire.py`, `lf/proto_schema.py`, `lf/decode.py` | Protobuf decoder for Daml-LF 2. It uses the Python standard library only. |
+| `lf/ast.py`, `lf/types.py`, `lf/walk.py` | Daml-LF syntax tree, type operations and dependency walk. |
+| `lf/lean_*.py` | Lean back end: names, types, expressions, programs. |
+| `lean/DamlLF/` | Hand-written runtime: values, builtins, ledger, crypto runtime, rewrite lemmas. |
+| `lean/Generated/Core/` | Generated Lean for core 0.15.0 and its dependencies. |
+| `lean/Generated/Ntt/` | Generated Lean for NTT 0.13.0, genesis and their dependencies. |
+| `lean/Differential/` | Lean programs for the differential tests. |
+| `lean/Refinement/` | Refinement theorems against the phase 1 hand model. |
+| `differential/` | Differential runner, choice scenarios and the Daml Script harness. |
+| `audit_proofs.sh` | Proof gates: forbidden proof escapes and the axiom set. |
+
+## Semantics of the translation
+
+| Daml-LF | Lean |
+| --- | --- |
+| Pure value of type `τ` | `DamlLF.M τ`, where `M` is `Except DamlError`. |
+| Function `a -> b` | `a → DamlLF.M b`. A failure can occur at each application. |
+| Type abstraction | `∀ (a : Type) [DamlType a], DamlLF.M τ`. |
+| Type variable of a higher kind | An explicit instance family argument. Each call passes `(fun _ _ => inferInstance)`. |
+| Term variable `x` | `xᵥ`. The suffix keeps term names apart from type names. |
+| Record, variant, enum | Lean `structure` or `inductive`. |
+| Recursive value group | A `mutual` block with a `fuel : Nat` argument. Fuel `0` gives the error `outOfFuel`. |
+| `Update τ` | `ReaderT UpdateContext (StateT LedgerState M) τ`. |
+| Template | A record, a precondition, signatories, observers and one body for each choice. |
+| Interface call | A dispatch table entry. A proof can use an arbitrary implementation. |
+| `keccak256`, `secp256k1` | `opaque` constants. `@[implemented_by]` gives a pure Lean version for execution. |
+
+Generated code is computable.
+The differential tests run it with `lake env lean --run`.
+The crypto builtins have no definition in proofs.
+Proofs use them through hypotheses, as in phase 1.
+
+## Coverage
+
+The decoder reads every construct in the core DAR and its dependencies.
+The back end translates every value, type, template and choice of core 0.15.0.
+The generated core builds with zero errors and zero warnings.
+
+The back end also translates every value, type, template and choice of NTT 0.13.0.
+NTT needs no construct that core does not use.
+NTT uses 8 interfaces, 28 interface methods, 17 templates, 90 choices and `Numeric 10`.
+A call to an interface method on a template that is not a known implementer goes to a foreign instance slot.
+The generated NTT builds with zero errors and zero warnings.
+
+The output order is independent of the Python hash seed.
+The back end sorts definitions with the same module and name in different packages by package ID.
+
+The back end rejects these constructs with `UnsupportedExpression`:
+
+- contract keys;
+- `unsafe_from_required_interface`;
+- `exercise_interface` with a guard;
+- experimental builtins;
+- recursive type synonyms.
+
+Core, NTT and their dependencies use none of these constructs.
+
+## Builtins
+
+The runtime has 50 builtins:
+
+- comparison: `EQUAL`, `LESS`, `LESS_EQ`, `GREATER`, `GREATER_EQ`, `EQUAL_LIST`;
+- Int64: `ADD`, `SUB`, `MUL`, `DIV`, `MOD`, `INT64_TO_TEXT`, with overflow as an error;
+- Numeric: `ADD`, `SUB`, `MUL`, `DIV`, `CAST`, `INT64_TO_NUMERIC`, `NUMERIC_TO_INT64`, `NUMERIC_TO_TEXT`;
+- Text: `APPEND`, `EXPLODE`, `IMPLODE`, `TEXT_TO_CODE_POINTS`, `CODE_POINTS_TO_TEXT`, `TEXT_TO_HEX`;
+- crypto: `KECCAK256_TEXT`, `SECP256K1_WITH_ECDSA_BOOL`;
+- party and contract ID: `PARTY_TO_TEXT`, `TEXT_TO_PARTY`, `CONTRACT_ID_TO_TEXT`, `COERCE_CONTRACT_ID`;
+- time: `TIMESTAMP_TO_TEXT`, `DATE_TO_TEXT`, `DATE_TO_UNIX_DAYS`, `UNIX_DAYS_TO_DATE`, `TIMESTAMP_TO_UNIX_MICROSECONDS`, `UNIX_MICROSECONDS_TO_TIMESTAMP`;
+- folds: `FOLDL`, `FOLDR`;
+- maps: `TEXTMAP_EMPTY`, `TEXTMAP_LOOKUP`, `TEXTMAP_TO_LIST`, `GENMAP_EMPTY`, `GENMAP_INSERT`, `GENMAP_LOOKUP`, `GENMAP_DELETE`, `GENMAP_KEYS`, `GENMAP_VALUES`, `GENMAP_SIZE`;
+- `ERROR`.
+
+The back end rejects a builtin that is not in this list.
+Core and NTT use no other builtin.
+`SHA256_TEXT` and the remaining Daml-LF builtins are not in the runtime.
+
+## Differential results
+
+Run `differential/run_translator_differential.sh`.
+The runner does these steps:
+
+1. It regenerates the Lean from the core and NTT DARs. Then it compares the result with the committed trees.
+2. It builds the Lean.
+3. It runs the generated `parseVAA` and `parseGovernance` on the Go vectors.
+4. It runs 51 choice scenarios on the Daml Script IDE ledger.
+5. It runs the same scenarios through the generated choices and compares the outcomes.
+6. It changes one Daml outcome and makes sure that step 5 fails.
+7. It runs 47 NTT cases on the Daml Script IDE ledger.
+8. It runs the same NTT cases through the generated Lean. Then it compares the outcomes and does a mutation check.
+
+The runner builds the NTT DAR from a copy of `NTT_CANTON_DIR`.
+It writes nothing to that directory.
+
+Results on core 0.15.0 and NTT 0.13.0:
+
+| Test | Result |
+| --- | --- |
+| VAA parser vectors | 164 of 164 agree (16 accept). |
+| Governance parser vectors | 63 of 63 agree (14 accept). |
+| Choice scenarios | 51 of 51 agree. |
+| Core mutation check | Step 5 fails as expected. |
+| NTT cases | 47 of 47 agree (27 decoded, 20 rejected). |
+| NTT mutation check | Step 8 fails as expected. |
+
+The choice scenarios use `ParseAndVerifyVAA`, `SubmitGovernance` and `VerifyAndConsume`.
+They include bad signatures, a short quorum, unsorted indices, an expired set, a replay, a wrong namespace and a wrong consumer.
+A Lean rejection must give a message that the Daml rejection message contains.
+
+The NTT cases use six wire codecs and four amount conversions.
+The codecs are NativeTokenTransfer, NttManagerMessage, WormholeTransceiverMessage, NTT governance, TransceiverRegistration and TransceiverInit.
+The conversions are `trimToDecimals`, `untrimToDecimals`, `untrimToDecimal` and `trimmedToDecimal`.
+Each case compares the encoded hex, the `Show` text, the error message and the Decimal text.
+
+## Refinement status
+
+| Theorem | Statement | Status |
+| --- | --- | --- |
+| `Refinement.verifyVAA_refines` | The generated `verifyVAA` always returns a result. The result is `Right ()` exactly when the hand model `VaaGovernance.verifyVAA` returns `ok ()`. | Proven. |
+| `Refinement.generatedSignatureCheck_agrees` | The same property for `verifyGuardianSignature`. | Proven. |
+| `Refinement.checkIsStrictlyAscending_refines` | The generated check is equal to the hand model check. | Proven. |
+| `Refinement.isActiveAt_eq`, `truncateToWholeSecond_eq`, `quorum_eq` | The generated time and quorum functions are equal to the hand model functions. | Proven. |
+| Replay trie consume | The generated `consumeDigestIntoTrieNode` against `ReplayRegistry.consumeDigestIntoTrieNode`. | Open. |
+
+The hypotheses of `verifyVAA_refines` are:
+
+- `GeneratedCryptoAgrees crypto`: the generated crypto wrappers succeed and give the values of the hand model primitives;
+- `VerifyVaaInputsInRange`: the input bounds that the generated code needs:
+  - fewer than 1000000 guardians;
+  - fewer than 1000000 signatures;
+  - signature indices in the Int64 range;
+  - timestamps in the Daml-LF range.
+
+The theorem ignores error messages.
+The hand model uses shorter messages than the Daml code.
+
+The proof gates are:
+
+- no `sorry`, `admit`, `native_decide` or `axiom` declaration;
+- each theorem depends only on `propext`, `Classical.choice` and `Quot.sound`.
+
+Run `audit_proofs.sh` to check the gates.
+
+## Trust base
+
+The translator removes these items from the trust base:
+
+- the manual transliteration of `verifyVAA`, `verifyGuardianSignature`, `checkIsStrictlyAscending`, `isActiveAt` and `quorum` in the phase 1 hand model;
+- the assumption that the hand model and the Daml code agree on these functions.
+
+The translator adds these items to the trust base:
+
+- the protobuf decoder and the Lean back end;
+- the hand-written runtime semantics of the 50 builtins and of the ledger operations;
+- the crypto runtime in `CryptoRuntime.lean`, for execution only;
+- the Lean compiler for the differential runs.
+
+The differential tests check the decoder, the back end and the runtime against Canton.
+They do not prove them.
+
+## Remaining gaps
+
+1. Replay trie consume has no refinement theorem.
+   The generated code uses Text prefix operations, `DA.Set` over `GenMap` and a 16-way split.
+   A proof needs an abstraction from hex Text to nibble lists and lemmas for the `DA.Set` operations.
+2. Governance application (`applyGovernance`, `governanceOutcomeFor`) has no refinement theorem.
+3. The ledger model in `Ledger.lean` does not model hosting, disclosure or party replication.
+4. NTT has no refinement theorem.
+5. The NTT differential covers pure functions only. NTT template choices have no differential scenario.
+6. A Daml `error` stops the whole Daml Script. The differential cannot include such a case, for example a `configEpoch` of 2^63.
+7. Fuel is an upper bound on recursion depth. A run that hits the bound gives `outOfFuel`, and Canton gives a result.
+   No differential scenario reaches the bound.

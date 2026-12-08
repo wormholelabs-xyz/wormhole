@@ -1,0 +1,148 @@
+-- | Choice scenarios of the core critical path, run on the Daml Script IDE ledger.
+-- 'Differential/CoreChoices.lean' runs the same scenarios through the generated Lean
+-- and compares the outcome lines.
+module TranslatorDifferential.ChoiceScenarios where
+
+import Daml.Script
+import DA.Map qualified as Map
+import DA.Optional (fromSome)
+import DA.Set qualified as Set
+import Splice.Api.Token.HoldingV1 (InstrumentId(..))
+import Wormhole.Core.Bytes
+import Wormhole.Core.Replay
+import Wormhole.Core.Setup
+import Wormhole.Core.State
+import Wormhole.Core.VAA (VAA(..))
+
+data ChoiceKind
+  = ParseAndVerify
+  | SubmitGovernance
+  | VerifyAndConsume
+  deriving (Eq, Show)
+
+-- | One scenario on a fresh genesis. @repeatChoice@ runs the choice a second time on the
+-- successor contracts and reports the second outcome.
+data ChoiceScenario = ChoiceScenario with
+    kind                         : ChoiceKind
+    encodedVAA                   : EncodedVaa
+    namespace                    : Text
+    consumerIsGuardianGovernance : Bool
+    repeatChoice                 : Bool
+  deriving (Eq, Show)
+
+data Fixture = Fixture with
+    guardianGovernance       : Party
+    relayer                  : Party
+    coreStateCid             : ContractId CoreState
+    coreStateDisclosure      : Disclosure
+    governanceNodeCid        : ContractId GuardianGovernanceReplayNode
+    governanceNodeDisclosure : Disclosure
+    replayRootCid            : ContractId ReplayNode
+
+devnetGuardianAddress : GuardianAddress
+devnetGuardianAddress = parseHexTextOrAbort "befa429d57cd18b7f8a4d91a2da9ab4af05d0fbe"
+
+devnetGuardianPublicKey : GuardianPublicKey
+devnetGuardianPublicKey = parseHexTextOrAbort "04d4a4629979f0c9fa0f0bb54edf33f87c8c5a1f42c0350a30d68f7e967023e34e495a8ebf5101036d0fd66e3b0a8c7c61b65fceeaf487ab3cd1b5b7b50beb7970"
+
+replayNamespace : Text
+replayNamespace = "forged"
+
+-- | Genesis at set 0 with the devnet guardian; a replay root of @relayer@ in 'replayNamespace'.
+setupFixture : Text -> Script Fixture
+setupFixture partyLabel = do
+  guardianGovernance <- allocateParty ("GuardianGovernance" <> partyLabel)
+  feeCustody <- allocateParty ("FeeCustody" <> partyLabel)
+  feeInstrumentAdmin <- allocateParty ("FeeInstrumentAdmin" <> partyLabel)
+  relayer <- allocateParty ("Relayer" <> partyLabel)
+  let genesisSet = GenesisGuardianSet with
+        guardianSetIndex = 0
+        guardians = [GenesisGuardian with address = devnetGuardianAddress, publicKey = devnetGuardianPublicKey]
+      feeInstrument = InstrumentId with admin = feeInstrumentAdmin, id = "UNUSED"
+  coreStateCid <- submit (actAs guardianGovernance <> actAs feeCustody) do
+    createCmd (mkInitialCoreState guardianGovernance solanaGovernanceChainId defaultGovernanceContract
+      genesisSet feeInstrument feeCustody)
+  governanceNodeCid <- submit guardianGovernance do
+    createCmd (mkInitialCoreGovernanceReplayNode guardianGovernance)
+  replayRootCid <- submit (actAs guardianGovernance <> actAs relayer) do
+    createCmd ReplayNode with
+      consumer = relayer
+      guardianGovernance
+      namespace = replayNamespace
+      prefix = parseHexTextOrAbort ""
+      consumed = Set.empty
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  governanceNodeDisclosure <- fromSome <$> queryDisclosure guardianGovernance governanceNodeCid
+  pure Fixture with ..
+
+describeRejection : SubmitError -> Text
+describeRejection submitError = case submitError of
+  FailureStatusError failureStatus -> "rejected: " <> failureStatus.message
+  otherError -> "rejected: " <> show otherError
+
+parseAndVerifyOutcome : Fixture -> EncodedVaa -> Script Text
+parseAndVerifyOutcome fixture encodedVAA = do
+  result <- trySubmit (actAs fixture.relayer <> disclose fixture.coreStateDisclosure) do
+    exerciseCmd fixture.coreStateCid ParseAndVerifyVAA with verifier = fixture.relayer, encodedVAA
+  pure case result of
+    Right vaa -> "accepted sequence=" <> hexTextOf vaa.sequence <> " emitterChain=" <> show vaa.emitterChain
+    Left submitError -> describeRejection submitError
+
+submitGovernance : Fixture -> ContractId CoreState -> ContractId GuardianGovernanceReplayNode -> EncodedVaa
+  -> Script (Either Text GovernanceSubmission)
+submitGovernance fixture coreStateCid governanceNodeCid encodedVAA = do
+  coreStateDisclosure <- fromSome <$> queryDisclosure fixture.guardianGovernance coreStateCid
+  nodeDisclosure <- fromSome <$> queryDisclosure fixture.guardianGovernance governanceNodeCid
+  result <- trySubmit (actAs fixture.relayer <> disclose coreStateDisclosure <> disclose nodeDisclosure) do
+    exerciseCmd coreStateCid SubmitGovernanceVAA with
+      submitter = fixture.relayer, encodedVAA, governanceReplayNodeCid = governanceNodeCid
+  pure (either (Left . describeRejection) Right result)
+
+describeGovernance : Fixture -> Either Text GovernanceSubmission -> Script Text
+describeGovernance fixture result = case result of
+  Left rejection -> pure rejection
+  Right submission -> do
+    Some successor <- queryContractId fixture.guardianGovernance submission.coreStateCid
+    pure ("accepted messageFee=" <> show successor.messageFee
+      <> " guardianSetIndex=" <> show successor.guardianSetIndex
+      <> " guardianSets=" <> show (Map.size successor.guardianSets))
+
+verifyAndConsume : Fixture -> ContractId ReplayNode -> ChoiceScenario -> Script (Either Text (VAA, ContractId ReplayNode))
+verifyAndConsume fixture replayNodeCid scenario = do
+  let consumer = if scenario.consumerIsGuardianGovernance then fixture.guardianGovernance else fixture.relayer
+  result <- trySubmit (actAs consumer <> disclose fixture.coreStateDisclosure) do
+    exerciseCmd fixture.coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = scenario.encodedVAA, consumer, namespace = scenario.namespace, replayNodeCid
+  pure (either (Left . describeRejection) Right result)
+
+describeConsume : Either Text (VAA, ContractId ReplayNode) -> Text
+describeConsume result = case result of
+  Left rejection -> rejection
+  Right (vaa, _) -> "accepted hash=" <> hexTextOf vaa.hash
+
+runChoiceScenario : Text -> ChoiceScenario -> Script Text
+runChoiceScenario partyLabel scenario = do
+  fixture <- setupFixture partyLabel
+  case scenario.kind of
+    ParseAndVerify -> parseAndVerifyOutcome fixture scenario.encodedVAA
+    SubmitGovernance -> do
+      first <- submitGovernance fixture fixture.coreStateCid fixture.governanceNodeCid scenario.encodedVAA
+      case (scenario.repeatChoice, first) of
+        (True, Right submission) ->
+          submitGovernance fixture submission.coreStateCid submission.recordingNodeCid scenario.encodedVAA
+            >>= describeGovernance fixture
+        (True, Left rejection) -> pure ("first " <> rejection)
+        (False, _) -> describeGovernance fixture first
+    VerifyAndConsume -> do
+      first <- verifyAndConsume fixture fixture.replayRootCid scenario
+      case (scenario.repeatChoice, first) of
+        (True, Right (_, successorNodeCid)) -> describeConsume <$> verifyAndConsume fixture successorNodeCid scenario
+        (True, Left rejection) -> pure ("first " <> rejection)
+        (False, _) -> pure (describeConsume first)
+
+-- | One outcome line per scenario, in input order.
+runChoiceScenarios : [ChoiceScenario] -> Script [Text]
+runChoiceScenarios scenarios = do
+  assertMsg "no choice scenarios" (not (null scenarios))
+  forA (zip [0 .. length scenarios - 1] scenarios) \(scenarioIndex, scenario) ->
+    runChoiceScenario ("-" <> show scenarioIndex) scenario
