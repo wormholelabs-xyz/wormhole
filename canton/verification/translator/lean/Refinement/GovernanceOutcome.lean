@@ -451,4 +451,128 @@ theorem checkGovernanceBoundsGuardianSets_agrees (applied after : State.CoreStat
         = some (handGuardianSet element._2) <;>
       simp [CheckAgrees, ResultsAgree, hpresent]
 
+/-! ### `currentGuardianSetOf` and `pruneStoredGuardianSets` -/
+
+theorem currentGuardianSetOf_present (coreState : State.CoreState) (currentSet : GuardianSet.GuardianSet)
+    (hlookup : VaaGovernance.OrderedMap.lookup coreState.guardianSetIndex coreState.guardianSets.entries
+      = some currentSet) :
+    State.currentGuardianSetOf coreState = .ok currentSet := by
+  simp [State.currentGuardianSetOf, State.«$$$$sc_currentGuardianSetOf_1», lookupGuardianSet_eq, hlookup,
+    DA.Optional.fromSomeNote]
+
+theorem currentGuardianSetOf_absent (coreState : State.CoreState)
+    (hlookup : VaaGovernance.OrderedMap.lookup coreState.guardianSetIndex coreState.guardianSets.entries = none) :
+    ∃ failure, State.currentGuardianSetOf coreState = .error failure := by
+  simp only [State.currentGuardianSetOf, State.«$$$$sc_currentGuardianSetOf_1», lookupGuardianSet_eq, hlookup,
+    DA.Optional.fromSomeNote, DamlLF.pureM_eq, DamlLF.bindM_ok]
+  exact ⟨_, rfl⟩
+
+/-- Generated map entries of a tuple list. -/
+def tupleEntries {α : Type} (pairs : List (DA.Types.Tuple2 Int α)) : List (Int × α) :=
+  pairs.map (fun pair => (pair._1, pair._2))
+
+theorem foldlInsertIntEntries_eq {α : Type} :
+    ∀ (pairs : List (DA.Types.Tuple2 Int α)) (accumulated : List (Int × α)),
+      DamlLF.Builtin.foldl (fun accumulatedMap => .ok (fun pair =>
+          DamlLF.Builtin.genMapInsert pair._1 pair._2 accumulatedMap)) ⟨accumulated⟩ pairs
+        = .ok ⟨(tupleEntries pairs).foldl (fun entries entry => VaaGovernance.OrderedMap.insert entry.1 entry.2 entries)
+            accumulated⟩
+  | [], accumulated => rfl
+  | pair :: rest, accumulated => by
+    have hstep : DamlLF.Builtin.genMapInsert pair._1 pair._2 (⟨accumulated⟩ : DamlLF.GenMap Int α)
+        = .ok ⟨VaaGovernance.OrderedMap.insert pair._1 pair._2 accumulated⟩ := by
+      simp [DamlLF.Builtin.genMapInsert, insertIntEntries_eq, bind, Except.bind, pure, Except.pure]
+    rw [DamlLF.Builtin.foldl]
+    simp only [bind, Except.bind, hstep]
+    simpa [tupleEntries] using foldlInsertIntEntries_eq rest (VaaGovernance.OrderedMap.insert pair._1 pair._2 accumulated)
+
+theorem intMapFromListEntries_eq {α : Type} (pairs : List (DA.Types.Tuple2 Int α)) :
+    mapFromListEntries pairs = .ok ⟨VaaGovernance.OrderedMap.fromList (tupleEntries pairs)⟩ := by
+  simp only [mapFromListEntries, VaaGovernance.OrderedMap.fromList]
+  exact foldlInsertIntEntries_eq pairs []
+
+theorem pruneMaxWithZero_eq :
+    State.«$$$$sc_pruneStoredGuardianSets_2» = .ok (fun count => .ok (max 0 count)) := by
+  simp only [State.«$$$$sc_pruneStoredGuardianSets_2», DamlLF.defaultFuel]
+  rw [GHC.Classes.«$$cmax2».eq_2, GHC.Classes.«$$fOrdInt».eq_2]
+  simp only [DamlLF.pureM_eq, DamlLF.bindM_ok, GHC.Classes.«$$dmmax»]
+  congr 1; funext count
+  by_cases hnonNegative : 0 ≤ count
+  · simp [DamlLF.Builtin.lessEq_int, hnonNegative, Int.max_eq_right hnonNegative]
+  · have hnegative : count < 0 := by omega
+    simp [DamlLF.Builtin.lessEq_int, hnonNegative, Int.max_eq_left (Int.le_of_lt hnegative)]
+
+theorem tupleEntries_mapEntryTuples (guardianSets : DamlLF.GenMap Int GuardianSet.GuardianSet) :
+    tupleEntries (mapEntryTuples guardianSets) = guardianSets.entries := by
+  simp only [tupleEntries, mapEntryTuples, List.map_map]
+  exact List.map_id' _ |>.trans rfl
+
+theorem tupleEntries_filter_mapEntryTuples (guardianSets : DamlLF.GenMap Int GuardianSet.GuardianSet)
+    (keep : GuardianSet.GuardianSet → Bool) :
+    tupleEntries ((mapEntryTuples guardianSets).filter (fun tuple => keep tuple._2))
+      = guardianSets.entries.filter (fun entry => keep entry.2) := by
+  simp only [mapEntryTuples, tupleEntries, List.filter_map, List.map_map]
+  have hidentity : ((fun pair : DA.Types.Tuple2 Int GuardianSet.GuardianSet => (pair._1, pair._2)) ∘
+      fun entry : Int × GuardianSet.GuardianSet => DA.Types.Tuple2.mk entry.1 entry.2) = id := by
+    funext entry; rfl
+  rw [hidentity, List.map_id]
+  rfl
+
+theorem tupleEntries_drop {α : Type} (count : Nat) (pairs : List (DA.Types.Tuple2 Int α)) :
+    tupleEntries (pairs.drop count) = (tupleEntries pairs).drop count := by
+  simp [tupleEntries, List.map_drop]
+
+theorem pruneStoredGuardianSets_generated (now : DamlLF.Timestamp) (storedSets : DamlLF.GenMap Int GuardianSet.GuardianSet)
+    (hnow : TimestampInRange now) (hexpiries : GuardianSetExpiriesInRange storedSets)
+    (hcount : storedSets.entries.length < DamlLF.defaultFuel)
+    (hsorted : VaaGovernance.OrderedMap.KeysStrictlyAscending storedSets.entries) :
+    DamlLF.bindM (State.pruneStoredGuardianSets now) (fun pruneOf => pruneOf storedSets)
+      = .ok ⟨(storedSets.entries.filter (fun entry => VaaGovernance.isActiveAt (handGuardianSet entry.2) now.microseconds)).drop
+          ((storedSets.entries.filter
+            (fun entry => VaaGovernance.isActiveAt (handGuardianSet entry.2) now.microseconds)).length
+            - VaaGovernance.maxStoredGuardianSets)⟩ := by
+  obtain ⟨ordDictionary, hdictionary⟩ : ∃ dictionary, GHC.Classes.«$$fOrdInt» 1000000 = .ok dictionary := ⟨_, rfl⟩
+  simp only [State.pruneStoredGuardianSets, DamlLF.pureM_eq, DamlLF.bindM_ok, State.«$$$$sc_pruneStoredGuardianSets_1»,
+    DA.Map.filter, DA.Map.filterWithKey, DamlLF.defaultFuel, hdictionary, mapFromList_eq,
+    guardianSetMapToList_eq storedSets hcount, GHC.Base.const, DA.Internal.Prelude.uncurry]
+  have hkeep : ∀ tuple ∈ mapEntryTuples storedSets,
+      DamlLF.bindM (GuardianSet.isActiveAt tuple._2) (fun atTime => atTime now)
+        = .ok (VaaGovernance.isActiveAt (handGuardianSet tuple._2) now.microseconds) := by
+    intro tuple htuple
+    obtain ⟨entry, hentry, rfl⟩ := List.mem_map.mp htuple
+    exact isActiveAt_eq _ _ hnow (hexpiries entry hentry)
+  rw [filterList_eq _ (fun tuple => VaaGovernance.isActiveAt (handGuardianSet tuple._2) now.microseconds) _ hkeep]
+  simp only [DamlLF.bindM_ok, intMapFromListEntries_eq,
+    tupleEntries_filter_mapEntryTuples storedSets (fun storedSet => VaaGovernance.isActiveAt (handGuardianSet storedSet) now.microseconds)]
+  have hactiveSorted := VaaGovernance.OrderedMap.sublist_ascending (List.filter_sublist (p :=
+    fun entry : Int × GuardianSet.GuardianSet => VaaGovernance.isActiveAt (handGuardianSet entry.2) now.microseconds)) hsorted
+  rw [VaaGovernance.OrderedMap.fromList_of_ascending _ hactiveSorted]
+  have hactiveCount : (storedSets.entries.filter
+      (fun entry => VaaGovernance.isActiveAt (handGuardianSet entry.2) now.microseconds)).length < DamlLF.defaultFuel :=
+    Nat.lt_of_le_of_lt (List.length_filter_le _ _) hcount
+  have htuplesCount : ∀ guardianSets : DamlLF.GenMap Int GuardianSet.GuardianSet,
+      (mapEntryTuples guardianSets).length = guardianSets.entries.length := by
+    intro guardianSets; simp [mapEntryTuples]
+  rw [guardianSetMapToList_eq ⟨_⟩ hactiveCount]
+  simp only [DamlLF.bindM_ok]
+  rw [length_eq _ (by rw [htuplesCount]; simp only [DamlLF.defaultFuel, DamlLF.int64MaxValue] at hactiveCount ⊢; omega)]
+  simp only [DamlLF.bindM_ok]
+  rw [subInt64_ok _ _ (by simp only [DamlLF.int64MinValue, GuardianSet.maxStoredGuardianSets]; omega)
+    (by rw [htuplesCount]
+        simp only [DamlLF.defaultFuel, DamlLF.int64MaxValue, GuardianSet.maxStoredGuardianSets] at hactiveCount ⊢
+        omega)]
+  simp only [DamlLF.bindM_ok, pruneMaxWithZero_eq]
+  rw [drop_eq _ _ _ (by rw [htuplesCount]; exact hactiveCount) (Int.max_le.mpr ⟨by decide, by
+    rw [htuplesCount]
+    simp only [DamlLF.defaultFuel, DamlLF.int64MaxValue, GuardianSet.maxStoredGuardianSets] at hactiveCount ⊢
+    omega⟩)]
+  simp only [DamlLF.bindM_ok, State.«$$$$sc_pruneStoredGuardianSets_3», mapFromList_eq, DamlLF.defaultFuel, hdictionary,
+    DamlLF.pureM_eq, intMapFromListEntries_eq, tupleEntries_drop, tupleEntries_mapEntryTuples]
+  rw [VaaGovernance.OrderedMap.fromList_of_ascending _
+    (VaaGovernance.OrderedMap.sublist_ascending (List.drop_sublist _ _) hactiveSorted)]
+  congr 3
+  rw [htuplesCount]
+  simp only [GuardianSet.maxStoredGuardianSets, VaaGovernance.maxStoredGuardianSets]
+  omega
+
 end Refinement
