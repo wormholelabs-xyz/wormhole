@@ -35,6 +35,44 @@ the Wormhole whitepapers:
 
 ---
 
+## Audit scope
+
+<!-- cspell:ignore cantondisclosure admincanton adminrpc adminserver admintemplate -->
+
+In scope:
+
+- `canton/core/` (Daml source of `wormhole-core`).
+- `node/pkg/watchers/canton/`.
+- `node/pkg/cantonclient/`, without `proto/`.
+- `node/pkg/cantondisclosure/`.
+- The Canton commands and flags of `guardiand` (`node/cmd/guardiand/admincanton.go`, `canton_disclosure_service.go`, `canton_flags.go`).
+- The `setC` change in `node/pkg/processor/processor.go`: the processor keeps the previous guardian set on a nil value.
+- Chain ID 75 in `sdk/vaa`.
+- `canton/guardian/` (guardian party setup, genesis ceremony and package vetting scripts).
+- `canton/test/` (Daml tests of `wormhole-core`) as evidence for the properties.
+
+The `TransferFees` change is the one change outside the Canton directories that applies to every chain.
+`TransferFees` accepts target chain 0 and amount 0. The `chain_id` field is `optional`.
+The change is in `sdk/vaa/payloads.go`, `proto/node/v1/node.proto`, `node/pkg/adminrpc/adminserver.go` and `node/cmd/guardiand/admintemplate.go`.
+
+Out of scope:
+
+| Path | Reason |
+| - | - |
+| `node/pkg/cantonclient/proto/gen/` | Generated Go stubs. A CI step generates them again and fails on a difference. |
+| `node/pkg/cantonclient/proto/com/`, `proto/google/` | Ledger API protos, verbatim from Canton 3.7.3. |
+| `canton/localnet/` | Rehearsal tooling. No guardian runtime path uses it. |
+| `node/hack/canton_localnet_vaa/` tests | Tests of a LocalNet tool. |
+| `canton/dars/*.dar` | Splice token standard API packages, verbatim from Splice. |
+| `canton/devnet/` | Local sandbox bootstrap. |
+| `canton/tools/` | Operator scan scripts. They read the ledger and change no state. |
+| `canton/test-lookalike/` | Test fixture package for `TestCantonWatcherIgnoresLookalikePackage`. |
+
+Security evidence: the ACS snapshot forgery proof of concept in `canton/localnet/`.
+It is `snapshot_forgery_poc.sh`, `forge_coin_contract.sh` and the console scripts
+`forge_coin_contract.canton`, `repair_contracts.canton` and `participant_hold_disconnected.canton`.
+`docs/canton_guardian_operations.md` Section 4.4 gives the result.
+
 ## 1. Background: how Canton differs from EVM
 
 Wormhole's core bridge has two responsibilities on every chain:
@@ -482,21 +520,20 @@ with Canton Coin or any standard token, chosen at genesis
   the allocation controllers: the payer (sender, executor) plus the receiver.
   It also runs with the authority of the allocation signatories, which include
   the fee instrument admin. The `CoreState` precondition and `chargeFee` reject
-  `guardianGovernance` and `feeCustody` as the fee instrument admin (0.9.0).
-  0.8.3 rejects `guardianGovernance` and the 0.8.x `operator`.
-  From `wormhole-core` 0.8.3 the receiver is `feeCustody`, a quorum party in the
+  `guardianGovernance` and `feeCustody` as the fee instrument admin.
+  The receiver is `feeCustody`, a quorum party in the
   guardian namespace and a `CoreState` co-signer (the source of the receiver
   authority). The `CoreState` precondition rejects `feeRecipient` equal to
   `guardianGovernance`. When a fee is due, `chargeFee` rejects
   `guardianGovernance` as payer or receiver. At a message fee of 0, no registry code runs. Onboarding fees are never 0.
-  From 0.12.6, `chargeFee` exercises the allocation inside `FeeChargeAuthorityScope`. The payer and `feeCustody`
+  `chargeFee` exercises the allocation inside `FeeChargeAuthorityScope`. The payer and `feeCustody`
   sign that scope, and `guardianGovernance` does not. Thus an allocation view that names `guardianGovernance` as a
   controller fails Daml authorization, also without the `chargeFee` checks.
-  From 0.14.0, any interface call that runs with the authority of an emitter owner can retire the emitters of that owner
+  Any interface call that runs with the authority of an emitter owner can retire the emitters of that owner
   (`RetireEmitter`). The fee registry runs with the authority of the payer. Thus a payer must trust the fee instrument
   admin with its own emitters.
-  In 0.8.0 to 0.8.2 (withdrawn) `feeRecipient` was `guardianGovernance`, so a fee
-  registry could publish on any gg-owned `Emitter` (`canton/REDTEAM.md`, F1-core).
+  With `guardianGovernance` as `feeRecipient`, a fee registry could publish on any
+  gg-owned `Emitter` (`canton/REDTEAM.md`, F1-core).
 - **Custody is governance-controlled**: `feeRecipient` is the `feeCustody`
   quorum party (same hosts, confirmation threshold and owner keys as
   `guardianGovernance`). Accrued fees move only through the k-of-n guardian
@@ -988,7 +1025,7 @@ Two properties make this safe to outsource:
 Ledger API of a guardian participant as `guardianGovernance`. It keeps an
 in-memory index of the live `CoreState`, `EmitterRegistry` and
 `ReplayRootRegistry` contracts, and of the live `GuardianGovernanceReplayNode` contracts,
-with their created event blobs. Its template filter leaves out the integrator `ReplayNode` template (F-32).
+with their created event blobs. Its template filter leaves out the integrator `ReplayNode` template.
 The decoder refuses a `ReplayNode` event and a `GuardianGovernanceReplayNode` outside the closed namespace set. The Daml
 tests simulate the service with `Test.TestReplay.coveringNode` and
 `queryDisclosure`.
@@ -1448,96 +1485,14 @@ The `canton-list-publishes` admin command accepts the same `--cantonAuthAudience
 
 In one package line, `core/daml.yaml` sets `upgrades:` to the vendored DAR of the previous release.
 `damlc` then rejects a build that is not a valid smart contract upgrade (SCU) of it.
+`damlc` reports a change of signatories or observers only as a warning. Read the SCU warnings of each build.
 The 0.15.0 main package id is `1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225` (Daml SDK 3.7.3).
-0.15.0 adds `GuardianGovernanceReplayNode` for the `guardianGovernance` tries (§4.6). `ReplayNode` holds the integrator tries only.
-It adds `VerifyAndConsumeGuardianGovernanceVAA` and `ClaimGuardianGovernanceReplayRoot`.
-`SubmitGovernanceVAA`, `ClaimReplayRoot`, `GovernanceSubmission` and the genesis node builders take the new template.
-0.15.0 is not an SCU upgrade of 0.14.0. No participant outside LocalNet vetted 0.14.0.
-
-The 0.14.0 main package id was `019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a` (Daml SDK 3.7.3).
-Version 0.14.0 adds `Emitter.RetireEmitter` (§4.2). The other templates and choices are those of 0.13.0.
-No participant outside LocalNet vetted 0.13.0.
-
-The 0.13.0 main package id was `2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f` (Daml SDK 3.7.3).
-0.13.0 records governance digests in the core governance trie (§4.4).
-It removes `consumedGovernance`, `evictedGovernanceMaxTimestampSeconds` and the re-genesis replay merge.
-It adds `genesisGuardianSetIndex`.
-`SubmitGovernanceVAA` takes `governanceReplayNodeCid` and returns `GovernanceSubmission`.
-`mkInitialClaimedRootsNode` takes the governance namespaces of the integrators.
-0.13.0 is not an SCU upgrade of 0.12.6. No participant outside LocalNet vetted 0.12.6.
-
-The 0.12.6 main package id was `929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee` (Daml SDK 3.7.3).
-0.12.6 adds `FeeChargeAuthorityScope`. The fee allocation executes with the authority of the payer, `feeCustody` and the allocation signatories (the fee instrument admin).
-0.12.6 replaces the 0.12.5 build (`f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16`). No participant outside LocalNet vetted 0.12.5.
-
-The 0.12.5 main package id was `f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16` (Daml SDK 3.7.3).
-0.12.5 is not an SCU upgrade of 0.12.4. It changes the VAA sequence to `VaaSequence`, removes `splitThreshold` from `ReplayNode` and makes the registry fee arguments required.
-Release note: the `VAA` results of `ParseAndVerifyVAA` and `VerifyAndConsumeVAA` carry `sequence` as a `VaaSequence` (16 lowercase hex digits), not an `Int`.
-0.12.5 replaces the 0.12.4 build (`c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467`). No participant vetted 0.12.4.
-
-The 0.12.4 main package id was `c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467` (Daml SDK 3.7.3).
-0.12.4 replaces the 0.12.3 build (`32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371`).
-
-The 0.12.3 main package id is `32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371` (Daml SDK 3.7.3).
-0.12.3 has no `upgrades:` line. `ClaimReplayRoot` takes the new argument `claimedRootsNodeCid`, and genesis creates the claimed-roots tree (§4.6).
-0.12.3 replaces the 0.12.2 build (`e162e0c0d15b9e884378ee346a2d57f07e0680ac58f9c2c4bf82a86a25fb5ccd`). No participant vetted 0.12.2.
-
-Daml SDK 3.7.3 builds 0.12.2. Its main package id is `e162e0c0d15b9e884378ee346a2d57f07e0680ac58f9c2c4bf82a86a25fb5ccd`.
-0.12.2 has no `upgrades:` line. It adds `tryGovernanceReplayRecordForRegenesisFromRecords`, the re-genesis replay merge over earlier replay records.
-The `CoreState` variants of the merge call it. Templates and choices do not change.
-0.12.2 replaces the 0.12.1 build (`2ebee1d99f4bb435c025fd1d63d4c0646a081498b403a6a83f8b17646bc92ef4`). No participant vetted 0.12.1.
-
-The 0.12.1 main package id is `2ebee1d99f4bb435c025fd1d63d4c0646a081498b403a6a83f8b17646bc92ef4` (Daml SDK 3.7.3).
-0.12.1 has no `upgrades:` line. Its `TransferFees` accepts chain 0 as well as chain 75.
-0.12.1 replaces the 0.12.0 build (`aec76d21ac140c49f91754db4667e0572d24d3b1cacd85b69dc76c92ae38087b`). No participant vetted 0.12.0. In 0.12.0, `TransferFees` accepts chain 75 only.
-
-The 0.12.0 main package id is `aec76d21ac140c49f91754db4667e0572d24d3b1cacd85b69dc76c92ae38087b` (Daml SDK 3.7.3).
-0.12.0 has no `upgrades:` line. It changes the `GuardianSet` type and the choice arguments, so it is not an SCU upgrade of 0.11.1.
-0.12.0 keeps the guardian public keys in `CoreState`. `ParseAndVerifyVAA`, `VerifyAndConsumeVAA` and `SubmitGovernanceVAA` take no `pubKeys` (§5).
-0.12.0 replaces the 0.11.1 build (`019609a33c112e13fa98642f1d5b4dd75e8ab7bfa00a14fcf57caa510ed1b9d5`). No participant vetted 0.11.1.
-
-The 0.11.1 main package id is `019609a33c112e13fa98642f1d5b4dd75e8ab7bfa00a14fcf57caa510ed1b9d5` (Daml SDK 3.7.3).
-0.11.1 has no `upgrades:` line. No participant vetted 0.11.0, so 0.11.1 starts from a fresh genesis.
-0.11.1 parses the SetMessageFee fee and the TransferFees amount only below 2^63 (Daml `Int` max + 1).
-A larger value aborts with `governance: <field> exceeds the Int range`.
-0.11.1 replaces the 0.11.0 build (`3e555cc2975764a29323906d74ab513025a3ba96376210b69daa542b294352bc`). In 0.11.0, an oversized governance amount aborts with `ArithmeticError`.
-
-0.11.0 has no `upgrades:` line and no baseline. It changes `CoreState` field types, so it is not an SCU upgrade of 0.10.0.
-0.11.0 starts a new `wormhole-core` line. Its main package id is `3e555cc2975764a29323906d74ab513025a3ba96376210b69daa542b294352bc` (Daml SDK 3.7.3).
-0.11.0 sets a capacity on `consumedGovernance` and `guardianSets` (§4.4, §4.5).
-0.11.0 replaces the 0.10.0 build (`bf75fd518ed8f524832ac25c65a353215bb472a531d7ef745bf050848936eddb`). Its governance collections grow without a bound.
-No participant outside LocalNet vetted 0.10.0. Thus 0.11.0 starts from a fresh genesis.
-
-0.10.0 has no `upgrades:` line and no baseline. It changes the types of template fields, so it is not an SCU upgrade of 0.9.0.
-0.10.0 starts a new `wormhole-core` line. Its main package id is `bf75fd518ed8f524832ac25c65a353215bb472a531d7ef745bf050848936eddb` (Daml SDK 3.7.3).
-0.10.0 replaces the `Text` byte aliases with the constrained types of §4.8. A 0.9.0 contract cannot run under 0.10.0.
-No participant outside LocalNet vetted 0.9.0. Thus 0.10.0 starts from a fresh genesis.
-0.10.0 replaces the SDK 3.7.3 0.9.0 build (`a562ac78ce2617dda9dc1ccd8c7500b4e523ff7ae1d216e28f8836b1fb264034`). Do not deploy it.
-
-0.9.0 has no `upgrades:` line and no baseline. It removes template fields, so it is not an SCU upgrade of 0.8.x.
-0.9.0 starts a new `wormhole-core` line. Its main package id is `a562ac78ce2617dda9dc1ccd8c7500b4e523ff7ae1d216e28f8836b1fb264034` (Daml SDK 3.7.3).
-The SDK 3.7.3 build replaces the 0.9.0 build with Daml SDK 3.5.1 (`bba94798a73c0fafadd836ec6754cab75205cb09556d13263813151bd748006a`). Do not deploy it.
-A later 0.9.0 build replaces the first 0.9.0 build (`dd75f77780f2b93e5a30f12a04f54f9e4577c12ebcaf1720a413f09cc229af1d`).
-It accepts `guardianGovernance` as the fee instrument admin. Do not deploy it.
-The second 0.9.0 build is `ec382591e253d8e5c9e8cd4f1de5fd3c40cb655c9f78da2d9de15af74958d66a`. A later build replaces it.
-Its `TransferFees` accepts chain 0, and its fee choices have no explicit bound asserts. Do not deploy it.
-
-0.8.0 adds `guardianGovernance` as a signatory of `EmitterRegistry` (A14-3) and of `Emitter` (A14-2).
-0.8.3 adds `feeRecipient` (`feeCustody`) as a signatory of `CoreState` (§4.2).
-0.8.3 also adds preconditions to `CoreState`: the fee instrument admin is not `guardianGovernance` and not the `operator`.
-`damlc` reports these changes only as warnings.
-0.9.0 removes the `operator` party from each core template and choice (§4.1, §10).
-0.9.0 preconditions on `CoreState`: `feeRecipient` is not `guardianGovernance`; the fee instrument admin is neither
-`guardianGovernance` nor `feeCustody`; `messageFee` is not negative; the guardian sets are consistent.
-A 0.7.0 or 0.8.x `CoreState`, `EmitterRegistry` or `Emitter` cannot run under 0.9.0.
-No participant outside LocalNet vetted 0.7.0, 0.8.0, 0.8.1, 0.8.2, 0.8.3 or 0.9.0. Thus 0.9.0 starts from a fresh genesis, with no migration of earlier contracts.
-0.8.0, 0.8.1 and 0.8.2 are withdrawn: their fee registry code runs with the authority of `guardianGovernance` (`REDTEAM.md`, F1-core).
-0.8.3 (`9d546b11014d1272be6b09a0ff9f6204a3401333829531d360e20fabd1b4163d`, and the first build
-`b5613c61c1aac18db84a87e2eb13cde6d544dd953d10c40de0440747e92a7e69`) is withdrawn: the operator signs its core contracts.
+0.15.0 is not an SCU upgrade of 0.14.0. No participant outside LocalNet vetted an earlier version.
+Thus a deployment of 0.15.0 starts from a first genesis.
 `node/pkg/cantonclient/approved_core_packages.json` approves only 0.15.0.
-A test rejects the 0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.9.0, 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.12.3, 0.12.4, 0.12.5, 0.12.6, 0.13.0 and 0.14.0 package ids.
+`approved_core_packages_test.go` rejects the package ids of the earlier versions.
 [A14_EMITTER_ID_UNIQUENESS.md](A14_EMITTER_ID_UNIQUENESS.md) gives the deployment, the scan, and the integrator cutover.
-The procedure below applies only to a non-breaking version: a valid SCU upgrade of the previous release.
+The procedures below apply only to a non-breaking version: a valid SCU upgrade of the previous release.
 
 **Event package ids.** The watcher compares the package id of each
 `PublishMessage` `ExercisedEvent` with `--cantonPackageID` (`templateMatches`
@@ -1555,15 +1510,15 @@ origin of the `Emitter` (`readPartySignsExercisedEmitter` in
   if the pinned package created the `Emitter`, with `guardianGovernance` as a
   signatory.
 
-Consequences for a watcher pinned to one package id:
+Consequences for a watcher pinned to one package id, with an OLD and a NEW core version:
 
-- A watcher pinned to 0.6.0 drops each 0.7.0 `PublishMessage`, also on
-  emitters that 0.6.0 created.
-- A watcher pinned to 0.7.0 drops each 0.6.0 `PublishMessage`, also on
-  emitters that 0.7.0 created.
-- A transaction can create an `Emitter` under 0.6.0 and publish on it under
-  0.7.0. A watcher pinned to 0.6.0 drops the publish by the package id. A
-  watcher pinned to 0.7.0 drops it by the creating package. No pin signs this
+- A watcher pinned to OLD drops each NEW `PublishMessage`, also on
+  emitters that OLD created.
+- A watcher pinned to NEW drops each OLD `PublishMessage`, also on
+  emitters that NEW created.
+- A transaction can create an `Emitter` under OLD and publish on it under
+  NEW. A watcher pinned to OLD drops the publish by the package id. A
+  watcher pinned to NEW drops it by the creating package. No pin signs this
   message.
 - A dropped exercise uses the emitter sequence number. The ledger keeps it.
 
@@ -1590,8 +1545,8 @@ Each informee participant must vet the package that runs the choice.
 package that no guardian participant vets cannot run `PublishMessage`.
 
 **Dependent packages.** A package that calls `wormhole-core` keeps the core
-package id of its build. Example: `ntt` 0.2.0 calls 0.6.0, also when each
-participant vets 0.7.0. Thus each dependent package needs a new build on 0.7.0
+package id of its build. Example: an `ntt` build on OLD calls OLD, also when each
+participant vets NEW. Thus each dependent package needs a new build on NEW
 before the switch.
 
 - The new build must be a valid smart contract upgrade of the old build. Then
@@ -1600,192 +1555,38 @@ before the switch.
 - If the new build is not a valid upgrade, contracts of the old build stop at
   the unvet. Migrate them to the new build before the unvet.
 - Third-party packages can call `wormhole-core` by package id. Their owners
-  must also rebuild them on 0.7.0. Guardians cannot list these packages. The
-  canary of step 4 shows their messages: these run under 0.6.0.
+  must also rebuild them on NEW. Guardians cannot list these packages. The
+  canary shows their messages: these run under OLD.
 
-`ntt` 0.3.0 (`291fcf92`) is a valid upgrade of `ntt` 0.2.0
-(`8b9c3ee1`, NTT commit `1db4b3c`). `damlc` accepts the build of `ntt` 0.3.0
-with `upgrades:` set to that DAR. NTT commit `90a6b99` removed the `minter`
-field before `8b9c3ee1`. Thus `ntt` 0.2.0 managers need no migration. The LocalNet
-rehearsal runs `SetPaused` on such a manager under `ntt` 0.3.0. Older `ntt`
-0.2.0 builds with `minter` (for example `36a58282`) are not valid upgrades.
-Their contracts need migration.
-
-> **NOTE:** The `ntt` package has no `upgrades:` field, and different builds
-> have the version 0.2.0. Add `upgrades:` and change the version on each
-> release.
-
-**Choice of procedure.** The one-id procedure below is the default. The
+**Choice of procedure.** The one-id procedure is the default. The
 watcher accepts one core package id, `--cantonPackageID`. The two-id window
-after it is an alternative. Use the two-id window only when the guardians
+is an alternative. Use the two-id window only when the guardians
 agree to it for that upgrade (decision U3).
 
 #### One-id procedure (default)
 
-**Approved list and version flag.** Before step 0, install a guardiand
-release on each guardian. Its `approved_core_packages.json` must contain the
-old and the new core package id, each with its version. A step that sets
-`--cantonPackageID` also sets `--cantonPackageVersion` to the version of that
-id. Do not set the retiring flags in this procedure.
+`docs/canton_guardian_operations.md` Section 6.7 gives the steps of the one-id procedure.
+This section gives the reasons for its gates.
 
-**Procedure: upgrade from 0.6.0 to 0.7.0.** In this order, the unvet of 0.6.0
-occurs immediately before the switch of the watcher pin. A drain gate between
-the unvet and the switch makes sure that the watchers pinned to 0.6.0 read each
-0.6.0 message.
-
-0. On each guardian participant, record the ledger end offset. This is the
-   start offset of that participant. Each participant has different offsets.
-1. Upload and vet 0.7.0 on each informee participant: the guardians, the
-   operator, the integrators and the users.
-2. Build each dependent package on 0.7.0. Upload and vet the new build on each
-   informee participant.
-3. Tell integrators to submit with the 0.7.0 package id and the new dependent
-   package ids. Tell them the time of step 6 and the maximum canary time.
-   Refer to "Failure branches" and "Maximum canary time".
-4. Start the canary. Refer to "Canary" below.
-5. Do the canary gate. Refer to "Canary gate" below.
-6. In one coordinated window, unvet 0.6.0 and each old dependent package on
-   each guardian participant. Use one topology transaction for each
-   participant. Do not start this step in an LSU freeze window.
-7. Make sure that each guardian participant vets 0.7.0 and does not vet 0.6.0.
-8. Do the drain gate. Refer to "Drain gate" below. Keep each watcher pinned to
-   0.6.0 until the gate passes.
-9. Set `--cantonPackageID` to the 0.7.0 package id and
-   `--cantonPackageVersion=0.7.0` on each guardian. Restart each guardian.
-10. Get the dropped update ids with a scan that ends at a restart control
-    message. Refer to "Dropped update ids" below.
-11. Send a reobservation request for each dropped update id.
-12. Tell the other informee participants to unvet 0.6.0 and the old dependent
-    packages.
-
-> **WARNING:** Do not unvet 0.6.0 outside step 6. One participant that unvets
-> 0.6.0 stops each `guardianGovernance` transaction on 0.6.0 (§10).
-
-> **WARNING:** Do not do step 6 while a vetted dependent package calls 0.6.0.
-> Each transaction of that package then fails.
-
-**Signing outage in the canary window.** From step 1 to step 9, the guardian
-watchers stay pinned to 0.6.0. Thus no guardian signs a 0.7.0 message of this
-window. Step 1 starts the outage for each submission by package name, not only
-for dependent packages. A submission by package name selects 0.7.0 when each
-host vets 0.7.0. This includes each message of a dependent package on 0.7.0. The
-messages get VAAs only at step 11. Integrators see a delay, not a loss. Plan
-steps 1 to 11 as one short coordinated session. The two-id window removes
-this outage. Refer to "Two-id window (alternative)" below.
-
-Step 11 needs each update on the participant ledger. Participant pruning
+**Pruning.** Reobservation needs each update on the participant ledger. Participant pruning
 removes old updates, and then a reobservation request fails.
 
-- On LocalNet, no participant has a pruning schedule.
-  `localnet/console/synchronizer_parameters.canton` shows `schedule=None` and
-  `participantSchedule=None` on the three participants.
+- On LocalNet, no participant has a pruning schedule (`schedule=None` and
+  `participantSchedule=None` on the three participants).
 - A Splice validator prunes only when its operator sets the Helm value
   `participantPruningSchedule`. The Canton Network documentation recommends
   pruning. Its example has a retention of 30 days.
 - The retention of each guardian participant must be longer than the time from
-  step 0 to the last reobservation request.
-
-**Canary.** In production, the canary is the ledger scan
-`tools/publish_message_scan.sh`. The scan has no guardian key and no gossip.
-It needs only `curl` and `jq`. A guardian runs it on its own participant:
-
-1. Make a Ledger API user with only the right `CanReadAs(guardianGovernance)`.
-2. Get a JWT for this user from the identity provider of the participant.
-   Write the JWT to a file with mode 0600.
-3. Run `publish_message_scan.sh <json-api-url> <token-file>
-   <guardianGovernance-party> <start-offset> <end-offset> <required-update-id>`.
-4. Keep each output line whose `executingPackageId` is not the 0.7.0 package
-   id.
-
-The end offset is the offset of a control message. The required update ID is
-the update ID of that control message. The scan fails unless its output
-contains the control message at the end offset. A Ledger API response can end
-before the end offset, and the scan cannot see this from the offsets alone.
-Each `curl` call of the scan stops after `SCAN_CURL_MAX_SECONDS` (default 60).
-
-> **WARNING:** Do not start a second `guardiand` with the guardian key as a
-> canary. That node signs the messages of a package that the quorum did not
-> agree to. It also uses the gossip identity of the main node.
-
-**Canary gate.** Continue to step 6 only when each condition is true:
-
-1. Quiet window: for the agreed time, the canary finds no new publish under a
-   package other than 0.7.0. A canary watcher uses the sum of
-   `wormhole_canton_unpinned_publish_messages_total` over all labels.
-   This sum includes the label `other`.
-2. Positive control: after the window, the coordinator publishes a control
-   message under 0.7.0. The canary must find it. Thus the canary read the
-   ledger up to the end of the window.
-3. A VAA exists for each publish under the old core package ID since the
-   start offset. Get the list with a scan from the start offset to the
-   control message. Give the control message as the required update ID.
-   Tell the coordinator about each publish under a package ID that is not the
-   old or the new core package ID.
-
-A publish under a package other than 0.7.0 starts the quiet window again. The
-gate passes at the first complete quiet window that ends before the maximum
-canary time. If the maximum canary time ends first, the gate fails. Then do
-the abort procedure.
-
-**Maximum canary time.** The coordinator announces the maximum canary time at
-step 3. The time starts at step 1. Example: 72 hours. The maximum canary time
-must be shorter than the pruning retention of each guardian participant.
-
-**Abort procedure.** Use this procedure when the canary gate does not pass
-before the maximum canary time. The watchers stay pinned to 0.6.0.
-
-1. On each guardian participant, unvet 0.7.0 and each new dependent package in
-   one topology transaction. Keep 0.6.0 and the old dependent packages
-   vetted.
-2. Make sure that each guardian participant vets 0.6.0 and does not vet 0.7.0.
-3. Wait for the drain time of the drain gate: the sum of the three
-   synchronizer parameters and 30 seconds.
-4. Publish a control message under 0.6.0. Make sure that each guardian
-   watcher observes it. On each guardian participant, record its offset. This
-   is the abort offset.
-5. Scan from the start offset to the abort offset. Give the control message
-   as the required update ID. Keep each line with the 0.7.0 package id.
-6. A quorum of guardians sets `--cantonPackageID` to the 0.7.0 package id and
-   restarts. Send a reobservation request for each update ID of step 5.
-7. When each VAA exists, set `--cantonPackageID` to the 0.6.0 package id and
-   restart.
-8. After step 7, the coordinator publishes a second control message under
-   0.6.0. Make sure that each guardian watcher observes it. Scan from the
-   abort offset to the offset of this message. Give this message as the
-   required update ID. Send a reobservation request for each 0.6.0
-   `PublishMessage` of the scan that has no VAA.
-9. Tell the integrators that the upgrade stopped. A 0.7.0 submission now fails
-   at prepare.
-
-Steps 6 and 7 cause a second outage for 0.6.0 messages. From the restart of
-step 6 to the restart of step 7, the watchers of a quorum accept only 0.7.0. A
-new 0.6.0 message gets no VAA in this period. Step 8 recovers each of these
-messages. Thus the guardians lose no message.
-
-Contracts that 0.7.0 or a new dependent package created stay usable under
-0.6.0. The LocalNet `rollback` step shows this.
+  the start offset to the last reobservation request.
 
 **Drain gate.** A request with a sequencing time before the unvet can commit
 after the unvet. The participant gives it an offset after the unvet. The
-watchers pinned to 0.6.0 must read it before the restart. If the guardians
-switch first, no watcher reads it. The gate replaces a fixed wait:
-
-1. After step 7, record the ledger end of each guardian participant. This is
-   the unvet offset.
-2. Read the dynamic synchronizer parameters with the Canton Console command
-   `topology.synchronizer_parameters.get_dynamic_synchronizer_parameters`.
-3. Add `confirmation response timeout`, `mediator reaction timeout` and
-   `ledger time record time tolerance`. Add a margin of 30 seconds. Wait for
-   this time.
-4. Publish a control message under 0.7.0.
-5. On each guardian, find the WARN log for the drop of the control message.
-   The watcher reads the stream in offset order. Thus it read each update
-   before the control message.
-6. On each guardian participant, record the offset of the control message.
-   This is the gate offset.
-7. Scan from the start offset to the gate offset. Give the control message as
-   the required update ID. Keep each publish under 0.6.0. Make sure that the
-   guardian observed each of them.
+watchers pinned to OLD must read it before the restart. If the guardians
+switch first, no watcher reads it. The gate replaces a fixed wait. The drain time is the sum of
+`confirmation response timeout`, `mediator reaction timeout` and
+`ledger time record time tolerance`, plus a margin of 30 seconds.
+Read the parameters with the Canton Console command
+`topology.synchronizer_parameters.get_dynamic_synchronizer_parameters`.
 
 The values on LocalNet (Canton 3.7.3, Splice 0.10.2) are:
 
@@ -1803,172 +1604,29 @@ Thus the wait applies if Canton checks the vetting at the sequencing time or
 at the ledger time. Get the values of the Global Synchronizer before the
 upgrade.
 
-**Recovery: a 0.6.0 message without a VAA after the switch.** No re-vet is
-necessary. A reobservation reads a committed update, and the read does not
-use the vetting state.
-
-1. The coordinator publishes a control message under 0.7.0. Make sure that
-   each guardian watcher observes it. On each guardian participant, record its
-   offset. This is the recovery offset.
-2. A quorum of guardians sets `--cantonPackageID` to the 0.6.0 package id and
-   restarts.
-3. Send a reobservation request for each 0.6.0 update id without a VAA.
-4. When each VAA exists, set `--cantonPackageID` to the 0.7.0 package id and
-   restart.
-5. The coordinator publishes a second control message under 0.7.0. Make sure
-   that each guardian watcher observes it. Scan from the recovery offset to
-   the offset of this message. Give this message as the required update ID.
-   Send a reobservation request for each 0.7.0 `PublishMessage` of the scan
-   that has no VAA.
-
-The LocalNet `rollback` step shows this: a watcher pinned to 0.6.0 reobserves
-a 0.6.0 update while no participant vets 0.6.0.
-
-**Failure branches.**
-
-- A guardian is late or fails after step 6. A 0.7.0 message gets a VAA only
-  when a quorum of guardians observes it. After each guardian restarts, send
-  the reobservation requests of step 11 again.
-- An LSU freeze window starts during step 6. Then some participants vet 0.6.0,
-  and others do not. One participant that does not vet 0.6.0 stops each 0.6.0
-  transaction. Start the drain gate at the first unvet. Complete the unvet
-  after the upgrade time.
-- An informee participant does not vet 0.7.0 before step 6. After step 6,
-  each transaction with an informee on that participant fails. Its contracts
-  stay frozen until it vets 0.7.0. Tell each integrator about this risk at
-  step 3.
-
 **Message loss analysis.** These rules apply to a guardian that does the
-procedure in this order.
+procedure in its order. The step numbers are those of Section 6.7 of the operations document.
 
-- A 0.6.0 message that commits before the gate offset: the watchers pinned to
-  0.6.0 observe it. The drain gate checks this.
-- A 0.6.0 submission after the unvet: the prepare step or the confirmation
+- An OLD message that commits before the gate offset: the watchers pinned to
+  OLD observe it. The drain gate checks this.
+- An OLD submission after the unvet: the prepare step or the confirmation
   step rejects it. The transaction does not commit. No value moves, and the
   emitter sequence number does not change.
-- A 0.7.0 message from step 1 to step 9: the watchers pinned to 0.6.0 drop it.
-  The ledger keeps it. Reobservation in step 11 recovers it.
-- A 0.7.0 message from the restart window: the restarted watcher starts at the
-  ledger end. Reobservation in step 11 recovers it.
-- A 0.6.0 message that a watcher did not observe: the scan of the drain gate
+- A NEW message from step 5 to step 14: the watchers pinned to OLD drop it.
+  The ledger keeps it. Reobservation in step 16 recovers it.
+- A NEW message from the restart window: the restarted watcher starts at the
+  ledger end. Reobservation in step 16 recovers it.
+- An OLD message that a watcher did not observe: the scan of the drain gate
   finds it before the switch. After the switch, use the recovery procedure.
 
-**Dropped update ids.** Use two sources and compare them.
-
-1. The WARN log `canton: dropped PublishMessage executed by a package other
-   than the pinned package` of each watcher pinned to 0.6.0. Its `updateId`
-   field holds the update id. Its `executingPackageId` field holds the 0.7.0
-   package id.
-2. After each guardian restarts, the coordinator publishes a control message
-   under 0.7.0. Each restarted watcher must observe it. On each guardian
-   participant, record its offset. This is the restart offset. Scan with
-   `tools/publish_message_scan.sh` from the start offset to the restart
-   offset. Give the control message as the required update ID. Keep each line
-   with the 0.7.0 package id.
-
-The scan also covers the restart window. The scan set must contain the WARN
-log set. The difference is the control message and the 0.7.0 messages of the
-restart window. A user with only `CanReadAs(guardianGovernance)` can do the
-scan. Also scan for 0.6.0 `PublishMessage` updates from the gate offset to the
-restart offset, with the same required update ID. The result must be empty.
-
-The scan lists each `PublishMessage` that `guardianGovernance` can see. The
-watcher also applies the stakeholder rule of "Event package ids". A scan line
-that gets no VAA after a reobservation request can be a publish that this rule
-drops. The watcher then writes a WARN log with its update id. The log text is
-`canton: dropped PublishMessage on an Emitter of which the read-as party is not
-a stakeholder`.
-
-After a stream error, the watcher continues from the offset of its last
-observation. Thus it reads the drops after that offset again. The WARN log
-and the counter then count such a drop two times. Compare the sets of update
-ids, not the counter values.
-
-**Scan paging.** The JSON Ledger API rejects a request when more updates match
-than its node limit. The LocalNet limit is 200: `The number of matching
-elements (201) is greater than the node limit (200)`. The script reads pages
-of `SCAN_PAGE_SIZE` updates (default 200). It continues after the last offset
-of each full page. Set `SCAN_PAGE_SIZE` to a value that is not more than the
-node limit of your participant.
-
-**Open item:** the behavior of the server when its stream idle timeout ends
-before the end offset. The LocalNet measurement with
-`stream_idle_timeout_ms=1` is not done. The scan requires a control message
-at the end offset. Thus a short response causes a scan failure.
-
-**Rollback.** A rollback to 0.6.0 is the same procedure with the two versions
-in the opposite roles. The guardians re-vet 0.6.0 and the old dependent
-packages, and pin the watchers to 0.6.0. The LocalNet `rollback` step starts
-after the unvet of 0.6.0 and `ntt` 0.2.0. Results:
-
-- The re-vet of 0.6.0 and `ntt` 0.2.0 is one topology transaction on each
-  participant.
-- A 0.6.0 `PublishMessage` on an `Emitter` that 0.7.0 created commits. The
-  three watchers pinned to 0.6.0 observe it.
-- An `ntt` 0.2.0 `SetPaused` on an `NttManager` that `ntt` 0.3.0 created
-  commits. The new `NttManager` is an `ntt` 0.2.0 contract.
-- The `prepare` step unvets 0.7.0 and `ntt` 0.3.0. Then 0.6.0 publishes on
-  contracts that 0.7.0 created commit.
-- The `restore` step unvets 0.6.0 and `ntt` 0.2.0 again. Then a 0.6.0
-  publish fails at prepare.
-
-**Point of no return.** The 0.6.0 and 0.7.0 templates have the same fields,
-and `ntt` 0.2.0 reads each `ntt` 0.3.0 contract. Thus the upgrade from 0.6.0
-to 0.7.0 has no technical point of no return. 0.9.0 is different: it starts
-from a fresh genesis, and a 0.9.0 `CoreState`, `EmitterRegistry` or `Emitter`
-cannot run under 0.8.x or 0.7.0. Thus no rollback from 0.9.0 to an earlier version exists. These limits apply
-to an upgrade that keeps the signatories:
+**Point of no return.** A rollback is the same procedure with the two versions
+in the opposite roles. These limits apply to an upgrade that keeps the signatories:
 
 - A later version can add an optional field. When a contract gets a value in
   that field, the old version cannot use the contract. That contract is the
   point of no return.
-- A rollback restores the 0.6.0 defects that 0.7.0 corrects. An example is
-  the nonce above `uint32`.
-- A rollback causes the signing outage again, for the 0.7.0 messages.
-
-**LocalNet rehearsal.** `localnet/core_upgrade_rehearsal.sh` ran this
-procedure for the upgrade from 0.6.0 to 0.7.0 on three `guardianGovernance`
-hosts. Each LocalNet participant hosts `guardianGovernance`, so each
-participant is a guardian participant and an informee participant. The script
-needs a LocalNet with a 0.6.0 genesis. The script is not in this repository.
-The tag `canton/core-0.6-0.8.2-dars` (commit `1e5bf52f07`) has the script and
-its procedure in `localnet/README.md`. The results
-below are from the run at commit `395103f5e`. That run had no maximum canary
-time, no abort procedure, no required update ID and no publish in the restart
-window. Results:
-
-- Before the unvet, a 0.6.0 publish and a 0.7.0 publish commit in the same
-  window. The watcher pinned to 0.6.0 observes the 0.6.0 message, and drops,
-  counts and logs the 0.7.0 message. The canary pinned to 0.7.0 does the
-  opposite.
-- The unvet of 0.6.0 and `ntt` 0.2.0 occurs in one topology transaction on
-  each host. Then a 0.6.0 `PublishMessage` and an `ntt` 0.2.0 `SetPaused`
-  fail with `INVALID_PRESCRIBED_SYNCHRONIZER_ID`. The error names each host
-  with `has not vetted`. The `Emitter` does not change.
-- The canary gate: in a quiet window of 20 seconds, the canary counter sum
-  over all labels stays 1. The canary observes the control publish after the
-  window. A scan of each participant finds only the 0.6.0 publish of the
-  same window.
-- The drain gate reads the timeouts above and waits 150 seconds. Each of the
-  three watchers pinned to 0.6.0 drops the control publish. On each
-  participant, the scan to the gate offset finds one 0.6.0 publish, and the
-  watcher of that participant observed it.
-- One watcher runs on each of the three participants. On each participant, the
-  WARN logs, the scan and the counter agree on 9 dropped 0.7.0 updates. The
-  three participants give the same update ids. The three watchers pinned to
-  0.7.0 recover each of them by reobservation, and agree on 10 observations.
-- After the unvet, contracts that 0.6.0 created work under 0.7.0.
-  `PublishMessage` on such an `Emitter` and `ParseAndVerifyVAA` on such a
-  `CoreState` commit. A contract that `ntt` 0.2.0 created works under `ntt`
-  0.3.0.
-- Each `ntt` 0.3.0 `PublishMessage` runs under 0.7.0 on the three hosts.
-- If you unvet 0.6.0 and keep `ntt` 0.2.0 vetted, each `ntt`
-  0.2.0 transaction that uses `wormhole-core` fails with `required
-  dependencies not vetted`.
-
-> **NOTE:** `localnet/ntt_upload_dars.sh` vets only the packages of the NTT
-> DAR that are not vetted. It stops if the NTT DAR calls a `wormhole-core`
-> version that is not the newest vetted version.
+- A rollback restores the defects that the new version corrects.
+- A rollback causes the signing outage again, for the NEW messages.
 
 #### Two-id window (alternative)
 
@@ -2204,9 +1862,9 @@ Close the window:
 The two-id window removes these items of the one-id procedure:
 
 - **Signing outage.** The one-id procedure drops each new-core message from
-  its step 1 to its step 9. Reobservation at its step 11 gives the VAAs. Here
+  its step 5 to its step 14. Reobservation at its step 16 gives the VAAs. Here
   each guardian signs both versions during the window.
-- **Coordinated restart.** Step 9 of the one-id procedure is one coordinated
+- **Coordinated restart.** Steps 13 and 14 of the one-id procedure are one coordinated
   restart. Here each flag change is a rolling restart.
 - **Drain gate.** The one-id procedure keeps the old pin until its drain gate
   passes. Here the deadline ends the retiring id, and messages from before
@@ -2388,9 +2046,7 @@ script:
    three owner namespaces, authorized by all three;
 3. allocates `guardianGovernance::<namespace>` under it and hosts it at
    **Confirmation** permission, with the same three keys registered as its
-   threshold transaction-signing keys (`PartyToParticipant.partySigningKeys`;
-   Canton 3.4 deprecated the standalone `PartyToKeyMapping` in favor of
-   this); and
+   threshold transaction-signing keys (`PartyToParticipant.partySigningKeys`); and
 4. writes an artifacts JSON (party id, decentralized-namespace id, owner
    fingerprints/public-key paths, threshold) that is the handoff to submitting
    the same topology to the CN global synchronizer later.
@@ -2406,7 +2062,7 @@ instead. Each is a JSON array of strings (program, then arguments), so no shell
 splits a key path (see the script's header for the full environment-variable contract).
 
 [`devnet/genesis_guardian_governance.sh`](devnet/genesis_guardian_governance.sh)
-runs the genesis of `wormhole-genesis` 0.2.2. A local operator party creates one
+runs the genesis of the pinned `wormhole-genesis` package. A local operator party creates one
 `WormholeGenesisOffer`. `guardianGovernance`, `feeCustody` and `nttCustody`
 accept it in one prepared `AcceptGenesis` transaction; the owners sign its
 hash. `AcceptGenesis` creates `CoreState`, `EmitterRegistry`,
@@ -2451,11 +2107,7 @@ When `GG_HOSTING_PARTICIPANTS` names more than one participant,
 A threshold of 1 then lets one compromised host confirm for the party.
 With one host, the threshold is 1.
 
-Limits of the LocalNet rehearsal:
-
-- One container runs the three participants and the synchronizer.
-- The owner keys are files on the host, not keys in guardian custody.
-- The checks disconnect participants. They do not stop participant processes.
+[`localnet/README.md`](localnet/README.md), section "Limits of the rehearsal", gives the limits of the LocalNet rehearsal.
 
 ### Status: opt-in Tilt component
 
@@ -2564,8 +2216,8 @@ guardian participant serves every core disclosure. If all guardian participants
 stop serving disclosures, the failure is fail-safe. Transactions stop
 constructing. Guardians then see nothing new and sign nothing new.
 
-**Former operator.** 0.8.x had an `operator` signatory. 0.9.0 removes it from
-each core template and choice. The former operator is thus a party with no
+**Former operator.** No core template or choice has an `operator` party.
+The former operator is thus a party with no
 role. Its compromised key has no core signature and no core power
 (`testPartyWithNoRoleHasNoCorePower`).
 
@@ -2624,15 +2276,11 @@ makes it a `guardianGovernance` host.
    _before_ genesis, or run Canton party replication / ACS import so a
    late-joining participant receives prior contracts), and the confirmation
    threshold across guardian participants.
-4. **Integrator VAA verification.** _No open point._ `CoreState` keeps the guardian
-   public keys, and integrators give the VAA bytes only (§5). Genesis requires each key.
-   A `GuardianSetUpgrade` carries addresses only, as on EVM. `AttachGuardianPublicKeys` adds the keys of new guardians.
-   Integrators get the guardian set through the `CoreState` disclosure of the disclosure service (§4.7).
-5. **Native fees.** _Mechanism resolved:_ CIP-0056 (Token Standard V1)
+4. **Native fees.** _Mechanism resolved:_ CIP-0056 (Token Standard V1)
    allocations, consumed atomically inside `PublishMessage` / `RegisterEmitter`
    / `ClaimReplayRoot`, with fee custody under the `feeCustody` quorum party
-   (0.8.3; 0.9.0 has no operator; the fee registry runs only as the payer and `feeCustody`,
-   inside `FeeChargeAuthorityScope` from 0.12.6)
+   (the fee registry runs only as the payer and `feeCustody`,
+   inside `FeeChargeAuthorityScope`)
    and `TransferFees` minting on-ledger withdrawal authorizations (§4.2). **Residual:** validate against real amulet on
    DevNet (the test suite uses a mock token implementing the interfaces; the
    real registry adds choice contexts, deadlines, locking, and featured-app
@@ -2647,10 +2295,10 @@ makes it a `guardianGovernance` host.
    (Token Standard V2 follow-up); Token
    Standard V2 (CIP-0112) migration when it reaches mainnet
    (`Wormhole.Core.Fees.chargeFee` is the seam).
-6. **ContractUpgrade mechanism.** Each guardian participant vets the new Daml
+5. **ContractUpgrade mechanism.** Each guardian participant vets the new Daml
    package out of band. Confirm this flow, and decide how strictly the recorded
    target package-id gates it.
    The package uses no contract keys, so the Daml upgrade rule that bars a new key
    on a deployed template does not apply.
-7. **Governance emitter.** Uses the standard governance emitter (Solana, chain 1,
+6. **Governance emitter.** Uses the standard governance emitter (Solana, chain 1,
    address `0x00..04`). Confirm for the target deployment/network.

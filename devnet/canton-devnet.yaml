@@ -54,7 +54,7 @@ spec:
         # Bootstrap (same pod as canton-node): uploads+vets the DAR and creates
         # the CoreState via Test.TestCore:setup, reaching the sandbox over
         # localhost. The guardian needs no party id (the watcher uses a wildcard
-        # filter), so the allocated Operator party is logged for information only.
+        # filter), so the allocated guardianGovernance party is logged for information only.
         - name: canton-contracts
           image: canton-node
           command: ["/bin/bash", "-c"]

@@ -75,7 +75,7 @@ Set `DB_PORT` to use a different port.
 | `gg_rotation_safety_stop_check.sh` | Rehearses the rotation safety stop SS1 to SS5. |
 | `custody_host.sh` | Allocates `feeCustody` or `nttCustody` (`CUSTODY_PARTY_NAME`) under the `guardianGovernance` namespace. |
 | `custody_authority_check.sh` | Checks that `guardianGovernance` and one custody party (`--party`) have different authority. |
-| `ntt_e2e.sh` | Runs the NTT steps below in sequence. |
+| `ntt_e2e.sh` | Runs the NTT end-to-end steps in sequence. |
 | `ntt_upload_dars.sh` | Uploads the NTT DAR to all participants and vets its unvetted packages. |
 | `ntt_governance.sh` | Records the `NttGovernance` root and the canonical `CoinFactory` that `AcceptGenesis` created. |
 | `ntt_burn_mint.sh` | Runs a burn/mint deployment of a `guardianGovernance` token. |
@@ -558,8 +558,6 @@ The signature must be exactly 64 bytes as 128 lowercase hex characters.
      On each participant, the namespace owners are exactly the new owner set.
      No `PartyToParticipant` mapping of the namespace has the removed key.
      Without a key set, the removed key has no authority. Thus these two checks show the removal.
-     An earlier version used a probe that only the removed key signed.
-     That probe fails in each state, because the namespace threshold is 2. Thus it did not show the removal.
    - For each party, a transaction with one kept key and the new key succeeds.
    - For each party, a transaction with one kept key and the removed key fails with `FAILED_TO_EXECUTE_TRANSACTION`.
      The error shows 1 valid signature and 1 invalid signature.
@@ -601,7 +599,7 @@ After a rotation that removes one of them, set `NTT_GG_SIGNING_OWNERS` to two cu
 
 ### Host nttCustody under the guardian namespace
 
-The `nttCustody` party is the custody party of the NTT lock/unlock deployment (NTT PR 75).
+The `nttCustody` party is the custody party of the NTT lock/unlock deployment.
 In this rehearsal, `nttCustody` holds no token.
 It has the same decentralized namespace as `guardianGovernance`.
 It has the same hosts, the same confirmation threshold and the same 2-of-3 signing keys.
@@ -694,24 +692,14 @@ The last line of each rehearsal shows the current owner names.
 
 #### Results of the rotation measurements
 
-Canton 3.7.3 on LocalNet, 2026-11-18, four runs, before `feeCustody` existed:
+Canton 3.7.3 on LocalNet, four runs, before `feeCustody` existed:
 
 - R3: on each participant, the namespace and `guardianGovernance` changed. `nttCustody` did not change.
 - R4: the participant rejects the complete load call. No mapping changes.
   The root delegation of load 1 stays effective. This delegation alone gives no authority.
 - R5: Canton accepts the root delegation and the namespace change in one load call. All mappings change.
 - R1 and R5: each change of one load call has its own effective time, in the load order.
-
-| Run | Case | `nttCustody` | `guardianGovernance` | namespace | Spread |
-| - | - | - | - | - | - |
-| 1 | R1 | 11:52:49.327797Z | 11:52:49.743385Z | 11:52:50.331548Z | 1.004 s |
-| 1 | R5 | 11:54:55.628159Z | 11:54:56.097210Z | 11:54:56.458812Z | 0.831 s |
-| 2 | R1 | 12:03:54.931426Z | 12:03:55.348410Z | 12:03:55.941646Z | 1.010 s |
-| 2 | R5 | 12:05:08.695948Z | 12:05:09.171924Z | 12:05:09.775166Z | 1.079 s |
-| 3 | R1 | 13:21:59.218974Z | 13:21:59.640074Z | 13:22:00.231191Z | 1.012 s |
-| 3 | R5 | 13:23:15.607646Z | 13:23:16.088348Z | 13:23:16.688899Z | 1.081 s |
-| 4 | R1 | 13:53:14.739979Z | 13:53:15.302642Z | 13:53:15.782525Z | 1.043 s |
-| 4 | R5 | 13:54:20.798877Z | 13:54:21.274043Z | 13:54:21.874240Z | 1.075 s |
+- R1 and R5: the spread from the first to the last effective time was 0.831 s to 1.081 s.
 
 WARNING: In a complete rotation, `guardianGovernance` and the namespace accept the removed key for up to about 1 s
 after the `nttCustody` change.
@@ -739,206 +727,20 @@ after the `nttCustody` change.
 
 ## NTT end-to-end run
 
-These scripts run the Wormhole NTT layer on LocalNet.
-The NTT packages come from the NTT repository, branch `canton/migrate-ntt-layer`, commit `0eeb172e`
-(`NTT_PINNED_COMMIT` in `ntt_offline_lib.sh`).
-Set `NTT_REPO_DIR` to the root of that checkout.
-The default is `../ntt`, next to this repository.
-`ntt_lib.sh` pins the package IDs of `wormhole-core` 0.15.0, `ntt` 0.12.0, `wormhole-genesis` 0.8.0 and `token-cip0056` 0.2.0.
-`ntt` 0.12.0 is not upgrade-compatible with earlier `ntt` versions. Use participants that have no earlier `ntt` package.
-The party address tag is `wormhole:v1`. `Transfer` takes `expectedManagerAddress` and `expectedRecipientManagerAddress`.
-`Release` reads the custody holdings that the `LockedLedger` tracks.
-The pinned `ntt` and `wormhole-genesis` DARs call `wormhole-core` 0.15.0.
-The `guardianGovernance` replay tries (claimed roots, core and NTT governance, NTT managers) are
-`GuardianGovernanceReplayNode` contracts. The scripts read and disclose them with that template.
-`ntt_upload_dars.sh` stops if a DAR has a different package ID.
-`ntt_pinned_package_id` in `ntt_offline_lib.sh` holds the package ID of each `ntt` version.
-`nttCustody` is a signatory of `NttGovernance` and `NttManager`.
-`ntt_lib.sh` reads the `nttCustody` party from `custody-artifacts.json`.
-The `guardianGovernance` owner keys of `NTT_GG_SIGNING_OWNERS` also sign for `nttCustody`.
-`AcceptGenesis` creates the `NttGovernance` root and the `CoinFactory` (`gg_genesis.sh`). `ntt_governance.sh` records them.
-
-### Prerequisites
-
-- The `guardianGovernance` rehearsal of the previous section ran.
-- The NTT DARs exist. Run `dpm build --all` in `canton` of the NTT checkout.
-- Guardian set 1 with devnet key 1 is the current guardian set.
-  Set `NTT_GUARDIAN_SET_INDEX` and `NTT_GUARDIAN_KEY_INDICES` for a different set.
-- The current owner keys include `owner1` and `owner2`.
-  Set `NTT_GG_SIGNING_OWNERS` for different owner keys.
-
-### Procedure
-
-1. Run all steps:
-
-   ```bash
-   canton/localnet/ntt_e2e.sh
-   ```
-
-2. Make sure that the last line of the output is `NTT end-to-end run passed`.
-
-To run one step only, use the step script. Run the steps in the sequence of the table.
-
-| Step | Script | Result |
-| --- | --- | --- |
-| 1 | `ntt_upload_dars.sh` | Each participant vets each package of the `ntt` DAR, and no `wormhole-core` newer than 0.15.0. |
-| 2 | `ntt_governance.sh` | One `NttGovernance` root and one `CoinFactory` exist. The script records the `rootIdentity` of the root. |
-| 3 | `ntt_watcher.sh start` | The watcher harness reads `app-provider`. |
-| 4 | `ntt_burn_mint.sh` | A relayer mints 2.5 tokens to a user. The user burns 1.0 token. |
-| 5 | `ntt_lock_unlock.sh` | A user locks 5 CC. A relayer releases 2 CC to a recipient. |
-| 6 | `ntt_watcher.sh stop`, `check` and `reobserve` | The watcher observed the two outbound transfers. |
-
-### Burn/mint deployment
-
-- The deployment admin is a new external party on `app-provider`.
-- `guardianGovernance` administers the token. The instrument id is bound to the admin.
-- The admin and two `guardianGovernance` owner keys sign `RegisterManager`.
-- `RegisterManager` publishes `TransceiverInit`. `SetPeer` publishes `TransceiverRegistration`.
-- The user on `app-user` creates a `DepositPreapproval`.
-- The relayer on `sv` submits `Mint` with a VAA from the current guardian set.
-- The script makes sure that `guardianGovernance` is the instrument admin of each minted `Coin`.
-- The relayer submits the same `Mint` VAA again. The ledger rejects it with `digest already consumed`.
-- The relayer submits a `Mint` VAA that devnet key 9 signs for guardian 0.
-  The ledger rejects it with `invalid signature for guardian index 0`.
-- The user submits `Transfer`. The canonical `CoinFactory` burns the token.
-
-### Lock/unlock deployment of Canton Coin
-
-- The deployment admin is the custodian. It is a local party on `app-provider`, and not a wallet user.
-  `guardianGovernance` is not the custodian.
-- The custodian creates a `TransferPreapprovalProposal`. The `app-provider` validator wallet accepts it and pays the fee.
-  `request_amulet_transfer_preapproval` in `ntt_lib.sh` does these steps. `ntt_lock_unlock_gg.sh` uses it for `nttCustody`.
-- The script stops if the custodian has a `WalletAppInstall`. As a control, the locker must have one.
-- The locker and the recipient get Canton Coin from the wallet tap.
-- The recipient creates an Amulet `TransferPreapproval` contract with the wallet API.
-- The factory and the choice context come from the Amulet registry API of Scan.
-- The locker submits `Transfer`. The custodian receives the Canton Coin.
-- The relayer on `sv` submits `Release`. The recipient receives Canton Coin through its `TransferPreapproval`.
-- The relayer submits the same `Release` VAA again. The ledger rejects it with `digest already consumed`.
-- The relayer is not a stakeholder of the recipient holdings.
-  `Release` checks the amount on the custodian side.
-
-### Guardian watcher harness
-
-The harness is `node/pkg/watchers/canton/watcher_localnet_test.go`, with the build tag `localnet`.
-It makes the watcher with `WatcherConfig.buildWatcher` in the TestNet environment.
-`buildWatcher` runs the checks of `Create`.
-Thus the harness requires the pinned `wormhole-core` package id, its version and the read-as party.
-The harness also checks that `buildWatcher` rejects a configuration without one of them.
-The pinned id and version must be in the approved list.
-By default, this is `node/pkg/cantonclient/approved_core_packages.json`, and the harness also runs `Create`.
-`WATCHER_APPROVED_CORE_PACKAGES_FILE` replaces the approved list of the harness. The file has the same format.
-It reads the update stream of `guardianGovernance` on `app-provider`.
-`run_harness_on` starts a harness on the Ledger API of a different participant.
-
-The harness authenticates as the Ledger API user `wormhole-watcher`.
-`watcher_harness_lib.sh` makes this user on each participant with only the right `CanReadAs(guardianGovernance)`.
-The script stops if the user has a different set of rights.
-The script removes the token file when the harness streams.
-
-LocalNet uses a static JWT on plaintext gRPC.
-The harness injects a client with this transport through `Watcher.cantonClient`.
-`WatcherConfig` has no transport field.
-
-Each 500 ms and at the stop, the harness writes the counts of `wormhole_canton_unpinned_publish_messages_total` to `<name>.metrics.json`.
-Thus a script can read the counter of a harness that runs.
-A script that fails stops each harness that it started.
-
-`ntt_watcher.sh check` compares each live observation with the `WormholeMessage` of the transaction.
-Each observation has chain 75.
-The emitter address that the watcher calculates is equal to the `emitterAddress` of the transceiver `Emitter`.
-
-`ntt_watcher.sh reobserve` sends a reobservation request for each outbound transfer.
-It sends the requests to a harness on `app-provider`, then to a harness on `sv`.
-
-NOTE: The transaction id of the watcher is the update id.
-The update id is the same on each participant.
-
-### Limits of the NTT run
-
-- The peer on chain 2 is not a real deployment. The devnet guardian key signs the inbound VAAs.
-- By default, the lock and the release occur in the same mining round.
-  Set `NTT_RELEASE_AFTER_ROUNDS` (0 to 24) to release from a custody pot that is that number of rounds old.
-  Token-standard transfers use the round of `ExternalPartyConfigState`.
-  The DSO updates this round one time each 24 hours.
-  Thus the custody pot can be from round 0, and then the option has no effect.
-- The validator wallet automation merges the Amulets of each wallet user. A custodian that is a wallet user loses its
-  custody pot this way, about 3 minutes after the pot exists. Then `Transfer` and `Release` fail.
-  `ConsolidateCustody` cannot repair this `LockedLedger`.
-  A custodial deployment repairs it with `ReplaceCustodyHoldings`.
-  A deployment that `guardianGovernance` administers repairs it with `ReplaceCustodyByDonation`.
-  Set `NTT_CUSTODY_MERGE_WAIT_SECONDS` (0 to 900) to wait that long after the lock. A wait of 240 s shows that the pot
-  of a custodian that is not a wallet user stays active.
-- The message fee is 0. The `Transfer` commands do not include a fee allocation.
-- Each run makes new deployments. The `NttGovernance` root and the `CoinFactory` stay the same.
-
-### Onboarding fees
-
-The registration fee and the replay root claim fee are at least 1 (10^-10 CC) (`wormhole-core` 0.12.5 and later).
-LocalNet genesis sets both fees to 1. The fee instrument is Canton Coin (Amulet).
-Each `RegisterEmitter`, `ClaimReplayRoot` and `RegisterManager` gets an Amulet fee allocation of its payer.
-`amulet_fee_allocation` in `fee_allocation_lib.sh` makes the allocation:
-
-1. If the Amulets of the payer are less than the fee, the payer taps 1 CC (`AmuletRules_DevNet_Tap`).
-   The tap runs only when `SCAN_URL` is `http://localhost` or `http://127.0.0.1`, with an optional port.
-2. The payer exercises `AllocationFactory_Allocate` of the Scan registry.
-   The executor and the sender are the payer. The receiver is the `CoreState` `feeRecipient`.
-3. The script reads the execute-transfer context of the allocation from Scan.
-
-The core charge executes the allocation. `guardianGovernance` cannot pay a fee.
-Thus `ntt_lock_unlock_gg.sh` registers with an external admin that pays, then moves the admin role to
-`guardianGovernance` with `TransferAdmin`.
-
-### Admin handoff to guardianGovernance by VAA
-
-`NTT_GG_ADMIN_HANDOFF` selects how `ntt_lock_unlock_gg.sh` moves the admin role to `guardianGovernance`:
-
-| Value | Steps | `guardianGovernance` signature |
-| --- | --- | --- |
-| `transfer-admin` (default) | The registering admin and a `guardianGovernance` ceremony sign `TransferAdmin`. | Yes |
-| `vaa` | The registering admin submits `ProposeAdminTransfer`, which sets `pendingAdmin` to `guardianGovernance` (`ntt` 0.11.0). A relayer on `sv` submits `AcceptAdminTransferByVaa` with an NTT governance VAA (action 1, `AcceptAdminToGovernance`). | No |
-
-With `vaa`, the script first submits a VAA for a different `configEpoch`.
-The ledger rejects it with `ntt governance: wrong config epoch`.
-Then the script submits the VAA for the current `configEpoch` and checks that the relayer is the only acting party.
-The manager `configEpoch` increases by 1. `node/hack/canton_localnet_vaa -kind ntt-accept-admin` makes the VAA.
-
-```bash
-NTT_GG_ADMIN_HANDOFF=vaa canton/localnet/ntt_lock_unlock_gg.sh
-```
+`ntt_e2e.sh` runs the NTT flows on LocalNet. `ntt_burn_mint.sh` and `ntt_lock_unlock.sh` run one mode each.
+Set `NTT_REPO_DIR` to an NTT checkout at `NTT_PINNED_COMMIT` (`ntt_offline_lib.sh`).
+Each script prints its steps as `== N.` lines.
 
 ### Pause by VAA
 
-`ntt_pause_by_vaa.sh` uses the deployment of `ntt_lock_unlock_gg.sh`. The message fee must be 0.
-A relayer on `sv` submits each VAA (NTT governance action 5, `SetPausedByGovernance`).
-`node/hack/canton_localnet_vaa -kind ntt-set-paused` makes the VAA.
-
-| Step | Result |
-| --- | --- |
-| 1 | `SetPausedByVaa` pauses the manager. The `configEpoch` increases by 1. |
-| 2 | A `Transfer` on the paused manager fails with `ntt: deployment is paused`. |
-| 3 | The same pause VAA again fails with `digest already consumed`. |
-| 4 | A new unpause VAA for the `configEpoch` before the pause fails with `ntt governance: wrong config epoch`. |
-| 5 | `SetPausedByVaa` unpauses the manager. The `configEpoch` increases by 1. |
+`ntt_pause_by_vaa.sh` pauses and unpauses the deployment of `ntt_lock_unlock_gg.sh` with NTT governance action 5.
 
 ### Admin handoff from guardianGovernance by VAA
 
-`ntt_admin_handoff_by_vaa.sh` uses the deployment of `ntt_lock_unlock_gg.sh`. The message fee must be 0.
-Run it after `ntt_pause_by_vaa.sh` and after the checks that need the deployment of `ntt_lock_unlock_gg.sh`.
-After this script, `guardianGovernance` is not the admin of that deployment. Run `ntt_lock_unlock_gg.sh` again for a new one.
-`node/hack/canton_localnet_vaa -kind ntt-propose-admin` makes the VAA (NTT governance action 6, `ProposeAdminTransferByGovernance`).
+`ntt_admin_handoff_by_vaa.sh` moves the admin role of the deployment of `ntt_lock_unlock_gg.sh` from `guardianGovernance` with NTT governance action 6.
+Run it after `ntt_pause_by_vaa.sh`.
 
-| Step | Result |
-| --- | --- |
-| 1 | A user on `app-user` locks 2 CC. The reserve of `nttCustody` is not empty. |
-| 2 | A new local party on `app-provider` gets an Amulet `TransferPreapproval`. |
-| 3 | `ProposeAdminTransferByVaa` with `guardianGovernance` as the new admin fails with `ntt governance: the new admin is guardianGovernance`. |
-| 4 | `ProposeAdminTransferByVaa` sets `pendingAdmin` to the new party. The `configEpoch` increases by 1. |
-| 5 | The new party submits `AcceptAdminTransfer`. The tracked reserve moves from `nttCustody` to the new party. The tracked holdings of the new party add up to the `LockedLedger` balance exactly. The new party is the admin and the reserve custodian. `pendingAdmin` is empty. The `configEpoch` increases by 1. |
-
-The script records the new deployment state in the `lockUnlockHandedOff` entry of `ntt-contracts.json`.
-
-### Emitter retirement
+## Emitter retirement
 
 `core_retire_emitter.sh` needs a LocalNet after `gg_genesis.sh`.
 A new local party on `sv` is the owner. It pays the registration fee and, above fee 0, the message fee.
@@ -951,160 +753,6 @@ A new local party on `sv` is the owner. It pays the registration fee and, above 
 | 4 | `RetireEmitter` archives the `Emitter` and creates no `Emitter`. No active `Emitter` has the retired address. |
 | 5 | `PublishMessage` on the retired contract ID fails with `CONTRACT_NOT_FOUND`. |
 | 6 | A second `RegisterEmitter` of the owner gets a higher emitter ID and a different address. |
-
-Run order of these scripts after the NTT end-to-end run:
-
-```bash
-canton/localnet/ntt_lock_unlock_gg.sh
-canton/localnet/ntt_pause_by_vaa.sh
-canton/localnet/ntt_admin_handoff_by_vaa.sh
-canton/localnet/core_retire_emitter.sh
-```
-
-## Disclosure service on a separate gateway (T1)
-
-`gateway_t1.sh` runs the NTT disclosure service in its own container.
-The service reads the JSON Ledger API of `app-provider` through a mutual-TLS proxy.
-The service gets the core contracts from the core disclosure service (`guardiand canton-disclosure-service`).
-A relayer on `app-user` uses only the sets of the service.
-The relayer is not a stakeholder of `NttManager`, `CoreState` or `LockedLedger`.
-
-| Container | Networks | Function |
-| --- | --- | --- |
-| `t1-disclosure-gateway` | `gateway-net` | Disclosure service. Reads as `guardianGovernance` and `nttCustody`. |
-| `t1-ledger-proxy` | `localnet`, `gateway-net` | nginx. Requires a client certificate of the T1 CA. Forwards to `canton:3975`. |
-| `t1-gateway-edge` | `gateway-edge-net`, `gateway-net` | nginx. Publishes the service on `127.0.0.1:7599`. |
-| `t1-core-disclosure-proxy` | `localnet`, `gateway-net` | nginx. Ends TLS on port 7444 with a certificate of the T1 CA. Forwards only `GET /v1/` to `host.docker.internal:7660`. |
-| `t1-core-auth-proxy` | `localnet` | nginx. Adds the JWT of `core-disclosure-reader` to each gRPC call. Forwards to `canton:3901`. Publishes `127.0.0.1:7662`. |
-
-The core disclosure service is a process on the host, not a container.
-It listens on `127.0.0.1:7660` and has its status port on `127.0.0.1:7661`.
-It reads `app-provider` as `guardianGovernance` through `t1-core-auth-proxy`.
-`up` builds `guardiand` from this checkout into `$LOCALNET_STATE_DIR/gateway-t1/guardiand`.
-The pid file is `$LOCALNET_STATE_DIR/gateway-t1/core-disclosure-service.pid`.
-The log goes to `$LOCALNET_STATE_DIR/evidence/gateway-t1/`.
-
-The disclosure service gets `--core-disclosure-url https://t1-core-disclosure-proxy:7444`.
-The service reads this URL with the system roots.
-Thus the container sets `SSL_CERT_FILE` to the T1 CA certificate.
-
-`gateway-net` is an internal network.
-On Docker Desktop, a container on a normal bridge network can connect to `host.docker.internal`.
-It then reaches the LocalNet ports and the core disclosure service that bind to 127.0.0.1.
-The core disclosure path needs Docker Desktop.
-On a different Docker engine, `up` stops with the message `the core proxy does not reach the core disclosure service on the host`.
-
-The ledger user `disclosure-gateway` has only `CanReadAs` for `guardianGovernance` and `nttCustody`.
-The CA, the certificates and the token go to `$LOCALNET_STATE_DIR/gateway-t1`.
-
-### Prerequisites
-
-- `ntt_governance.sh`, `ntt_burn_mint.sh` and `ntt_lock_unlock_gg.sh` ran.
-- `gg_operator_independence.sh 0 1` ran.
-- Go 1.26.10 with the Go module cache of `node`. `up` builds `guardiand` with `GOFLAGS=-mod=readonly` and `GOPROXY=off`.
-- A disclosure service image from commit `b3c67c10` (#98) of the NTT repository or later. From that commit, the service requires `--core-disclosure-url`. Build the image in the NTT repository:
-
-  ```bash
-  docker build -t disclosure-service:ntt-<commit> canton/disclosure/service
-  ```
-
-- A disclosure service image from `canton/disclosure/service/Dockerfile` of the NTT repository, commit `3902ace` or later. From that commit, the service writes `managerId` as a JSON string of the canonical decimal, as the JSON Ledger API writes a Daml `Int`. Check C3 compares the string. An image before `3902ace` fails C3.
-  The image must have the role flags (`--guardian-governance-party`, `--ntt-custody-party`) and `--behind-edge-proxy`.
-  An image from `3902ace` or later has no `/v1/disclosures` route.
-- A disclosure service image from NTT commit `f0caeaf4` or later.
-  This image gives each custody holding that the `LockedLedger` tracks as the role `tracked custody Holding <index>`.
-  An earlier image gives the role `custody pot Holding`, and C7 fails.
-  For commit `d036ca19`, build the image in the NTT repository:
-
-  ```bash
-  docker build -t disclosure-service:ntt-d036ca19 canton/disclosure/service
-  ```
-
-### Procedure
-
-1. Start the gateway:
-
-   ```bash
-   DISCLOSURE_SERVICE_IMAGE=<image> canton/localnet/gateway_t1.sh up
-   ```
-
-2. Run the checks:
-
-   ```bash
-   canton/localnet/gateway_t1.sh check
-   ```
-
-3. Make sure that the last line of the output is `gateway_t1.sh check: PASS`.
-
-4. Stop the gateway and the core disclosure service:
-
-   ```bash
-   canton/localnet/gateway_t1.sh down
-   ```
-
-`up` stops if a T1 container or the pid file exists. Run `down` first.
-`up` checks the core disclosure service at three points:
-
-1. `/v1/readyz` of the core disclosure service gives HTTP 200.
-2. `/v1/readyz` through `t1-core-disclosure-proxy` gives HTTP 200 with the T1 CA.
-3. The `register` flow of the disclosure service gives HTTP 200.
-
-NOTE: The token of `core-disclosure-reader` in `t1-core-auth-proxy` is valid for 24 hours.
-After this time, run `down`, then `up`.
-
-### Checks
-
-| Check | Result |
-| --- | --- |
-| C1 | The proxy accepts the gateway client certificate. It refuses a request with no client certificate, and a certificate of a different CA, with HTTP 400. |
-| C2 | From `gateway-net`, a direct connection to the participant ports fails. A connection to the proxy succeeds. |
-| C3 | `/v1/healthz` and `/v1/readyz` give only a status. The index lists five routes: `/v1`, `/v1/healthz`, `/v1/readyz`, `/v1/managers`, `/v1/flows/{flow}`. Other paths get HTTP 404, for example `/v1/disclosures`. `/v1/managers` lists the deployments. Each `managerId` is a JSON string of the canonical decimal. The `register` flow takes `admin`, `instrument-admin` and `instrument-id`. It returns the four genesis roots of `guardianGovernance` of the pinned packages: `NttGovernance`, `EmitterRegistry`, `ReplayRootRegistry` and `CoreState`. It also returns the node of the claimed-roots tree that covers the claim namespace. The service calculates this namespace from the three parameters and the next manager ID of `NttGovernance`. The response field `claimNamespace` is equal to `ntt_namespace_for` of the same inputs. The response field `managerId` is a JSON string. It is equal to the next manager ID of `NttGovernance`. The response field `missing` is empty. A request with the removed `namespace` parameter gets HTTP 400. A request without one of the three parameters gets HTTP 400. A malformed `admin` gets HTTP 400. A request with `gg`, `by-vaa=true` and an `instrument-admin` other than `gg` gets HTTP 400. The error is `disclosure-service: instrument-admin must be gg when by-vaa=true`. The same request with `gg` as `instrument-admin` gets HTTP 200 and also returns the `canonical CoinFactory` of `gg`. |
-| C4 | The relayer sees no `NttManager`, `CoreState` or `LockedLedger`. |
-| C5 | The relayer submits `Mint` on the burn/mint deployment. |
-| C6 | A user on `app-user` locks Canton Coin with `Transfer` on the deployment of `ntt_lock_unlock_gg.sh`. |
-| C7 | The relayer gets each `tracked custody Holding <index>` of the release set, in index order. The relayer gives these holdings to the Scan transfer factory as input holdings. The relayer submits `Release`. The recipient receives Canton Coin from the `nttCustody` reserve. |
-| C8 | A `Release` with the set from before C7 fails with `LOCAL_VERDICT_INACTIVE_CONTRACTS`. A new set succeeds. |
-
-For Canton Coin, the service names the committed `TransferFactory` and the `TransferPreapproval` as `missing`.
-The relayer gets these contracts and the choice context from the Amulet registry API of Scan.
-
-NOTE: The service keeps ledger reads for `--cache-ttl` (default 5 seconds).
-After a rejection for an inactive contract, get the set again after this time.
-
-### CIP-0056 registry API check
-
-`registry_api_check.sh` starts one disclosure service container on the `localnet` network.
-The service serves the CIP-0056 registry API (v1) for the instruments of `guardianGovernance`.
-The script removes the container when it stops.
-
-Prerequisites:
-
-- `ntt_burn_mint.sh` ran.
-- `gateway_t1.sh up` ran. The service reads the participant through the `t1-ledger-proxy` container with mutual TLS.
-  The service sends a token only over HTTPS or to a loopback address.
-  The service gets the core contracts through `t1-core-disclosure-proxy` from the core disclosure service of `gateway_t1.sh up`.
-  Before the start, the script checks that `/v1/readyz` through this proxy gives HTTP 200.
-- `DISCLOSURE_SERVICE_IMAGE` names an image of the disclosure service with the registry API.
-- `NTT_GUARDIAN_SET_INDEX` and `NTT_GUARDIAN_KEY_INDICES` give the current guardian set of `CoreState`.
-
-Procedure:
-
-1. Run the check:
-
-   ```bash
-   DISCLOSURE_SERVICE_IMAGE=<image> canton/localnet/registry_api_check.sh
-   ```
-
-2. Make sure that the last line of the output starts with `registry_api_check.sh: PASS`.
-
-The script does these steps:
-
-1. A relayer mints the bridged token to party A on `app-user` with the mint flow of the service.
-2. A is not a stakeholder of the `CoinFactory`.
-   A sends tokens to party B with only the responses of the registry API.
-3. The first transfer is an offer. B accepts it with the accept choice context.
-4. B creates a `TransferPreapproval`. The second transfer is direct.
-5. The script checks `totalSupply` before the mint, after the mint and after the transfers.
 
 ## Core disclosure service check
 
@@ -1176,11 +824,3 @@ The change stays until you reset LocalNet.
 
 The evidence is in `../localnet-state/evidence/disclosure-service/<subcommand>-<UTC time>/`.
 `results.jsonl` has one line for each check row. The other files contain the measurements and the service logs.
-
-## Core package upgrade rehearsal
-
-This directory no longer has the rehearsal of the `wormhole-core` upgrade from 0.6.0 to 0.7.0.
-It needs a LocalNet with a 0.6.0 genesis, and no current LocalNet has one.
-Section 7.5 of `canton/README.md` gives the results of that rehearsal.
-The tag `canton/core-0.6-0.8.2-dars` (commit `1e5bf52f07`) has the script `core_upgrade_rehearsal.sh` and this section.
-`watcher_harness_lib.sh` keeps the canary gate of the rehearsal.

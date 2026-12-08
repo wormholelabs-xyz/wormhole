@@ -76,8 +76,6 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 | Party IDs of `guardianGovernance`, `feeCustody` and `nttCustody` | Wormhole Labs | Exist only after the setup ceremony in step 9. |
 | Genesis parameter file | Wormhole Labs, as genesis coordinator | The agreed parameters you compare the genesis offer against in step 11. |
 
-The network's migration ID is no longer needed in the values files (since Splice 0.6.8).
-
 ### You provision
 
 | Item | Requirement |
@@ -382,14 +380,16 @@ All guardians must host the parties before genesis. Whether a guardian that is n
 
 A package can run in a bridge transaction only if every guardian participant has vetted it. One guardian that has not vetted a package blocks every transaction that uses it, so your vetting decision is part of the bridge's trust model.
 
-The packages, at the versions current on 2026-11-30:
+The packages:
 
-| Package | Version | What it is |
-|---|---|---|
-| `wormhole-core` | 0.12.3 | The core bridge. |
-| `ntt` | 0.7.0 | Native Token Transfers. |
-| `wormhole-genesis` | 0.3.0 | The one-time genesis offer. Its code runs once with the authority of all three guardian parties, so this is the vetting decision that matters most. |
-| `token-cip0056` | **TBD** | The token used for Wormhole-minted assets. |
+| Package | What it is |
+|---|---|
+| `wormhole-core` | The core bridge. The approved list of `guardiand` contains version 0.15.0. |
+| `ntt` | Native Token Transfers. |
+| `wormhole-genesis` | The one-time genesis offer. Its code runs once with the authority of all three guardian parties, so this is the vetting decision that matters most. |
+| `token-cip0056` | The token used for Wormhole-minted assets. |
+
+The package list of each network gives the version and package ID of each package. The LocalNet list is `canton/guardian/packages.localnet.json`.
 
 They also depend on the Splice token-standard interface packages (`splice-api-token-*`); vet the IDs they depend on. Wormhole Labs publishes the exact package IDs for each network.
 
@@ -449,7 +449,7 @@ After genesis:
 |---|---|
 | `--cantonRPC` | `host:port` of your participant's Ledger API (gRPC). |
 | `--cantonPackageID` | The `wormhole-core` package ID. Mandatory. |
-| `--cantonPackageVersion` | The version of that package, for example `0.12.3`. Mandatory. |
+| `--cantonPackageVersion` | The version of that package, for example `0.15.0`. Mandatory. |
 | `--cantonReadAsParty` | The `guardianGovernance` party ID. Mandatory. |
 | `--cantonAuthTokenURL` | Your OIDC provider's token endpoint. Must be an `https` URL. |
 | `--cantonAuthClientID` | The watcher client ID. |
