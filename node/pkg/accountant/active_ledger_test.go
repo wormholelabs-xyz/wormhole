@@ -546,3 +546,50 @@ func TestSolanaRecordRequiresTxIDOfSupportedLength(t *testing.T) {
 		}
 	}
 }
+
+func TestDecideAccountantStartup(t *testing.T) {
+	ledgers := []Ledger{LedgerUnset, LedgerWormchain, LedgerSolana}
+	ledgerConfigured := func(requested Ledger, wormchain bool, solana bool) bool {
+		switch requested {
+		case LedgerWormchain:
+			return wormchain
+		case LedgerSolana:
+			return solana
+		}
+		return true
+	}
+	caseCount := 0
+	for _, requestedWTT := range ledgers {
+		for _, requestedNTT := range ledgers {
+			for backendBits := range 1 << 5 {
+				requested := ActiveLedgers{WTT: requestedWTT, NTT: requestedNTT}
+				configured := ConfiguredBackends{
+					WormchainWTT:     backendBits&1 != 0,
+					WormchainNTT:     backendBits&2 != 0,
+					SolanaWTT:        backendBits&4 != 0,
+					SolanaNTT:        backendBits&8 != 0,
+					SolanaConnection: backendBits&16 != 0,
+				}
+				label := fmt.Sprintf("%+v %+v", requested, configured)
+				startup, err := DecideAccountantStartup(requested, configured)
+
+				switch {
+				case !ledgerConfigured(requestedWTT, configured.WormchainWTT, configured.SolanaWTT) ||
+					!ledgerConfigured(requestedNTT, configured.WormchainNTT, configured.SolanaNTT):
+					assert.Error(t, err, label)
+				case configured == ConfiguredBackends{}:
+					require.NoError(t, err, label)
+					assert.Equal(t, AccountantStartupDisabled, startup, label)
+				default:
+					require.NoError(t, err, label)
+					assert.Equal(t, AccountantStartupEnabled, startup, label)
+				}
+				if err == nil && startup == AccountantStartupDisabled {
+					assert.Equal(t, ActiveLedgers{}, requested, "a disabled accountant has no active ledger request: %s", label)
+				}
+				caseCount++
+			}
+		}
+	}
+	assert.Equal(t, 288, caseCount)
+}

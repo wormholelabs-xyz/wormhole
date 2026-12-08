@@ -72,6 +72,38 @@ func checkActiveLedgerEnabled(family string, active Ledger, wormchainEnabled boo
 	return nil
 }
 
+// ConfiguredBackends states which accountant backends the guardian flags configure.
+type ConfiguredBackends struct {
+	WormchainWTT     bool
+	WormchainNTT     bool
+	SolanaWTT        bool
+	SolanaNTT        bool
+	SolanaConnection bool
+}
+
+// AccountantStartup is whether the guardian runs an accountant.
+type AccountantStartup uint8
+
+const (
+	AccountantStartupDisabled AccountantStartup = iota
+	AccountantStartupEnabled
+)
+
+// DecideAccountantStartup returns an error if requested names a ledger that configured lacks
+// for that family. Otherwise the accountant is disabled only if configured is empty.
+func DecideAccountantStartup(requested ActiveLedgers, configured ConfiguredBackends) (AccountantStartup, error) {
+	if err := checkActiveLedgerEnabled("WTT", requested.WTT, configured.WormchainWTT, configured.SolanaWTT); err != nil {
+		return AccountantStartupDisabled, err
+	}
+	if err := checkActiveLedgerEnabled("NTT", requested.NTT, configured.WormchainNTT, configured.SolanaNTT); err != nil {
+		return AccountantStartupDisabled, err
+	}
+	if configured == (ConfiguredBackends{}) {
+		return AccountantStartupDisabled, nil
+	}
+	return AccountantStartupEnabled, nil
+}
+
 // resolveActiveLedgersFromConfig resolves both families from the static configuration, so
 // FeatureString agrees with Start.
 func (acct *Accountant) resolveActiveLedgersFromConfig(requested ActiveLedgers) ActiveLedgers {
