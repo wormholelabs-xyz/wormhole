@@ -77,7 +77,7 @@ theorem totalIndex_eq {α : Type} [DamlLF.DamlType α] :
           rw [hrest]
           simp only [listElementAt]
           have hpos : ¬ index - 1 < 0 := by omega
-          simp only [hpos, hneg, if_false]
+          simp only [hpos, hneg, ite_false]
           congr 1
           have : index.toNat = (index - 1).toNat + 1 := by omega
           rw [this]; rfl

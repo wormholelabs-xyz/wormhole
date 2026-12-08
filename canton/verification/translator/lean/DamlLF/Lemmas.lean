@@ -46,9 +46,21 @@ theorem compareInt_ok (left right : Int) :
 @[simp] theorem equal_int (left right : Int) : equal (α := Int) left right = .ok (decide (left = right)) := by
   simp only [equal, compareInt_ok]
   by_cases h : left = right
-  · subst h; simp [Int.compare_eq_eq.mpr rfl]; rfl
+  · subst h; simp; rfl
   · have hne : compare left right ≠ .eq := fun hc => h (Int.compare_eq_eq.mp hc)
     cases hc : compare left right <;> simp_all <;> rfl
+
+@[simp] theorem equal_string (left right : String) :
+    equal (α := String) left right = .ok (decide (left = right)) := by
+  have hcompare : equal (α := String) left right = .ok (compare left right == .eq) := rfl
+  rw [hcompare]
+  by_cases h : left = right <;> simp [h]
+
+@[simp] theorem lessEq_timestamp (left right : Timestamp) :
+    lessEq (α := Timestamp) left right = .ok (decide (left.microseconds ≤ right.microseconds)) := by
+  have := lessEq_int left.microseconds right.microseconds
+  simp only [lessEq] at this ⊢
+  exact this
 
 end Builtin
 end DamlLF
