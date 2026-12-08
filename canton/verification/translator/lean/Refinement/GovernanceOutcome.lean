@@ -194,4 +194,35 @@ theorem checkGovernanceKeepsGenesisFields_agrees (before after : State.CoreState
   by_cases hrecipient : after.feeRecipient.text = before.feeRecipient.text <;>
     simp [hrecipient, assertEither, ResultsAgree]
 
+theorem checkOnlySetMessageFeeChangesTheMessageFee_agrees (before after : State.CoreState)
+    (action : Governance.GovernanceAction) (vaaTimestampSeconds : Int) :
+    ∃ result, DamlLF.bindM (DamlLF.bindM (DamlLF.bindM
+          (State.checkOnlySetMessageFeeChangesTheMessageFee before) (fun withAfter => withAfter after))
+          (fun withAction => withAction action)) (fun withTimestamp => withTimestamp vaaTimestampSeconds)
+        = .ok result ∧
+      ResultsAgree result
+        (VaaGovernance.checkOnlySetMessageFeeChangesTheMessageFee (handCoreState before) (handCoreState after)
+          (handGovernanceAction action) vaaTimestampSeconds) := by
+  simp only [State.checkOnlySetMessageFeeChangesTheMessageFee, DamlLF.pureM_eq, DamlLF.bindM_ok]
+  cases action <;>
+  simp only [DamlLF.pureM_eq, DamlLF.bindM_ok,
+    DA.Internal.Prelude.«$$c$u003e$u003e$u003d1», assertMsgEitherWithMessage_eq, DamlLF.Builtin.equal_int,
+    State.«$$$$sc_checkOnlySetMessageFeeChangesTheMessageFee_1», optionalIntEqual_eq,
+    State.«$$$$sc_checkOnlySetMessageFeeChangesTheMessageFee_3», optionalIntGreater_eq,
+    State.«$$$$sc_checkOnlySetMessageFeeChangesTheMessageFee_5», State.«$$$$sc_checkOnlySetMessageFeeChangesTheMessageFee_6»,
+    State.«$$$$sc_checkOnlySetMessageFeeChangesTheMessageFee_7», VaaGovernance.checkOnlySetMessageFeeChangesTheMessageFee,
+    VaaGovernance.assertMsg, handCoreState, handGovernanceAction]
+  case «SetMessageFee'» action =>
+    by_cases hfee : after.messageFee = action.fee <;> simp [hfee, assertEither, ResultsAgree, bind, Except.bind]
+    by_cases htimestamp : after.messageFeeGovernanceTimestampSeconds = some vaaTimestampSeconds <;>
+      simp [htimestamp, assertEither, ResultsAgree, bind, Except.bind]
+    all_goals
+      cases VaaGovernance.optionalIsGreaterThan (some vaaTimestampSeconds) before.messageFeeGovernanceTimestampSeconds <;>
+        simp [assertEither, ResultsAgree, bind, Except.bind]
+  all_goals
+    by_cases hfee : after.messageFee = before.messageFee <;> simp [hfee, assertEither, ResultsAgree, bind, Except.bind]
+    all_goals
+      by_cases htimestamp : after.messageFeeGovernanceTimestampSeconds = before.messageFeeGovernanceTimestampSeconds <;>
+        simp [htimestamp, assertEither, ResultsAgree, bind, Except.bind]
+
 end Refinement
