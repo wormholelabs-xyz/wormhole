@@ -1,5 +1,6 @@
 import Refinement.NttLedgerEmits
 import Refinement.NttManagerEmits
+import Refinement.NttPins
 
 /-! Axiom audit of the NTT refinement theorems. The core and NTT generated trees share structure names, so one file
 cannot import both. -/
@@ -50,3 +51,38 @@ cannot import both. -/
 #print axioms Refinement.NttManager.transferAdmin_children_within_emits
 #print axioms Refinement.NttManager.registerManager_children_within_emits
 #print axioms Refinement.NttManager.registerManagerByVaa_children_within_emits
+#print axioms Refinement.DirectChildren.bind_within_after
+#print axioms Refinement.NttPins.ranOk_fetched
+#print axioms Refinement.NttPins.ranOk_asserted
+#print axioms Refinement.NttPins.setPeer_publishes_on_own_transceiver
+#print axioms Refinement.NttPins.setPeerByVaa_publishes_on_own_transceiver
+#print axioms Refinement.NttPins.transfer_publishes_on_own_transceiver
+#print axioms Refinement.NttPins.ranOk_resolveLedger
+#print axioms Refinement.NttPins.transfer_writes_own_ledger
+#print axioms Refinement.NttPins.release_writes_own_ledger
+#print axioms Refinement.NttPins.consolidateCustody_writes_own_ledger
+#print axioms Refinement.NttPins.topUpCustody_writes_own_ledger
+#print axioms Refinement.NttPins.replaceCustodyByDonation_writes_own_ledger
+#print axioms Refinement.NttPins.replaceCustodyHoldings_writes_own_ledger
+#print axioms Refinement.NttPins.adoptCustodyHoldings_writes_own_ledger
+#print axioms Refinement.NttPins.mint_deposits_on_own_instrument
+#print axioms Refinement.NttPins.setFactoryByVaa_commits_canonical_factory
+#print axioms Refinement.NttPins.notEqual_party_eq
+#print axioms Refinement.NttPins.transferFactoryTransfer_controllers
+#print axioms Refinement.NttPins.release_transfer_sender_is_not_guardianGovernance
+#print axioms Refinement.NttPins.transfer_transfer_sender_is_not_guardianGovernance
+#print axioms Refinement.NttPins.consolidateCustody_transfer_sender_is_not_guardianGovernance
+#print axioms Refinement.NttPins.topUpCustody_transfer_sender_is_not_guardianGovernance
+#print axioms Refinement.NttPins.replaceCustodyByDonation_transfer_sender_is_not_guardianGovernance
+#print axioms Refinement.NttPins.replaceCustodyHoldings_transfer_sender_is_not_guardianGovernance
+#print axioms Refinement.NttPins.adoptCustodyHoldings_transfer_sender_is_not_guardianGovernance
+#print axioms Refinement.NttPins.transferAdmin_transfer_sender_is_not_guardianGovernance
+#print axioms Refinement.NttPins.emitterAddressEqual_eq
+#print axioms Refinement.NttPins.ranOk_verifyInboundTransfer
+#print axioms Refinement.NttPins.release_pays_out_only_from_configured_peer
+#print axioms Refinement.NttPins.mint_pays_out_only_from_configured_peer
+#print axioms Refinement.NttPins.reserveCustodianFor_eq
+#print axioms Refinement.NttPins.transferAdmin_creates_successor
+#print axioms Refinement.NttPins.addInt64_ok
+#print axioms Refinement.NttPins.registerManager_registers_under_own_root
+#print axioms Refinement.NttPins.registerManagerByVaa_registers_under_own_root

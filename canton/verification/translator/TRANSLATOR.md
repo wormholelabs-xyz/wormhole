@@ -105,6 +105,7 @@ The runner does these steps:
 9. It runs 29 NTT choice steps on the Daml Script IDE ledger and records each transaction tree.
 10. It runs the same steps through the generated Lean ledger runtime. It compares the outcomes and the transaction trees with step 9.
 11. It disables the pin at `Manager.daml:540` in a copy of the generated Lean. Then it makes sure that step 10 fails.
+12. It compiles `Refinement/NttPins.lean` against the same copy. Only the `Manager.daml:540` lemma `ranOk_verifyInboundTransfer` must fail. Lean keeps a failed theorem as `sorryAx`, so the theorems that use it do not show an error.
 
 The runner builds the NTT DAR from a copy of `NTT_CANTON_DIR`.
 It writes nothing to that directory.
@@ -121,6 +122,7 @@ Results on core 0.15.0 and NTT 0.13.0:
 | NTT mutation check | Step 8 fails as expected. |
 | NTT choice steps | 29 of 29 agree (22 accepted, 7 rejected, 217 tree lines). |
 | Generated-Lean pin mutation | Step 10 fails as expected. |
+| Pin proofs on the mutation | Only `ranOk_verifyInboundTransfer` fails. |
 
 The choice scenarios use `ParseAndVerifyVAA`, `SubmitGovernance` and `VerifyAndConsume`.
 They include bad signatures, a short quorum, unsorted indices, an expired set, a replay, a wrong namespace and a wrong consumer.
@@ -314,6 +316,61 @@ No generated body has a direct child that `Emits` does not allow.
 The `CoreState` choices are `GetGuardianGovernance` and `VerifyAndConsumeGuardianGovernanceVAA`.
 The theorems hold for all values of `self`, `this` and the choice argument.
 
+### Load-bearing pins
+
+An exercised event records the exercised contract id, its stored payload and the encoded choice argument.
+The differential gives the same trees before and after this change.
+
+`RanOk action result` states that a run of `action` gave `result`.
+`bind_within_after` gives this fact to the continuation of a bind, and `children_step` uses it at each bind.
+`exerciseInterfaceChoice_within` gives the controllers computation of an interface choice.
+In `Refinement/NttPins.lean`, the `harvest_facts` tactic changes each `RanOk` fact to a plain form:
+
+- a fetch gives `FetchedAs templateId target payload`: a fetch of `target` returned `payload`;
+- an assertion gives `condition = .ok true`;
+- `resolveLedger`, `requireCanonicalFactory` and `verifyInboundTransfer` give the facts of their assertions.
+
+Each pin is the pinned-argument premise of an `Emits` rule in `DamlLedger/Conformance.lean`.
+The theorems hold for all values of `self`, `this` and the choice argument.
+
+| Pin | `Emits` rule | Statement |
+| --- | --- | --- |
+| `Manager.daml:419` | `managerWritesLedger` | Each `LockedLedger` choice is on a ledger that `resolveLedger` fetched. The ledger has the gg and the address of the manager. |
+| `Manager.daml:540` | None | Each direct child that is not a `CoreState` exercise comes after the peer check. |
+| `Manager.daml:627` | `managerPublishes` | `PublishMessage` is on a fetched emitter of the gg, with the transceiver emitter id of the manager. |
+| `Manager.daml:1005` | `managerPublishes` | The same statement for `Transfer`. |
+| `Manager.daml:935` | `managerRotatesFactory` | Each created `NttManager` has a factory that `requireCanonicalFactory` accepted. |
+| `Manager.daml:1274` | `managerDeposits` | `Deposit` is on a fetched pre-approval of the recipient for the instrument of the manager. |
+| `Cip56.daml:109` | `managerSpendsReserve`, `managerTakesDeposit` | No `TransferFactory_Transfer` child has the gg of the manager as a controller. |
+
+The peer check of `Manager.daml:540` compares the emitter of the consumed VAA with the configured peer transceiver.
+The `Pins` fields are `ledgerIsOwn`, `transceiverEmitterIsOwn`, `canonicalFactoryOnRotation`, `depositInstrumentIsOwn` and `transferSenderIsNotGuardianGovernance`.
+
+The theorems are:
+
+- `Manager.daml:419`: `*_writes_own_ledger` for seven choices. The choices are `Transfer`, `Release`, `ConsolidateCustody`, `TopUpCustody`, `ReplaceCustodyByDonation`, `ReplaceCustodyHoldings` and `AdoptCustodyHoldings`.
+- `Manager.daml:540`: `release_pays_out_only_from_configured_peer` and `mint_pays_out_only_from_configured_peer`.
+- `Manager.daml:627`: `setPeer_publishes_on_own_transceiver` and `setPeerByVaa_publishes_on_own_transceiver`.
+- `Manager.daml:1005`: `transfer_publishes_on_own_transceiver`.
+- `Manager.daml:935`: `setFactoryByVaa_commits_canonical_factory`.
+- `Manager.daml:1274`: `mint_deposits_on_own_instrument`.
+- `Cip56.daml:109`: `*_transfer_sender_is_not_guardianGovernance` for the seven choices above and `TransferAdmin`.
+
+The creation checks go past the template id:
+
+- `transferAdmin_creates_successor` (`managerTransfersAdmin`): the new `NttManager` is the same deployment, with the new admin and the same factory. Its reserve custodian is the custodian for the new admin.
+- `registerManager_registers_under_own_root` and `registerManagerByVaa_registers_under_own_root`:
+  - the new `NttManager` has the gg, the custody party and the next id of the root (`governanceCreatesManager`);
+  - the new `NttManager` has epoch 0 and no pending admin;
+  - the new `LockedLedger` has the gg of the root (`governanceCreatesLedger`);
+  - the new root keeps the gg and the custody party (`governanceSucceeds`);
+  - the next id of the new root is the next id of the root plus 1;
+  - `TransceiverInit` is on a fetched emitter with the gg of the root as owner and gg (`governancePublishesTransceiverInit`).
+
+A `FetchedAs` fact is about the payload that the fetch returned.
+`DamlLedger` keeps one contract for each contract id (`World.store`).
+Thus the exercised contract is the fetched contract.
+
 `withBodyAuthorizers` keeps the parent's events and puts each event of a nested body below the parent.
 This has no effect on bodies that use the ledger operations of `Ledger.lean`.
 The differential gives the same trees before and after this change.
@@ -354,15 +411,14 @@ They do not prove them.
 2. `governanceOutcomeFor_refines` uses the hypothesis `GeneratedParsersAgree`.
    No theorem links the generated `parseVAA` and `parseGovernance` to the byte-level wire format.
 3. The ledger model in `Ledger.lean` does not model hosting, disclosure or party replication.
-4. The theorems in `NttManagerEmits.lean` check the template of each exercise. They also check its choice.
-   They do not check the target contract or the choice argument of an exercise.
-   These pins are on the target or the argument, and have no theorem:
-   - `Manager.daml:419`, `Manager.daml:1274`: the fetched ledger or pre-approval belongs to the manager;
-   - `Manager.daml:540`, `Manager.daml:627`, `Manager.daml:1005`: the emitter is the configured transceiver or peer;
-   - `Manager.daml:935`: the new factory is the canonical gg factory, a property of the ledger state;
-   - `Cip56.daml:109`: the transfer sender is not the guardian governance party.
-   A proof of these pins needs the target payload in the exercised event and facts from earlier assertions.
-   `TransferAdmin` and the two `RegisterManager` choices check only the template of each creation.
+4. The pin theorems use the `DamlLedger` rule of one contract for each contract id.
+   The runtime does not prove that a stored payload stays the same between a fetch and an exercise.
+   A foreign interface instance can change the ledger state in `runForeign`.
+   Other limits of the pin theorems:
+   - `TransferAdmin` exercises `SetAdmin` on the ledger that `SetCustodyHoldings` returns. No pin theorem covers this target.
+   - `setFactoryByVaa_commits_canonical_factory` states that `requireCanonicalFactory` accepted the factory. No theorem relates this to `W.store newFactory = some (.canonicalCoinFactory gg)`.
+   - The `RegisterManager` checks do not cover the manager address, the namespace, the factory, the instrument or the transceiver emitter id.
+   - No theorem maps runtime events to `DamlLedger` transaction nodes. The pin table gives the relation.
 5. The NTT choice differential has no step for `SetPausedByVaa`, `SetPeerByVaa`, `ProposeAdminTransferByVaa`, `RetractAdminTransfer` and `Revoke`.
 6. A Daml `error` stops the whole Daml Script. The differential cannot include such a case, for example a `configEpoch` of 2^63.
 7. Fuel is an upper bound on recursion depth. A run that hits the bound gives `outOfFuel`, and Canton gives a result.

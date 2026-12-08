@@ -11,6 +11,7 @@
 #   9. Run the NTT choice steps on the Daml Script IDE ledger: outcomes, transaction trees, final state.
 #  10. Replay the same steps through the generated NTT choices and compare.
 #  11. Mutation check: disable the Manager.daml:540 pin in a copy of the generated Lean; step 10 must fail.
+#  12. On the same copy, the pin proofs must fail in the Manager.daml:540 lemma ranOk_verifyInboundTransfer and nowhere else.
 # Needs python3, dpm and lake. Build the core DAR first: `cd canton && dpm build --all`.
 # The NTT DAR is built from a copy of NTT_CANTON_DIR (the canton/ folder of the NTT branch; its ntt/ and dars/).
 # LEAN_BIN, DPM_BIN and NTT_CANTON_DIR override the defaults.
@@ -123,4 +124,24 @@ fi
 grep -q "FAIL reject Release wrong emitter (Manager.daml:540): Lean 'accepted'" "$work_dir/ntt-mutant.log" \
   || { echo "FAIL: the pin mutation failed for another reason" >&2; tail -5 "$work_dir/ntt-mutant.log" >&2; exit 1; }
 echo "disabled pin detected"
+
+echo "== 12. pin proofs against the generated-Lean pin mutation"
+(cd "$MUTANT_LEAN_DIR" && PATH="$LEAN_PATH" lake build Refinement.NttManagerEmits 2>&1 | tail -1)
+if (cd "$MUTANT_LEAN_DIR" && PATH="$LEAN_PATH" lake env lean Refinement/NttPins.lean) \
+  > "$work_dir/ntt-pins-mutant.log" 2>&1; then
+  echo "FAIL: the pin proofs accepted generated Lean with the Manager.daml:540 pin disabled" >&2
+  exit 1
+fi
+failing_theorems="$(grep -o '^Refinement/NttPins.lean:[0-9]*:[0-9]*: error' "$work_dir/ntt-pins-mutant.log" \
+  | cut -d: -f2 | sort -un | while read -r error_line; do
+      awk -v target="$error_line" 'NR <= target && /^theorem / { name = $2 } NR == target { print name; exit }' \
+        "$MUTANT_LEAN_DIR/Refinement/NttPins.lean"
+    done | sort -u | tr '\n' ' ')"
+readonly EXPECTED_FAILING_THEOREMS="ranOk_verifyInboundTransfer "
+if [ "$failing_theorems" != "$EXPECTED_FAILING_THEOREMS" ]; then
+  echo "FAIL: expected only the Manager.daml:540 pin lemma to fail, got: $failing_theorems" >&2
+  tail -20 "$work_dir/ntt-pins-mutant.log" >&2
+  exit 1
+fi
+echo "pin proofs reject the disabled pin: $failing_theorems"
 echo "translator differential run passed"
