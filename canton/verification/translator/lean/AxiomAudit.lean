@@ -1,4 +1,5 @@
 import Refinement.VerifyVaa
+import Refinement.TrieConsume
 
 /-! Axiom audit of the refinement theorems. Run with `lake env lean AxiomAudit.lean`. -/
 
@@ -32,3 +33,28 @@ import Refinement.VerifyVaa
 #print axioms Refinement.verifyVAA_refines
 #print axioms DamlLF.Builtin.equal_string
 #print axioms DamlLF.Builtin.lessEq_timestamp
+#print axioms Refinement.textLength_eq
+#print axioms Refinement.textDrop_eq
+#print axioms Refinement.textTake_eq
+#print axioms Refinement.textIsPrefixOf_eq
+#print axioms Refinement.checkIsLowercaseHex_eq
+#print axioms Refinement.vaaDigestWellFormedCall_eq
+#print axioms Refinement.prefixParseOrAbortCall_accepts
+#print axioms Refinement.prefixParseOrAbortCall_rejects
+#print axioms Refinement.suffixParseOrAbortCall_accepts
+#print axioms Refinement.suffixParseOrAbortCall_rejects
+#print axioms Refinement.hexOf_injective
+#print axioms Refinement.exists_hexOf_of_isLowercaseHex
+#print axioms Refinement.explodedText_hexOf_prefix_iff
+#print axioms Refinement.suffixMemberCall_eq
+#print axioms Refinement.suffixInsertCall_eq
+#print axioms Refinement.suffixSize_eq
+#print axioms Refinement.suffixToList_eq
+#print axioms Refinement.insertSuffixEntry_sorted
+#print axioms Refinement.bucketAddCall_holds
+#print axioms Refinement.foldl_bucketAdd_holds
+#print axioms Refinement.consumeDigestIntoTrieNode_refines
+#print axioms Refinement.generatedConsume_rejects_malformed_digest_text
+#print axioms Refinement.exists_digest_of_wellFormed_digest_text
+#print axioms Refinement.hand_split_has_16_children_and_cover
+#print axioms Refinement.generated_split_has_16_children_and_cover
