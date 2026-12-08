@@ -463,6 +463,12 @@ func TestLookupSingletonRejectsReplayNodeTemplate(t *testing.T) {
 // genesisUsedBytes is the byte count of testGenesisSingletons.
 const genesisUsedBytes = int64(len(singletonTemplates)) * (testSingletonBlobBytes + indexEntryOverheadBytes)
 
+// testReplayNodeRoomBytesOf is the bytes that budgeted ReplayNodes can use beside the genesis singletons: the replay
+// node byte budget, or the cap left by the singletons when they exceed the reserve.
+func testReplayNodeRoomBytesOf(byteCapBytes int64) int64 {
+	return min(replayNodeByteBudgetBytesOf(byteCapBytes), byteCapBytes-genesisUsedBytes)
+}
+
 func TestByteCapBoundaries(t *testing.T) {
 	const byteCapBytes = int64(100_000)
 	warningThresholdBytes := (byteCapBytes*byteCapWarningPercent + 99) / 100
@@ -479,9 +485,9 @@ func TestByteCapBoundaries(t *testing.T) {
 	}{
 		{name: "warning threshold minus 1", totalBytesAfter: warningThresholdBytes - 1, expectedReadiness: IndexReadinessReady, expectLookupServed: true},
 		{name: "warning threshold", totalBytesAfter: warningThresholdBytes, expectedReadiness: IndexReadinessReadyNearByteCap, expectLookupServed: true},
-		{name: "replay node budget minus 1", totalBytesAfter: replayNodeByteBudgetBytes - 1, expectedReadiness: IndexReadinessReadyNearByteCap, expectLookupServed: true},
-		{name: "exactly the replay node budget", totalBytesAfter: replayNodeByteBudgetBytes, expectedReadiness: IndexReadinessReadyNearByteCap, expectLookupServed: true},
-		{name: "replay node budget plus 1", totalBytesAfter: replayNodeByteBudgetBytes + 1, expectRefused: true, expectedReadiness: IndexReadinessByteCapReached},
+		{name: "replay node budget minus 1", totalBytesAfter: genesisUsedBytes + replayNodeByteBudgetBytes - 1, expectedReadiness: IndexReadinessReadyNearByteCap, expectLookupServed: true},
+		{name: "exactly the replay node budget", totalBytesAfter: genesisUsedBytes + replayNodeByteBudgetBytes, expectedReadiness: IndexReadinessReadyNearByteCap, expectLookupServed: true},
+		{name: "replay node budget plus 1", totalBytesAfter: genesisUsedBytes + replayNodeByteBudgetBytes + 1, expectRefused: true, expectedReadiness: IndexReadinessByteCapReached},
 		{name: "cap plus 1", totalBytesAfter: byteCapBytes + 1, expectRefused: true, expectedReadiness: IndexReadinessByteCapReached},
 	}
 	for _, testCase := range testCases {

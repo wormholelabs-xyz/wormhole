@@ -63,7 +63,7 @@ func init() {
 	cantonDisclosurePlaintext = flags.Bool("unsafePlaintext", false, "Dial the Ledger API without TLS (local sandbox only)")
 	cantonDisclosureListenAddress = flags.String("listenAddress", "", "HTTP listen address of the disclosure routes (host:port). Put an edge proxy for TLS and rate limits in front of it")
 	cantonDisclosureStatusAddress = flags.String("statusAddr", "127.0.0.1:6061", "Listen address of /metrics (host:port); empty disables it. Do not expose it through the edge proxy")
-	cantonDisclosureIndexByteCapBytes = flags.Int64("indexByteCapBytes", cantondisclosure.ProductionIndexByteCapBytes, "Byte cap of the in-memory index: blobs plus a fixed overhead per contract. ReplayNodes use at most 90% of the cap; above it the index evicts ReplayNodes of a lower keep priority or skips the new ReplayNode")
+	cantonDisclosureIndexByteCapBytes = flags.Int64("indexByteCapBytes", cantondisclosure.ProductionIndexByteCapBytes, "Byte cap of the in-memory index: blobs plus a fixed overhead per contract. ReplayNodes outside the core governance trie use at most 90% of the cap; above it the index evicts ReplayNodes of a lower keep priority or skips the new ReplayNode")
 	cantonDisclosureLedgerLagBound = flags.Duration("ledgerLagBound", cantondisclosure.DefaultLedgerLagBound, "Largest ledger lag at which /v1/readyz answers 200, in [10s, 1h]")
 	cantonDisclosureResnapshotInterval = flags.Duration("resnapshotInterval", cantondisclosure.ProductionResnapshotInterval, "Interval of the snapshot comparison with the live index, in [1m, 168h]")
 	cantonDisclosureLogLevel = flags.String("logLevel", "info", "Log level of zap: debug, info, warn, error, dpanic, panic or fatal")

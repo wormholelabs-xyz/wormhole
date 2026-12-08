@@ -53,7 +53,8 @@ func TestByteCapSkipsReplayNodeCreatesAndKeepsHeldNodes(t *testing.T) {
 			require.Equal(t, testCase.expectedLiveReplayNodes, status.LiveReplayNodeCount)
 			require.Equal(t, len(singletonTemplates)+testCase.expectedLiveReplayNodes, status.LiveContractCount)
 			require.Equal(t, testCase.expectedSkippedCreates, status.SkippedReplayNodeCreateCount)
-			require.LessOrEqual(t, status.UsedBytes, replayNodeByteBudgetBytesOf(byteCapBytes))
+			require.LessOrEqual(t, index.budgetedReplayNodeBytes, replayNodeByteBudgetBytesOf(byteCapBytes))
+			require.LessOrEqual(t, status.UsedBytes, byteCapBytes)
 
 			for _, template := range singletonTemplates {
 				_, err := index.LookupSingleton(template)

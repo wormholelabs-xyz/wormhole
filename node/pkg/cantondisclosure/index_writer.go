@@ -154,7 +154,8 @@ type CoreContractIndexWriter struct {
 	served             *ServedIndex
 	guardianGovernance cantonclient.PartyID
 	byteCapBytes       int64
-	// snapshotReplayNodeLimit charges each ReplayNode as the index does, so a snapshot holds at most the replay node byte budget.
+	// snapshotReplayNodeLimit charges each ReplayNode outside the core governance trie as the index does, so a
+	// complete snapshot fits the replay node byte budget of the index.
 	snapshotReplayNodeLimit cantonclient.ReplayNodeSnapshotLimit
 	snapshotReadTimeouts    cantonclient.ActiveCoreContractReadTimeouts
 	timing                  IndexWriterTiming
@@ -183,6 +184,12 @@ func NewCoreContractIndexWriter(reader CoreContractLedgerReader, served *ServedI
 	if err != nil {
 		return nil, fmt.Errorf("cantondisclosure: snapshot replay node limit: %w", err)
 	}
+	if snapshotReplayNodeLimit.MaxChargedBytes() != replayNodeByteBudgetBytesOf(byteCapBytes) {
+		panic("cantondisclosure: snapshot replay node limit differs from the index replay node byte budget")
+	}
+	if snapshotReplayNodeLimit.OverheadBytesPerNode() != indexEntryOverheadBytes {
+		panic("cantondisclosure: snapshot replay node overhead differs from the index entry overhead")
+	}
 	snapshotReadTimeouts, err := cantonclient.NewActiveCoreContractReadTimeouts(timing.SnapshotReadTimeout, timing.SnapshotSingletonRereadTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("cantondisclosure: snapshot read timeouts: %w", err)
@@ -199,8 +206,9 @@ func NewCoreContractIndexWriter(reader CoreContractLedgerReader, served *ServedI
 	}, nil
 }
 
-// logMessageSingletonsExceedReserve is the warning of each build whose singletons use more than their reserved share of the byte cap.
-const logMessageSingletonsExceedReserve = "singletons use more than their reserved share of the byte cap; increase --indexByteCapBytes"
+// logMessageReserveExceeded is the warning of each build whose singletons and core governance trie nodes use more than
+// the reserve above the replay node byte budget.
+const logMessageReserveExceeded = "singletons and core governance trie nodes use more than the reserve of the byte cap; increase --indexByteCapBytes"
 
 // ErrRebuildAttemptsExhausted: the writer stopped after MaxConsecutiveRebuildAttempts unstable rebuilds.
 var ErrRebuildAttemptsExhausted = errors.New("cantondisclosure: index rebuild attempts exhausted")
@@ -423,9 +431,9 @@ func (writer *CoreContractIndexWriter) readBootstrappedIndex(ctx context.Context
 	if status.Offset != ledgerEnd {
 		panic("cantondisclosure: bootstrapped index offset is not the snapshot offset")
 	}
-	if status.SingletonsExceedReserve() {
-		writer.logger.Warn(logMessageSingletonsExceedReserve, zap.Int64("offset", ledgerEnd), zap.Int64("singletonUsedBytes", status.SingletonUsedBytes),
-			zap.Int64("singletonReserveBytes", status.SingletonReserveBytes), zap.Int64("byteCapBytes", status.ByteCapBytes))
+	if status.ReserveExceeded() {
+		writer.logger.Warn(logMessageReserveExceeded, zap.Int64("offset", ledgerEnd), zap.Int64("reserveUsedBytes", status.ReserveUsedBytes),
+			zap.Int64("reserveBytes", status.ReserveBytes), zap.Int64("byteCapBytes", status.ByteCapBytes))
 	}
 	writer.logger.Info("core disclosure index bootstrapped", zap.Int64("offset", ledgerEnd), zap.Int("liveContracts", status.LiveContractCount), zap.Int64("usedBytes", status.UsedBytes), zap.String("readiness", status.Readiness.String()))
 	return followedIndex{index: index, bootstrapLedgerEnd: bootstrapLedgerEnd, readPartyRehostCount: readPartyRehostCount}, nil

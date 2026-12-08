@@ -11,10 +11,10 @@ import (
 // testGovernanceReserveByteCapBytes reserves 40_000 bytes: a governance root and its 16 split children fit.
 const testGovernanceReserveByteCapBytes = int64(400_000)
 
-// The replay node byte budget is full: the held node "a" fills it.
+// The room of the budgeted replay nodes is full: the held node "a" fills it.
 func newIndexWithAFullReplayNodeBudget(t *testing.T, byteCapBytes int64, extraContracts ...IndexedCoreContract) (*CoreContractIndex, IndexedCoreContract) {
 	t.Helper()
-	heldNodeBlobBytes := int(replayNodeByteBudgetBytesOf(byteCapBytes) - genesisUsedBytes - indexEntryOverheadBytes)
+	heldNodeBlobBytes := int(testReplayNodeRoomBytesOf(byteCapBytes) - indexEntryOverheadBytes)
 	heldNode := newTestReplayNodeContract(t, 1, testNamespace, "a", heldNodeBlobBytes)
 	index := newBootstrappedTestIndex(t, byteCapBytes, append([]IndexedCoreContract{heldNode}, extraContracts...)...)
 	return index, heldNode

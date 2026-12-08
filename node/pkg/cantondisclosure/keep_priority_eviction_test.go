@@ -15,7 +15,7 @@ const testOneReplayNodeEntryBytes = int64(testReplayNodeBlobBytes) + indexEntryO
 // testReplayNodeBlobBytes below the replay node byte budget of testScopeByteCapBytes.
 func newTestNttGovernanceFillerLeavingRoomFor(t *testing.T, nodeCount int64) IndexedCoreContract {
 	t.Helper()
-	fillerBlobBytes := replayNodeByteBudgetBytesOf(testScopeByteCapBytes) - genesisUsedBytes - indexEntryOverheadBytes - nodeCount*testOneReplayNodeEntryBytes
+	fillerBlobBytes := testReplayNodeRoomBytesOf(testScopeByteCapBytes) - indexEntryOverheadBytes - nodeCount*testOneReplayNodeEntryBytes
 	require.Positive(t, fillerBlobBytes)
 	return newTestReplayNodeContract(t, 1, testOtherNttGovernanceNamespace, "", int(fillerBlobBytes))
 }
@@ -139,7 +139,8 @@ func TestHigherPriorityLiveCreateEvictsHeldLowerPriorityNodes(t *testing.T) {
 			require.Equal(t, uint64(0), status.SkippedReplayNodeCreateCount)
 			require.True(t, status.ReplayNodesLeftOutAtByteBudget, "an eviction leaves the index without a ledger node")
 			require.Equal(t, IndexReadinessByteCapReached, status.Readiness)
-			require.LessOrEqual(t, status.UsedBytes, replayNodeByteBudgetBytesOf(testScopeByteCapBytes))
+			require.LessOrEqual(t, index.budgetedReplayNodeBytes, replayNodeByteBudgetBytesOf(testScopeByteCapBytes))
+			require.LessOrEqual(t, status.UsedBytes, testScopeByteCapBytes)
 			requireUsedBytesMatchLiveContracts(t, index)
 		})
 	}

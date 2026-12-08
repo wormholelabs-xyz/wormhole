@@ -853,7 +853,7 @@ func TestWriterKeepsReplayNodesPastTheSnapshotReplayNodeLimit(t *testing.T) {
 			require.Equal(t, IndexReadinessByteCapReached, status.Readiness)
 			require.True(t, status.ReplayNodesLeftOutAtByteBudget)
 			require.Positive(t, status.LiveReplayNodeCount)
-			require.LessOrEqual(t, status.UsedBytes, replayNodeByteBudgetBytesOf(testReplayNodeLimitByteCapBytes))
+			require.LessOrEqual(t, status.UsedBytes, testReplayNodeLimitByteCapBytes)
 			for _, template := range singletonTemplates {
 				_, err := served.LookupSingleton(template)
 				require.NoError(t, err, template.String())
