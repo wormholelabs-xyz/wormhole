@@ -208,8 +208,9 @@ func (acct *Accountant) processPendingTransfer(xfer *WasmObservation, tag string
 			return
 		}
 		acct.logger.Info("acctwatch: pending transfer has been approved", zap.String("msgId", msgId))
-		acct.recordBackendCommitAlreadyLocked(pe, backendWormchain, tag)
-		transfersApproved.Inc()
+		if acct.recordBackendCommitAlreadyLocked(pe, backendWormchain, tag) {
+			transfersApproved.Inc()
+		}
 	} else {
 		// This log will be emitted by the Guardians that submit to the Accountant after the transfer has already been confirmed.
 		// These transfers are already processed in submit_obs.go and so when the watcher sees the event it is no longer in the pendingTransfers map.

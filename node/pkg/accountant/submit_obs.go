@@ -282,8 +282,9 @@ func (acct *Accountant) handleCommittedTransfer(msgId string) {
 	pe, exists := acct.pendingTransfers[msgId]
 	if exists {
 		acct.logger.Info("transfer has been committed on wormchain", zap.String("msgId", msgId))
-		acct.recordBackendCommitAlreadyLocked(pe, backendWormchain, "wormchain")
-		transfersApproved.Inc()
+		if acct.recordBackendCommitAlreadyLocked(pe, backendWormchain, "wormchain") {
+			transfersApproved.Inc()
+		}
 	} else {
 		acct.logger.Debug("transfer has been committed but it is no longer in our map", zap.String("msgId", msgId))
 	}

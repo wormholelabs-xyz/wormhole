@@ -446,3 +446,68 @@ func TestSolanaFailedSubmissionStaysPendingForMirror(t *testing.T) {
 		})
 	}
 }
+
+func wasmObservationOf(msg *common.MessagePublication) *WasmObservation {
+	return &WasmObservation{
+		TxHash:           msg.TxID,
+		Timestamp:        uint32(msg.Timestamp.Unix()),
+		Nonce:            msg.Nonce,
+		EmitterChain:     uint16(msg.EmitterChain),
+		EmitterAddress:   msg.EmitterAddress,
+		Sequence:         msg.Sequence,
+		ConsistencyLevel: msg.ConsistencyLevel,
+		Payload:          msg.Payload,
+	}
+}
+
+func TestBackendOutcomeAfterCommit(t *testing.T) {
+	cases := []struct {
+		current            backendOutcome
+		wantNext           backendOutcome
+		wantNewlyCommitted bool
+	}{
+		{backendOutcomePending, backendOutcomeCommitted, true},
+		{backendOutcomeCommitted, backendOutcomeCommitted, false},
+		{backendOutcomeRejected, backendOutcomeRejected, false},
+		{backendOutcomeMirrorTimedOut, backendOutcomeMirrorTimedOut, false},
+	}
+	for _, tc := range cases {
+		next, newlyCommitted := backendOutcomeAfterCommit(tc.current)
+		assert.Equal(t, tc.wantNext, next)
+		assert.Equal(t, tc.wantNewlyCommitted, newlyCommitted)
+	}
+}
+
+func TestRepeatedWormchainCommitCountsOneApproval(t *testing.T) {
+	for _, f := range activeLedgerFamilies() {
+		t.Run(f.name, func(t *testing.T) {
+			ctx := context.Background()
+			acct, _, _ := newSolanaTestAccountant(t, ctx, f.withActiveLedger(LedgerSolana))
+			pe := submitTestPendingTransfer(t, acct, f.transfer(t, 61))
+			approvedBefore := testutil.ToFloat64(transfersApproved)
+
+			acct.handleCommittedTransfer(pe.msgId)
+			acct.handleCommittedTransfer(pe.msgId)
+			acct.processPendingTransfer(wasmObservationOf(pe.msg), f.wormchainTag)
+
+			require.Contains(t, acct.pendingTransfers, pe.msgId)
+			assert.Equal(t, backendOutcomeCommitted, pe.backendOutcome(backendWormchain))
+			assert.Equal(t, 1.0, testutil.ToFloat64(transfersApproved)-approvedBefore)
+		})
+	}
+}
+
+func TestRepeatedSolanaCommitCountsOneApproval(t *testing.T) {
+	for _, f := range activeLedgerFamilies() {
+		t.Run(f.name, func(t *testing.T) {
+			ctx := context.Background()
+			acct, _, _ := newSolanaTestAccountant(t, ctx, f.opts)
+			pe := submitTestPendingTransfer(t, acct, f.transfer(t, 62))
+
+			assert.True(t, reportSolanaDigest(acct, f, pe, pe.vaaDigest))
+			assert.False(t, reportSolanaDigest(acct, f, pe, pe.vaaDigest), "a repeated commit is not a new approval")
+			require.Contains(t, acct.pendingTransfers, pe.msgId)
+			assert.Equal(t, backendOutcomeCommitted, pe.backendOutcome(f.solanaBackend))
+		})
+	}
+}
