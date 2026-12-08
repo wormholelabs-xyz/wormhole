@@ -15,9 +15,6 @@ import (
 
 const localNetMaxReobservations = 64
 
-// localNetMaxReobservationRequestFileBytes allows one 68-character update id and a line end per request.
-const localNetMaxReobservationRequestFileBytes = localNetMaxReobservations * 70
-
 // parseReobserveUpdateIDs parses a comma-separated list of Ledger API update ids.
 func parseReobserveUpdateIDs(updateIDList string) ([]cantonclient.UpdateID, error) {
 	var updateIDs []cantonclient.UpdateID

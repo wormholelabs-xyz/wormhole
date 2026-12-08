@@ -1900,7 +1900,7 @@ func runNode(cmd *cobra.Command, args []string) {
 		wc := &canton.WatcherConfig{
 			NetworkID:                    "canton",
 			ChainID:                      vaa.ChainIDCanton,
-			Rpc:                          *cantonRPC,
+			RPC:                          *cantonRPC,
 			PackageID:                    *cantonPackageID,
 			PackageVersion:               *cantonPackageVersion,
 			RetiringPackageID:            *cantonRetiringPackageID,

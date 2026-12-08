@@ -24,6 +24,9 @@ var packageMetadataVerifiedGauge = promauto.NewGaugeVec(
 		Help: "1 when the participant's vetting metadata for the pinned core package id of this role shows wormhole-core at the expected version; 0 while the participant does not vet the id (not yet, or after the unvet)",
 	}, []string{"role"})
 
+// acceptedPackageRoleCount is the number of AcceptedPackageRole values: current and retiring.
+const acceptedPackageRoleCount = 2
+
 // packageMetadataVerification records the latest metadata verdict of each
 // pinned role, and the roles that had a Verified verdict at least once.
 type packageMetadataVerification struct {
@@ -36,8 +39,8 @@ func (verification *packageMetadataVerification) recordVerdict(role cantonclient
 	verification.mu.Lock()
 	defer verification.mu.Unlock()
 	if verification.latestVerdicts == nil {
-		verification.latestVerdicts = make(map[cantonclient.AcceptedPackageRole]cantonclient.PackageMetadataVerdict, 2)
-		verification.verifiedOnceRoles = make(map[cantonclient.AcceptedPackageRole]bool, 2)
+		verification.latestVerdicts = make(map[cantonclient.AcceptedPackageRole]cantonclient.PackageMetadataVerdict, acceptedPackageRoleCount)
+		verification.verifiedOnceRoles = make(map[cantonclient.AcceptedPackageRole]bool, acceptedPackageRoleCount)
 	}
 	verification.latestVerdicts[role] = verdict
 	if verdict == cantonclient.PackageMetadataVerdictVerified {

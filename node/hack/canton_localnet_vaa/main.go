@@ -67,6 +67,8 @@ const (
 // Length of the key table in node/pkg/devnet.InsecureDeterministicEcdsaKeyByIndex.
 const devnetDeterministicKeyCount = 19
 
+const rehearsalMessageEmitterAddressLastByte = 0x2a
+
 type kindSpecificFlag struct {
 	ownerKinds []vaaKind
 	required   bool
@@ -207,7 +209,7 @@ func registerNttTransferFlags(flagSet *flag.FlagSet) nttTransferFlags {
 		emitterAddress:   flagSet.String("emitter-address", "", "ntt-transfer only, required: peer transceiver address (32 bytes, lowercase hex)"),
 		sourceManager:    flagSet.String("source-manager", "", "ntt-transfer only, required: peer manager address (32 bytes, lowercase hex)"),
 		recipientManager: flagSet.String("recipient-manager", "", "ntt-transfer only, required: Canton manager address (32 bytes, lowercase hex)"),
-		sender:           flagSet.String("ntt-sender", strings.Repeat("11", 32), "ntt-transfer only: sender on the peer chain (32 bytes, lowercase hex)"),
+		sender:           flagSet.String("ntt-sender", strings.Repeat("11", len(vaa.Address{})), "ntt-transfer only: sender on the peer chain (32 bytes, lowercase hex)"),
 		messageID:        flagSet.Uint64("ntt-message-id", 0, "ntt-transfer only: NTT manager message id"),
 		trimmedDecimals:  flagSet.Uint("trimmed-decimals", maxTrimmedDecimals, "ntt-transfer only: decimals of the trimmed amount (0 to 8)"),
 		trimmedAmount:    flagSet.Uint64("trimmed-amount", 0, "ntt-transfer only, required: trimmed amount"),
@@ -398,16 +400,16 @@ func parseVAARequest(commandLine []string) (vaaRequest, error) {
 	}
 	if kind == vaaKindTransferFees {
 		request.transferFeesAmount = *transferFeesAmount
-		recipient, err := parseBytes32Hex(*transferFeesRecipientText)
-		if err != nil {
-			return vaaRequest{}, fmt.Errorf("transfer-recipient: %w", err)
+		recipient, recipientErr := parseBytes32Hex(*transferFeesRecipientText)
+		if recipientErr != nil {
+			return vaaRequest{}, fmt.Errorf("transfer-recipient: %w", recipientErr)
 		}
 		request.transferFeesRecipient = vaa.Address(recipient)
 	}
 	if kind == vaaKindContractUpgrade {
-		newContract, err := parseBytes32Hex(*upgradeNewContractText)
-		if err != nil {
-			return vaaRequest{}, fmt.Errorf("new-contract: %w", err)
+		newContract, newContractErr := parseBytes32Hex(*upgradeNewContractText)
+		if newContractErr != nil {
+			return vaaRequest{}, fmt.Errorf("new-contract: %w", newContractErr)
 		}
 		request.upgradeNewContract = vaa.Address(newContract)
 	}
@@ -427,8 +429,8 @@ func parseVAARequest(commandLine []string) (vaaRequest, error) {
 		if *consumerParty == "" {
 			return vaaRequest{}, fmt.Errorf("-consumer-party must not be empty")
 		}
-		if err := checkReplayNamespace(*replayNamespace); err != nil {
-			return vaaRequest{}, err
+		if namespaceErr := checkReplayNamespace(*replayNamespace); namespaceErr != nil {
+			return vaaRequest{}, namespaceErr
 		}
 		request.claimedRootConsumerParty = *consumerParty
 		request.claimedRootNamespace = *replayNamespace
@@ -525,7 +527,7 @@ func buildPayload(request vaaRequest) (vaa.ChainID, vaa.Address, []byte, error) 
 		payload, err := update.Serialize()
 		return vaa.GovernanceChain, vaa.GovernanceEmitter, payload, err
 	case vaaKindMessage:
-		emitterAddress := vaa.Address{31: 0x2a}
+		emitterAddress := vaa.Address{31: rehearsalMessageEmitterAddressLastByte}
 		return vaa.ChainIDEthereum, emitterAddress, []byte("canton localnet rehearsal message"), nil
 	case vaaKindNttTransfer:
 		return request.nttEmitterChain, request.nttEmitterAddress, encodeWormholeTransceiverMessage(request.nttTransfer), nil

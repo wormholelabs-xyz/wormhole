@@ -37,3 +37,15 @@ func TestBuiltCoreDARMatchesThePins(t *testing.T) {
 
 	require.NoError(t, checkRepositoryCorePackagePins(t, cantonDir, inspected.MainPackageID))
 }
+
+// checkRepositoryCorePackagePins reads the pins of the repository and checks them against builtCorePackageIDHex.
+func checkRepositoryCorePackagePins(t *testing.T, cantonDir, builtCorePackageIDHex string) error {
+	t.Helper()
+	coreDamlYAML, err := os.ReadFile(filepath.Join(cantonDir, "core", "daml.yaml"))
+	require.NoError(t, err)
+	approvedJSON, err := os.ReadFile(filepath.Join(cantonDir, "..", "node", "pkg", "cantonclient", "approved_core_packages.json"))
+	require.NoError(t, err)
+	nttLib, err := os.ReadFile(filepath.Join(cantonDir, "localnet", "ntt_lib.sh"))
+	require.NoError(t, err)
+	return checkCorePackagePinsMatchBuiltCore(builtCorePackageIDHex, string(coreDamlYAML), approvedJSON, string(nttLib))
+}

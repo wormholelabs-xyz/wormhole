@@ -67,7 +67,7 @@ func createWithPackageFlags(t *testing.T, flags corePackageFlags, readAsParty st
 	wc := &WatcherConfig{
 		NetworkID:                    "canton",
 		ChainID:                      vaa.ChainIDCanton,
-		Rpc:                          "canton:6865",
+		RPC:                          "canton:6865",
 		PackageID:                    flags.currentPackageID,
 		PackageVersion:               flags.currentPackageVersion,
 		RetiringPackageID:            flags.retiringPackageID,
@@ -229,7 +229,7 @@ func createWithAuth(t *testing.T, auth AuthConfig, env common.Environment) error
 	wc := &WatcherConfig{
 		NetworkID:            "canton",
 		ChainID:              vaa.ChainIDCanton,
-		Rpc:                  "canton:6865",
+		RPC:                  "canton:6865",
 		PackageID:            testCurrentPackageID,
 		PackageVersion:       testCurrentPackageVersion,
 		ReadAsParty:          testGovernanceParty,
@@ -347,7 +347,7 @@ func TestWatcherConfigFieldsAreTheFlagFieldsAndTheProcessorGuardianSet(t *testin
 		fieldNames = append(fieldNames, configType.Field(fieldIndex).Name)
 	}
 	require.ElementsMatch(t, []string{
-		"NetworkID", "ChainID", "Rpc", "PackageID", "RetiringPackageID", "RetiringPackageAcceptedUntil",
+		"NetworkID", "ChainID", "RPC", "PackageID", "RetiringPackageID", "RetiringPackageAcceptedUntil",
 		"PackageVersion", "RetiringPackageVersion", "ReadAsParty", "Auth", "ProcessorGuardianSet",
 	}, fieldNames)
 }
@@ -376,7 +376,7 @@ func TestCreateChecksTheCompiledApprovedList(t *testing.T) {
 			watcherConfig := &WatcherConfig{
 				NetworkID:            "canton",
 				ChainID:              vaa.ChainIDCanton,
-				Rpc:                  "canton:6865",
+				RPC:                  "canton:6865",
 				PackageID:            testCase.packageID,
 				PackageVersion:       testCase.packageVersion,
 				ReadAsParty:          testGovernanceParty,
@@ -418,7 +418,7 @@ func TestBuildWatcherSelectsTransportByEnvironment(t *testing.T) {
 			watcherConfig := &WatcherConfig{
 				NetworkID:            "canton",
 				ChainID:              vaa.ChainIDCanton,
-				Rpc:                  "canton:6865",
+				RPC:                  "canton:6865",
 				PackageID:            testCurrentPackageID,
 				PackageVersion:       testCurrentPackageVersion,
 				ReadAsParty:          testGovernanceParty,
@@ -474,7 +474,7 @@ func TestCreateRequiresProcessorGuardianSetOutsideDevMode(t *testing.T) {
 			watcherConfig := &WatcherConfig{
 				NetworkID:            "canton",
 				ChainID:              vaa.ChainIDCanton,
-				Rpc:                  "canton:6865",
+				RPC:                  "canton:6865",
 				PackageID:            testCurrentPackageID,
 				PackageVersion:       testCurrentPackageVersion,
 				ReadAsParty:          testGovernanceParty,

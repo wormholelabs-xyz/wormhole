@@ -22,7 +22,7 @@ type ProcessorGuardianSetReader interface {
 type WatcherConfig struct {
 	NetworkID watchers.NetworkID // human readable name
 	ChainID   vaa.ChainID
-	Rpc       string // host:port of the Canton Ledger API v2 (gRPC)
+	RPC       string // host:port of the Canton Ledger API v2 (gRPC)
 	// PackageID is the package-id of the deployed wormhole-core Daml package.
 	// It pins observations to the canonical core bridge; an empty PackageID
 	// matches any package declaring Wormhole.Core.State.Emitter and is a
@@ -66,6 +66,7 @@ func (wc *WatcherConfig) GetChainID() vaa.ChainID {
 	return wc.ChainID
 }
 
+//nolint:unparam // watchers.WatcherConfig interface signature; Canton has no Reobserver.
 func (wc *WatcherConfig) Create(
 	msgC chan<- *common.MessagePublication,
 	obsvReqC <-chan *gossipv1.ObservationRequest,
@@ -128,8 +129,8 @@ func (wc *WatcherConfig) buildWatcher(
 	}
 
 	// All-or-nothing: a partial config would dial without credentials and fail at runtime.
-	if _, err := wc.Auth.parseOAuthClientCredentials(); err != nil {
-		return nil, err
+	if _, credentialsErr := wc.Auth.parseOAuthClientCredentials(); credentialsErr != nil {
+		return nil, credentialsErr
 	}
 	// Bearer credentials require transport security; dev mode is plaintext.
 	if wc.Auth.enabled() && devMode {
@@ -143,7 +144,7 @@ func (wc *WatcherConfig) buildWatcher(
 
 	watcher, err := newWatcherWithApprovedList(
 		approvedCorePackages,
-		wc.Rpc,
+		wc.RPC,
 		acceptedPackageIDs,
 		readScope,
 		wc.Auth,

@@ -51,6 +51,11 @@ const (
 // node/pkg/cantonclient/vectorgen_test.go pins the encoding in Go and Daml.
 const emitterAddressTag = "wormhole:emitter:v1"
 
+const (
+	emitterAddressLengthPrefixBytes = 4
+	emitterAddressEmitterIDBytes    = 8
+)
+
 // DeriveEmitterAddress computes the canonical 32-byte Wormhole emitter address
 // from an emitter's contract-key components:
 //
@@ -60,16 +65,16 @@ const emitterAddressTag = "wormhole:emitter:v1"
 // preimage injective across the two party ids. The owner is in the preimage so
 // guardianGovernance (the registrar) alone cannot forge an existing emitter's address.
 func DeriveEmitterAddress(registrar string, owner string, emitterID uint64) vaa.Address {
-	preimage := make([]byte, 0, len(emitterAddressTag)+8+len(registrar)+len(owner)+8)
+	preimage := make([]byte, 0, len(emitterAddressTag)+emitterAddressLengthPrefixBytes+len(registrar)+emitterAddressLengthPrefixBytes+len(owner)+emitterAddressEmitterIDBytes)
 	preimage = append(preimage, emitterAddressTag...)
-	var lengthPrefix [4]byte
+	var lengthPrefix [emitterAddressLengthPrefixBytes]byte
 	binary.BigEndian.PutUint32(lengthPrefix[:], uint32(len(registrar))) //nolint:gosec // party ids are short
 	preimage = append(preimage, lengthPrefix[:]...)
 	preimage = append(preimage, registrar...)
 	binary.BigEndian.PutUint32(lengthPrefix[:], uint32(len(owner))) //nolint:gosec // party ids are short
 	preimage = append(preimage, lengthPrefix[:]...)
 	preimage = append(preimage, owner...)
-	var emitterIDBytes [8]byte
+	var emitterIDBytes [emitterAddressEmitterIDBytes]byte
 	binary.BigEndian.PutUint64(emitterIDBytes[:], emitterID)
 	preimage = append(preimage, emitterIDBytes[:]...)
 	var emitterAddress vaa.Address
@@ -351,6 +356,11 @@ const defaultPackageMetadataRecheckInterval = 60 * time.Second
 
 const defaultProcessorGuardianSetPollInterval = time.Second
 
+const ledgerEndPollInterval = 5 * time.Second
+
+// updateStreamPositionBufferCapacity is the capacity of the channel between the update stream and the publisher.
+const updateStreamPositionBufferCapacity = 64
+
 // NewWatcher creates a new Canton watcher. Outside unsafe dev mode every
 // pinned core package must be in the approved list compiled into guardiand.
 func NewWatcher(
@@ -492,7 +502,7 @@ func (e *Watcher) processMessage(ctx context.Context, logger *zap.Logger, ev can
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case e.msgChan <- observation: //nolint:channelcheck // Shared, buffered processor channel; when it backs up, observation stops.
+	case e.msgChan <- observation:
 	}
 
 	cantonMessagesConfirmed.Inc()
@@ -635,7 +645,7 @@ func (e *Watcher) Run(ctx context.Context) error {
 		return err
 	}
 
-	ledgerEndPollTicker := time.NewTicker(time.Second * 5)
+	ledgerEndPollTicker := time.NewTicker(ledgerEndPollInterval)
 	defer ledgerEndPollTicker.Stop()
 	packageMetadataRecheckTicker := time.NewTicker(e.packageMetadataRecheckInterval)
 	defer packageMetadataRecheckTicker.Stop()
@@ -738,7 +748,7 @@ func (e *Watcher) waitForProcessorGuardianSet(ctx context.Context, logger *zap.L
 // A transaction that is not fully handed to the processor is read again by the next Run. After a dev-mode drop, the
 // cursor stays before the transaction of the dropped message until the next Run.
 func (e *Watcher) pumpStreamTransactions(ctx context.Context, logger *zap.Logger, client cantonclient.CantonClient, runID uint64, beginExclusive int64) error {
-	positionChan := make(chan cantonclient.UpdateStreamPosition, 64)
+	positionChan := make(chan cantonclient.UpdateStreamPosition, updateStreamPositionBufferCapacity)
 	subscription, err := client.SubscribeUpdates(ctx, beginExclusive, e.templateID(), publishMessageChoice, positionChan)
 	if err != nil {
 		e.moveResumeCursorPastPrunedRange(ctx, logger, client, runID, err)

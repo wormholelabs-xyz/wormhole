@@ -2,12 +2,12 @@ package guardiand
 
 import (
 	"encoding/hex"
-	"io"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/certusone/wormhole/node/pkg/adminrpc"
+	"github.com/certusone/wormhole/node/pkg/common"
 	nodev1 "github.com/certusone/wormhole/node/pkg/proto/node/v1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/prototext"
@@ -47,10 +47,10 @@ func captureCoreBridgeTransferFeesTemplate(t *testing.T, targetChain string, amo
 	require.NoError(t, stdoutWriter.Close())
 	require.NoError(t, stderrWriter.Close())
 
-	stdout, err := io.ReadAll(stdoutReader)
+	stdout, err := common.SafeRead(stdoutReader)
 	require.NoError(t, err)
 	require.NotEmpty(t, stdout)
-	stderr, err := io.ReadAll(stderrReader)
+	stderr, err := common.SafeRead(stderrReader)
 	require.NoError(t, err)
 	return coreBridgeTransferFeesTemplateOutput{stdout: stdout, stderr: stderr}
 }
