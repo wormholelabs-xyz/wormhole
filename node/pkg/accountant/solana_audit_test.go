@@ -1017,3 +1017,16 @@ func TestSolanaHistorySearchRestartsAfterUnknownCursor(t *testing.T) {
 	f.acct.runSolanaAudit(ctx, f.acct.solana)
 	assert.True(t, lastSignatureListStart(t, f.conn, f.pending).IsZero())
 }
+
+func TestSolanaNoreplayBucketSearchReadsAWholePageInOneAudit(t *testing.T) {
+	ctx := context.Background()
+	f := newSolanaAuditFixture(t, ctx)
+	f.markAccounted(t)
+	sigs := plainHistory(f.conn, f.bucket, getSignaturesForAddressPageLength)
+	f.conn.SetTransaction(sigs[len(sigs)-1], f.commitTransaction(f.pe.vaaDigest))
+
+	f.acct.runSolanaAudit(ctx, f.acct.solana)
+
+	assert.Len(t, f.msgChan, 1)
+	assert.Empty(t, f.acct.pendingTransfers)
+}

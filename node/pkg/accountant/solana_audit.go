@@ -60,7 +60,7 @@ var (
 	noreplayBucketCommitLogSearchLimits = solanaHistorySearchLimits{
 		maxSearchesPerAudit:             10,
 		maxAddressesPerSearch:           1,
-		maxTransactionFetchesPerAddress: 100,
+		maxTransactionFetchesPerAddress: getSignaturesForAddressPageLength,
 	}
 
 	maxHistoryCursors = pendingAccountCommitLogSearchLimits.maxAddressesPerAudit() +
