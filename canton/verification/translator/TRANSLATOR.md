@@ -18,6 +18,7 @@ Refinement theorems connect the generated code to the hand models.
 | `lf/lean_*.py` | Lean back end: names, types, expressions, programs. |
 | `lean/DamlLF/` | Hand-written runtime: values, builtins, ledger, crypto runtime, rewrite lemmas. |
 | `lean/Generated/Core/` | Generated Lean for core 0.15.0 and its dependencies. |
+| `lean/Generated/Ntt/` | Generated Lean for NTT 0.13.0, genesis and their dependencies. |
 | `lean/Differential/` | Lean programs for the differential tests. |
 | `lean/Refinement/` | Refinement theorems against the phase 1 hand model. |
 | `differential/` | Differential runner, choice scenarios and the Daml Script harness. |
@@ -50,6 +51,15 @@ The decoder reads every construct in the core DAR and its dependencies.
 The back end translates every value, type, template and choice of core 0.15.0.
 The generated core builds with zero errors and zero warnings.
 
+The back end also translates every value, type, template and choice of NTT 0.13.0.
+NTT needs no construct that core does not use.
+NTT uses 8 interfaces, 28 interface methods, 17 templates, 90 choices and `Numeric 10`.
+A call to an interface method on a template that is not a known implementer goes to a foreign instance slot.
+The generated NTT builds with zero errors and zero warnings.
+
+The output order is independent of the Python hash seed.
+The back end sorts definitions with the same module and name in different packages by package ID.
+
 The back end rejects these constructs with `UnsupportedExpression`:
 
 - contract keys;
@@ -58,7 +68,7 @@ The back end rejects these constructs with `UnsupportedExpression`:
 - experimental builtins;
 - recursive type synonyms.
 
-Core and its dependencies use none of these constructs.
+Core, NTT and their dependencies use none of these constructs.
 
 ## Builtins
 
@@ -76,7 +86,7 @@ The runtime has 50 builtins:
 - `ERROR`.
 
 The back end rejects a builtin that is not in this list.
-Core uses no other builtin.
+Core and NTT use no other builtin.
 `SHA256_TEXT` and the remaining Daml-LF builtins are not in the runtime.
 
 ## Differential results
@@ -84,25 +94,37 @@ Core uses no other builtin.
 Run `differential/run_translator_differential.sh`.
 The runner does these steps:
 
-1. It regenerates the Lean from the core DAR and compares it with the committed tree.
+1. It regenerates the Lean from the core and NTT DARs. Then it compares the result with the committed trees.
 2. It builds the Lean.
 3. It runs the generated `parseVAA` and `parseGovernance` on the Go vectors.
 4. It runs 51 choice scenarios on the Daml Script IDE ledger.
 5. It runs the same scenarios through the generated choices and compares the outcomes.
 6. It changes one Daml outcome and makes sure that step 5 fails.
+7. It runs 47 NTT cases on the Daml Script IDE ledger.
+8. It runs the same NTT cases through the generated Lean. Then it compares the outcomes and does a mutation check.
 
-Results on core 0.15.0:
+The runner builds the NTT DAR from a copy of `NTT_CANTON_DIR`.
+It writes nothing to that directory.
+
+Results on core 0.15.0 and NTT 0.13.0:
 
 | Test | Result |
 | --- | --- |
 | VAA parser vectors | 164 of 164 agree (16 accept). |
 | Governance parser vectors | 63 of 63 agree (14 accept). |
 | Choice scenarios | 51 of 51 agree. |
-| Mutation check | Step 5 fails as expected. |
+| Core mutation check | Step 5 fails as expected. |
+| NTT cases | 47 of 47 agree (27 decoded, 20 rejected). |
+| NTT mutation check | Step 8 fails as expected. |
 
 The choice scenarios use `ParseAndVerifyVAA`, `SubmitGovernance` and `VerifyAndConsume`.
 They include bad signatures, a short quorum, unsorted indices, an expired set, a replay, a wrong namespace and a wrong consumer.
 A Lean rejection must give a message that the Daml rejection message contains.
+
+The NTT cases use six wire codecs and four amount conversions.
+The codecs are NativeTokenTransfer, NttManagerMessage, WormholeTransceiverMessage, NTT governance, TransceiverRegistration and TransceiverInit.
+The conversions are `trimToDecimals`, `untrimToDecimals`, `untrimToDecimal` and `trimmedToDecimal`.
+Each case compares the encoded hex, the `Show` text, the error message and the Decimal text.
 
 ## Refinement status
 
@@ -157,5 +179,8 @@ They do not prove them.
    A proof needs an abstraction from hex Text to nibble lists and lemmas for the `DA.Set` operations.
 2. Governance application (`applyGovernance`, `governanceOutcomeFor`) has no refinement theorem.
 3. The ledger model in `Ledger.lean` does not model hosting, disclosure or party replication.
-4. Fuel is an upper bound on recursion depth. A run that hits the bound gives `outOfFuel`, and Canton gives a result.
+4. NTT has no refinement theorem.
+5. The NTT differential covers pure functions only. NTT template choices have no differential scenario.
+6. A Daml `error` stops the whole Daml Script. The differential cannot include such a case, for example a `configEpoch` of 2^63.
+7. Fuel is an upper bound on recursion depth. A run that hits the bound gives `outOfFuel`, and Canton gives a result.
    No differential scenario reaches the bound.
