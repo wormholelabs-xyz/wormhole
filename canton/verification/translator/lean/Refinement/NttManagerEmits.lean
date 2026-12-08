@@ -72,6 +72,10 @@ theorem setFactoryByVaa_children_within_emits (self : ContractId GeneratedManage
 
 def emitterTemplateId : String := "wormhole-core:Wormhole.Core.State:Emitter"
 def preapprovalTemplateId : String := "ntt:Wormhole.Ntt.Deposit:DepositPreapproval"
+def ledgerTemplateId : String := "ntt:Wormhole.Ntt.Ledger:LockedLedger"
+def governanceTemplateId : String := "ntt:Wormhole.Ntt.Governance:NttGovernance"
+def emitterRegistryTemplateId : String := "wormhole-core:Wormhole.Core.State:EmitterRegistry"
+def replayRootRegistryTemplateId : String := "wormhole-core:Wormhole.Core.State:ReplayRootRegistry"
 
 /-- Direct children by kind: each exercise matches a (template, choice) entry, where `none` admits any template
 (an interface choice), and each creation satisfies `creates`. -/
@@ -90,7 +94,8 @@ def governanceVaaExercises : List (Option String × String) :=
 
 macro "close_child_kinds" : tactic => `(tactic| first
   | (simp [ChildKinds, governanceVaaExercises, coreStateTemplateId, managerTemplateId, emitterTemplateId,
-      preapprovalTemplateId]; done)
+      preapprovalTemplateId, ledgerTemplateId, governanceTemplateId, emitterRegistryTemplateId,
+      replayRootRegistryTemplateId]; done)
   | (simp [ChildKinds]; done))
 
 macro "close_successor_creation" : tactic => `(tactic| (
@@ -166,6 +171,123 @@ theorem deposit_children_within_emits (self : ContractId Deposit.DepositPreappro
       (bindM (bindM (Deposit.DepositPreapproval.«$choice_Deposit».body self) fun withThis => withThis this)
         fun withArgument => withArgument arg) := by
   unfold Deposit.DepositPreapproval.«$choice_Deposit».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- Transfer: `managerPublishes`, `managerWritesLedger`, `managerBurns`, `managerTakesDeposit`. -/
+theorem transfer_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.Transfer) :
+    ComputedChildrenWithin (ChildKinds [(some emitterTemplateId, "PublishMessage"), (some ledgerTemplateId, "Credit"),
+      (none, "BurnMintFactory_BurnMint"), (none, "TransferFactory_Transfer")] NoCreation)
+      (bindM (bindM (Manager.NttManager.«$choice_Transfer».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Manager.NttManager.«$choice_Transfer».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- Release: `readsGuardianGovernance`, `managerConsumesVaa`, `managerWritesLedger`, `managerSpendsReserve`. -/
+theorem release_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.Release) :
+    ComputedChildrenWithin (ChildKinds (governanceVaaExercises ++ [(some ledgerTemplateId, "Debit"), (none, "TransferFactory_Transfer")]) NoCreation)
+      (bindM (bindM (Manager.NttManager.«$choice_Release».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Manager.NttManager.«$choice_Release».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- ConsolidateCustody: `managerWritesLedger`, `managerSpendsReserve`. -/
+theorem consolidateCustody_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.ConsolidateCustody) :
+    ComputedChildrenWithin (ChildKinds [(some ledgerTemplateId, "RecordConsolidation"), (none, "TransferFactory_Transfer")] NoCreation)
+      (bindM (bindM (Manager.NttManager.«$choice_ConsolidateCustody».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Manager.NttManager.«$choice_ConsolidateCustody».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- TopUpCustody: `managerWritesLedger`, `managerTakesDeposit` or `managerSpendsReserve`. -/
+theorem topUpCustody_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.TopUpCustody) :
+    ComputedChildrenWithin (ChildKinds [(some ledgerTemplateId, "SetCustodyHoldings"), (none, "TransferFactory_Transfer")] NoCreation)
+      (bindM (bindM (Manager.NttManager.«$choice_TopUpCustody».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Manager.NttManager.«$choice_TopUpCustody».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- ReplaceCustodyByDonation: `managerWritesLedger`, `managerTakesDeposit`. -/
+theorem replaceCustodyByDonation_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.ReplaceCustodyByDonation) :
+    ComputedChildrenWithin (ChildKinds [(some ledgerTemplateId, "SetCustodyHoldings"), (none, "TransferFactory_Transfer")] NoCreation)
+      (bindM (bindM (Manager.NttManager.«$choice_ReplaceCustodyByDonation».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Manager.NttManager.«$choice_ReplaceCustodyByDonation».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- ReplaceCustodyHoldings: `managerWritesLedger`. -/
+theorem replaceCustodyHoldings_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.ReplaceCustodyHoldings) :
+    ComputedChildrenWithin (ChildKinds [(some ledgerTemplateId, "SetCustodyHoldings")] NoCreation)
+      (bindM (bindM (Manager.NttManager.«$choice_ReplaceCustodyHoldings».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Manager.NttManager.«$choice_ReplaceCustodyHoldings».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- AdoptCustodyHoldings: `managerWritesLedger`. -/
+theorem adoptCustodyHoldings_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.AdoptCustodyHoldings) :
+    ComputedChildrenWithin (ChildKinds [(some ledgerTemplateId, "SetCustodyHoldings")] NoCreation)
+      (bindM (bindM (Manager.NttManager.«$choice_AdoptCustodyHoldings».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Manager.NttManager.«$choice_AdoptCustodyHoldings».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- TransferAdmin: `managerTransfersAdmin`, `managerWritesLedger`, `managerSpendsReserve`. -/
+theorem transferAdmin_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.TransferAdmin) :
+    ComputedChildrenWithin (ChildKinds [(some ledgerTemplateId, "SetAdmin"), (some ledgerTemplateId, "SetCustodyHoldings"),
+      (none, "TransferFactory_Transfer")] (fun templateId _ => templateId = managerTemplateId))
+      (bindM (bindM (Manager.NttManager.«$choice_TransferAdmin».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Manager.NttManager.«$choice_TransferAdmin».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- RegisterManager: `governanceRegistersEmitter`, `governanceClaimsReplayRoot`, `governancePublishesTransceiverInit`,
+`governanceCreatesManager`, `governanceCreatesLedger`, `governanceSucceeds`. -/
+theorem registerManager_children_within_emits (self : ContractId Governance.NttGovernance) (this : Governance.NttGovernance)
+    (arg : Governance.RegisterManager) :
+    ComputedChildrenWithin (ChildKinds [(some emitterTemplateId, "PublishMessage"), (some emitterRegistryTemplateId, "RegisterEmitter"),
+      (some replayRootRegistryTemplateId, "ClaimGuardianGovernanceReplayRoot")] (fun templateId _ => templateId = governanceTemplateId ∨ templateId = ledgerTemplateId ∨
+      templateId = managerTemplateId))
+      (bindM (bindM (Governance.NttGovernance.«$choice_RegisterManager».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Governance.NttGovernance.«$choice_RegisterManager».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- RegisterManagerByVaa: the RegisterManager children, `readsGuardianGovernance` and `governanceConsumesVaa`. -/
+theorem registerManagerByVaa_children_within_emits (self : ContractId Governance.NttGovernance) (this : Governance.NttGovernance)
+    (arg : Governance.RegisterManagerByVaa) :
+    ComputedChildrenWithin (ChildKinds (governanceVaaExercises ++ [(some emitterTemplateId, "PublishMessage"), (some emitterRegistryTemplateId, "RegisterEmitter"),
+      (some replayRootRegistryTemplateId, "ClaimGuardianGovernanceReplayRoot")]) (fun templateId _ => templateId = governanceTemplateId ∨ templateId = ledgerTemplateId ∨
+      templateId = managerTemplateId))
+      (bindM (bindM (Governance.NttGovernance.«$choice_RegisterManagerByVaa».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Governance.NttGovernance.«$choice_RegisterManagerByVaa».body
   simp only [bindM_pureM]
   repeat' children_step
   all_goals close_child_kinds

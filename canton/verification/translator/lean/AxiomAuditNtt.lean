@@ -38,3 +38,15 @@ cannot import both. -/
 #print axioms Refinement.NttManager.setFactory_children_within_emits
 #print axioms Refinement.NttManager.setPeer_children_within_emits
 #print axioms Refinement.NttManager.deposit_children_within_emits
+#print axioms Refinement.DirectChildren.assertion_message_computed
+#print axioms Refinement.DirectChildren.failM_named_computed
+#print axioms Refinement.NttManager.transfer_children_within_emits
+#print axioms Refinement.NttManager.release_children_within_emits
+#print axioms Refinement.NttManager.consolidateCustody_children_within_emits
+#print axioms Refinement.NttManager.topUpCustody_children_within_emits
+#print axioms Refinement.NttManager.replaceCustodyByDonation_children_within_emits
+#print axioms Refinement.NttManager.replaceCustodyHoldings_children_within_emits
+#print axioms Refinement.NttManager.adoptCustodyHoldings_children_within_emits
+#print axioms Refinement.NttManager.transferAdmin_children_within_emits
+#print axioms Refinement.NttManager.registerManager_children_within_emits
+#print axioms Refinement.NttManager.registerManagerByVaa_children_within_emits

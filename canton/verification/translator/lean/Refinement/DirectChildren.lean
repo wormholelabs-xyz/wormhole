@@ -77,6 +77,11 @@ theorem failM_computed {α : Type} {failure : DamlError} :
   intro _ hcontra
   cases hcontra
 
+theorem failM_named_computed {α : Type} {failure : DamlError} :
+    ComputedChildrenWithin allowed (failM failure : M (Update α)) := by
+  intro _ hcontra
+  cases hcontra
+
 theorem fail_within {α : Type} {failure : DamlError} : DirectChildrenWithin allowed (Ledger.fail failure : Update α) :=
   ofM_within
 
@@ -278,6 +283,27 @@ theorem foldr_computed {α β : Type} {step : α → M (Update β → M (Update 
         rw [hrestResult] at hupdate
         exact hstep element accumulated stepFunction (hrest accumulated hrestResult) hstepResult update hupdate
 
+/-- `assertMsg` with a computed message. -/
+theorem assertion_message_computed {messageComputation : M String} {condition : M Bool} :
+    ComputedChildrenWithin allowed (bindM (bindM (LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Assert.assertMsg Update
+        (fun _ _ => inferInstance)) fun assertion => bindM messageComputation fun msg =>
+      bindM (assertion LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Assert.«$$fCanAssertUpdate») fun withMessage =>
+        withMessage msg) fun assertion => bindM condition fun holds => assertion holds) := by
+  intro update hupdate
+  cases hmessage : messageComputation with
+  | error failure =>
+    rw [hmessage] at hupdate
+    cases hassert : LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Assert.assertMsg Update (fun _ _ => inferInstance) <;>
+      simp [hassert, bindM] at hupdate
+  | ok msg =>
+    rw [hmessage] at hupdate
+    have hliteral : bindM (assertUpdateMsg msg) (fun assertion => bindM condition assertion) = .ok update := by
+      unfold assertUpdateMsg
+      cases hassert : LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Assert.assertMsg Update (fun _ _ => inferInstance) <;>
+        simp_all [bindM]
+    exact of_events_kept fun _ _ _ _ hrun => by
+      rw [(assertUpdateMsg_run_keeps_state hliteral hrun).2]
+
 open Lean Meta Elab Tactic in
 /-- The `M τ` result type `τ` of an expression, if any. -/
 def computedResultType? (expression : Expr) : MetaM (Option Expr) := do
@@ -339,7 +365,13 @@ partial def computationHeadConstant? (expression : Expr) : MetaM (Option Name) :
     | .proj _ _ projected => computationHeadConstant? projected
     | .const ``DamlLF.bindM _ => computationHeadConstant? (expression.getArg! 2)
     | .const ``DamlLF.pureM _ => return none
-    | .const name _ => return some name
+    | .const name _ =>
+      match (← getEnv).getProjectionFnInfo? name with
+      | some projection =>
+        match expression.getAppArgs[projection.numParams]? with
+        | some projected => computationHeadConstant? projected
+        | none => return none
+      | none => return some name
     | _ => return none
 
 open Lean Meta Elab Tactic in
@@ -362,7 +394,7 @@ elab "children_reduce_computed " hypothesisName:ident : tactic => withMainContex
       return
     match ← withMainContext do computationHeadConstant? lhs with
     | some name =>
-      evalTactic (← `(tactic| simp only [$(mkIdent name):ident, bindM_pureM] at $hypothesisName:ident))
+      evalTactic (← `(tactic| simp only [$(mkIdent name):ident, bindM_pureM, DamlLF.defaultFuel] at $hypothesisName:ident))
     | none => evalTactic (← `(tactic| simp only [bindM_pureM] at $hypothesisName:ident))
   throwError "children_reduce_computed: no value"
 
@@ -371,7 +403,8 @@ syntax "children_step" : tactic
 macro_rules
   | `(tactic| children_step) => `(tactic| first
       | with_reducible exact pure_within | with_reducible exact ofM_within | with_reducible exact fail_within
-      | with_reducible exact failM_computed | with_reducible exact assertion_computed
+      | with_reducible exact failM_computed | with_reducible exact failM_named_computed | with_reducible exact assertion_computed
+      | with_reducible exact assertion_message_computed
       | with_reducible exact fetchTemplate_within | with_reducible exact fetchInterface_within
       | with_reducible exact getTime_within | with_reducible exact lookupActive_within
       | with_reducible exact authorizers_within | with_reducible exact archive_within
@@ -385,7 +418,7 @@ macro_rules
       | with_reducible refine exerciseInterfaceChoice_within (fun _ _ => ?_)
       | with_reducible refine createTemplate_within (fun _ _ _ => ?_)
       | with_reducible refine ite_within ?_ ?_
-      | (with_reducible refine foldr_computed ?_ (fun _ _ _ _ hcomputed => ?_) _; try children_reduce_computed hcomputed)
+      | (with_reducible refine foldr_computed ?_ (fun _ _ _ _ hcomputed => ?_) _ <;> try children_reduce_computed hcomputed)
       | assumption
       | split
       | cases_children_recursor
