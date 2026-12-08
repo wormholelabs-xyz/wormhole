@@ -11,11 +11,16 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$logs"
 mismatches=0
 
+# Columns: unvetted-acceptance vetted-acceptance attacker-instrument fake-receipts code-uses-authority
 scenario_constants() {
   case "$1" in
-    current)                echo "FALSE \"luH\"" ;;
-    current_own_instrument) echo "FALSE \"luA\"" ;;
-    unvetted)               echo "TRUE \"luH\"" ;;
+    current)                  echo "FALSE FALSE \"luH\" FALSE TRUE" ;;
+    current_own_instrument)   echo "FALSE FALSE \"luA\" FALSE TRUE" ;;
+    vetted)                   echo "FALSE TRUE \"luH\" FALSE TRUE" ;;
+    vetted_fake_receipts)     echo "FALSE TRUE \"luH\" TRUE TRUE" ;;
+    unvetted)                 echo "TRUE FALSE \"luH\" FALSE TRUE" ;;
+    unvetted_honest_registry) echo "TRUE FALSE \"luH\" FALSE FALSE" ;;
+    unvetted_fake_receipts)   echo "TRUE FALSE \"luH\" TRUE FALSE" ;;
     *) echo "unknown scenario $1" >&2; exit 2 ;;
   esac
 }
@@ -23,14 +28,17 @@ scenario_constants() {
 run_row() {
   name=$1 scenario=$2 pins=$3 invariants=$4 expected=$5
   set -- $(scenario_constants "$scenario")
-  quorum=$1 instrument=$2
+  unvetted=$1 vetted=$2 instrument=$3 fake_receipts=$4 code_uses_authority=$5
   if [ "$pins" = "-" ]; then pin_set="{}"; else pin_set="{\"$(echo "$pins" | sed 's/,/", "/g')\"}"; fi
   cfg="$work/$name.cfg"
   {
     echo "SPECIFICATION Spec"
     echo "CONSTANTS"
     echo "  DisabledPins = $pin_set"
-    echo "  QuorumAcceptsUnvettedRegistry = $quorum"
+    echo "  QuorumAcceptsUnvettedRegistry = $unvetted"
+    echo "  QuorumAcceptsVettedRegistry = $vetted"
+    echo "  AttackerRegistryReportsExistingHoldings = $fake_receipts"
+    echo "  AttackerCodeUsesAuthority = $code_uses_authority"
     echo "  AttackerInstrument = $instrument"
     echo "  AttackerBurnMintManagerRegistrable = TRUE"
     echo "  HonestRotationVaaRelayable = TRUE"

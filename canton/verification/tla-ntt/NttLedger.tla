@@ -23,7 +23,10 @@
 (* honest admin, mB honest burn/mint (admin gg), mA attacker lock/unlock,  *)
 (* mBA burn/mint registered by quorum VAA for the attacker admin.          *)
 (*                                                                         *)
-(* Step properties are tags in st.violations; each invariant checks one.   *)
+(* Step properties are tags in st.violations; each Inv_ tag check reads   *)
+(* one. State invariants (Inv_HonestReservesCoverLedgers,                  *)
+(* Inv_GgSupplyMatchesOwnManagerIssuance, Inv_HonestPeersStayHonest,       *)
+(* Inv_HonestFactoriesUnchanged) read balances and configuration directly. *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets, TLC
 
@@ -33,6 +36,9 @@ CONSTANTS
     AttackerInstrument,                  \* "luA" or "luH": instrument of mA
     AttackerBurnMintManagerRegistrable,  \* quorum signs RegisterBurnMintManager with admin = attacker
     HonestRotationVaaRelayable,          \* a RotateToCanonicalFactory VAA for mB exists; any executor relays it
+    QuorumAcceptsVettedRegistry,         \* quorum signs AcceptAdminToGovernance for mA on the vetted honest factory
+    AttackerRegistryReportsExistingHoldings, \* attacker factory reports existing receiver holdings and moves nothing
+    AttackerCodeUsesAuthority,           \* attacker interface code uses the authority it holds (FALSE isolates other misbehaviour)
     MaxBalance
 
 VARIABLE st
@@ -64,9 +70,12 @@ AttackerCodeFactories   == {AttackerTransferFactory, AttackerBurnMintFactory}
 (* Pins: each is a Daml check; DisabledPins drops it. *)
 PinNames == {
     "custodyPartyHoldsQuorumReserves",       \* Manager.daml:394 reserveCustodianFor
-    "ensureCustodianIsNotGg",                \* Manager.daml:582, :741; Governance.daml:329
+    "managerEnsureCustodianIsNotGg",         \* Manager.daml:582 (NttManager ensure, every create)
+    "transferAdminCustodianIsNotGg",         \* Manager.daml:741 (TransferAdmin assert)
+    "registrationCustodianIsNotGg",          \* Governance.daml:329 (registerManagerBody assert)
     "transferSenderIsNotGg",                 \* Cip56.daml:109
-    "transceiverEmitterIsThisDeployments",   \* Manager.daml:627 (SetPeer), :1005 (Transfer)
+    "setPeerEmitterIsThisDeployments",       \* Manager.daml:627 (SetPeer)
+    "transferEmitterIsThisDeployments",      \* Manager.daml:1005 (Transfer)
     "lockedLedgerBelongsToThisDeployment",   \* Manager.daml:419 resolveLedger
     "inboundEmitterIsConfiguredPeer",        \* Manager.daml:540 verifyInboundTransfer
     "depositPreapprovalMatchesInstrument",   \* Manager.daml:1274 (Mint)
@@ -93,15 +102,19 @@ CustodianFor(admin) ==
     THEN IF PinOn("custodyPartyHoldsQuorumReserves") THEN NC ELSE GG
     ELSE admin
 
-(* NttManager ensure, Manager.daml:582; TransferAdmin :741; registration Governance.daml:329 *)
-EnsureAcceptsCustodian(custodian) ==
-    ~PinOn("ensureCustodianIsNotGg") \/ custodian # GG
+(* Registration creates the manager: Governance.daml:329 assert, then the ensure at Manager.daml:582. *)
+RegistrationAcceptsCustodian(custodian) ==
+    custodian # GG \/ (~PinOn("registrationCustodianIsNotGg") /\ ~PinOn("managerEnsureCustodianIsNotGg"))
+
+(* TransferAdmin: Manager.daml:741 assert, then the ensure at :582 on the successor create. *)
+AdminTransferAcceptsCustodian(custodian) ==
+    custodian # GG \/ (~PinOn("transferAdminCustodianIsNotGg") /\ ~PinOn("managerEnsureCustodianIsNotGg"))
 
 (* Cip56.daml:109, settleSyncTransfer: every factory transfer. *)
 SenderPinAllows(sender) == ~PinOn("transferSenderIsNotGg") \/ sender # GG
 
 QuorumCustodian    == CustodianFor(GG)
-QuorumManagerExists == EnsureAcceptsCustodian(QuorumCustodian)
+QuorumManagerExists == RegistrationAcceptsCustodian(QuorumCustodian)
 
 ManagerRecord(registered, kind, admin, custodian, factory, instrument, peer) ==
     [registered |-> registered, kind |-> kind, admin |-> admin, custodian |-> custodian,
@@ -114,6 +127,8 @@ InitManagers == [m \in Managers |->
       [] m = "mA"  -> ManagerRecord(TRUE, "LU", A, A, AttackerTransferFactory, AttackerInstrument, "attacker")
       [] m = "mBA" -> ManagerRecord(FALSE, "BM", A, "none", CanonicalCoinFactory, "bmA", "attacker")]
 
+InitSupply(instrument) == IF instrument = "bmH" THEN 2 ELSE 0
+
 InitBalance(owner, instrument) ==
     CASE instrument = "luH" /\ owner = QuorumCustodian /\ QuorumManagerExists -> 1
       [] instrument = "luH" /\ owner \in {H, A, U} -> 1
@@ -124,6 +139,9 @@ Init ==
     st = [bal        |-> [owner \in Owners |-> [instrument \in Instruments |-> InitBalance(owner, instrument)]],
           ledger     |-> [m \in LockUnlockManagers |->
                             IF (m = "mQ" /\ QuorumManagerExists) \/ m = "mP" THEN 1 ELSE 0],
+          tracked    |-> [m \in LockUnlockManagers |->
+                            (m = "mQ" /\ QuorumManagerExists) \/ m = "mP"],
+          issuance   |-> [instrument \in GgInstruments |-> 0],
           mgr        |-> InitManagers,
           violations |-> {}]
 
@@ -139,7 +157,18 @@ CanMove(s, from, to, instrument) ==
 MoveBalance(s, from, to, instrument) ==
     [s EXCEPT !.bal[from][instrument] = @ - 1, !.bal[to][instrument] = @ + 1]
 
+CanMoveAmount(s, from, to, instrument, amount) ==
+    /\ s.bal[from][instrument] >= amount
+    /\ s.bal[to][instrument] + amount <= MaxBalance
+
+MoveAmount(s, from, to, instrument, amount) ==
+    [s EXCEPT !.bal[from][instrument] = @ - amount, !.bal[to][instrument] = @ + amount]
+
 MintTo(s, owner, instrument) == [s EXCEPT !.bal[owner][instrument] = @ + 1]
+
+(* Issued supply counts only mints on the instrument's own manager from a peer it trusts. *)
+MintCounted(s, owner, instrument) ==
+    [MintTo(s, owner, instrument) EXCEPT !.issuance[instrument] = @ + 1]
 
 HonestCustodians(s) ==
     {s.mgr[m].custodian : m \in {hm \in HonestLockUnlockManagers : s.mgr[hm].registered}}
@@ -148,6 +177,7 @@ HonestCustodians(s) ==
 (* Attacker interface code: one primitive effect authorized by S. *)
 
 AttackerEffects(s, S) ==
+    IF ~AttackerCodeUsesAuthority THEN {[kind |-> "none", target |-> "none"]} ELSE
     {[kind |-> "none", target |-> "none"]}
     \cup {[kind |-> "mintGgInstrument", target |-> i] : i \in IF GG \in S THEN GgInstruments ELSE {}}
     \cup {[kind |-> "takeViaHonestRegistry", target |-> o] : o \in S \ {A}}
@@ -211,40 +241,60 @@ DebitLedger(s, actingManager, ledgerManager) ==
     AddViolations([s EXCEPT !.ledger[ledgerManager] = @ - 1], ForeignLedgerTags(actingManager, ledgerManager))
 
 (* Lock/unlock value moves only for luH: NTT's settled-holding checks (Cip56.daml:57-95,
-   :155-165) accept only holdings signed by the instrument admin, so the movement is real
-   for every factory. luA is the attacker's own instrument and is not tracked. *)
+   :155-165) accept only holdings signed by the instrument admin. luA is the attacker's own
+   instrument and is not tracked. *)
 TracksInstrument(instrument) == instrument = "luH"
+
+(* Cip56.daml:33-44: holdings carry no creating-transaction marker, so an attacker factory
+   can report existing receiver holdings as received and move nothing. *)
+FakeReceiptAllowed(factory) ==
+    AttackerRegistryReportsExistingHoldings /\ factory \in AttackerCodeFactories
+
+(* States after a factory transfer of amount from sender to receiver: the real move, plus
+   the fake receipt when the factory may lie and the receiver holds enough. *)
+ReceiptOutcomes(s, factory, instrument, sender, receiver, amount) ==
+    IF ~TracksInstrument(instrument) THEN {s}
+    ELSE (IF CanMoveAmount(s, sender, receiver, "luH", amount)
+          THEN {MoveAmount(s, sender, receiver, "luH", amount)} ELSE {})
+         \cup (IF FakeReceiptAllowed(factory) /\ s.bal[receiver]["luH"] >= amount THEN {s} ELSE {})
+
+SetTracked(s, m, isTracked) == [s EXCEPT !.tracked[m] = isTracked]
 
 ----------------------------------------------------------------------------
 (* Attacker transactions (attacker as user, donor, caller, executor or admin). *)
 
-(* Transfer, Manager.daml:963-1091. Lock merge: trackReceivedCustodyHoldings :449. *)
+(* Transfer, Manager.daml:963-1083. Lock settles with ReceiverHoldingsSumToAmount (:1026);
+   merge (trackReceivedCustodyHoldings :449) runs when the balance is positive and the list
+   is non-empty, else the received holdings replace the list. *)
 AttackerTransfer ==
     \E m \in Managers, emitterManager \in Managers, ledgerManager \in LockUnlockManagers :
         LET r == st.mgr[m] IN
         /\ r.registered
         /\ st.mgr[emitterManager].registered
-        /\ ~PinOn("transceiverEmitterIsThisDeployments") \/ emitterManager = m
+        /\ ~PinOn("transferEmitterIsThisDeployments") \/ emitterManager = m
         /\ IF r.kind = "LU"
-           THEN LET merges  == st.ledger[m] > 0
+           THEN LET merges  == st.ledger[ledgerManager] > 0 /\ st.tracked[ledgerManager]
                     senders == {A} \cup (IF merges THEN {r.custodian} ELSE {})
-                    locked  == IF TracksInstrument(r.instrument) THEN MoveBalance(st, A, r.custodian, "luH") ELSE st
                 IN /\ ~PinOn("lockedLedgerBelongsToThisDeployment") \/ ledgerManager = m
                    /\ st.mgr[ledgerManager].registered
                    /\ st.ledger[ledgerManager] < MaxBalance
                    /\ \A sender \in senders : SenderPinAllows(sender)
-                   /\ TracksInstrument(r.instrument) => CanMove(st, A, r.custodian, "luH")
-                   /\ \E afterRegistry \in RegistryOutcomes(locked, r.factory, senders) :
-                        st' = PublishOn(CreditLedger(afterRegistry, m, ledgerManager), m, emitterManager)
+                   /\ \E locked \in ReceiptOutcomes(st, r.factory, r.instrument, A, r.custodian, 1) :
+                      \E afterRegistry \in RegistryOutcomes(locked, r.factory, senders) :
+                        st' = PublishOn(SetTracked(CreditLedger(afterRegistry, m, ledgerManager), ledgerManager, TRUE),
+                                        m, emitterManager)
            ELSE \* BurnMintFactory_BurnMint controllers: view admin + extraActors (Manager.daml:1050-1058)
                 LET burned == IF r.factory = CanonicalCoinFactory
-                              THEN [st EXCEPT !.bal[A][r.instrument] = @ - 1] ELSE st
+                              THEN [st EXCEPT !.bal[A][r.instrument] = @ - 1, !.issuance[r.instrument] = @ - 1]
+                              ELSE st
                 IN /\ ledgerManager = "mA"
                    /\ r.factory = CanonicalCoinFactory => st.bal[A][r.instrument] >= 1
                    /\ \E afterRegistry \in RegistryOutcomes(burned, r.factory, {GG, A}) :
                         st' = PublishOn(afterRegistry, m, emitterManager)
 
-(* Release, Manager.daml:1093-1135. A forged inbound VAA needs a peer the attacker controls. *)
+(* Release, Manager.daml:1093-1135. A forged inbound VAA needs a peer the attacker controls.
+   Needs a non-empty tracked list (:1114); the sender change becomes the list (:1130), so
+   it can be empty or not afterwards. *)
 AttackerRelease ==
     \E m \in LockUnlockManagers, ledgerManager \in LockUnlockManagers :
         LET r == st.mgr[m]
@@ -255,10 +305,12 @@ AttackerRelease ==
            /\ r.peer = "attacker" \/ ~PinOn("inboundEmitterIsConfiguredPeer")
            /\ ~PinOn("lockedLedgerBelongsToThisDeployment") \/ ledgerManager = m
            /\ st.ledger[ledgerManager] >= 1
+           /\ st.tracked[ledgerManager]
            /\ SenderPinAllows(r.custodian)
            /\ TracksInstrument(r.instrument) => CanMove(st, r.custodian, A, "luH")
-           /\ \E afterRegistry \in RegistryOutcomes(released, r.factory, {A, r.custodian}) :
-                st' = AddViolations(DebitLedger(afterRegistry, m, ledgerManager), drainTags)
+           /\ \E afterRegistry \in RegistryOutcomes(released, r.factory, {A, r.custodian}), changeLeft \in BOOLEAN :
+                st' = SetTracked(AddViolations(DebitLedger(afterRegistry, m, ledgerManager), drainTags),
+                                 ledgerManager, changeLeft)
 
 (* Mint, Manager.daml:1256-1284, and DepositPreapproval.Deposit, Deposit.daml:28-47. *)
 AttackerMint ==
@@ -269,7 +321,10 @@ AttackerMint ==
                         THEN (IF m \in HonestManagers \/ foreignInstrument THEN {NoForeignMintTag} ELSE {})
                              \cup (IF foreignInstrument THEN {GgAuthorityTag} ELSE {})
                         ELSE {}
-            minted == IF r.factory = CanonicalCoinFactory THEN MintTo(st, A, preapprovalInstrument) ELSE st
+            ownAttackerToken == m \in AttackerManagers /\ ManagerOfGgInstrument(preapprovalInstrument) = m
+            minted == IF r.factory # CanonicalCoinFactory THEN st
+                      ELSE IF ownAttackerToken THEN MintCounted(st, A, preapprovalInstrument)
+                      ELSE MintTo(st, A, preapprovalInstrument)
         IN /\ r.registered
            /\ r.peer = "attacker" \/ ~PinOn("inboundEmitterIsConfiguredPeer")
            /\ ~PinOn("depositPreapprovalMatchesInstrument") \/ preapprovalInstrument = r.instrument
@@ -277,25 +332,61 @@ AttackerMint ==
            /\ \E afterRegistry \in RegistryOutcomes(minted, r.factory, {GG, A}) :
                 st' = AddViolations(afterRegistry, mintTags)
 
-(* ConsolidateCustody, Manager.daml:1141-1160; permissionless. Honest factories change nothing. *)
+(* ConsolidateCustody, Manager.daml:1141-1160; permissionless. Needs a non-empty tracked
+   list (:1151). The 24-hour interval (:1154-1157) only spaces runs; the model has no time
+   and lets runs repeat, an over-approximation. Honest factories change nothing. *)
 AttackerConsolidate ==
     \E m \in LockUnlockManagers :
         LET r == st.mgr[m] IN
         /\ r.registered
         /\ r.factory \in AttackerCodeFactories
-        /\ st.ledger[m] >= 1
+        /\ st.tracked[m]
         /\ SenderPinAllows(r.custodian)
         /\ \E afterRegistry \in RegistryOutcomes(st, r.factory, {A, r.custodian}) :
-             st' = afterRegistry
+             st' = SetTracked(afterRegistry, m, TRUE)
 
-(* SetPeer on an own manager, Manager.daml:598-645; the own-emitter case changes nothing. *)
+(* TopUpCustody, Manager.daml:1165-1182; attacker as donor. receiveDonation (:493-508) sends
+   as the donor; trackReceivedCustodyHoldings then merges as the custodian. *)
+AttackerTopUp ==
+    \E m \in LockUnlockManagers :
+        LET r == st.mgr[m]
+            merges == st.ledger[m] > 0 /\ st.tracked[m]
+        IN /\ r.registered
+           /\ merges => SenderPinAllows(r.custodian)
+           /\ \E received \in ReceiptOutcomes(st, r.factory, r.instrument, A, r.custodian, 1) :
+              \E donated \in RegistryOutcomes(received, r.factory, {A}) :
+              \E merged \in IF merges THEN RegistryOutcomes(donated, r.factory, {A, r.custodian}) ELSE {donated} :
+                st' = SetTracked(merged, m, TRUE)
+
+(* ReplaceCustodyByDonation, Manager.daml:1189-1205; attacker as donor of at least the
+   ledger balance. The received holdings replace the list. *)
+AttackerReplaceByDonation ==
+    \E m \in LockUnlockManagers :
+        LET r == st.mgr[m]
+            amount == IF st.ledger[m] = 0 THEN 1 ELSE st.ledger[m]
+        IN /\ r.registered
+           /\ \E received \in ReceiptOutcomes(st, r.factory, r.instrument, A, r.custodian, amount) :
+              \E donated \in RegistryOutcomes(received, r.factory, {A}) :
+                st' = SetTracked(donated, m, TRUE)
+
+(* ReplaceCustodyHoldings and AdoptCustodyHoldings, Manager.daml:1211-1253: controller admin,
+   admin /= gg (:1219, :1241), no registry call; the holdings must be the custodian's own.
+   Only the attacker's own mA qualifies. The total check at :1224 is not modelled. *)
+AttackerAdoptOwnHoldings ==
+    LET r == st.mgr["mA"] IN
+    /\ r.registered
+    /\ r.admin = A
+    /\ TracksInstrument(r.instrument) => st.bal[r.custodian]["luH"] >= 1
+    /\ st' = SetTracked(st, "mA", TRUE)
+
+(* SetPeer on an own manager, Manager.daml:598-641; the own-emitter case changes nothing. *)
 AttackerSetPeer ==
     \E m \in AttackerManagers, emitterManager \in Managers :
         /\ st.mgr[m].registered
         /\ st.mgr[m].admin = A
         /\ emitterManager # m
         /\ st.mgr[emitterManager].registered
-        /\ ~PinOn("transceiverEmitterIsThisDeployments")
+        /\ ~PinOn("setPeerEmitterIsThisDeployments")
         /\ st' = PublishOn(st, m, emitterManager)
 
 (* SetFactory, Manager.daml:690-700. *)
@@ -321,29 +412,31 @@ AttackerProposeAdminToGg ==
     /\ st.mgr["mA"].pendingAdmin = "none"
     /\ st' = [st EXCEPT !.mgr["mA"].pendingAdmin = GG]
 
-(* AcceptAdminTransferByVaa -> TransferAdmin, Manager.daml:727-776, :816-844. Hand-off
-   SenderOutflowAndReceiverInflowEqualAmount moves exactly the ledger balance. *)
+(* AcceptAdminTransferByVaa -> TransferAdmin, Manager.daml:727-773, :816-844. Hand-off
+   SenderOutflowAndReceiverInflowEqualAmount (:763) moves exactly the ledger balance from the
+   tracked list (:752-754); at zero balance the list becomes empty. The quorum signs only for
+   a vetted registry (HonestTransferFactory) unless QuorumAcceptsUnvettedRegistry. *)
 QuorumAcceptsCustody ==
     LET r            == st.mgr["mA"]
         newCustodian == CustodianFor(GG)
         balance      == st.ledger["mA"]
-        handedOff    == IF TracksInstrument(r.instrument) /\ balance > 0
-                        THEN [st EXCEPT !.bal[r.custodian]["luH"] = @ - balance,
-                                        !.bal[newCustodian]["luH"] = @ + balance]
-                        ELSE st
-        outcomes     == IF balance > 0 THEN RegistryOutcomes(handedOff, r.factory, {A, r.custodian}) ELSE {handedOff}
-    IN /\ QuorumAcceptsUnvettedRegistry
+        handOffs     == IF balance > 0
+                        THEN ReceiptOutcomes(st, r.factory, r.instrument, r.custodian, newCustodian, balance)
+                        ELSE {st}
+    IN /\ \/ QuorumAcceptsUnvettedRegistry
+          \/ QuorumAcceptsVettedRegistry /\ r.factory = HonestTransferFactory
        /\ r.registered
        /\ r.pendingAdmin = GG
-       /\ EnsureAcceptsCustodian(newCustodian)
+       /\ AdminTransferAcceptsCustodian(newCustodian)
        /\ balance > 0 => SenderPinAllows(r.custodian)
-       /\ TracksInstrument(r.instrument) /\ balance > 0 =>
-            /\ st.bal[r.custodian]["luH"] >= balance
-            /\ st.bal[newCustodian]["luH"] + balance <= MaxBalance
-       /\ \E afterRegistry \in outcomes :
+       /\ balance > 0 => st.tracked["mA"]
+       /\ \E handedOff \in handOffs :
+          \E afterRegistry \in IF balance > 0 THEN RegistryOutcomes(handedOff, r.factory, {A, r.custodian})
+                                ELSE {handedOff} :
             st' = [afterRegistry EXCEPT !.mgr["mA"].admin = GG,
                                         !.mgr["mA"].custodian = newCustodian,
-                                        !.mgr["mA"].pendingAdmin = "none"]
+                                        !.mgr["mA"].pendingAdmin = "none",
+                                        !.tracked["mA"] = (balance > 0)]
 
 (* SetFactoryByVaa on mB, Manager.daml:916-936: newFactory is an argument, not in the VAA. *)
 AttackerRelaysHonestRotation ==
@@ -371,8 +464,8 @@ HonestUserLock ==
         /\ r.registered
         /\ CanMove(st, U, r.custodian, "luH")
         /\ st.ledger[m] < MaxBalance
-        /\ st.ledger[m] > 0 => SenderPinAllows(r.custodian)
-        /\ st' = [MoveBalance(st, U, r.custodian, "luH") EXCEPT !.ledger[m] = @ + 1]
+        /\ st.ledger[m] > 0 /\ st.tracked[m] => SenderPinAllows(r.custodian)
+        /\ st' = [MoveBalance(st, U, r.custodian, "luH") EXCEPT !.ledger[m] = @ + 1, !.tracked[m] = TRUE]
 
 HonestInboundRelease ==
     \E m \in HonestLockUnlockManagers :
@@ -380,16 +473,18 @@ HonestInboundRelease ==
         /\ r.registered
         /\ r.peer = "honest"
         /\ st.ledger[m] >= 1
+        /\ st.tracked[m]
         /\ SenderPinAllows(r.custodian)
         /\ CanMove(st, r.custodian, U, "luH")
-        /\ st' = [MoveBalance(st, r.custodian, U, "luH") EXCEPT !.ledger[m] = @ - 1]
+        /\ \E changeLeft \in BOOLEAN :
+             st' = [MoveBalance(st, r.custodian, U, "luH") EXCEPT !.ledger[m] = @ - 1, !.tracked[m] = changeLeft]
 
 HonestInboundMint ==
     LET r == st.mgr["mB"] IN
     /\ r.peer = "honest"
     /\ IF r.factory = CanonicalCoinFactory
        THEN /\ st.bal[U]["bmH"] < MaxBalance
-            /\ st' = MintTo(st, U, "bmH")
+            /\ st' = MintCounted(st, U, "bmH")
        ELSE \E afterRegistry \in RegistryOutcomes(st, r.factory, {GG, U}) : st' = afterRegistry
 
 Next ==
@@ -397,6 +492,9 @@ Next ==
     \/ AttackerRelease
     \/ AttackerMint
     \/ AttackerConsolidate
+    \/ AttackerTopUp
+    \/ AttackerReplaceByDonation
+    \/ AttackerAdoptOwnHoldings
     \/ AttackerSetPeer
     \/ AttackerSetFactory
     \/ AttackerProposeAdminToGg
@@ -416,6 +514,7 @@ TypeOK ==
     /\ DisabledPins \subseteq PinNames
     /\ \A owner \in Owners, instrument \in Instruments : st.bal[owner][instrument] \in 0..MaxBalance
     /\ \A m \in LockUnlockManagers : st.ledger[m] \in 0..MaxBalance
+    /\ \A m \in LockUnlockManagers : st.tracked[m] \in BOOLEAN
 
 Inv_HonestReservesUnchanged                  == HonestReserves \notin st.violations
 Inv_NoForeignMint                            == NoForeignMintTag \notin st.violations
@@ -433,5 +532,23 @@ LedgerOwedBy(s, custodian) ==
 
 Inv_HonestReservesCoverLedgers ==
     \A custodian \in HonestCustodians(st) : st.bal[custodian]["luH"] >= LedgerOwedBy(st, custodian)
+
+(* State: each gg instrument's supply equals its initial supply plus mints, less burns, on
+   its own manager from a peer that manager trusts. *)
+SupplyOf(s, instrument) ==
+    s.bal[GG][instrument] + s.bal[NC][instrument] + s.bal[A][instrument] + s.bal[H][instrument] + s.bal[U][instrument]
+
+Inv_GgSupplyMatchesOwnManagerIssuance ==
+    \A instrument \in GgInstruments : SupplyOf(st, instrument) = InitSupply(instrument) + st.issuance[instrument]
+
+(* State: an honest manager keeps its honest peers and its initial factory. *)
+Inv_HonestPeersStayHonest ==
+    \A m \in HonestManagers : st.mgr[m].peer = "honest"
+
+Inv_HonestFactoriesUnchanged ==
+    \A m \in HonestManagers : st.mgr[m].factory = InitManagers[m].factory
+
+(* Coverage: violated when the quorum accepts custody of mA. *)
+Cov_QuorumNeverAcceptsCustody == st.mgr["mA"].admin = A
 
 =============================================================================
