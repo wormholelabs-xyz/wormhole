@@ -290,6 +290,12 @@ jobs:
       - name: Run the NTT LocalNet library table test
         run: bash canton/localnet/test/ntt_lib_test.sh
 
+      - name: Run the bounded run table test
+        run: bash canton/localnet/test/bounded_run_test.sh
+
+      - name: Run the image lock table test
+        run: bash canton/localnet/test/image_lock_test.sh
+
       - name: Run the curl maximum time table test of gg_lib.sh, the watcher harness and the publish scan
         run: bash canton/localnet/test/curl_calls_are_bounded_test.sh
 
