@@ -248,7 +248,7 @@ mint_flow="$(registry_ok GET "/v1/flows/mint?manager=$manager_address&digest=$(j
 flow_cid() { jq -er --arg role "$1" '[.disclosures[] | select(.role == $role) | .contractId] | if length == 1 then .[0] else error("role \($role)") end' <<<"$mint_flow"; }
 submit_local app-user "registry-mint-$run_label" "$(jq -cn --arg relayer "$relayer_party" '[$relayer]')" \
   "$(exercise_command "$NTT_MANAGER_TEMPLATE" "$(flow_cid NttManager)" Mint "$(jq -n --arg relayer "$relayer_party" \
-    --arg coreState "$(flow_cid CoreState)" --arg replayNode "$(flow_cid "covering ReplayNode")" \
+    --arg coreState "$(flow_cid CoreState)" --arg replayNode "$(flow_cid "covering GuardianGovernanceReplayNode")" \
     --arg vaa "$(jq -r .vaaHex <<<"$vaa")" --arg user "$party_a" \
     --arg preapproval "$(flow_cid DepositPreapproval)" --argjson extraArgs "$EMPTY_EXTRA_ARGS" '{
       executor: $relayer, coreStateCid: $coreState, replayNodeCid: $replayNode, vaaBytes: {tag: "EncodedVaa", value: $vaa},

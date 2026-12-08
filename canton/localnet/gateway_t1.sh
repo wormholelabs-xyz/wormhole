@@ -464,7 +464,7 @@ check_register_flow() {
   expected_claimed_roots_node="$(claimed_roots_node_covering "$GG_PARTY" "$expected_claim_namespace")"
   check_service_answers "register flow derives the claim namespace and serves the covering claimed-roots node" \
     "$(register_flow_path "$register_params")" 200 \
-    "([.disclosures[].role] == [\"NttGovernance\", \"EmitterRegistry\", \"ReplayRootRegistry\", \"CoreState\", \"covering claimed-roots ReplayNode\"])
+    "([.disclosures[].role] == [\"NttGovernance\", \"EmitterRegistry\", \"ReplayRootRegistry\", \"CoreState\", \"covering claimed-roots GuardianGovernanceReplayNode\"])
      and (.missing == [])
      and (.claimNamespace == \"$expected_claim_namespace\")
      and ($REGISTER_RESPONSE_MANAGER_ID_JQ)
@@ -491,7 +491,7 @@ check_register_flow() {
   check_service_answers "control: register flow by VAA with gg as the instrument admin" \
     "$(register_flow_path "$(jq -c --arg gg "$GG_PARTY" --arg digest "$BY_VAA_PROBE_DIGEST" \
       '. + {gg: $gg, "by-vaa": "true", "vaa-digest": $digest, "token-config": "BurnMint"}' <<<"$register_params")")" 200 \
-    "([.disclosures[].role] == [\"NttGovernance\", \"EmitterRegistry\", \"ReplayRootRegistry\", \"CoreState\", \"canonical CoinFactory\", \"covering claimed-roots ReplayNode\"])
+    "([.disclosures[].role] == [\"NttGovernance\", \"EmitterRegistry\", \"ReplayRootRegistry\", \"CoreState\", \"canonical CoinFactory\", \"covering claimed-roots GuardianGovernanceReplayNode\", \"covering NTT governance GuardianGovernanceReplayNode\"])
      and ($REGISTER_RESPONSE_MANAGER_ID_JQ)" --arg expected_manager_id "$next_manager_id"
   check_service_answers "register flow with the removed namespace parameter" \
     "$(register_flow_path "$(jq -c --arg namespace "$expected_claim_namespace" '. + {namespace: $namespace}' <<<"$register_params")")" 400 -
@@ -554,7 +554,7 @@ check_mint_through_service() {
   coins_before="$(active_contracts app-user "$user_party" ":Token.CIP0056.Coin:Coin" | jq -c '[.[].createArgument.amount]')"
   if mint_transaction="$(submit_local app-user "t1-mint-$run_label" "$relayer_only" \
       "$(exercise_command "$NTT_MANAGER_TEMPLATE" "$manager_cid" Mint "$(jq -n --arg relayer "$relayer_party" \
-        --arg coreState "$(flow_role_cid "$flow" CoreState)" --arg replayNode "$(flow_role_cid "$flow" "covering ReplayNode")" \
+        --arg coreState "$(flow_role_cid "$flow" CoreState)" --arg replayNode "$(flow_role_cid "$flow" "covering GuardianGovernanceReplayNode")" \
         --arg vaa "$(jq -r .vaaHex <<<"$vaa")" --arg user "$user_party" \
         --arg preapproval "$(flow_role_cid "$flow" DepositPreapproval)" --argjson extraArgs "$EMPTY_EXTRA_ARGS" '{
           executor: $relayer, coreStateCid: $coreState, replayNodeCid: $replayNode, vaaBytes: {tag: "EncodedVaa", value: $vaa},
@@ -654,7 +654,7 @@ submit_release_response() {
   submit_local_response app-user "$1" "$relayer_only" \
     "$(exercise_command "$NTT_MANAGER_TEMPLATE" "$(flow_role_cid "$flow" NttManager)" Release "$(jq -n \
       --arg relayer "$relayer_party" --arg coreState "$(flow_role_cid "$flow" CoreState)" \
-      --arg replayNode "$(flow_role_cid "$flow" "covering ReplayNode")" --arg vaa "$(jq -r .vaaHex <<<"$vaa")" \
+      --arg replayNode "$(flow_role_cid "$flow" "covering GuardianGovernanceReplayNode")" --arg vaa "$(jq -r .vaaHex <<<"$vaa")" \
       --arg recipient "$recipient_party" \
       --arg ledger "$(flow_role_cid "$flow" LockedLedger)" --argjson extraArgs "$(registry_extra_args "$registry")" '{
         executor: $relayer, coreStateCid: $coreState, replayNodeCid: $replayNode, vaaBytes: {tag: "EncodedVaa", value: $vaa},
