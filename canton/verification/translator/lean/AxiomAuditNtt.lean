@@ -77,3 +77,7 @@ cannot import both. -/
 #print axioms Refinement.NttPins.replaceCustodyHoldings_transfer_sender_is_not_guardianGovernance
 #print axioms Refinement.NttPins.adoptCustodyHoldings_transfer_sender_is_not_guardianGovernance
 #print axioms Refinement.NttPins.transferAdmin_transfer_sender_is_not_guardianGovernance
+#print axioms Refinement.NttPins.emitterAddressEqual_eq
+#print axioms Refinement.NttPins.ranOk_verifyInboundTransfer
+#print axioms Refinement.NttPins.release_pays_out_only_from_configured_peer
+#print axioms Refinement.NttPins.mint_pays_out_only_from_configured_peer

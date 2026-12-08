@@ -113,6 +113,74 @@ theorem ranOk_canonicalFactory {guardianGovernance : Party} {factory : Manager.N
       check factory) >>= fun update => update) result) :
     CanonicalFactoryAccepted guardianGovernance factory := hran
 
+abbrev GeneratedVaa := LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.VAA.VAA
+abbrev GeneratedReplayNode := LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.Replay.GuardianGovernanceReplayNode
+abbrev GeneratedCoreState := LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.State.CoreState
+abbrev VerifiedVaa := LF_daml_prim_DA_Types_1_0_0_5aee9b21.DA.Types.Tuple2 GeneratedVaa (ContractId GeneratedReplayNode)
+
+/-- Manager.daml:537 `Map.lookup vaa.emitterChain manager.peers`. -/
+def lookupPeer (manager : GeneratedManager) (chain : Int) : M (Option Manager.Peer) :=
+  bindM Manager.«$$$$sc_verifyInboundTransfer_2» fun lookup => bindM (lookup chain) fun withPeers =>
+    withPeers manager.peers
+
+/-- Manager.daml:533-541: the run verified and consumed the VAA on `coreStateCid`, and the VAA emitter is the
+transceiver of the configured peer of its source chain. -/
+def InboundFromConfiguredPeer (manager : GeneratedManager) (coreStateCid : ContractId GeneratedCoreState)
+    (replayNodeCid : ContractId GeneratedReplayNode)
+    (vaaBytes : LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.Bytes.EncodedVaa) : Prop :=
+  ∃ verified : VerifiedVaa,
+    RanOk (Ledger.ofM (bindM (Manager.«$$$$sc_verifyAndConsumeManagerGovernanceVaa_1» coreStateCid) fun consume =>
+      consume (LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.State.VerifyAndConsumeGuardianGovernanceVAA.mk vaaBytes
+        manager.namespace replayNodeCid)) >>= fun update => update) verified ∧
+    ∃ peer : Manager.Peer, lookupPeer manager verified._1.emitterChain = .ok (some peer) ∧
+      verified._1.emitterAddress = peer.transceiverAddress
+
+deriving instance DecidableEq for LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.Bytes.EmitterAddress
+
+theorem emitterAddressEqual_eq (left right : LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.Bytes.EmitterAddress) :
+    bindM (LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.Bytes.«$$c$u003d$u003d6» left)
+      (fun withRight => withRight right) = .ok (decide (left = right)) := by
+  obtain ⟨leftText⟩ := left
+  obtain ⟨rightText⟩ := right
+  by_cases hequal : leftText = rightText <;>
+    simp [LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.Bytes.«$$c$u003d$u003d6», hequal]
+
+/-- Manager.daml:522-546 `verifyInboundTransfer`: its success implies `InboundFromConfiguredPeer`. -/
+theorem ranOk_verifyInboundTransfer {manager : GeneratedManager} {executor : Party}
+    {coreStateCid : ContractId GeneratedCoreState} {replayNodeCid : ContractId GeneratedReplayNode}
+    {vaaBytes : LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.Bytes.EncodedVaa} {recipient : Party}
+    {nativeTransfer : LF_ntt_0_13_0_7cdf5682.Wormhole.Ntt.Payload.NativeTokenTransfer}
+    (hran : RanOk (Ledger.ofM (bindM (bindM (bindM (bindM (bindM (Manager.verifyInboundTransfer manager)
+      fun withExecutor => withExecutor executor) fun withCoreState => withCoreState coreStateCid)
+      fun withReplayNode => withReplayNode replayNodeCid) fun withVaa => withVaa vaaBytes)
+      fun withRecipient => withRecipient recipient) >>= fun update => update) nativeTransfer) :
+    InboundFromConfiguredPeer manager coreStateCid replayNodeCid vaaBytes := by
+  obtain ⟨context, state, final, hrun⟩ := hran
+  obtain ⟨update, hupdate, hupdateRun⟩ := ofM_join_ok hrun
+  simp only [Manager.verifyInboundTransfer, bindM_pureM] at hupdate
+  have hupdateEq := pureM_ok hupdate
+  subst hupdateEq
+  obtain ⟨_, afterCheck, _, hrest⟩ := bind_ok hupdateRun
+  obtain ⟨_, afterPin, _, hrest⟩ := bind_ok hrest
+  obtain ⟨verified, afterConsume, hconsume, hrest⟩ := bind_ok hrest
+  obtain ⟨peerUpdate, hpeerUpdate, hpeerRun⟩ := ofM_join_ok hrest
+  obtain ⟨peer, hpeer, hpeerUpdateEq⟩ := bindM_ok hpeerUpdate
+  have hpeerUpdateValue := pureM_ok hpeerUpdateEq
+  subst hpeerUpdateValue
+  obtain ⟨_, afterEmitter, hemitter, _⟩ := bind_ok hpeerRun
+  have hcondition := ranOk_asserted ⟨context, afterConsume, afterEmitter, hemitter⟩
+  simp only [emitterAddressEqual_eq, Except.ok.injEq, decide_eq_true_eq] at hcondition
+  simp only [DA.Optional.fromSomeNote, bindM_pureM] at hpeer
+  obtain ⟨_, _, hlookup⟩ := bindM_ok hpeer
+  obtain ⟨optionalPeer, hoptional, hselect⟩ := bindM_ok hlookup
+  refine ⟨verified, ⟨context, afterPin, afterConsume, hconsume⟩, peer, ?_, hcondition⟩
+  cases optionalPeer with
+  | none => simp [LF_daml_prim_0_0_0_c83d3218.GHC.Err.error] at hselect
+  | some found =>
+    simp only [pureM, Except.ok.injEq] at hselect
+    subst hselect
+    exact hoptional
+
 open Lean Meta Elab Tactic in
 /-- Adds the plain form of every `RanOk` fact of a fetch or an assertion: `FetchedAs` or `condition = .ok true`. -/
 elab "harvest_facts" : tactic => withMainContext do
@@ -123,6 +191,7 @@ elab "harvest_facts" : tactic => withMainContext do
     let mentions (name : Name) := (factType.find? (·.isConstOf name)).isSome
     let extractors :=
       if mentions ``Manager.resolveLedger then [``ranOk_resolveLedger]
+      else if mentions ``Manager.verifyInboundTransfer then [``ranOk_verifyInboundTransfer]
       else if mentions ``Manager.requireCanonicalFactory then [``ranOk_canonicalFactory]
       else [``ranOk_fetched, ``ranOk_asserted]
     for extractor in extractors do
@@ -609,5 +678,42 @@ theorem transferAdmin_transfer_sender_is_not_guardianGovernance (self : Contract
     simp only [notEqual_party_default, Except.ok.injEq, Bool.not_eq_true', decide_eq_false_iff_not] at hsender
     simp only [List.mem_singleton]
     exact fun hequal => hsender hequal.symm
+
+/-- Manager.daml:540: every direct child other than a CoreState read or VAA consumption comes after the check
+that the VAA emitter is the configured peer transceiver. -/
+def PaysOutOnlyFromConfiguredPeer (manager : GeneratedManager) (coreStateCid : ContractId GeneratedCoreState)
+    (replayNodeCid : ContractId GeneratedReplayNode)
+    (vaaBytes : LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.Bytes.EncodedVaa) : LoggedEventKind → Prop
+  | .exercised templateId _ _ _ _ _ _ =>
+      templateId = coreStateTemplateId ∨ InboundFromConfiguredPeer manager coreStateCid replayNodeCid vaaBytes
+  | .created _ _ _ => InboundFromConfiguredPeer manager coreStateCid replayNodeCid vaaBytes
+
+theorem release_pays_out_only_from_configured_peer (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.Release) :
+    ComputedChildrenWithin (PaysOutOnlyFromConfiguredPeer this arg.coreStateCid arg.replayNodeCid arg.vaaBytes)
+      (managerChoiceAction Manager.NttManager.«$choice_Release».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_Release».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [PaysOutOnlyFromConfiguredPeer, coreStateTemplateId]; done)
+  all_goals
+    simp only [PaysOutOnlyFromConfiguredPeer]
+    try right
+    harvest_facts
+    assumption
+
+theorem mint_pays_out_only_from_configured_peer (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.Mint) :
+    ComputedChildrenWithin (PaysOutOnlyFromConfiguredPeer this arg.coreStateCid arg.replayNodeCid arg.vaaBytes)
+      (managerChoiceAction Manager.NttManager.«$choice_Mint».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_Mint».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [PaysOutOnlyFromConfiguredPeer, coreStateTemplateId]; done)
+  all_goals
+    simp only [PaysOutOnlyFromConfiguredPeer]
+    try right
+    harvest_facts
+    assumption
 
 end Refinement.NttPins
