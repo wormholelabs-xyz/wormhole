@@ -27,6 +27,11 @@ class Node:
     recursive: bool = False
 
 
+def sorted_by_qualified_name(names) -> list:
+    """By `module:name`; same-named definitions of different packages by descending package id."""
+    return sorted(sorted(names, key=lambda name: name.package_id, reverse=True), key=str)
+
+
 def tarjan_strongly_connected(node_ids: list, edges: dict) -> list[list]:
     """Strongly connected components, dependencies first. Iterative."""
     index_of: dict = {}
@@ -133,7 +138,7 @@ class LeanProgram:
         return ast.ExprAbs(tuple(params), body)
 
     def build_nodes(self) -> None:
-        for name in sorted(self.reachable, key=str):
+        for name in sorted_by_qualified_name(self.reachable):
             if name in self.program.values:
                 value = self.program.values[name]
                 self.add_node(
@@ -143,10 +148,10 @@ class LeanProgram:
                     lambda compiler, value=value: compiler.compile(value.expr, Scope()),
                     f"value {name}",
                 )
-        for name in sorted(self.reachable, key=str):
+        for name in sorted_by_qualified_name(self.reachable):
             if name in self.program.templates:
                 self.build_template_nodes(self.program.templates[name])
-        for name in sorted(self.reachable, key=str):
+        for name in sorted_by_qualified_name(self.reachable):
             if name in self.program.interfaces:
                 self.build_interface_nodes(self.program.interfaces[name])
 
@@ -256,7 +261,7 @@ class LeanProgram:
         interface_type = ast.TypeCon(name)
 
         def known(compiler: ExprCompiler) -> Compiled:
-            implementers = sorted(self.implementers.get(name, []), key=str)
+            implementers = sorted_by_qualified_name(self.implementers.get(name, []))
             parts = [self.reference(("tpl.toInterface", template, name), None) for template in implementers]
 
             def build(values: list[str]) -> Compiled:
@@ -289,7 +294,7 @@ class LeanProgram:
 
     def dispatch(self, compiler: ExprCompiler, interface_name: ast.QualifiedName, node_kind: tuple, result_type: object,
                  foreign_text: str) -> Compiled:
-        implementers = sorted(self.implementers.get(interface_name, []), key=str)
+        implementers = sorted_by_qualified_name(self.implementers.get(interface_name, []))
         if node_kind[0] == "tpl.method":
             parts = [self.reference(("tpl.method", template, interface_name, node_kind[1]), None) for template in implementers]
         else:
@@ -385,7 +390,7 @@ class LeanProgram:
         declared = [n for n in self.reachable if n in self.program.data_types or n in self.program.synonyms]
         edges = {name: self.type_level_references(name) for name in declared}
         self.type_edges = edges
-        return tarjan_strongly_connected(sorted(declared, key=str), edges)
+        return tarjan_strongly_connected(sorted_by_qualified_name(declared), edges)
 
     def data_type_binders(self, data_type: ast.DataTypeDef) -> str:
         return " ".join(f"({lean_atom(name)} : {kind_text(kind)})" for name, kind in data_type.params)
