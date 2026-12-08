@@ -615,8 +615,7 @@ func (session *ledgerFollowSession) consumeSubscription(
 		case outcome := <-session.resnapshotOutcomes():
 			session.applyResnapshotOutcome(ctx, outcome)
 		case result := <-replacementResults:
-			reason := session.replacement.reason
-			session.replacement = nil
+			reason := session.finishReplacementBuild()
 			if result.err == nil {
 				return subscriptionOutcome{rebuildReason: reason, replacement: &result.replacement, appliedAdvanceCount: outcome.appliedAdvanceCount}
 			}
@@ -733,6 +732,17 @@ func (session *ledgerFollowSession) startReplacementBuild(ctx context.Context, r
 		build.result <- replacementBuildResult{replacement: replacement, err: err}
 	}()
 	session.replacement = build
+}
+
+// finishReplacementBuild clears the build after its result arrived and returns its reason.
+func (session *ledgerFollowSession) finishReplacementBuild() IndexRebuildReason {
+	if session.replacement == nil {
+		panic("cantondisclosure: replacement result without a replacement build")
+	}
+	session.replacement.cancel()
+	reason := session.replacement.reason
+	session.replacement = nil
+	return reason
 }
 
 func (session *ledgerFollowSession) stopReplacementBuild() {
