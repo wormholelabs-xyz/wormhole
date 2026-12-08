@@ -100,4 +100,127 @@ theorem handGuardianSetValues_eq (guardianSets : DamlLF.GenMap Int GuardianSet.G
       = (guardianSets.entries.map Prod.snd).map handGuardianSet := by
   simp [VaaGovernance.OrderedMap.values, handGuardianSets]
 
+/-- Bounds the generated `GuardianSetUpgrade` branch needs: Int64 arithmetic, Daml-LF timestamps and text lengths. -/
+structure GuardianSetUpgradeInputsInRange (coreState : State.CoreState) (now : DamlLF.Timestamp)
+    (action : Governance.GovernanceAction.GuardianSetUpgrade) : Prop where
+  nextIndexFitsInt64 : DamlLF.int64MinValue ≤ coreState.guardianSetIndex + 1 ∧
+    coreState.guardianSetIndex + 1 ≤ DamlLF.int64MaxValue
+  nowInRange : TimestampInRange now
+  expiryInRange : TimestampInRange ⟨VaaGovernance.expiryOfReplacedGuardianSet now.microseconds⟩
+  newKeyCount : (action.newKeys.length : Int) ≤ DamlLF.int64MaxValue
+  newKeyLengths : ∀ address ∈ action.newKeys, (address.1.length : Int) ≤ DamlLF.int64MaxValue
+  storedKeyLengths : ∀ entry ∈ coreState.guardianSets.entries, ∀ member ∈ entry.2.members, ∀ publicKey,
+    member.publicKey = some publicKey → (publicKey.1.length : Int) ≤ DamlLF.int64MaxValue
+
+open LF_daml_stdlib_3_7_3_dcdd7130 in
+theorem applyGovernance_guardianSetUpgrade (crypto : VaaGovernance.CryptoPrimitives)
+    (hcrypto : GeneratedCryptoAgrees crypto) (coreState : State.CoreState) (now : DamlLF.Timestamp)
+    (vaaTimestampSeconds : Int) (action : Governance.GovernanceAction.GuardianSetUpgrade)
+    (hrange : GuardianSetUpgradeInputsInRange coreState now action) :
+    OutcomeAgrees handCoreState
+      (generatedApplyGovernance coreState now vaaTimestampSeconds (.«GuardianSetUpgrade'» action))
+      (VaaGovernance.applyGovernance crypto (handCoreState coreState) now.microseconds vaaTimestampSeconds
+        (handGovernanceAction (.«GuardianSetUpgrade'» action))) := by
+  have hnext := addInt64_ok coreState.guardianSetIndex 1 hrange.nextIndexFitsInt64.1 hrange.nextIndexFitsInt64.2
+  simp only [generatedApplyGovernance, State.applyGovernance, DamlLF.pureM_eq, DamlLF.bindM_ok]
+  simp only [State.«$$$$sc_applyGovernance_2», State.«$$$$sc_applyGovernance_3», assertMsgEitherWithMessage_eq,
+    DA.Internal.Prelude.«$$c$u003e$u003e$u003d1», DamlLF.bindM_ok, DamlLF.pureM_eq, DamlLF.Builtin.equal_int, hnext]
+  simp only [VaaGovernance.applyGovernance, handGovernanceAction, VaaGovernance.assertMsg, handCoreState]
+  by_cases hchainFails : ¬(action.chain = coreState.chainId ∨ action.chain = 0)
+  · have hnotCurrent : action.chain ≠ coreState.chainId := fun h => hchainFails (.inl h)
+    have hnotZero : action.chain ≠ 0 := fun h => hchainFails (.inr h)
+    simp [hnotCurrent, hnotZero, assertEither, OutcomeAgrees, bind, Except.bind]
+  have hchain := Classical.not_not.mp hchainFails
+  have hhandChain : (action.chain == coreState.chainId || action.chain == 0) = true := by
+    rcases hchain with h | h <;> simp [h]
+  simp only [hhandChain, if_true]
+  have hzeroOf : decide (action.chain = coreState.chainId) = false → decide (action.chain = 0) = true := by
+    intro hcurrent
+    rcases hchain with h | h
+    · simp [h] at hcurrent
+    · simp [h]
+  by_cases hindexFails : action.newIndex ≠ coreState.guardianSetIndex + 1
+  · cases hcurrent : decide (action.chain = coreState.chainId) <;>
+      simp [hzeroOf, hcurrent, assertEither, hindexFails, OutcomeAgrees, bind, Except.bind]
+  have hindex := Classical.not_not.mp hindexFails
+  have hhandIndex : (action.newIndex == coreState.guardianSetIndex + 1) = true := by simp [hindex]
+  cases hcurrent : decide (action.chain = coreState.chainId) <;>
+    simp only [hzeroOf, hcurrent, DamlLF.bindM_ok, assertEither, ite_true, decide_eq_true hindex, hhandIndex,
+      bind, Except.bind]
+  all_goals
+    obtain ⟨addressesResult, haddresses, haddressesAgree⟩ :=
+      checkGuardianAddressesAreWellFormed_agrees action.newKeys hrange.newKeyLengths hrange.newKeyCount
+    rw [haddresses, DamlLF.bindM_ok]
+    rcases addressesResult with addressesError | ⟨⟨⟩⟩
+    · cases hhandAddresses : VaaGovernance.checkGuardianAddressesAreWellFormed
+          (List.map handGuardianAddress action.newKeys) with
+      | error => simp [OutcomeAgrees]
+      | ok => simp [ResultsAgree, hhandAddresses] at haddressesAgree
+    have hhandAddresses := haddressesAgree.mp rfl
+    simp only [hhandAddresses, replacedSetExpiry_eq now hrange.nowInRange hrange.expiryInRange, DamlLF.bindM_ok,
+      guardianSetValues_eq, handGuardianSetValues_eq]
+    obtain ⟨newMembers, hnewMembers, hnewMembersAgree, hnewMembersForm⟩ :=
+      guardianSetMembersWithKnownKeys_agrees (coreState.guardianSets.entries.map Prod.snd) action.newKeys
+    have hnewAddresses : newMembers.map (·.address) = action.newKeys := by
+      rw [hnewMembersForm, List.map_map]; exact List.map_id' _ |>.symm ▸ rfl
+    have hhandAddressesOf : (VaaGovernance.guardianAddressesOf
+        { members := newMembers.map handGuardianSetMember, expirationTime := none }
+          == action.newKeys.map handGuardianAddress) = true := by
+      rw [beq_iff_eq, ← hnewAddresses]
+      simp [VaaGovernance.guardianAddressesOf, handGuardianSetMember]
+    simp only [hnewMembers, DamlLF.bindM_ok, ← hnewMembersAgree, guardianAddressesOf_eq, guardianAddressListEqual_eq,
+      State.«$$$$sc_applyGovernance_6», assertMsgEitherWithMessage_eq, hnewAddresses, decide_true, assertEither,
+      ite_true, hhandAddressesOf]
+    have hmemberKeyLengths : ∀ member ∈ newMembers, ∀ publicKey, member.publicKey = some publicKey →
+        (publicKey.1.length : Int) ≤ DamlLF.int64MaxValue := by
+      intro member hmember publicKey hkey
+      rw [hnewMembersForm] at hmember
+      obtain ⟨address, _, rfl⟩ := List.mem_map.mp hmember
+      obtain ⟨pair, hpair, rfl⟩ := lastPairValue_mem _ _ _ hkey
+      obtain ⟨storedSet, hstoredSet, storedMember, hstoredMember, hstoredKey⟩ := knownKeyPairs_mem _ pair hpair
+      obtain ⟨entry, hentry, rfl⟩ := List.mem_map.mp hstoredSet
+      exact hrange.storedKeyLengths entry hentry storedMember hstoredMember _ hstoredKey
+    have hmemberAddressLengths : ∀ member ∈ newMembers, (member.address.1.length : Int) ≤ DamlLF.int64MaxValue := by
+      intro member hmember
+      exact hrange.newKeyLengths _ (hnewAddresses ▸ List.mem_map_of_mem hmember)
+    have hmemberCount : (newMembers.length : Int) ≤ DamlLF.int64MaxValue := by
+      have := congrArg List.length hnewAddresses
+      simp only [List.length_map] at this
+      rw [this]; exact hrange.newKeyCount
+    obtain ⟨membersResult, hmembersCheck, hmembersAgree⟩ :=
+      checkGuardianSetMembersAreWellFormed_agrees crypto hcrypto newMembers hmemberAddressLengths
+        hmemberKeyLengths hmemberCount
+    rw [hmembersCheck, DamlLF.bindM_ok]
+    rcases membersResult with membersError | ⟨⟨⟩⟩
+    · cases hhandMembers : VaaGovernance.checkGuardianSetMembersAreWellFormed crypto
+          (List.map handGuardianSetMember newMembers) with
+      | error => simp [OutcomeAgrees]
+      | ok => simp [ResultsAgree, hhandMembers] at hmembersAgree
+    have hhandMembers := hmembersAgree.mp rfl
+    simp only [hhandMembers]
+    obtain ⟨insertAt, hinsertAt, hinsert⟩ := insertGuardianSet_eq
+    obtain ⟨wrapRight, hwrapRight⟩ :
+        ∃ wrapRight, LF_daml_prim_DA_Types_1_0_0_5aee9b21.DA.Types.«$$WRight» String = .ok wrapRight := ⟨_, rfl⟩
+    have hhandLookup :=
+      orderedMapLookup_map handGuardianSet coreState.guardianSetIndex coreState.guardianSets.entries
+    cases hcurrentSet : VaaGovernance.OrderedMap.lookup coreState.guardianSetIndex coreState.guardianSets.entries with
+    | none =>
+      obtain ⟨failure, hfailure⟩ : ∃ failure, State.«$$$$sc_applyGovernance_8» = .error failure := ⟨_, rfl⟩
+      simp only [hinsertAt, DamlLF.bindM_ok,
+        alterGuardianSets_absent _ _ _ failure hcurrentSet, hfailure]
+      simp only [VaaGovernance.OrderedMap.alterOrFail, handGuardianSets, hhandLookup, hcurrentSet, Option.map_none,
+        VaaGovernance.expireCurrent, bind, Except.bind, hwrapRight, DamlLF.bindM_ok]
+      cases wrapRight State.CoreState <;> simp [OutcomeAgrees, DamlLF.bindM]
+    | some currentSet =>
+      simp only [hinsertAt, DamlLF.bindM_ok, hinsert,
+        alterGuardianSets_present _ _ _ currentSet
+          { members := currentSet.members,
+            expirationTime := some ⟨VaaGovernance.expiryOfReplacedGuardianSet now.microseconds⟩ } hcurrentSet]
+      simp only [VaaGovernance.OrderedMap.alterOrFail, handGuardianSets, hhandLookup, hcurrentSet, Option.map_some,
+        VaaGovernance.expireCurrent, bind, Except.bind, pure, Except.pure]
+      simp [OutcomeAgrees, LF_daml_prim_DA_Types_1_0_0_5aee9b21.DA.Types.«$$WRight», handCoreState,
+        handGuardianSets, orderedMapInsert_map, handGuardianSet]
+      exact (orderedMapInsert_map handGuardianSet _ _ _).trans
+        (congrArg _ (orderedMapInsert_map handGuardianSet _ _ _))
+
 end Refinement
