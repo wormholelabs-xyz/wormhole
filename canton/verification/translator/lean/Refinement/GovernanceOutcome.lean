@@ -225,4 +225,102 @@ theorem checkOnlySetMessageFeeChangesTheMessageFee_agrees (before after : State.
       by_cases htimestamp : after.messageFeeGovernanceTimestampSeconds = before.messageFeeGovernanceTimestampSeconds <;>
         simp [htimestamp, assertEither, ResultsAgree, bind, Except.bind]
 
+/-! ### `DA.Map Int GuardianSet` and list operations -/
+
+/-- Generated map entries as the `(key, value)` tuples that `DA.Map.toList` returns. -/
+def mapEntryTuples (guardianSets : DamlLF.GenMap Int GuardianSet.GuardianSet) :
+    List (DA.Types.Tuple2 Int GuardianSet.GuardianSet) :=
+  guardianSets.entries.map (fun entry => DA.Types.Tuple2.mk entry.1 entry.2)
+
+theorem guardianSetMapSize_eq (guardianSets : DamlLF.GenMap Int GuardianSet.GuardianSet) :
+    DamlLF.bindM (DamlLF.bindM (DA.Map.size Int) (fun withValueType => withValueType GuardianSet.GuardianSet))
+        (fun sizeOf => sizeOf guardianSets) = .ok (guardianSets.entries.length : Int) := rfl
+
+theorem guardianSetMapToList_eq (guardianSets : DamlLF.GenMap Int GuardianSet.GuardianSet)
+    (hcount : guardianSets.entries.length < DamlLF.defaultFuel) :
+    DamlLF.bindM (DamlLF.bindM (DA.Map.toList Int) (fun withValueType => withValueType GuardianSet.GuardianSet))
+        (fun toListOf => toListOf guardianSets) = .ok (mapEntryTuples guardianSets) := by
+  have hzip := zip_eq (α := Int) (β := GuardianSet.GuardianSet) DamlLF.defaultFuel
+    (guardianSets.entries.map Prod.fst) (guardianSets.entries.map Prod.snd) (by simpa using hcount)
+  simp only [DA.Map.toList, DamlLF.pureM_eq, DamlLF.bindM_ok, DA.Map.keys, DA.Map.values,
+    DamlLF.Builtin.genMapKeys, DamlLF.Builtin.genMapValues] at hzip ⊢
+  simp only [pure, Except.pure, DamlLF.bindM_ok] at hzip ⊢
+  rw [hzip]
+  simp only [mapEntryTuples]
+  congr 1
+  induction guardianSets.entries with
+  | nil => rfl
+  | cons entry rest ih => simp [ih]
+
+theorem forA_guardianSetEntries_eq (check : DA.Types.Tuple2 Int GuardianSet.GuardianSet → DamlLF.M (Either String Unit))
+    (entries : List (DA.Types.Tuple2 Int GuardianSet.GuardianSet)) :
+    DamlLF.bindM State.«$$$$sc_checkGovernanceBoundsGuardianSets_2»
+        (fun run => DamlLF.bindM (run entries) (fun withCheck => withCheck check))
+      = forEachEither check entries := by
+  simp [State.«$$$$sc_checkGovernanceBoundsGuardianSets_2», DamlLF.defaultFuel, DA.Foldable.forA_,
+    DA.Foldable.mapA_, DA.Internal.Prelude.flip, DA.Foldable.«$$fFoldable$u005b$u005d»,
+    DA.Internal.Prelude.«$$fApplicativeEither», GHC.Base.foldr, GHC.Base.«$u002e», thenEither_eq, DA.Types.«$$WRight»]
+  exact foldr_forEachEither check entries
+
+theorem lookupGuardianSet_eq :
+    State.«$$$$sc_verifyEncoded_1»
+      = .ok (fun index => .ok (fun guardianSets =>
+          .ok (VaaGovernance.OrderedMap.lookup index guardianSets.entries))) := by
+  obtain ⟨ordDictionary, hdictionary⟩ : ∃ dictionary, GHC.Classes.«$$fOrdInt» 1000000 = .ok dictionary := ⟨_, rfl⟩
+  simp [State.«$$$$sc_verifyEncoded_1», DA.Map.lookup, DamlLF.defaultFuel, hdictionary, DamlLF.Builtin.genMapLookup,
+    lookupIntEntries_eq]
+
+theorem foldrFilter_eq {α : Type} (keepCheck : α → DamlLF.M Bool) (keep : α → Bool) :
+    ∀ elements : List α, (∀ element ∈ elements, keepCheck element = .ok (keep element)) →
+      DamlLF.Builtin.foldr (fun element => .ok (fun (kept : List α) =>
+          DamlLF.bindM (keepCheck element) (fun keepElement =>
+            match keepElement with
+            | true => DamlLF.pureM (element :: kept)
+            | false => DamlLF.pureM kept)))
+        [] elements = .ok (elements.filter keep)
+  | [], _ => rfl
+  | element :: rest, hkeep => by
+    rw [DamlLF.Builtin.foldr, foldrFilter_eq keepCheck keep rest (fun other hother => hkeep other (by simp [hother]))]
+    have helement := hkeep element (by simp)
+    cases hcase : keep element <;> simp [helement, hcase, List.filter_cons, bind, Except.bind]
+
+theorem filterList_eq {α : Type} [DamlLF.DamlType α] (keepCheck : α → DamlLF.M Bool) (keep : α → Bool)
+    (elements : List α) (hkeep : ∀ element ∈ elements, keepCheck element = .ok (keep element)) :
+    DamlLF.bindM (DA.Internal.Prelude.filter α)
+        (fun filterWith => DamlLF.bindM (filterWith keepCheck) (fun filterList => filterList elements))
+      = .ok (elements.filter keep) := by
+  simp only [DA.Internal.Prelude.filter, GHC.Base.foldr, DamlLF.pureM_eq, DamlLF.bindM_ok]
+  exact foldrFilter_eq keepCheck keep elements hkeep
+
+theorem maxWithZero_eq :
+    State.«$$$$sc_checkGovernanceBoundsGuardianSets_6» = .ok (fun count => .ok (max 0 count)) := by
+  simp only [State.«$$$$sc_checkGovernanceBoundsGuardianSets_6», DamlLF.defaultFuel]
+  rw [GHC.Classes.«$$cmax2».eq_2, GHC.Classes.«$$fOrdInt».eq_2]
+  simp only [DamlLF.pureM_eq, DamlLF.bindM_ok, GHC.Classes.«$$dmmax»]
+  congr 1; funext count
+  by_cases hnonNegative : 0 ≤ count
+  · simp [DamlLF.Builtin.lessEq_int, hnonNegative, Int.max_eq_right hnonNegative]
+  · have hnegative : count < 0 := by omega
+    simp [DamlLF.Builtin.lessEq_int, hnonNegative, Int.max_eq_left (Int.le_of_lt hnegative)]
+
+theorem drop_eq {α : Type} [DamlLF.DamlType α] :
+    ∀ (fuel : Nat) (count : Int) (elements : List α), elements.length < fuel → count ≤ DamlLF.int64MaxValue →
+      DamlLF.bindM (DamlLF.bindM (DA.Internal.Prelude.drop fuel) (fun withType => withType α))
+          (fun dropFrom => DamlLF.bindM (dropFrom count) (fun dropCount => dropCount elements))
+        = .ok (elements.drop count.toNat)
+  | fuel + 1, count, elements, hfuel, hcount => by
+    rw [DA.Internal.Prelude.drop]
+    by_cases hnonPositive : count ≤ 0
+    · have hzero : count.toNat = 0 := by omega
+      simp [DamlLF.Builtin.lessEq_int, hnonPositive, hzero]
+    · cases elements with
+      | nil => simp [DamlLF.Builtin.lessEq_int, hnonPositive]
+      | cons element rest =>
+        have hsub := subInt64_ok count 1 (by simp [DamlLF.int64MinValue]; omega) (by omega)
+        have hrest := drop_eq fuel (count - 1) rest (by simp at hfuel; omega) (by omega)
+        have htoNat : count.toNat = (count - 1).toNat + 1 := by omega
+        simp only [DamlLF.Builtin.lessEq_int, hnonPositive, decide_false, DamlLF.pureM_eq, DamlLF.bindM_ok, hsub]
+        rw [htoNat, List.drop_succ_cons]
+        exact hrest
+
 end Refinement
