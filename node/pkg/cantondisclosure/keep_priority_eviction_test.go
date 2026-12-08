@@ -12,10 +12,10 @@ import (
 const testOneReplayNodeEntryBytes = int64(testReplayNodeBlobBytes) + indexEntryOverheadBytes
 
 // newTestNttGovernanceFillerLeavingRoomFor is an NTT governance node that leaves room for exactly nodeCount nodes of
-// testReplayNodeBlobBytes below the replay node byte budget of byteCapBytes.
-func newTestNttGovernanceFillerLeavingRoomFor(t *testing.T, byteCapBytes int64, nodeCount int64) IndexedCoreContract {
+// testReplayNodeBlobBytes below the replay node byte budget of testScopeByteCapBytes.
+func newTestNttGovernanceFillerLeavingRoomFor(t *testing.T, nodeCount int64) IndexedCoreContract {
 	t.Helper()
-	fillerBlobBytes := replayNodeByteBudgetBytesOf(byteCapBytes) - genesisUsedBytes - indexEntryOverheadBytes - nodeCount*testOneReplayNodeEntryBytes
+	fillerBlobBytes := replayNodeByteBudgetBytesOf(testScopeByteCapBytes) - genesisUsedBytes - indexEntryOverheadBytes - nodeCount*testOneReplayNodeEntryBytes
 	require.Positive(t, fillerBlobBytes)
 	return newTestReplayNodeContract(t, 1, testOtherNttGovernanceNamespace, "", int(fillerBlobBytes))
 }
@@ -42,7 +42,7 @@ func TestHigherPriorityLiveCreateEvictsHeldLowerPriorityNodes(t *testing.T) {
 			governanceNode := newTestReplayNodeContract(t, 2, testNttGovernanceNamespace, "", testReplayNodeBlobBytes)
 			claimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
 			largerSuccessor := newTestReplayNodeContract(t, 4, testNttGovernanceNamespace, "", 2*testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 2), governanceNode)
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 2), governanceNode)
 			applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
 			applyTestTransaction(t, index, archivedIndexUpdate(governanceNode), createdIndexUpdate(largerSuccessor))
 			return index, []IndexedCoreContract{largerSuccessor}, []IndexedCoreContract{claimedRootsNode}
@@ -52,7 +52,7 @@ func TestHigherPriorityLiveCreateEvictsHeldLowerPriorityNodes(t *testing.T) {
 			claimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
 			lowChild := newTestReplayNodeContract(t, 4, testNttGovernanceNamespace, "0", testReplayNodeBlobBytes)
 			highChild := newTestReplayNodeContract(t, 5, testNttGovernanceNamespace, "1", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 2), governanceNode)
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 2), governanceNode)
 			applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
 			applyTestTransaction(t, index, archivedIndexUpdate(governanceNode), createdIndexUpdate(lowChild), createdIndexUpdate(highChild))
 			return index, []IndexedCoreContract{lowChild, highChild}, []IndexedCoreContract{claimedRootsNode}
@@ -63,7 +63,7 @@ func TestHigherPriorityLiveCreateEvictsHeldLowerPriorityNodes(t *testing.T) {
 			earlierManagerNode := newTestReplayNodeContract(t, 4, testNamespace, "", testReplayNodeBlobBytes)
 			latestManagerNode := newTestReplayNodeContract(t, 5, testOtherNamespace, "", testReplayNodeBlobBytes)
 			largerSuccessor := newTestReplayNodeContract(t, 6, testNttGovernanceNamespace, "", 2*testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 4), governanceNode)
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 4), governanceNode)
 			applyTestTransaction(t, index, createdIndexUpdate(earlierManagerNode))
 			applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
 			applyTestTransaction(t, index, createdIndexUpdate(latestManagerNode))
@@ -73,7 +73,7 @@ func TestHigherPriorityLiveCreateEvictsHeldLowerPriorityNodes(t *testing.T) {
 		{name: "claimed-roots create evicts an NTT manager node", applyScenario: func(t *testing.T) (*CoreContractIndex, []IndexedCoreContract, []IndexedCoreContract) {
 			managerNode := newTestReplayNodeContract(t, 2, testNamespace, "", testReplayNodeBlobBytes)
 			claimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 1))
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 1))
 			applyTestTransaction(t, index, createdIndexUpdate(managerNode))
 			applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
 			return index, []IndexedCoreContract{claimedRootsNode}, []IndexedCoreContract{managerNode}
@@ -81,7 +81,7 @@ func TestHigherPriorityLiveCreateEvictsHeldLowerPriorityNodes(t *testing.T) {
 		{name: "a node held from the bootstrap snapshot is evicted", applyScenario: func(t *testing.T) (*CoreContractIndex, []IndexedCoreContract, []IndexedCoreContract) {
 			claimedRootsNode := newTestReplayNodeContract(t, 2, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
 			governanceNode := newTestReplayNodeContract(t, 3, testNttGovernanceNamespace, "", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 1), claimedRootsNode)
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 1), claimedRootsNode)
 			applyTestTransaction(t, index, createdIndexUpdate(governanceNode))
 			return index, []IndexedCoreContract{governanceNode}, []IndexedCoreContract{claimedRootsNode}
 		}},
@@ -90,7 +90,7 @@ func TestHigherPriorityLiveCreateEvictsHeldLowerPriorityNodes(t *testing.T) {
 			earlierClaimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "0", testReplayNodeBlobBytes)
 			latestClaimedRootsNode := newTestReplayNodeContract(t, 4, cantonclient.ClaimedRootsReplayNamespace, "1", testReplayNodeBlobBytes)
 			twoNodeGovernanceNode := newTestReplayNodeContract(t, 5, testNttGovernanceNamespace, "", int(testReplayNodeBlobBytes+testOneReplayNodeEntryBytes))
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 3))
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 3))
 			applyTestTransaction(t, index, createdIndexUpdate(managerNode))
 			applyTestTransaction(t, index, createdIndexUpdate(earlierClaimedRootsNode))
 			applyTestTransaction(t, index, createdIndexUpdate(latestClaimedRootsNode))
@@ -101,7 +101,7 @@ func TestHigherPriorityLiveCreateEvictsHeldLowerPriorityNodes(t *testing.T) {
 			earlierManagerNode := newTestReplayNodeContract(t, 2, testNamespace, "", testReplayNodeBlobBytes)
 			latestManagerNode := newTestReplayNodeContract(t, 3, testNamespace, "", testReplayNodeBlobBytes)
 			claimedRootsNode := newTestReplayNodeContract(t, 4, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 2))
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 2))
 			applyTestTransaction(t, index, createdIndexUpdate(earlierManagerNode))
 			applyTestTransaction(t, index, createdIndexUpdate(latestManagerNode))
 			applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
@@ -116,7 +116,7 @@ func TestHigherPriorityLiveCreateEvictsHeldLowerPriorityNodes(t *testing.T) {
 			archivedClaimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "1", testReplayNodeBlobBytes)
 			latestClaimedRootsNode := newTestReplayNodeContract(t, 4, cantonclient.ClaimedRootsReplayNamespace, "2", testReplayNodeBlobBytes)
 			governanceNode := newTestReplayNodeContract(t, 5, testNttGovernanceNamespace, "", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 2))
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 2))
 			applyTestTransaction(t, index, createdIndexUpdate(earlierClaimedRootsNode))
 			applyTestTransaction(t, index, createdIndexUpdate(archivedClaimedRootsNode))
 			applyTestTransaction(t, index, archivedIndexUpdate(archivedClaimedRootsNode), createdIndexUpdate(latestClaimedRootsNode))
@@ -148,7 +148,7 @@ func TestHigherPriorityLiveCreateEvictsHeldLowerPriorityNodes(t *testing.T) {
 func TestLookupOfAnEvictedNodeIsAByteCapSkipMiss(t *testing.T) {
 	managerNode := newTestReplayNodeContract(t, 2, testNamespace, "", testReplayNodeBlobBytes)
 	claimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
-	index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 1))
+	index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 1))
 	applyTestTransaction(t, index, createdIndexUpdate(managerNode))
 	applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
 
@@ -165,7 +165,7 @@ func TestLookupOfAnEvictedNodeIsAByteCapSkipMiss(t *testing.T) {
 func TestArchiveOfAnEvictedNodeIsCountedAsUnheld(t *testing.T) {
 	managerNode := newTestReplayNodeContract(t, 2, testNamespace, "", testReplayNodeBlobBytes)
 	claimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
-	index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 1))
+	index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 1))
 	applyTestTransaction(t, index, createdIndexUpdate(managerNode))
 	applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
 	usedBytesBefore := index.Status().UsedBytes
@@ -187,7 +187,7 @@ func TestLiveCreateDoesNotEvictWhenEvictionCannotMakeRoom(t *testing.T) {
 		{name: "NTT governance create larger than all lower-priority nodes", applyScenario: func(t *testing.T) (*CoreContractIndex, []IndexedCoreContract, IndexedCoreContract) {
 			claimedRootsNode := newTestReplayNodeContract(t, 2, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
 			oversizedGovernanceNode := newTestReplayNodeContract(t, 3, testNttGovernanceNamespace, "", int(2*testOneReplayNodeEntryBytes))
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 1))
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 1))
 			applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
 			applyTestTransaction(t, index, createdIndexUpdate(oversizedGovernanceNode))
 			return index, []IndexedCoreContract{claimedRootsNode}, oversizedGovernanceNode
@@ -197,7 +197,7 @@ func TestLiveCreateDoesNotEvictWhenEvictionCannotMakeRoom(t *testing.T) {
 			claimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
 			lowChild := newTestReplayNodeContract(t, 4, testNttGovernanceNamespace, "0", testReplayNodeBlobBytes)
 			oversizedHighChild := newTestReplayNodeContract(t, 5, testNttGovernanceNamespace, "1", int(2*testOneReplayNodeEntryBytes))
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 2), governanceNode)
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 2), governanceNode)
 			applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
 			applyTestTransaction(t, index, archivedIndexUpdate(governanceNode), createdIndexUpdate(lowChild), createdIndexUpdate(oversizedHighChild))
 			return index, []IndexedCoreContract{lowChild, claimedRootsNode}, oversizedHighChild
@@ -205,7 +205,7 @@ func TestLiveCreateDoesNotEvictWhenEvictionCannotMakeRoom(t *testing.T) {
 		{name: "NTT manager create evicts no claimed-roots node", applyScenario: func(t *testing.T) (*CoreContractIndex, []IndexedCoreContract, IndexedCoreContract) {
 			claimedRootsNode := newTestReplayNodeContract(t, 2, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
 			managerNode := newTestReplayNodeContract(t, 3, testNamespace, "", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 1))
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 1))
 			applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
 			applyTestTransaction(t, index, createdIndexUpdate(managerNode))
 			return index, []IndexedCoreContract{claimedRootsNode}, managerNode
@@ -213,7 +213,7 @@ func TestLiveCreateDoesNotEvictWhenEvictionCannotMakeRoom(t *testing.T) {
 		{name: "NTT manager create evicts no other NTT manager node", applyScenario: func(t *testing.T) (*CoreContractIndex, []IndexedCoreContract, IndexedCoreContract) {
 			heldManagerNode := newTestReplayNodeContract(t, 2, testNamespace, "", testReplayNodeBlobBytes)
 			managerNode := newTestReplayNodeContract(t, 3, testOtherNamespace, "", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 1))
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 1))
 			applyTestTransaction(t, index, createdIndexUpdate(heldManagerNode))
 			applyTestTransaction(t, index, createdIndexUpdate(managerNode))
 			return index, []IndexedCoreContract{heldManagerNode}, managerNode
@@ -221,7 +221,7 @@ func TestLiveCreateDoesNotEvictWhenEvictionCannotMakeRoom(t *testing.T) {
 		{name: "claimed-roots create evicts no NTT governance node", applyScenario: func(t *testing.T) (*CoreContractIndex, []IndexedCoreContract, IndexedCoreContract) {
 			governanceNode := newTestReplayNodeContract(t, 2, testNttGovernanceNamespace, "", testReplayNodeBlobBytes)
 			claimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 1))
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 1))
 			applyTestTransaction(t, index, createdIndexUpdate(governanceNode))
 			applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
 			return index, []IndexedCoreContract{governanceNode}, claimedRootsNode
@@ -229,7 +229,7 @@ func TestLiveCreateDoesNotEvictWhenEvictionCannotMakeRoom(t *testing.T) {
 		{name: "claimed-roots create evicts no other claimed-roots node", applyScenario: func(t *testing.T) (*CoreContractIndex, []IndexedCoreContract, IndexedCoreContract) {
 			heldClaimedRootsNode := newTestReplayNodeContract(t, 2, cantonclient.ClaimedRootsReplayNamespace, "0", testReplayNodeBlobBytes)
 			claimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "1", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 1))
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 1))
 			applyTestTransaction(t, index, createdIndexUpdate(heldClaimedRootsNode))
 			applyTestTransaction(t, index, createdIndexUpdate(claimedRootsNode))
 			return index, []IndexedCoreContract{heldClaimedRootsNode}, claimedRootsNode
@@ -237,7 +237,7 @@ func TestLiveCreateDoesNotEvictWhenEvictionCannotMakeRoom(t *testing.T) {
 		{name: "bootstrap snapshot over the budget", applyScenario: func(t *testing.T) (*CoreContractIndex, []IndexedCoreContract, IndexedCoreContract) {
 			managerNode := newTestReplayNodeContract(t, 2, testNamespace, "", testReplayNodeBlobBytes)
 			claimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, managerNode, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 1), claimedRootsNode)
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, managerNode, newTestNttGovernanceFillerLeavingRoomFor(t, 1), claimedRootsNode)
 			return index, []IndexedCoreContract{claimedRootsNode}, managerNode
 		}},
 	}
@@ -269,7 +269,7 @@ func TestResnapshotTickAfterAnEvictionStartsAByteCapRetryBuild(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			managerNode := newTestReplayNodeContract(t, 2, testNamespace, "", testReplayNodeBlobBytes)
 			claimedRootsNode := newTestReplayNodeContract(t, 3, cantonclient.ClaimedRootsReplayNamespace, "", testReplayNodeBlobBytes)
-			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, testScopeByteCapBytes, 1))
+			index := newBootstrappedTestIndex(t, testScopeByteCapBytes, newTestNttGovernanceFillerLeavingRoomFor(t, 1))
 			applyTestTransaction(t, index, createdIndexUpdate(managerNode))
 			comparisonGate := make(chan struct{})
 			defer close(comparisonGate)
