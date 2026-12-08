@@ -540,7 +540,7 @@ func newProcessorGuardianSetTestWatcher(t *testing.T, fake *fakeClient, msgC cha
 	return w
 }
 
-// F-33: Run reads the ledger end and claims the resume cursor only after the processor has a guardian set.
+// Run reads the ledger end and claims the resume cursor only after the processor has a guardian set.
 func TestRunWaitsForProcessorGuardianSet(t *testing.T) {
 	const (
 		ledgerEndAtStart     = int64(77)
@@ -612,7 +612,7 @@ func startFirstWatcherRun(ctx context.Context, w *Watcher) <-chan error {
 	return firstRunResult
 }
 
-// F-33: a cancel during the wait returns ctx.Err() and leaves the resume cursor unset.
+// A cancel during the wait returns ctx.Err() and leaves the resume cursor unset.
 func TestRunCancelledWhileWaitingForProcessorGuardianSet(t *testing.T) {
 	fake := newFakeClient()
 	processorGuardianSet := &countingProcessorGuardianSet{guardianSetState: common.NewGuardianSetState(nil)}
@@ -637,7 +637,7 @@ func TestRunCancelledWhileWaitingForProcessorGuardianSet(t *testing.T) {
 	assert.Zero(t, fake.subscribeCount())
 }
 
-// F-33: outside unsafe dev mode Run refuses a nil processor guardian set; in unsafe dev mode nil skips the wait.
+// Outside unsafe dev mode Run refuses a nil processor guardian set; in unsafe dev mode nil skips the wait.
 func TestRunRequiresProcessorGuardianSetOutsideDevMode(t *testing.T) {
 	testCases := []struct {
 		name             string

@@ -40,7 +40,7 @@ func (cursor *streamResumeCursor) positionLocked() resumePosition {
 }
 
 // claimForRun gives the newest Run sole ownership. It returns the stored offset, or stores and returns
-// ledgerEnd when none is set, so a Run that fails before its first transaction cannot skip ahead (F-19).
+// ledgerEnd when none is set, so a Run that fails before its first transaction cannot skip ahead.
 func (cursor *streamResumeCursor) claimForRun(ledgerEnd int64) (runID uint64, beginExclusive int64, isResumed bool) {
 	if ledgerEnd < 0 {
 		panic(fmt.Sprintf("canton: negative ledger end %d", ledgerEnd))

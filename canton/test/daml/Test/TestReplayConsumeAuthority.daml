@@ -1,4 +1,4 @@
--- | Replay trie growth needs guardianGovernance authority (F-23): 'ConsumeDigest' has the
+-- | Replay trie growth needs guardianGovernance authority: 'ConsumeDigest' has the
 -- controllers consumer and guardianGovernance, and every node splits at 'replayNodeSplitThreshold'.
 module Test.TestReplayConsumeAuthority where
 

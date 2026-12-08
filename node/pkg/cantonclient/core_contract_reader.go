@@ -651,7 +651,7 @@ func (reader *grpcCoreContractReader) ReadPartyIsHosted(ctx context.Context) (bo
 // eventFormat filters the disclosed core templates of every core package version for guardianGovernance, with created event blobs.
 // Template filters take a package name; the decoder rejects each unapproved package id.
 // SECURITY: guardianGovernance signs each integrator ReplayNode. The ReplayNode template is outside this filter, so a
-// read never streams the integrator tries (F-32).
+// read never streams the integrator tries.
 func (decoder coreContractDecoder) eventFormat() *apiv2.EventFormat {
 	return decoder.eventFormatForTemplates(disclosedCoreContractTemplates[:])
 }

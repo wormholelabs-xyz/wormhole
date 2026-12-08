@@ -28,7 +28,7 @@ func sequencesOnlyTransaction(participantOffset int64, sequences ...uint64) Cant
 	return CantonTransaction{ParticipantOffset: participantOffset, Messages: messages}
 }
 
-// One position per transaction and per checkpoint, so the watcher commits its cursor per transaction (F-20).
+// One position per transaction and per checkpoint, so the watcher commits its cursor per transaction.
 func TestSubscribeUpdatesEmitsOneEventPerStreamPosition(t *testing.T) {
 	threeMessages := streamedTransaction(sampleUpdateIDHex, 11,
 		publishMessageEvent(pinnedPackageID, 5),

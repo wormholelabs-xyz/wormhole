@@ -592,7 +592,7 @@ func (e *Watcher) Run(ctx context.Context) error {
 	)
 	reportAcceptedPackageIDs(logger, e.acceptedPackageIDs, time.Now())
 
-	// SECURITY: the processor drops observations until it has a guardian set, and the cursor would pass them (F-33).
+	// SECURITY: the processor drops observations until it has a guardian set, and the cursor would pass them.
 	// The processor keeps its set once it has one: it refuses a nil set from setC.
 	if err := e.waitForProcessorGuardianSet(ctx, logger); err != nil {
 		return err

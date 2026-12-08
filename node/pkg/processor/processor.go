@@ -370,7 +370,7 @@ func (p *Processor) Run(ctx context.Context) error {
 			}
 			return ctx.Err()
 		case gs := <-p.setC:
-			// SECURITY: keep the previous set on nil. The Canton watcher gate requires p.gs to stay set (F-33).
+			// SECURITY: keep the previous set on nil. The Canton watcher gate requires p.gs to stay set.
 			if gs == nil {
 				p.logger.Error("received nil GuardianSet from setC channel")
 				channelNilReceive.WithLabelValues("setC").Inc()

@@ -453,7 +453,7 @@ func processorGuardianSetStateWithSet() *common.GuardianSetState {
 	return guardianSetState
 }
 
-// F-33: outside unsafe dev mode Create requires the processor guardian set, so Run cannot stream before it.
+// Outside unsafe dev mode Create requires the processor guardian set, so Run cannot stream before it.
 func TestCreateRequiresProcessorGuardianSetOutsideDevMode(t *testing.T) {
 	processorGuardianSet := processorGuardianSetStateWithSet()
 	testCases := []struct {
