@@ -10,17 +10,18 @@ source "$(dirname "${BASH_SOURCE[0]}")/ntt_offline_lib.sh"
 readonly WORMHOLE_CORE_VERSION="0.15.0"
 readonly WORMHOLE_CORE_PACKAGE_ID="1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225"
 # NTT_PIN_VERSION selects one entry of ntt_pinned_package_id.
-readonly NTT_VERSION="${NTT_PIN_VERSION:-0.13.0}"
+readonly NTT_VERSION="${NTT_PIN_VERSION:-0.14.0}"
 NTT_PACKAGE_ID="$(ntt_pinned_package_id "$NTT_VERSION")" || exit 1
 readonly NTT_PACKAGE_ID
-# token-cip0056 0.2.0: its CoinFactory template is the canonical burn/mint factory.
-readonly TOKEN_CIP0056_PACKAGE_ID="0a624d6a07264860159e881ca7ff6b349f58e95f393c8861529089f9cd8ba474"
+# token-cip0056 0.3.0 (CantonExamples tag token-cip0056-v0.3.0): its CoinFactory template is the canonical burn/mint factory.
+readonly TOKEN_CIP0056_VERSION="0.3.0"
+readonly TOKEN_CIP0056_PACKAGE_ID="10b1612151b417b17832368cd1d9bc99e0dba52c7ca842b671f44b2d6216862c"
 readonly NTT_CANTON_DIR="${NTT_REPO_DIR:-$(cd "$REPO_ROOT/.." && pwd)/ntt}/canton"
 readonly NTT_DAR="$NTT_CANTON_DIR/ntt/.daml/dist/ntt-$NTT_VERSION.dar"
-# wormhole-genesis 0.9.0 on ntt 0.13.0 and core 0.15.0: NTT commit NTT_PINNED_COMMIT.
+# wormhole-genesis 0.10.0 on ntt 0.14.0, token-cip0056 0.3.0 and core 0.15.0: NTT commit NTT_PINNED_COMMIT.
 # ntt_upload_dars.sh checks that this DAR carries exactly the pinned ntt package.
-readonly WORMHOLE_GENESIS_VERSION="0.9.0"
-readonly WORMHOLE_GENESIS_PACKAGE_ID="fcb134b25e2cb797e04e8f80396a8448908bd26a8d9346c99f645128e842e9e1"
+readonly WORMHOLE_GENESIS_VERSION="0.10.0"
+readonly WORMHOLE_GENESIS_PACKAGE_ID="e31f617b616b7c9107e17ca4213966f10d1c0abec2c3f5a5282d703137ce049f"
 readonly WORMHOLE_GENESIS_DAR="$NTT_CANTON_DIR/genesis/.daml/dist/wormhole-genesis-$WORMHOLE_GENESIS_VERSION.dar"
 
 NTT_CUSTODY_ARTIFACTS="$LOCALNET_STATE_DIR/custody-artifacts.json"
@@ -135,17 +136,14 @@ wallet_install_count_of_party() {
 # amulet_transfer_factory <sender> <receiver> <amount> <input-holding-cids-json>: the registry's factory,
 # transfer kind and choice context for an Amulet transfer.
 amulet_transfer_factory() {
-  local dso now later
+  local dso
   dso="$(dso_party)"
-  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  later="$(date -u -v+1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)"
   curl --max-time 120 -sSf -X POST -H "$SCAN_HOST_HEADER" -H 'Content-Type: application/json' \
     "$SCAN_URL/registry/transfer-instruction/v1/transfer-factory" \
-    -d "$(jq -n --arg dso "$dso" --arg sender "$1" --arg receiver "$2" --arg amount "$3" --argjson inputs "$4" \
-      --arg now "$now" --arg later "$later" '{
+    -d "$(jq -n --arg dso "$dso" --arg sender "$1" --arg receiver "$2" --arg amount "$3" --argjson inputs "$4" '{
       choiceArguments: {expectedAdmin: $dso,
         transfer: {sender: $sender, receiver: $receiver, amount: $amount, instrumentId: {admin: $dso, id: "Amulet"},
-                   requestedAt: $now, executeBefore: $later, inputHoldingCids: $inputs, meta: {values: {}}},
+                   requestedAt: (now - 60 | todate), executeBefore: (now + 3600 | todate), inputHoldingCids: $inputs, meta: {values: {}}},
         extraArgs: {context: {values: {}}, meta: {values: {}}}},
       excludeDebugFields: true}')"
 }

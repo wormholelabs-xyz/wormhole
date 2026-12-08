@@ -68,6 +68,16 @@ Out of scope:
 | `canton/tools/` | Operator scan scripts. They read the ledger and change no state. |
 | `canton/test-lookalike/` | Test fixture package for `TestCantonWatcherIgnoresLookalikePackage`. |
 
+Reviewed in another repository:
+
+| Component | Repository | Source |
+| - | - | - |
+| NTT (`ntt`, `wormhole-genesis`, flow service, NTT TS) | `wormholelabs-xyz/native-token-transfers` | Branch `canton/migrate-ntt-layer`, commit `80d05db2`. |
+| `token-cip0056` | `wormholelabs-xyz/CantonExamples` | Tag `token-cip0056-v0.3.0`. |
+| Canton TS SDK | `wormholelabs-xyz/wormhole-sdk-ts` | Branch `upstream-main` at `24056f58`. Review PR #13. |
+
+The LocalNet scripts and `canton/guardian/packages.localnet.json` pin the package ids of these builds.
+
 Security evidence: the ACS snapshot forgery proof of concept in `canton/localnet/`.
 It is `snapshot_forgery_poc.sh`, `forge_coin_contract.sh` and the console scripts
 `forge_coin_contract.canton`, `repair_contracts.canton` and `participant_hold_disconnected.canton`.
