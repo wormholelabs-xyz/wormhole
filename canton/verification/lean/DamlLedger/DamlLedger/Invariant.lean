@@ -44,7 +44,9 @@ def InvCore (W : World) : Contract → Prop
       manager.nttCustody = W.nttCustody ∧
       (manager.tokenConfig = .burnMint →
         manager.instrumentAdmin = W.guardianGovernance ∧ CanonicalAt W manager.factory) ∧
-      (manager.admin = W.guardianGovernance → VettedAt W manager.factory)
+      (manager.admin = W.guardianGovernance → VettedAt W manager.factory) ∧
+      manager.managerAddress =
+        W.managerAddressFor manager.guardianGovernance manager.registeringAdmin manager.managerId
   | .nttGovernance guardianGovernance nttCustody _ =>
     Protected W [guardianGovernance, nttCustody] →
       guardianGovernance = W.guardianGovernance ∧ nttCustody = W.nttCustody
@@ -65,7 +67,8 @@ def ArgsOK (W : World) : Contract → Choice → Prop
   | .nttGovernance _ _ _, .governance choice => Clean W [choice.registeringAdmin]
   | .nttManager _, .manager (.setPeer payer) => Clean W [payer]
   | .nttManager _, .manager (.setPeerByVaa executor) => Clean W [executor]
-  | .nttManager manager, .manager (.setFactory _) => manager.admin ≠ W.guardianGovernance
+  | .nttManager manager, .manager (.setFactory newFactory) =>
+    manager.admin = W.guardianGovernance → manager.tokenConfig = .lockUnlock → VettedAt W newFactory
   | .nttManager manager, .manager (.transferAdmin newAdmin) =>
     newAdmin ≠ W.nttCustody ∧
       (newAdmin = W.guardianGovernance →
@@ -101,9 +104,28 @@ def Origin.ofExercise (cid : Cid) (contract : Contract) (choice : Choice) (actor
     Origin :=
   if contract.isOpaque then .opaqueBody contract else .honestBody cid contract choice actors
 
+/-- Choices the quorum (gg) submits as admin of a gg-administered manager.
+ASSUMPTION (`SetFactory`): the quorum names only a factory it vetted. Manager.daml:690
+has no on-ledger check for lock/unlock. -/
+def QuorumAdminChoice (W : World) (manager : Manager) : ManagerChoice → Prop
+  | .setFactory newFactory => manager.tokenConfig = .lockUnlock → VettedAt W newFactory
+  | .setPaused | .proposeAdminTransfer _ | .retractAdminTransfer => True
+  | _ => False
+
+/-- A transaction that gg alone submits: an admin choice on a manager it administers. -/
+def QuorumSubmitted (W : World) (authorizers : List Party) : Tx → Prop
+  | .exercise _ (.nttManager manager) (.manager choice) _ _ =>
+    authorizers = [W.guardianGovernance] ∧ manager.admin = W.guardianGovernance ∧
+      manager.guardianGovernance = W.guardianGovernance ∧ QuorumAdminChoice W manager choice
+  | _ => False
+
+/-- Who may submit a transaction in the ledger history. -/
+def SubmittedBy (W : World) (submitters : List Party) (transaction : Tx) : Prop :=
+  Clean W submitters ∨ QuorumSubmitted W submitters transaction
+
 /-- Induction hypothesis for a node, given where its authority comes from. -/
 def Hyp (W : World) (P : Pins) (authorizers : List Party) : Origin → Tx → Prop
-  | .submitted, _ => Clean W authorizers
+  | .submitted, node => SubmittedBy W authorizers node
   | .honestBody parentCid parent choice parentActors, child =>
     Emits W P parentCid parent choice child ∧ ArgsOK W parent choice ∧ Inv W parent ∧
       Pre parent choice ∧ controllers parent choice = some parentActors ∧
@@ -115,9 +137,14 @@ def Hyp (W : World) (P : Pins) (authorizers : List Party) : Origin → Tx → Pr
 structure Assumptions (W : World) : Prop where
   /-- Genesis.daml:153 nttCustody is not gg. -/
   custodyIsNotGuardianGovernance : W.guardianGovernance ≠ W.nttCustody
-  /-- The guardians sign AcceptAdminToGovernance only for a configuration whose
-  committed factory is vetted. -/
-  quorumVetsFactory : ∀ manager : Manager,
+  /-- The guardians sign AcceptAdminToGovernance for (managerAddress, configEpoch)
+  only after they vet the factory of the manager at that configuration.
+  Manager.daml:221-226 checks the action against the stored configuration. In Daml
+  the pair names one factory: every choice that changes the factory consumes the
+  manager and creates the successor with `configEpoch + 1` (Manager.daml:228-230).
+  The model's store keeps archived contracts, so the rule quantifies over every
+  stored manager at that pair. -/
+  quorumVetsFactory : ∀ cid manager, W.store cid = some (.nttManager manager) →
     W.acceptAdminSigned manager.managerAddress manager.configEpoch →
     manager.guardianGovernance = W.guardianGovernance → VettedAt W manager.factory
 
@@ -169,7 +196,7 @@ theorem argsOK_of_clean_controllers {W : World} {contract : Contract} {choice : 
         | exact clean_of_subset (by simp) hclean
         | skip
       case setFactory newFactory =>
-        intro h; exact hclean.1 (by simp [h])
+        intro h; exact absurd (by simp [h]) hclean.1
       case transferAdmin newAdmin =>
         refine ⟨fun h => hclean.2 (by simp [h]), fun h => absurd (by simp [h]) hclean.1⟩
     | _ => simp [ArgsOK]
@@ -286,7 +313,10 @@ theorem create_inv {W : World} {authorizers : List Party} {origin : Origin}
   cases hvalid with
   | create hstore hbound hsigs hensure =>
   cases origin with
-  | submitted => exact inv_of_clean_signatories hensure (clean_of_subset hsigs hhyp)
+  | submitted =>
+    rcases hhyp with hclean | hquorum
+    · exact inv_of_clean_signatories hensure (clean_of_subset hsigs hclean)
+    · simp [QuorumSubmitted] at hquorum
   | opaqueBody parent =>
     simp only [Hyp] at hhyp
     split at hhyp
@@ -299,7 +329,8 @@ theorem create_inv {W : World} {authorizers : List Party} {origin : Origin}
     refine ⟨hensure, ?_⟩
     cases hemits
     case governanceCreatesManager g n nextId choice manager hgg hnc hadmin hcfg hinstr hfactory
-        hburnInstr hburnCanon =>
+        hburnInstr hburnCanon hregistering hmanagerId haddress _hnamespace _hemitter _hroot _hepoch
+        _hpending =>
       intro hprotected
       have hregisteringClean : Clean W [choice.registeringAdmin] := hargs
       have hrootProtected : Protected W [g, n] := by
@@ -322,7 +353,7 @@ theorem create_inv {W : World} {authorizers : List Party} {origin : Origin}
           · exact Or.inr (Or.inl h)
           · exact Or.inr (Or.inr h)
       obtain ⟨hgW, hnW⟩ := hinvParent.2 hrootProtected
-      refine ⟨hgg.trans hgW, hnc.trans hnW, ?_, ?_⟩
+      refine ⟨hgg.trans hgW, hnc.trans hnW, ?_, ?_, ?_⟩
       · intro hburn
         exact ⟨(hburnInstr hburn).trans hgW, canonicalAt_of_store (hburnCanon hburn rfl) hgW⟩
       · intro hadminGg
@@ -333,43 +364,50 @@ theorem create_inv {W : World} {authorizers : List Party} {origin : Origin}
           exact absurd (List.mem_singleton.mpr hgAdmin) hregisteringClean.1
         | registerManagerByVaa admin isGg factory =>
           exact vettedAt_of_canonicalAt (canonicalAt_of_store (hburnCanon hcfg rfl) hgW)
+      · rw [haddress, hgg, hregistering, hmanagerId]
     case governanceCreatesLedger => trivial
     case governanceSucceeds => exact hinvParent.2
     case managerKeepsConfiguration manager choice successor hkeeps hsame hadmin hcustodian
         hfactory =>
       intro hprotected
-      obtain ⟨hgW, hnW, hburn, hvetted⟩ :=
+      obtain ⟨hgW, hnW, hburn, hvetted, haddressParent⟩ :=
         hinvParent.2 (protected_of_sameDeployment hsame hadmin hprotected)
-      obtain ⟨hgg, hnc, -, -, -, hinstr, -, hcfg⟩ := hsame
-      refine ⟨hgg.trans hgW, hnc.trans hnW, ?_, ?_⟩
+      obtain ⟨hgg, hnc, haddress, -, -, hinstr, -, hcfg, hregistering, hmanagerId⟩ := hsame
+      refine ⟨hgg.trans hgW, hnc.trans hnW, ?_, ?_, ?_⟩
       · intro h; rw [hinstr, hfactory]; exact hburn (hcfg ▸ h)
       · intro h; rw [hfactory]; exact hvetted (hadmin ▸ h)
+      · rw [haddress, hgg, hregistering, hmanagerId]; exact haddressParent
     case managerSetsFactory manager newFactory successor hsame hadmin hcustodian hfactory
         hcanonical =>
       intro hprotected
-      obtain ⟨hgW, hnW, hburn, -⟩ :=
+      obtain ⟨hgW, hnW, hburn, -, haddressParent⟩ :=
         hinvParent.2 (protected_of_sameDeployment hsame hadmin hprotected)
-      obtain ⟨hgg, hnc, -, -, -, hinstr, -, hcfg⟩ := hsame
-      refine ⟨hgg.trans hgW, hnc.trans hnW, ?_, ?_⟩
+      obtain ⟨hgg, hnc, haddress, -, -, hinstr, -, hcfg, hregistering, hmanagerId⟩ := hsame
+      refine ⟨hgg.trans hgW, hnc.trans hnW, ?_, ?_, ?_⟩
       · intro h
         have hburnParent : manager.tokenConfig = .burnMint := hcfg ▸ h
         refine ⟨hinstr ▸ (hburn hburnParent).1, ?_⟩
         rw [hfactory]; exact canonicalAt_of_store (hcanonical hburnParent rfl) hgW
       · intro h
-        exact absurd (hadmin ▸ h) hargs
+        rw [hfactory]
+        cases htoken : manager.tokenConfig with
+        | burnMint => exact vettedAt_of_canonicalAt (canonicalAt_of_store (hcanonical htoken rfl) hgW)
+        | lockUnlock => exact hargs (hadmin ▸ h) htoken
+      · rw [haddress, hgg, hregistering, hmanagerId]; exact haddressParent
     case managerRotatesFactory manager executor newFactory successor hburnMint hsame hadmin
         hcustodian hfactory hcanonical =>
       intro hprotected
-      obtain ⟨hgW, hnW, hburn, -⟩ :=
+      obtain ⟨hgW, hnW, hburn, -, haddressParent⟩ :=
         hinvParent.2 (protected_of_sameDeployment hsame hadmin hprotected)
-      obtain ⟨hgg, hnc, -, -, -, hinstr, -, hcfg⟩ := hsame
+      obtain ⟨hgg, hnc, haddress, -, -, hinstr, -, hcfg, hregistering, hmanagerId⟩ := hsame
       have hcanonicalNew : CanonicalAt W successor.factory := by
         rw [hfactory]; exact canonicalAt_of_store (hcanonical rfl) hgW
-      refine ⟨hgg.trans hgW, hnc.trans hnW, ?_, ?_⟩
+      refine ⟨hgg.trans hgW, hnc.trans hnW, ?_, ?_, ?_⟩
       · intro _
         exact ⟨hinstr ▸ (hburn hburnMint).1, hcanonicalNew⟩
       · intro _
         exact vettedAt_of_canonicalAt hcanonicalNew
+      · rw [haddress, hgg, hregistering, hmanagerId]; exact haddressParent
     case managerTransfersAdmin manager newAdmin successor hsame hadmin hcustodian hfactory =>
       intro hprotected
       obtain ⟨hnotCustody, hggVetted⟩ := hargs
@@ -384,11 +422,12 @@ theorem create_inv {W : World} {authorizers : List Party} {origin : Origin}
         · exact absurd h.symm hnotCustody
         · exact Or.inr (Or.inr (Or.inl h))
         · exact Or.inr (Or.inr (Or.inr h))
-      obtain ⟨hgW, hnW, hburn, -⟩ := hinvParent.2 hparentProtected
-      obtain ⟨hgg, hnc, -, -, -, hinstr, -, hcfg⟩ := hsame
-      refine ⟨hgg.trans hgW, hnc.trans hnW, ?_, ?_⟩
+      obtain ⟨hgW, hnW, hburn, -, haddressParent⟩ := hinvParent.2 hparentProtected
+      obtain ⟨hgg, hnc, haddress, -, -, hinstr, -, hcfg, hregistering, hmanagerId⟩ := hsame
+      refine ⟨hgg.trans hgW, hnc.trans hnW, ?_, ?_, ?_⟩
       · intro h; rw [hinstr, hfactory]; exact hburn (hcfg ▸ h)
       · intro h; rw [hfactory]; exact (hggVetted (hadmin ▸ h)).2
+      · rw [haddress, hgg, hregistering, hmanagerId]; exact haddressParent
     case ledgerSucceeds => trivial
     case coreStateCreatesFeeScope g f choice payer hpayer =>
       have hpayerClean : Clean W [payer] := hargs payer hpayer
@@ -441,7 +480,7 @@ theorem reserveCustodian_clean_or_quorum {W : World} {manager : Manager}
       · exact Or.inl (Or.inr (Or.inr (h.symm.trans h')))
       · exact Or.inr (Or.inl (h.symm.trans h'))
       · exact Or.inr (Or.inr (Or.inr (h.symm.trans h')))
-    obtain ⟨hgW, hnW, -, hvetted⟩ := hcore hprotected
+    obtain ⟨hgW, hnW, -, hvetted, -⟩ := hcore hprotected
     have hadminGg : manager.admin = W.guardianGovernance := by
       apply Classical.byContradiction
       intro hne

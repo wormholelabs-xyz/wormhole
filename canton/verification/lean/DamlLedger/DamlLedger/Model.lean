@@ -22,6 +22,10 @@ structure Manager where
   nttCustody : Party
   admin : Party
   reserveCustodian : Party
+  /-- The registering admin; the address and namespace bind to it (Governance.daml:239). -/
+  registeringAdmin : Party
+  /-- The NttGovernance root's `nextId` at registration (Governance.daml:323). -/
+  managerId : Nat
   managerAddress : Nat
   replayNamespace : Nat
   transceiverEmitterId : Nat
@@ -42,7 +46,14 @@ def Manager.SameDeployment (successor manager : Manager) : Prop :=
   successor.transceiverEmitterId = manager.transceiverEmitterId ∧
   successor.instrumentAdmin = manager.instrumentAdmin ∧
   successor.instrumentKey = manager.instrumentKey ∧
-  successor.tokenConfig = manager.tokenConfig
+  successor.tokenConfig = manager.tokenConfig ∧
+  successor.registeringAdmin = manager.registeringAdmin ∧
+  successor.managerId = manager.managerId
+
+/-- The registration a manager descends from. Two managers belong to the same
+deployment exactly when their keys are equal. -/
+def Manager.deploymentKey (manager : Manager) : Party × Party × Nat :=
+  (manager.guardianGovernance, manager.registeringAdmin, manager.managerId)
 
 inductive Vetting where
   | vetted
@@ -273,14 +284,18 @@ def controllers : Contract → Choice → Option (List Party)
 def reserveCustodianFor (guardianGovernance nttCustody admin : Party) : Party :=
   if admin = guardianGovernance then nttCustody else admin
 
-/-- Template `ensure` clauses the argument reads. -/
+/-- Template `ensure` clauses the argument reads: Manager.daml:580-585, Replay.daml:162,
+Governance.daml:46, State.daml:144, Fees.daml:102. -/
 def Ensure : Contract → Prop
   | .nttManager manager =>
     manager.reserveCustodian =
         reserveCustodianFor manager.guardianGovernance manager.nttCustody manager.admin ∧
       manager.reserveCustodian ≠ manager.guardianGovernance ∧
       manager.admin ≠ manager.nttCustody ∧
-      manager.nttCustody ≠ manager.guardianGovernance
+      manager.nttCustody ≠ manager.guardianGovernance ∧
+      manager.pendingAdmin ≠ some manager.admin ∧
+      manager.pendingAdmin ≠ some manager.nttCustody
+  | .replayNode guardianGovernance consumer _ => consumer ≠ guardianGovernance
   | .nttGovernance guardianGovernance nttCustody _ => nttCustody ≠ guardianGovernance
   | .coreState guardianGovernance feeRecipient => feeRecipient ≠ guardianGovernance
   | .feeChargeAuthorityScope guardianGovernance payer feeRecipient =>

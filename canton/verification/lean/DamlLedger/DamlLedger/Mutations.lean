@@ -25,6 +25,8 @@ def quorumManager : Manager where
   nttCustody := nttCustody
   admin := guardianGovernance
   reserveCustodian := nttCustody
+  registeringAdmin := attacker
+  managerId := 0
   managerAddress := 7
   replayNamespace := 8
   transceiverEmitterId := 9
@@ -51,6 +53,8 @@ def world : World where
   guardianGovernance := guardianGovernance
   nttCustody := nttCustody
   acceptAdminSigned := fun _ _ => False
+  managerAddressFor := fun _ _ _ => 7
+  deploymentNamespaceFor := fun _ _ _ _ _ => 8
 
 /-- SetFactoryByVaa onto the attacker factory. -/
 def rotation : Tx :=
@@ -67,17 +71,17 @@ def transfer : Tx :=
 
 theorem world_assumptions : Assumptions world where
   custodyIsNotGuardianGovernance := by decide
-  quorumVetsFactory := fun _ hsigned _ => hsigned.elim
+  quorumVetsFactory := fun _ _ _ hsigned _ => hsigned.elim
 
 theorem genesis_manager_satisfies_inv : Inv world (.nttManager quorumManager) := by
-  refine ⟨by unfold Ensure; decide, fun _ => ⟨rfl, rfl, fun _ => ⟨rfl, rfl⟩, fun _ => ⟨_, rfl, rfl⟩⟩⟩
+  refine ⟨by unfold Ensure; decide, fun _ => ⟨rfl, rfl, fun _ => ⟨rfl, rfl⟩, fun _ => ⟨_, rfl, rfl⟩, rfl⟩⟩
 
 theorem rotation_valid : Valid world rotationUnpinned 0 [executor] rotation := by
   refine .exercise rfl rfl (by decide) (fun _ => ⟨trivial, ?_⟩) ?_
   · intro child hmem
     simp only [List.mem_singleton] at hmem
     subst hmem
-    exact .managerRotatesFactory rfl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl rfl rfl
+    exact .managerRotatesFactory rfl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl rfl rfl
       (fun h => by simp [rotationUnpinned] at h)
   · intro child hmem
     simp only [List.mem_singleton] at hmem

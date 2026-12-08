@@ -23,5 +23,12 @@ open DamlLedger DamlLedger.Ntt
 #print axioms DamlLedger.Ntt.ledger_write_stays_in_deployment
 #print axioms DamlLedger.Ntt.publish_stays_on_own_transceiver
 #print axioms DamlLedger.Ntt.custody_authority_reaches_only_vetted_factory
+#print axioms DamlLedger.Ntt.deploymentKey_of_managerAddress
+#print axioms DamlLedger.Ntt.governance_consume_stays_in_own_namespace
 #print axioms DamlLedger.Ntt.Mutation.rotation_pin_is_load_bearing
 #print axioms DamlLedger.Ntt.Mutation.rotation_rejected_with_pin
+#print axioms DamlLedger.Ntt.Witness.BurnMint.mint_satisfies_authority_flow_hypotheses
+#print axioms DamlLedger.Ntt.Witness.Acceptance.acceptance_satisfies_authority_flow_hypotheses
+#print axioms DamlLedger.Ntt.Witness.unscoped_quorum_rule_is_vacuous
+#print axioms DamlLedger.Ntt.Witness.acceptance_world_violates_unscoped_rule
+#print axioms DamlLedger.Ntt.Witness.QuorumSetFactory.rotated_manager_satisfies_inv

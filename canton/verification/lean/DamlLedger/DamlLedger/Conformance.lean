@@ -25,6 +25,11 @@ structure World where
   nttCustody : Party
   /-- The guardians signed `AcceptAdminToGovernance` for (managerAddress, configEpoch). -/
   acceptAdminSigned : Nat → Nat → Prop
+  /-- Manager.daml:245 `nttManagerAddressFor gg registeringAdmin managerId` (keccak). -/
+  managerAddressFor : Party → Party → Nat → Nat
+  /-- Manager.daml:377 `nttDeploymentNamespaceFor tokenConfig instrument registeringAdmin
+  managerId` (keccak). -/
+  deploymentNamespaceFor : TokenConfig → Party → Nat → Party → Nat → Nat
 
 /-- Daml checks that the mutation counterexamples switch off one at a time. -/
 structure Pins where
@@ -36,7 +41,9 @@ structure Pins where
   canonicalFactoryOnRotation : Bool := true
   /-- Manager.daml:627,1005 "transceiver emitter is not this deployment's". -/
   transceiverEmitterIsOwn : Bool := true
-  /-- Manager.daml:416 `resolveLedger`. -/
+  /-- Manager.daml:416 `resolveLedger`. Also covers SetAdmin on the cid that
+  SetCustodyHoldings returns (Manager.daml:769): Ledger.daml:105 `create this`
+  keeps gg and managerAddress. -/
   ledgerIsOwn : Bool := true
   /-- Manager.daml:1272-1274 pre-approval recipient and instrument. -/
   depositInstrumentIsOwn : Bool := true
@@ -48,6 +55,11 @@ structure Pins where
   replayNamespaceIsOwn : Bool := true
 
 def Pins.all : Pins := {}
+
+/-- Ledger.daml:122 SetAdmin replaces the admin; every other choice keeps it. -/
+def LedgerChoice.successorAdmin (admin : Party) : LedgerChoice → Party
+  | .setAdmin newAdmin => newAdmin
+  | _ => admin
 
 def GovernanceChoice.registeringAdmin : GovernanceChoice → Party
   | .registerManager admin _ _ _ => admin
@@ -178,11 +190,28 @@ inductive Emits (W : World) (P : Pins) : Cid → Contract → Choice → Tx → 
       (manager.tokenConfig = .burnMint → manager.instrumentAdmin = guardianGovernance) →
       (manager.tokenConfig = .burnMint → P.canonicalFactoryOnRegistration = true →
         W.store manager.factory = some (.canonicalCoinFactory guardianGovernance)) →
+      manager.registeringAdmin = choice.registeringAdmin →
+      manager.managerId = nextId →
+      /- Governance.daml:323-324. -/
+      manager.managerAddress = W.managerAddressFor guardianGovernance choice.registeringAdmin nextId →
+      manager.replayNamespace = W.deploymentNamespaceFor manager.tokenConfig manager.instrumentAdmin
+        manager.instrumentKey choice.registeringAdmin nextId →
+      /- Governance.daml:297-300 the fetched transceiver emitter. -/
+      (∃ emitterCid, W.store emitterCid =
+        some (.emitter guardianGovernance guardianGovernance manager.transceiverEmitterId)) →
+      /- Governance.daml:318-321 the fetched replay root. -/
+      (∃ rootCid, W.store rootCid =
+        some (.guardianGovernanceReplayNode guardianGovernance manager.replayNamespace)) →
+      manager.configEpoch = 0 →
+      manager.pendingAdmin = none →
       Emits W P parentCid (.nttGovernance guardianGovernance nttCustody nextId) (.governance choice)
         (.create cid (.nttManager manager))
-  /-- Governance.daml:351 the deployment's LockedLedger. -/
+  /-- Governance.daml:351-357 the lock/unlock deployment's LockedLedger. -/
   | governanceCreatesLedger {parentCid guardianGovernance nttCustody nextId choice cid admin
       managerAddress} :
+      choice.tokenConfig = .lockUnlock →
+      admin = choice.initialAdmin guardianGovernance →
+      managerAddress = W.managerAddressFor guardianGovernance choice.registeringAdmin nextId →
       Emits W P parentCid (.nttGovernance guardianGovernance nttCustody nextId) (.governance choice)
         (.create cid (.lockedLedger guardianGovernance admin managerAddress))
   /-- Governance.daml:122,222 the successor root. -/
@@ -310,9 +339,10 @@ inductive Emits (W : World) (P : Pins) : Cid → Contract → Choice → Tx → 
       Emits W P parentCid (.nttManager manager) (.manager (.setPeerByVaa executor))
         (.exercise parentCid (.nttManager manager) (.manager (.setPeer executor)) actors children)
   /-- Ledger.daml: every LockedLedger choice recreates the ledger. -/
-  | ledgerSucceeds {parentCid guardianGovernance admin managerAddress ledgerChoice cid successorAdmin} :
+  | ledgerSucceeds {parentCid guardianGovernance admin managerAddress ledgerChoice cid} :
       Emits W P parentCid (.lockedLedger guardianGovernance admin managerAddress) (.ledger ledgerChoice)
-        (.create cid (.lockedLedger guardianGovernance successorAdmin managerAddress))
+        (.create cid (.lockedLedger guardianGovernance (ledgerChoice.successorAdmin admin)
+          managerAddress))
   /-- Deposit.daml:37 BurnMintFactory_BurnMint on the factory argument. -/
   | preapprovalMints {parentCid owner instrumentAdmin instrumentKey factory factoryContract actors
       children} :

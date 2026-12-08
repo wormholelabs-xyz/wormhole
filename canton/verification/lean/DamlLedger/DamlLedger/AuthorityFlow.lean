@@ -119,7 +119,7 @@ theorem argsOK_of_emits {W : World} (hassume : Assumptions W) {parentCid : Cid} 
     have hnew : Clean W [newAdmin] := hargs
     exact ⟨fun h => hnew.2 (by simp [h]), fun h => absurd (by simp [h]) hnew.1⟩
   case managerAcceptsTransferByVaa manager executor hpending hsigned =>
-    refine ⟨?_, fun hgg => ⟨hgg, hassume.quorumVetsFactory manager hsigned hgg⟩⟩
+    refine ⟨?_, fun hgg => ⟨hgg, hassume.quorumVetsFactory _ manager hstore hsigned hgg⟩⟩
     intro hcustody
     have hprotected : Protected W (signatories (.nttManager manager)) :=
       Or.inr (by simp [signatories, hcustody])
@@ -241,6 +241,28 @@ theorem vettedKeeps_of_clean {W : World} {bound : Nat} {authorizers : List Party
   | create _ _ hsigs _ => exact fun _ => clean_of_subset hsigs hclean
   | exercise _ _ hactors _ _ => exact fun _ => clean_of_subset hactors hclean
 
+theorem argsOK_of_quorumSubmitted {W : World} {authorizers : List Party} {cid : Cid}
+    {contract : Contract} {choice : Choice} {actors : List Party} {children : List Tx}
+    (hquorum : QuorumSubmitted W authorizers (.exercise cid contract choice actors children)) :
+    ArgsOK W contract choice := by
+  cases contract with
+  | nttManager manager =>
+    cases choice with
+    | manager managerChoice =>
+      obtain ⟨-, -, -, hchoice⟩ := hquorum
+      cases managerChoice <;> simp only [QuorumAdminChoice] at hchoice <;>
+        first | trivial | (intro _; exact hchoice)
+    | _ => exact absurd hquorum (by simp [QuorumSubmitted])
+  | _ => exact absurd hquorum (by simp [QuorumSubmitted])
+
+theorem not_unvetted_of_quorumSubmitted {W : World} {authorizers : List Party} {cid : Cid}
+    {contract : Contract} {choice : Choice} {actors : List Party} {children : List Tx}
+    (hquorum : QuorumSubmitted W authorizers (.exercise cid contract choice actors children)) :
+    contract.isUnvetted = false := by
+  cases contract with
+  | nttManager manager => rfl
+  | _ => exact absurd hquorum (by simp [QuorumSubmitted])
+
 theorem argsOK_of_hyp {W : World} (hassume : Assumptions W) {authorizers : List Party}
     {origin : Origin} {bound cid : Nat} {contract : Contract} {choice : Choice}
     {actors : List Party} {children : List Tx}
@@ -251,7 +273,10 @@ theorem argsOK_of_hyp {W : World} (hassume : Assumptions W) {authorizers : List 
   cases hvalidNode with
   | exercise hstore hcontrollers hactors _ _ =>
   cases origin with
-  | submitted => exact argsOK_of_clean_controllers hcontrollers (clean_of_subset hactors hhyp)
+  | submitted =>
+    rcases hhyp with hclean | hquorum
+    · exact argsOK_of_clean_controllers hcontrollers (clean_of_subset hactors hclean)
+    · exact argsOK_of_quorumSubmitted hquorum
   | opaqueBody parent =>
     simp only [Hyp] at hhyp
     split at hhyp
@@ -273,7 +298,10 @@ theorem unvetted_actors_clean_of_hyp {W : World} {authorizers : List Party} {ori
   cases hvalidNode with
   | exercise hstore hcontrollers hactors _ _ =>
   cases origin with
-  | submitted => exact clean_of_subset hactors hhyp
+  | submitted =>
+    rcases hhyp with hclean | hquorum
+    · exact clean_of_subset hactors hclean
+    · exact absurd hunvetted (by simp [not_unvetted_of_quorumSubmitted hquorum])
   | opaqueBody parent =>
     simp only [Hyp] at hhyp
     split at hhyp
@@ -359,6 +387,40 @@ theorem reach_valid {W : World} {rootBound : Nat} {rootAuthorizers : List Party}
     cases hkeepsParent with
     | exercise _ hchildKeeps => exact ⟨hchildren _ hmem, hchildKeeps _ hmem⟩
 
+/-- Only the root has the `submitted` origin. -/
+theorem reach_authorizers_of_submitted {rootBound : Nat} {rootAuthorizers : List Party}
+    {rootOrigin : Origin} {root : Tx} {bound : Nat} {authorizers : List Party} {origin : Origin}
+    {node : Tx} (hreach : Reach rootBound rootAuthorizers rootOrigin root bound authorizers origin node) :
+    origin = .submitted → authorizers = rootAuthorizers := by
+  intro horigin
+  cases hreach with
+  | here => rfl
+  | child _ _ =>
+    unfold Origin.ofExercise at horigin
+    split at horigin <;> cases horigin
+
+/-- The parent named by an `honestBody` origin is in the store. -/
+theorem reach_parent_stored {W : World} {P : Pins} {rootBound : Nat}
+    {rootAuthorizers : List Party} {root : Tx}
+    (hreachValid : ∀ {bound authorizers origin node},
+      Reach rootBound rootAuthorizers .submitted root bound authorizers origin node →
+      Valid W P bound authorizers node)
+    {bound : Nat} {authorizers : List Party} {origin : Origin} {node : Tx}
+    (hreach : Reach rootBound rootAuthorizers .submitted root bound authorizers origin node)
+    {parentCid : Cid} {parent : Contract} {parentChoice : Choice} {parentActors : List Party}
+    (horigin : origin = .honestBody parentCid parent parentChoice parentActors) :
+    W.store parentCid = some parent := by
+  cases hreach with
+  | here => cases horigin
+  | child hparent _ =>
+    unfold Origin.ofExercise at horigin
+    split at horigin
+    · cases horigin
+    · cases horigin
+      have hvalidParent := hreachValid hparent
+      cases hvalidParent with
+      | exercise hstore _ _ _ _ => exact hstore
+
 /-- Every contract with id at most `bound` satisfies the invariant. -/
 def InvUpTo (W : World) (bound : Nat) : Prop :=
   ∀ cid, cid ≤ bound → ∀ contract, W.store cid = some contract → Inv W contract
@@ -426,8 +488,10 @@ theorem authority_flow {W : World} (hassume : Assumptions W) (hstoreInv : StoreI
     (UsesProtectedAuthority W node → AllowedAction W origin node) ∧
       (TargetsUnvettedCode node → ¬ UsesProtectedAuthority W node) := by
   have hhyp := reach_hyp hassume
-    (show Hyp W Pins.all submitters .submitted transaction from hsubmitters) hvalid hkeeps hreach
-    (fun cid _ contract hstore => hstoreInv cid contract hstore)
+    (show Hyp W Pins.all submitters .submitted transaction from Or.inl hsubmitters) hvalid hkeeps
+    hreach (fun cid _ contract hstore => hstoreInv cid contract hstore)
+  have hsubmittedClean : origin = .submitted → Clean W authorizers := fun horigin =>
+    (reach_authorizers_of_submitted hreach horigin) ▸ hsubmitters
   obtain ⟨hvalidNode, -⟩ := reach_valid hvalid hkeeps hreach
   cases hvalidNode with
   | create hstore hbound hsigs hensure =>
@@ -436,7 +500,7 @@ theorem authority_flow {W : World} (hassume : Assumptions W) (hstoreInv : StoreI
     refine ⟨fun hprotected => ?_, fun hunvetted => ?_⟩
     · cases origin with
       | submitted =>
-        exact absurd hprotected (not_protected_of_clean (clean_of_subset hsigs hhyp))
+        exact absurd hprotected (not_protected_of_clean (clean_of_subset hsigs (hsubmittedClean rfl)))
       | opaqueBody parent =>
         simp only [Hyp] at hhyp
         split at hhyp
@@ -458,7 +522,8 @@ theorem authority_flow {W : World} (hassume : Assumptions W) (hstoreInv : StoreI
     refine ⟨fun hprotected => ?_, fun hunvetted => ?_⟩
     · cases origin with
       | submitted =>
-        exact absurd hprotected (not_protected_of_clean (clean_of_subset hactors hhyp))
+        exact absurd hprotected
+          (not_protected_of_clean (clean_of_subset hactors (hsubmittedClean rfl)))
       | opaqueBody parent =>
         simp only [Hyp] at hhyp
         split at hhyp
@@ -483,13 +548,14 @@ theorem authority_flow {W : World} (hassume : Assumptions W) (hstoreInv : StoreI
 /-- How every stored contract came to exist. Genesis contracts come from the
 trusted genesis transactions (Genesis.daml) and are checked against the
 invariant. Every other contract is created in a valid transaction whose
-submitters are neither gg nor nttCustody. -/
+submitters are neither gg nor nttCustody, or in an admin choice that gg alone
+submits on a manager it administers (`QuorumSubmitted`). -/
 structure History (W : World) where
   genesis : Cid → Prop
   genesisSatisfiesInv : ∀ cid contract, genesis cid → W.store cid = some contract → Inv W contract
-  createdByCleanTransaction : ∀ cid contract, W.store cid = some contract → ¬ genesis cid →
+  createdByTransaction : ∀ cid contract, W.store cid = some contract → ¬ genesis cid →
     ∃ rootBound submitters transaction bound authorizers origin,
-      Clean W submitters ∧ Valid W Pins.all rootBound submitters transaction ∧
+      SubmittedBy W submitters transaction ∧ Valid W Pins.all rootBound submitters transaction ∧
       VettedBodiesKeep W transaction ∧
       Reach rootBound submitters .submitted transaction bound authorizers origin (.create cid contract)
 
@@ -503,14 +569,14 @@ theorem storeInv_of_history {W : World} (hassume : Assumptions W) (history : His
   intro contract hstore
   by_cases hgenesis : history.genesis cid
   · exact history.genesisSatisfiesInv cid contract hgenesis hstore
-  · obtain ⟨rootBound, submitters, transaction, bound, authorizers, origin, hsubmitters, hvalid,
-      hkeeps, hreach⟩ := history.createdByCleanTransaction cid contract hstore hgenesis
+  · obtain ⟨rootBound, submitters, transaction, bound, authorizers, origin, hsubmitted, hvalid,
+      hkeeps, hreach⟩ := history.createdByTransaction cid contract hstore hgenesis
     obtain ⟨hvalidNode, -⟩ := reach_valid hvalid hkeeps hreach
     have hboundLt : bound < cid := by
       cases hvalidNode with
       | create _ hbound _ _ => exact hbound
     have hhyp := reach_hyp hassume
-      (show Hyp W Pins.all submitters .submitted transaction from hsubmitters) hvalid hkeeps hreach
+      (show Hyp W Pins.all submitters .submitted transaction from hsubmitted) hvalid hkeeps hreach
       (fun smaller hle contract' hstore' => ih smaller (Nat.lt_of_le_of_lt hle hboundLt) contract' hstore')
     exact create_inv hhyp hvalidNode
 
@@ -524,6 +590,63 @@ theorem authority_flow_of_history {W : World} (hassume : Assumptions W) (history
     (UsesProtectedAuthority W node → AllowedAction W origin node) ∧
       (TargetsUnvettedCode node → ¬ UsesProtectedAuthority W node) :=
   authority_flow hassume (storeInv_of_history hassume history) hsubmitters hvalid hkeeps hreach
+
+/-! ## Deployment identity
+
+A deployment is one registration: `Manager.deploymentKey`. Its ledger, emitter
+and replay namespace are identified by stored fields. The model derives the
+manager address from the key (`InvCore`). Uniqueness of the emitter id and of the
+namespace comes from the core registries. -/
+
+/-- Assumptions that make deployment identities unique among stored gg managers. -/
+structure IdentityAssumptions (W : World) : Prop where
+  /-- keccak collision resistance on Manager.daml:245 `derivedAddress`. Phase 1 (P8)
+  proves the preimage encoding injective. -/
+  managerAddressCollisionFree : ∀ firstCid secondCid first second,
+    W.store firstCid = some (.nttManager first) → W.store secondCid = some (.nttManager second) →
+    W.managerAddressFor first.guardianGovernance first.registeringAdmin first.managerId =
+      W.managerAddressFor second.guardianGovernance second.registeringAdmin second.managerId →
+    first.deploymentKey = second.deploymentKey
+  /-- The core EmitterRegistry issues each emitter id once per gg (State.daml:709,
+  phase 1 P9), and each registration takes the emitter it creates
+  (Governance.daml:289-300). -/
+  transceiverEmitterIssuedOnce : ∀ firstCid secondCid first second,
+    W.store firstCid = some (.nttManager first) → W.store secondCid = some (.nttManager second) →
+    first.guardianGovernance = W.guardianGovernance →
+    second.guardianGovernance = W.guardianGovernance →
+    first.transceiverEmitterId = second.transceiverEmitterId →
+    first.deploymentKey = second.deploymentKey
+  /-- The core claims each (gg, namespace) root once (claimed-roots trie,
+  State.daml:854; phase 1 P8, P9), and each registration claims its own
+  namespace (Governance.daml:309-321). -/
+  replayNamespaceClaimedOnce : ∀ firstCid secondCid first second,
+    W.store firstCid = some (.nttManager first) → W.store secondCid = some (.nttManager second) →
+    first.guardianGovernance = W.guardianGovernance →
+    second.guardianGovernance = W.guardianGovernance →
+    first.replayNamespace = second.replayNamespace →
+    first.deploymentKey = second.deploymentKey
+
+/-- A stored gg manager's address is derived from its deployment key. -/
+theorem managerAddress_of_store {W : World} (hstoreInv : StoreInv W) {cid : Cid} {manager : Manager}
+    (hstore : W.store cid = some (.nttManager manager))
+    (hgg : manager.guardianGovernance = W.guardianGovernance) :
+    manager.managerAddress =
+      W.managerAddressFor manager.guardianGovernance manager.registeringAdmin manager.managerId :=
+  ((hstoreInv cid _ hstore).2 (Or.inl (by simp [signatories, hgg]))).2.2.2.2
+
+/-- Stored gg managers with equal addresses belong to one deployment. -/
+theorem deploymentKey_of_managerAddress {W : World} (hstoreInv : StoreInv W)
+    (hidentity : IdentityAssumptions W) {firstCid secondCid : Cid} {first second : Manager}
+    (hfirst : W.store firstCid = some (.nttManager first))
+    (hsecond : W.store secondCid = some (.nttManager second))
+    (hfirstGg : first.guardianGovernance = W.guardianGovernance)
+    (hsecondGg : second.guardianGovernance = W.guardianGovernance)
+    (haddress : first.managerAddress = second.managerAddress) :
+    first.deploymentKey = second.deploymentKey := by
+  apply hidentity.managerAddressCollisionFree firstCid secondCid first second hfirst hsecond
+  rw [← managerAddress_of_store hstoreInv hfirst hfirstGg,
+    ← managerAddress_of_store hstoreInv hsecond hsecondGg]
+  exact haddress
 
 /-! ## NTT isolation corollaries
 
@@ -549,17 +672,30 @@ theorem unvetted_code_never_holds_protected_authority {cid : Cid} {contract : Co
   clean_of_not_protected
     ((authority_flow_of_history hassume history hsubmitters hvalid hkeeps hreach).2 hunvetted)
 
-/-- A gg-controlled LockedLedger write comes only from the NttManager of the same
-deployment: same gg and same manager address. -/
-theorem ledger_write_stays_in_deployment {cid : Cid} {admin : Party} {managerAddress : Nat}
-    {ledgerChoice : LedgerChoice} {actors : List Party} {children : List Tx}
+omit hassume history hsubmitters in
+theorem parent_stored_of_reach {node : Tx} {parentCid : Cid} {parent : Contract}
+    {parentChoice : Choice} {parentActors : List Party}
+    (hreach : Reach rootBound submitters .submitted transaction bound authorizers
+      (.honestBody parentCid parent parentChoice parentActors) node) :
+    W.store parentCid = some parent :=
+  reach_parent_stored (fun hreach' => (reach_valid hvalid hkeeps hreach').1) hreach rfl
+
+/-- Ledger isolation. A gg-controlled LockedLedger write comes only from an
+NttManager body. The ledger's address is the writer's. Every stored gg manager
+that owns this ledger belongs to the writer's deployment. -/
+theorem ledger_write_stays_in_deployment (hidentity : IdentityAssumptions W) {cid : Cid}
+    {admin : Party} {managerAddress : Nat} {ledgerChoice : LedgerChoice} {actors : List Party}
+    {children : List Tx}
     (hreach : Reach rootBound submitters .submitted transaction bound authorizers origin
       (.exercise cid (.lockedLedger W.guardianGovernance admin managerAddress) (.ledger ledgerChoice)
         actors children)) :
-    ∃ parentCid manager parentChoice parentActors,
-      origin = .honestBody parentCid (.nttManager manager) (.manager parentChoice) parentActors ∧
-      manager.guardianGovernance = W.guardianGovernance ∧
-      manager.managerAddress = managerAddress := by
+    ∃ parentCid writer parentChoice parentActors,
+      origin = .honestBody parentCid (.nttManager writer) (.manager parentChoice) parentActors ∧
+      writer.guardianGovernance = W.guardianGovernance ∧
+      writer.managerAddress = managerAddress ∧
+      ∀ ownerCid owner, W.store ownerCid = some (.nttManager owner) →
+        owner.guardianGovernance = W.guardianGovernance → owner.managerAddress = managerAddress →
+        owner.deploymentKey = writer.deploymentKey := by
   obtain ⟨hvalidNode, -⟩ := reach_valid hvalid hkeeps hreach
   have hprotected : UsesProtectedAuthority W
       (.exercise cid (.lockedLedger W.guardianGovernance admin managerAddress) (.ledger ledgerChoice)
@@ -576,27 +712,73 @@ theorem ledger_write_stays_in_deployment {cid : Cid} {admin : Party} {managerAdd
   | opaqueBody parent => simp [AllowedAction, Contract.isVetted] at hallowed
   | honestBody parentCid parent parentChoice parentActors =>
     obtain ⟨hemits, -⟩ := hallowed
+    have hparentStored := parent_stored_of_reach hvalid hkeeps hreach
     cases hemits with
     | managerWritesLedger hwrites hlock hpin =>
-      rename_i manager parentChoice
+      rename_i writer parentChoice
       obtain ⟨hgg, haddress⟩ := hpin rfl
-      exact ⟨parentCid, manager, parentChoice, parentActors, rfl, hgg.symm, haddress.symm⟩
+      refine ⟨parentCid, writer, parentChoice, parentActors, rfl, hgg.symm, haddress.symm, ?_⟩
+      intro ownerCid owner hownerStored hownerGg hownerAddress
+      exact deploymentKey_of_managerAddress (storeInv_of_history hassume history) hidentity
+        hownerStored hparentStored hownerGg hgg.symm (hownerAddress.trans haddress)
 
-/-- A core or NTT body publishes only on its deployment's own transceiver emitter. -/
-theorem publish_stays_on_own_transceiver {cid : Cid} {emitter : Contract} {payer : Party}
-    {actors : List Party} {children : List Tx} {parentCid : Cid} {manager : Manager}
-    {parentChoice : ManagerChoice} {parentActors : List Party}
+/-- Emitter isolation. A manager body publishes only on its own transceiver
+emitter. Every stored gg manager whose transceiver it is belongs to the
+publisher's deployment. -/
+theorem publish_stays_on_own_transceiver (hidentity : IdentityAssumptions W) {cid : Cid}
+    {emitter : Contract} {payer : Party} {actors : List Party} {children : List Tx}
+    {parentCid : Cid} {publisher : Manager} {parentChoice : ManagerChoice} {parentActors : List Party}
     (hreach : Reach rootBound submitters .submitted transaction bound authorizers
-      (.honestBody parentCid (.nttManager manager) (.manager parentChoice) parentActors)
+      (.honestBody parentCid (.nttManager publisher) (.manager parentChoice) parentActors)
       (.exercise cid emitter (.emitter (.publishMessage payer)) actors children)) :
-    emitter = .emitter manager.guardianGovernance manager.guardianGovernance
-      manager.transceiverEmitterId := by
+    emitter = .emitter publisher.guardianGovernance publisher.guardianGovernance
+      publisher.transceiverEmitterId ∧
+    ∀ ownerCid owner, W.store ownerCid = some (.nttManager owner) →
+      owner.guardianGovernance = W.guardianGovernance →
+      emitter = .emitter W.guardianGovernance W.guardianGovernance owner.transceiverEmitterId →
+      owner.deploymentKey = publisher.deploymentKey := by
   have hhyp := reach_hyp hassume
-    (show Hyp W Pins.all submitters .submitted transaction from hsubmitters) hvalid hkeeps hreach
-    (fun cid _ contract hstore => storeInv_of_history hassume history cid contract hstore)
+    (show Hyp W Pins.all submitters .submitted transaction from Or.inl hsubmitters) hvalid hkeeps
+    hreach (fun cid _ contract hstore => storeInv_of_history hassume history cid contract hstore)
+  have hpublisherStored := parent_stored_of_reach hvalid hkeeps hreach
   obtain ⟨hemits, -⟩ := hhyp
   cases hemits with
-  | managerPublishes _ hpin => exact hpin rfl
+  | managerPublishes _ hpin =>
+    have hown := hpin rfl
+    refine ⟨hown, ?_⟩
+    intro ownerCid owner hownerStored hownerGg hownerEmitter
+    rw [hown] at hownerEmitter
+    injection hownerEmitter with hpublisherGg _ hemitterId
+    exact hidentity.transceiverEmitterIssuedOnce ownerCid parentCid owner publisher hownerStored
+      hpublisherStored hownerGg hpublisherGg hemitterId.symm
+
+/-- Replay isolation. A manager body consumes governance VAAs only in its own
+namespace. Every stored gg manager with that namespace belongs to its deployment. -/
+theorem governance_consume_stays_in_own_namespace (hidentity : IdentityAssumptions W) {cid : Cid}
+    {coreGuardianGovernance feeRecipient : Party} {replayNamespace : Nat} {actors : List Party}
+    {children : List Tx} {parentCid : Cid} {consumer : Manager} {parentChoice : ManagerChoice}
+    {parentActors : List Party}
+    (hreach : Reach rootBound submitters .submitted transaction bound authorizers
+      (.honestBody parentCid (.nttManager consumer) (.manager parentChoice) parentActors)
+      (.exercise cid (.coreState coreGuardianGovernance feeRecipient)
+        (.coreState (.verifyAndConsumeGuardianGovernanceVaa replayNamespace)) actors children)) :
+    replayNamespace = consumer.replayNamespace ∧
+    (coreGuardianGovernance = W.guardianGovernance →
+      ∀ ownerCid owner, W.store ownerCid = some (.nttManager owner) →
+        owner.guardianGovernance = W.guardianGovernance → owner.replayNamespace = replayNamespace →
+        owner.deploymentKey = consumer.deploymentKey) := by
+  have hhyp := reach_hyp hassume
+    (show Hyp W Pins.all submitters .submitted transaction from Or.inl hsubmitters) hvalid hkeeps
+    hreach (fun cid _ contract hstore => storeInv_of_history hassume history cid contract hstore)
+  have hconsumerStored := parent_stored_of_reach hvalid hkeeps hreach
+  obtain ⟨hemits, -⟩ := hhyp
+  cases hemits with
+  | managerConsumesVaa _ hpin =>
+    have hown := hpin rfl
+    refine ⟨hown, ?_⟩
+    intro hconsumerGg ownerCid owner hownerStored hownerGg hownerNamespace
+    exact hidentity.replayNamespaceClaimedOnce ownerCid parentCid owner consumer hownerStored
+      hconsumerStored hownerGg hconsumerGg (hownerNamespace.trans hown)
 
 /-- nttCustody authority reaches third-party code from a core or NTT body only as
 the reserve transfer of a quorum-administered lock/unlock manager, on its
@@ -620,8 +802,8 @@ theorem custody_authority_reaches_only_vetted_factory {cid : Cid} {contract : Co
   · exfalso
     subst hchoice
     have hhyp := reach_hyp hassume
-      (show Hyp W Pins.all submitters .submitted transaction from hsubmitters) hvalid hkeeps hreach
-      (fun cid _ contract hstore => storeInv_of_history hassume history cid contract hstore)
+      (show Hyp W Pins.all submitters .submitted transaction from Or.inl hsubmitters) hvalid hkeeps
+      hreach (fun cid _ contract hstore => storeInv_of_history hassume history cid contract hstore)
     obtain ⟨-, hargs, -, -, hparentControllers, hauth, -⟩ := hhyp
     subst hauth
     cases hvalidNode with
