@@ -71,10 +71,10 @@ It also has the authority of the fee instrument admin, which signs each fee allo
 `CoreState` rejects `gg` as the fee recipient.
 `CoreState` also rejects `gg` and `feeCustody` as the fee instrument admin.
 A charge with a fee above 0 rejects `gg` as the payer.
-From 0.12.6, the fee allocation executes inside a scope contract that only the payer and `feeCustody` sign.
+The fee allocation executes inside a scope contract that only the payer and `feeCustody` sign.
 Thus fee registry code never runs with the authority of `gg`.
 
-Two residuals stay. A red-team test on `wormhole-core` 0.8.3 confirmed each of them:
+Two residuals stay. A red-team test confirms each of them:
 
 - Fee registry code can publish on an `Emitter` that the payer owns. The guardians sign that message.
 - Fee registry code can register an `Emitter` that `feeCustody` owns. It can then publish on that `Emitter`.
@@ -132,11 +132,9 @@ Thus, the vetting decision of each guardian operator is a part of the `gg` trust
 LocalNet hosts `gg` on three participants at `Confirmation` with a confirmation threshold of 2.
 [`gg_confirmation_quorum.sh`](../canton/localnet/gg_confirmation_quorum.sh) disconnects two of the three hosts.
 With fewer hosts online than the threshold, each `gg` transaction fails.
-The error is `MEDIATOR_SAYS_TX_TIMED_OUT`. On 0.6.0 it named `gg` as the only unresponsive party.
-On 0.8.3 it names `gg` and `feeCustody`, the `CoreState` co-signers.
+The error is `MEDIATOR_SAYS_TX_TIMED_OUT`. It names `gg` and `feeCustody`, the `CoreState` co-signers.
 This failure affects governance VAAs, VAA checks and message publication.
 With the threshold number of hosts online again, the governance VAA succeeds.
-This rehearsal passed live on 2026-11-17 with `wormhole-core` 0.6.0 (Section 7.5).
 
 CAUTION: With hosts offline, the synchronizer clock can stop.
 The mediator timeout uses this clock.
@@ -500,21 +498,16 @@ This rehearsal passed live on 2026-11-17, with the two-of-three case (Section 7.
 ### 6.4 New `wormhole-core` versions
 
 Each new version of `wormhole-core` has a new package ID.
-Example: the change from version 0.12.5 to 0.12.6 gives a new package ID.
+Example: a change of the patch version gives a new package ID.
 A non-breaking version is a valid Daml upgrade (SCU) of the previous release.
 A breaking version is not a valid Daml upgrade of the previous release.
 Example: it changes the signatories or observers of a template, or the type of a field or a choice argument.
 
 The procedure of Section 6.7 applies only to a non-breaking version.
-Version 0.8.0 adds `gg` as a signatory of `EmitterRegistry` and `Emitter`.
-Version 0.8.3 adds `feeCustody` as a signatory of `CoreState`.
-Thus a 0.7.0 `CoreState`, `EmitterRegistry` or `Emitter` cannot run under 0.8.3 or a later version.
-Versions 0.8.0, 0.8.1 and 0.8.2 are withdrawn: their fee registry code runs with the authority of `gg`.
-Version 0.8.3 is withdrawn: the operator signs its core contracts.
-The current version is 0.14.0.
+The current version is 0.15.0.
 No deployment of an earlier version exists outside LocalNet.
-Thus a deployment of 0.14.0 starts from a first genesis (Section 7.2).
-The approved list of `guardiand` contains only 0.14.0.
+Thus a deployment of 0.15.0 starts from a first genesis (Section 7.2).
+The approved list of `guardiand` contains only 0.15.0.
 
 The watcher accepts a `PublishMessage` only from the package ID in `--cantonPackageID`.
 An `ExercisedEvent` carries the package ID of the package that executes the choice.
@@ -530,7 +523,7 @@ Each informee participant must vet the package that executes the choice.
 Thus a package that no guardian participant vets cannot execute `PublishMessage`.
 
 A dependent package calls `wormhole-core` by package ID.
-Example: `ntt` 0.6.2 calls `wormhole-core` 0.12.3.
+Example: each `ntt` version calls one `wormhole-core` package ID.
 Thus each dependent package needs a new build on the next core version.
 For a non-breaking core version, the new build must be a valid upgrade of the old build.
 For a breaking core version, refer to Section 6.8.
@@ -566,8 +559,7 @@ The sequence prevents a submitter from using the old version to bypass the check
 This is the one-id procedure. It is the default.
 The watcher accepts one core package ID during the procedure.
 
-NOTE: Section 7.5 of `canton/README.md` gives the same one-id procedure for the upgrade from 0.6.0 to 0.7.0.
-That section also gives the reasons for each gate and the results of the LocalNet rehearsal.
+NOTE: Section 7.5 of `canton/README.md` gives the reasons for each gate.
 It also gives the two-id window, an alternative that needs decision U3 (Section 10.1).
 
 Before step 1, install a `guardiand` release whose approved list contains the old and the new core package ID.
@@ -622,9 +614,7 @@ Participant pruning removes old updates, and then the reobservation request fail
 Make sure that the retention of your participant is longer than the time from step 2 to step 16.
 
 After the unvet, contracts that the old version created work under the new version.
-The LocalNet rehearsal of the upgrade from 0.6.0 to 0.7.0 shows this for `CoreState` and `Emitter`.
-`canton/localnet/README.md` gives the rehearsal and its limits.
-The rehearsal needs a LocalNet from before the 0.8.0 genesis.
+A LocalNet rehearsal of an earlier non-breaking upgrade shows this for `CoreState` and `Emitter`.
 
 **Open item:** a LocalNet run of the abort procedure (Section 6.7.4).
 
@@ -784,9 +774,7 @@ This section gives the fee withdrawal steps of that migration.
 A breaking version of `wormhole-core`, `ntt` or `wormhole-genesis` for a re-genesis uses a new package name.
 The re-genesis needs the old and the new versions vetted on each `gg` host at the same time.
 Canton rejects some breaking changes under the same package name, but not all.
-Core 0.8.3 changed signatories and kept the name. `damlc` gave only a warning.
-Core 0.9.0, 0.10.0, 0.11.0 and 0.12.0 also kept the name.
-No participant outside LocalNet vetted the earlier version, so each started from a first genesis.
+Example: a change of the signatories of a template under the same name gives only a `damlc` warning.
 Do not vet a breaking version with a force flag.
 The Canton watcher accepts only the package name `wormhole-core`.
 Thus a new core package name also needs a `guardiand` release.
@@ -842,9 +830,9 @@ Use this procedure for each `gg` signing ceremony.
 ### 7.2 Genesis acceptance
 
 A deployment of `wormhole-core` starts from a first genesis or from a re-genesis.
-The current version is 0.14.0. No deployment of an earlier version exists outside LocalNet.
-Thus a deployment of 0.14.0 starts from a first genesis.
-Contracts of an earlier version do not move to 0.14.0.
+The current version is 0.15.0. No deployment of an earlier version exists outside LocalNet.
+Thus a deployment of 0.15.0 starts from a first genesis.
+Contracts of an earlier version do not move to 0.15.0.
 For the reason, refer to [`A14_EMITTER_ID_UNIQUENESS.md`](../canton/A14_EMITTER_ID_UNIQUENESS.md).
 
 The operator does the deployment work.
@@ -1145,24 +1133,12 @@ The log is in `localnet-state/evidence/` next to the repository.
 The first line of the log shows the arguments and the Git commit.
 The evidence logs are on the rehearsal host. They are not in the repository.
 
-These rehearsals passed live on 2026-11-17 with `wormhole-core` 0.6.0:
+The rehearsals of Sections 2.3, 6.3, 7.3 and 7.4 passed on LocalNet with an earlier `wormhole-core` version.
 
-| Rehearsal | Result | Commit | Evidence log |
-| - | - | - | - |
-| Confirmation threshold (Section 2.3) | Passed | `edf996e50` | `gg_confirmation_quorum-20261117T031200Z.log` |
-| Vetting gate, first run (Section 6.3) | Passed | `d09dd82ec` | `gg_package_vetting-20261117T031441Z.log` |
-| Vetting gate, second run (Section 6.3) | Passed | `3b7f20ca4` | `gg_package_vetting-20261117T031454Z.log` |
-| Guardian set rotation to three guardians, with the below-quorum rejection (Section 7.3) | Passed | `3b7f20ca4` | `gg_guardian_set_rotation-20261117T031504Z.log` |
-| Owner key rotation with recovery (Section 7.4) | Passed after `--resume` | `dd01beeb0` | `gg_rotate_owner_key-20261117T031708Z.log`, `gg_rotate_owner_key-20261117T031721Z.log` |
-
-**Open item:** run these rehearsals again with `wormhole-core` 0.8.3.
+**Open item:** run these rehearsals again with the current `wormhole-core` version.
 Include `gg_rotation_fault_check.sh` and `gg_rotation_safety_stop_check.sh` (Section 7.4).
 
-Limits of the rehearsal:
-
-- One container runs all three participants and the synchronizer.
-- The owner keys are files on the host, not keys in guardian custody.
-- The checks disconnect participants. They do not stop the participant processes.
+`canton/localnet/README.md` gives the limits of the LocalNet rehearsal.
 
 ### 7.6 Fee withdrawal
 
@@ -1331,7 +1307,7 @@ They use disclosures that `sv` reads as `gg`.
 
 `RegisterManagerByVaa` registers a burn/mint deployment of a `gg`-minted token.
 It needs a governance VAA with the action `RegisterBurnMintManager`. The guardians sign this VAA.
-The VAA holds a registration binding (`wormhole:ntt-registration:v2`, `ntt` 0.6.0 and later).
+The VAA holds a registration binding (`wormhole:ntt-registration:v2`).
 The binding holds the `rootIdentity` of one `NttGovernance` root.
 Thus a root with another identity rejects the VAA.
 
@@ -1840,11 +1816,11 @@ In a complete owner key rotation, `gg` and the namespace accept the removed key 
 after the custody party changes (Section 7.4).
 
 **U5: fee custody.**
-`wormhole-core` 0.8.3 adds `feeCustody` as the fee recipient and a `CoreState` signatory.
+`feeCustody` is the fee recipient and a `CoreState` signatory.
 The fee registry code runs on each paid charge with the authority of the allocation controllers.
-In 0.8.0 to 0.8.2, `gg` was the fee recipient. Thus the fee registry code ran with the authority of `gg`.
+With `gg` as the fee recipient, the fee registry code runs with the authority of `gg`.
 With that authority, it can publish a message on each `gg`-owned `Emitter`, and the guardians sign it.
-In 0.8.3, the fee registry code runs only with the authority of the payer and `feeCustody`.
+Thus `gg` is not the fee recipient. The fee registry code runs only with the authority of the payer and `feeCustody`.
 When a fee is due, `chargeFee` rejects `gg` as payer or receiver, and `gg` or `feeCustody` as fee instrument admin.
 Thus an NTT path where `gg` pays a fee fails when the fee is above 0.
 Such a path must have a separate fee payer before any fee goes above 0 (Section 7.8).
@@ -1891,7 +1867,7 @@ Until a decision, use the one-id procedure in Section 6.7, and do not set the re
 | `ContractUpgrade` governance VAA before a core package upgrade | 6.0 |
 | Automatic vetting of Amulet on guardian participants | 6.2 |
 | LocalNet run of the core upgrade abort procedure | 6.7 |
-| Rehearsals with `wormhole-core` 0.8.3 | 7.5 |
+| Rehearsals with the current `wormhole-core` version | 7.5 |
 | Mapping from the 32-byte `recipient` to a Canton party | 7.6 |
 | Procedure for a participant key or OAuth2 client secret compromise | 7.7 |
 | Reobservation period and participant pruning | 8.1 |
@@ -1910,15 +1886,15 @@ Until a decision, use the one-id procedure in Section 6.7, and do not set the re
 | Item | Resolution |
 | - | - |
 | An `Observation` host and the confirmation threshold | An `Observation` host does not count. After the promotion to `Confirmation`, it counts. LocalNet, 2026-11-19 (Section 4.4). |
-| Multi-participant hosting of `gg` | Passed live on 2026-11-17 with `wormhole-core` 0.6.0 on three LocalNet participants at `Confirmation` with threshold 2 (Section 2.3). |
-| Vetting on a subset of hosts | Rejected at prepare. Each host must vet. Passed live on 2026-11-17 with `wormhole-core` 0.6.0 (Section 6.3). |
+| Multi-participant hosting of `gg` | Passed on three LocalNet participants at `Confirmation` with threshold 2 (Section 2.3). |
+| Vetting on a subset of hosts | Rejected at prepare. Each host must vet (Section 6.3). |
 | Mandatory `gg` party in the watcher | `--cantonReadAsParty` is mandatory outside unsafe dev mode (Section 8). |
-| Owner key rotation | Passed live on 2026-11-17 with `wormhole-core` 0.6.0, with recovery from a half-applied rotation (Section 7.4). |
-| Guardian set rotation to three guardians | Passed live on 2026-11-17 with `wormhole-core` 0.6.0, with the below-quorum rejection (Section 7.3). |
+| Owner key rotation | Passed on LocalNet, with recovery from a half-applied rotation (Section 7.4). |
+| Guardian set rotation to three guardians | Passed on LocalNet, with the below-quorum rejection (Section 7.3). |
 | Guardian set expiry boundary | The check compares whole seconds, `now <= expiry`, as on EVM (Section 7.3). |
 | `TxID` on different participants | The `TxID` is the update ID, the same on each participant (Section 8.1). |
-| U2: emitter address uniqueness against a compromised operator | `gg` co-signs `EmitterRegistry` and `Emitter` from `wormhole-core` 0.8.0. From 0.9.0, `gg` is the only signatory of `EmitterRegistry` (Section 7.2). |
-| Operator dependency | From `wormhole-core` 0.9.0, each Wormhole function runs with the operator participant disconnected. LocalNet, `gg_operator_independence.sh` (Section 7.10). |
+| U2: emitter address uniqueness against a compromised operator | `gg` is the only signatory of `EmitterRegistry` and a signatory of each `Emitter` (Section 7.2). |
+| Operator dependency | Each Wormhole function runs with the operator participant disconnected. LocalNet, `gg_operator_independence.sh` (Section 7.10). |
 | Confirmation threshold of a multi-host `gg` | The devnet setup script requires a majority of the hosts (Section 4.1). |
-| Contracts of the old core version after the unvet | They work under the new version. LocalNet rehearsal of 0.6.0 to 0.7.0 at commit `395103f5e` (Section 6.7). |
-| LocalNet rehearsal of the core package upgrade | Passed for 0.6.0 to 0.7.0 at commit `395103f5e`, before the maximum canary time and the abort procedure (Section 6.7). |
+| Contracts of the old core version after the unvet | They work under the new version. LocalNet rehearsal (Section 6.7). |
+| LocalNet rehearsal of the core package upgrade | Passed for an earlier non-breaking upgrade, before the maximum canary time and the abort procedure (Section 6.7). |
