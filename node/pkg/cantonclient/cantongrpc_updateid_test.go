@@ -65,7 +65,7 @@ func publishMessageEvent(packageID string, sequence int64) *apiv2.Event {
 	return &apiv2.Event{Event: &apiv2.Event_Exercised{Exercised: &apiv2.ExercisedEvent{
 		TemplateId: &apiv2.Identifier{PackageId: packageID, ModuleName: "Wormhole.Core.State", EntityName: "Emitter"},
 		Choice:     "PublishMessage",
-		ExerciseResult: tupleResult("00deadbeef", wormholeRecord(map[string]*apiv2.Value{
+		ExerciseResult: tupleResult(wormholeRecord(map[string]*apiv2.Value{
 			"sequence": int64Value(sequence),
 			"payload":  variantValue(messagePayloadVariantID(packageID), messagePayloadConstructor, textValue("deadbeef")),
 		})),
@@ -74,10 +74,12 @@ func publishMessageEvent(packageID string, sequence int64) *apiv2.Event {
 	}}}
 }
 
-func transactionResponse(updateIDHex string, offset int64, events ...*apiv2.Event) *apiv2.GetUpdateResponse {
+const transactionResponseOffset = int64(590)
+
+func transactionResponse(updateIDHex string, events ...*apiv2.Event) *apiv2.GetUpdateResponse {
 	return &apiv2.GetUpdateResponse{Update: &apiv2.GetUpdateResponse_Transaction{Transaction: &apiv2.Transaction{
 		UpdateId: updateIDHex,
-		Offset:   offset,
+		Offset:   transactionResponseOffset,
 		Events:   events,
 	}}}
 }
@@ -85,7 +87,7 @@ func transactionResponse(updateIDHex string, offset int64, events ...*apiv2.Even
 func TestGetTransactionByUpdateIDAcceptsBothWindowPackages(t *testing.T) {
 	updateID, err := ParseUpdateID(sampleUpdateIDHex)
 	require.NoError(t, err)
-	response := transactionResponse(sampleUpdateIDHex, 590,
+	response := transactionResponse(sampleUpdateIDHex,
 		publishMessageEvent(pinnedPackageID, 5),
 		publishMessageEvent(retiringPinnedPackageID, 6),
 		publishMessageEvent(lookalikePackageID, 7),
@@ -107,7 +109,7 @@ func TestGetTransactionByUpdateIDAcceptsBothWindowPackages(t *testing.T) {
 func TestGetTransactionByUpdateIDAppliesPartyFilterAndPackagePin(t *testing.T) {
 	updateID, err := ParseUpdateID(sampleUpdateIDHex)
 	require.NoError(t, err)
-	service := &fakeUpdateByIDService{response: transactionResponse(sampleUpdateIDHex, 590,
+	service := &fakeUpdateByIDService{response: transactionResponse(sampleUpdateIDHex,
 		publishMessageEvent(pinnedPackageID, 5),
 		publishMessageEvent(lookalikePackageID, 6),
 	)}
@@ -147,7 +149,7 @@ func TestGetTransactionByUpdateIDAppliesRetiringDeadline(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			response := transactionResponse(sampleUpdateIDHex, 590,
+			response := transactionResponse(sampleUpdateIDHex,
 				publishMessageEvent(pinnedPackageID, 5),
 				publishMessageEvent(retiringPinnedPackageID, 6),
 			)
@@ -177,8 +179,8 @@ func TestGetTransactionByUpdateIDRejectsBadResponse(t *testing.T) {
 		name     string
 		response *apiv2.GetUpdateResponse
 	}{
-		{name: "different update id", response: transactionResponse(otherUpdateIDHex, 590, publishMessageEvent(pinnedPackageID, 5))},
-		{name: "malformed update id", response: transactionResponse("not-a-hash", 590, publishMessageEvent(pinnedPackageID, 5))},
+		{name: "different update id", response: transactionResponse(otherUpdateIDHex, publishMessageEvent(pinnedPackageID, 5))},
+		{name: "malformed update id", response: transactionResponse("not-a-hash", publishMessageEvent(pinnedPackageID, 5))},
 		{name: "not a transaction", response: &apiv2.GetUpdateResponse{Update: &apiv2.GetUpdateResponse_Reassignment{Reassignment: &apiv2.Reassignment{}}}},
 	}
 	for _, tc := range cases {

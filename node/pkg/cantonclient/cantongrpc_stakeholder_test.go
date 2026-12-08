@@ -89,7 +89,7 @@ func TestGetTransactionByUpdateIDRequiresReadPartyStakeholder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			core, logs := observer.New(zapcore.WarnLevel)
 			countBefore := publishWithoutReadPartyStakeholderCount(t)
-			service := &fakeUpdateByIDService{response: transactionResponse(sampleUpdateIDHex, 590,
+			service := &fakeUpdateByIDService{response: transactionResponse(sampleUpdateIDHex,
 				publishMessageEventWithStakeholderFlags(tc.consuming, tc.acsDelta, 5))}
 			client := &grpcClient{update: service, readScope: governanceReadScope, logger: zap.New(core)}
 

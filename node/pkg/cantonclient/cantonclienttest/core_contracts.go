@@ -62,10 +62,6 @@ func textValue(text string) *apiv2.Value {
 	return &apiv2.Value{Sum: &apiv2.Value_Text{Text: text}}
 }
 
-func int64Value(number int64) *apiv2.Value {
-	return &apiv2.Value{Sum: &apiv2.Value_Int64{Int64: number}}
-}
-
 func (ledger CoreContractLedger) createArguments(event CoreContractEvent) *apiv2.Record {
 	fields := []*apiv2.RecordField{{Label: "guardianGovernance", Value: partyValue(event.GuardianGovernanceText)}}
 	if event.Template == cantonclient.CoreContractTemplateGuardianGovernanceReplayNode {

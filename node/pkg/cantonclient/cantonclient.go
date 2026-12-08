@@ -137,7 +137,7 @@ func (subscription *Subscription) Unsubscribe() { subscription.cancel() }
 // Fail records a terminal error without blocking and closes the subscription.
 func (subscription *Subscription) Fail(err error) {
 	select {
-	case subscription.err <- err:
+	case subscription.err <- err: //nolint:channelcheck // the channel keeps the first terminal error
 	default:
 	}
 	subscription.Close()

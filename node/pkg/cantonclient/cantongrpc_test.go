@@ -67,7 +67,7 @@ func wormholeRecord(overrides map[string]*apiv2.Value) *apiv2.Value {
 }
 
 func TestDecodeWormholeMessageHappyPath(t *testing.T) {
-	message, err := decodeWormholeMessage(tupleResult("00deadbeef", wormholeRecord(nil)), pinnedPackageID)
+	message, err := decodeWormholeMessage(tupleResult(wormholeRecord(nil)), pinnedPackageID)
 	require.NoError(t, err)
 	assert.Equal(t, "Operator::1220abcd", message.Registrar)
 	assert.Equal(t, "Alice::1220ef01", message.Owner)
@@ -90,7 +90,7 @@ func TestDecodeWormholeMessageErrors(t *testing.T) {
 	}
 	for name, overrides := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := decodeWormholeMessage(tupleResult("00deadbeef", wormholeRecord(overrides)), pinnedPackageID)
+			_, err := decodeWormholeMessage(tupleResult(wormholeRecord(overrides)), pinnedPackageID)
 			assert.Error(t, err)
 		})
 	}
@@ -124,7 +124,7 @@ func TestDecodeWormholeMessagePayloadShape(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			message, err := decodeWormholeMessage(tupleResult("00deadbeef", wormholeRecord(map[string]*apiv2.Value{"payload": tc.payload})), pinnedPackageID)
+			message, err := decodeWormholeMessage(tupleResult(wormholeRecord(map[string]*apiv2.Value{"payload": tc.payload})), pinnedPackageID)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
@@ -149,7 +149,7 @@ func TestDecodeWormholeMessageBounds(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			message, err := decodeWormholeMessage(tupleResult("00deadbeef",
+			message, err := decodeWormholeMessage(tupleResult(
 				wormholeRecord(map[string]*apiv2.Value{"emitterId": int64Value(tc.emitterID)})), pinnedPackageID)
 			if tc.wantErr {
 				require.ErrorContains(t, err, "emitterId exceeds MaxEmitterID")
@@ -170,11 +170,13 @@ func contractIDValue(contractIDText string) *apiv2.Value {
 	return &apiv2.Value{Sum: &apiv2.Value_ContractId{ContractId: contractIDText}}
 }
 
+const tupleResultEmitterContractID = "00deadbeef"
+
 // tupleResult builds the (ContractId Emitter, WormholeMessage) tuple: positional labels _1 and _2.
-func tupleResult(emitterCid string, message *apiv2.Value) *apiv2.Value {
+func tupleResult(message *apiv2.Value) *apiv2.Value {
 	rec := &apiv2.Record{
 		Fields: []*apiv2.RecordField{
-			{Label: "_1", Value: contractIDValue(emitterCid)},
+			{Label: "_1", Value: contractIDValue(tupleResultEmitterContractID)},
 			{Label: "_2", Value: message},
 		},
 	}
@@ -199,7 +201,7 @@ func TestDecodeWormholeMessageNeitherShape(t *testing.T) {
 
 // A non-transport dial option must not drop TLS: a plaintext listener fails the TLS handshake.
 func TestNonTransportOptionsDoNotDisableTLS(t *testing.T) {
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer lis.Close()       //nolint:errcheck
 	srv := grpc.NewServer() // plaintext

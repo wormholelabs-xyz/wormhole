@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -74,7 +75,7 @@ func coreGovernanceHeader(moduleID []byte, action byte, targetChain vaa.ChainID)
 func guardianSetUpgradePayload(targetChain vaa.ChainID, newGuardianSetIndex uint32, guardianKeyIndices []uint64) []byte {
 	payload := coreGovernanceHeader(coreGovernanceModuleID(), coreGovernanceActionGuardianSetUpgrade, targetChain)
 	payload = binary.BigEndian.AppendUint32(payload, newGuardianSetIndex)
-	payload = append(payload, byte(len(guardianKeyIndices)))
+	payload = append(payload, guardianCountByte(len(guardianKeyIndices)))
 	for _, keyIndex := range guardianKeyIndices {
 		payload = append(payload, redTeamGuardianAddress(keyIndex)...)
 	}
@@ -85,7 +86,7 @@ func guardianSetUpgradePayload(targetChain vaa.ChainID, newGuardianSetIndex uint
 func guardianSetUpgradePayloadWithAddresses(targetChain vaa.ChainID, newGuardianSetIndex uint32, guardianAddresses [][]byte) []byte {
 	payload := coreGovernanceHeader(coreGovernanceModuleID(), coreGovernanceActionGuardianSetUpgrade, targetChain)
 	payload = binary.BigEndian.AppendUint32(payload, newGuardianSetIndex)
-	payload = append(payload, byte(len(guardianAddresses)))
+	payload = append(payload, guardianCountByte(len(guardianAddresses)))
 	for _, guardianAddress := range guardianAddresses {
 		if len(guardianAddress) != 20 {
 			panic(fmt.Sprintf("guardian address of %d bytes, expected 20", len(guardianAddress)))
@@ -103,10 +104,17 @@ func set1GuardianKeyIndices() []uint64 {
 	return keyIndices
 }
 
-// setMessageFeePayloadWithFeeWord encodes the fee as a 32-byte big-endian word.
-func setMessageFeePayloadWithFeeWord(moduleID []byte, action byte, targetChain vaa.ChainID, feeWord [32]byte) []byte {
-	payload := coreGovernanceHeader(moduleID, action, targetChain)
+// cantonSetMessageFeePayloadWithFeeWord encodes the fee as a 32-byte big-endian word.
+func cantonSetMessageFeePayloadWithFeeWord(moduleID []byte, action byte, feeWord [32]byte) []byte {
+	payload := coreGovernanceHeader(moduleID, action, vaa.ChainIDCanton)
 	return append(payload, feeWord[:]...)
+}
+
+func guardianCountByte(guardianCount int) byte {
+	if guardianCount < 0 || guardianCount > math.MaxUint8 {
+		panic(fmt.Sprintf("guardian count %d does not fit in one byte", guardianCount))
+	}
+	return byte(guardianCount)
 }
 
 func feeWordFromUint64(fee uint64) [32]byte {
@@ -115,8 +123,8 @@ func feeWordFromUint64(fee uint64) [32]byte {
 	return feeWord
 }
 
-func setMessageFeePayload(targetChain vaa.ChainID, fee uint64) []byte {
-	return setMessageFeePayloadWithFeeWord(coreGovernanceModuleID(), coreGovernanceActionSetMessageFee, targetChain, feeWordFromUint64(fee))
+func redTeamSetMessageFeePayload() []byte {
+	return cantonSetMessageFeePayloadWithFeeWord(coreGovernanceModuleID(), coreGovernanceActionSetMessageFee, feeWordFromUint64(redTeamSetMessageFeeAmount))
 }
 
 func appendTrailingZeroByte(payload []byte) []byte {
@@ -224,31 +232,31 @@ func redTeamDamlHexFixtures() []damlHexFixture {
 		redTeamVAAFixture("rtGuardianSetUpgradeTrailingByte",
 			governanceVAASpec(0, set0Signer, 108, appendTrailingZeroByte(guardianSetUpgradePayload(vaa.ChainIDCanton, 1, set1GuardianKeyIndices())))),
 		redTeamVAAFixture("rtSetMessageFeeTrailingByte",
-			governanceVAASpec(0, set0Signer, 109, appendTrailingZeroByte(setMessageFeePayload(vaa.ChainIDCanton, redTeamSetMessageFeeAmount)))),
+			governanceVAASpec(0, set0Signer, 109, appendTrailingZeroByte(redTeamSetMessageFeePayload()))),
 		redTeamVAAFixture("rtSetMessageFeeWrongModule",
-			governanceVAASpec(0, set0Signer, 110, setMessageFeePayloadWithFeeWord(tokenBridgeGovernanceModuleID(), coreGovernanceActionSetMessageFee, vaa.ChainIDCanton, feeWordFromUint64(redTeamSetMessageFeeAmount)))),
+			governanceVAASpec(0, set0Signer, 110, cantonSetMessageFeePayloadWithFeeWord(tokenBridgeGovernanceModuleID(), coreGovernanceActionSetMessageFee, feeWordFromUint64(redTeamSetMessageFeeAmount)))),
 		redTeamVAAFixture("rtRecoverChainIDUnsupported",
-			governanceVAASpec(0, set0Signer, 111, setMessageFeePayloadWithFeeWord(coreGovernanceModuleID(), coreGovernanceActionRecoverChainID, vaa.ChainIDCanton, feeWordFromUint64(redTeamSetMessageFeeAmount)))),
+			governanceVAASpec(0, set0Signer, 111, cantonSetMessageFeePayloadWithFeeWord(coreGovernanceModuleID(), coreGovernanceActionRecoverChainID, feeWordFromUint64(redTeamSetMessageFeeAmount)))),
 		redTeamVAAFixture("rtGovernanceEmptyPayload",
 			governanceVAASpec(0, set0Signer, 112, []byte{})),
 		redTeamVAAFixture("rtSetMessageFeeOverflowsInt64",
-			governanceVAASpec(0, set0Signer, 113, setMessageFeePayloadWithFeeWord(coreGovernanceModuleID(), coreGovernanceActionSetMessageFee, vaa.ChainIDCanton, overflowingFeeWord))),
+			governanceVAASpec(0, set0Signer, 113, cantonSetMessageFeePayloadWithFeeWord(coreGovernanceModuleID(), coreGovernanceActionSetMessageFee, overflowingFeeWord))),
 		redTeamVAAFixture("rtContractUpgradeTruncated",
 			governanceVAASpec(0, set0Signer, 114, coreGovernanceHeader(coreGovernanceModuleID(), coreGovernanceActionContractUpgrade, vaa.ChainIDCanton))),
 		redTeamVAAFixture("rtSetMessageFeeBySet1Quorum",
-			governanceVAASpec(1, set1Quorum, 120, setMessageFeePayload(vaa.ChainIDCanton, redTeamSetMessageFeeAmount))),
+			governanceVAASpec(1, set1Quorum, 120, redTeamSetMessageFeePayload())),
 		redTeamVAAFixture("rtSetMessageFeeBySet1BelowQuorum",
-			governanceVAASpec(1, redTeamSignersInOrder(0, 1), 121, setMessageFeePayload(vaa.ChainIDCanton, redTeamSetMessageFeeAmount))),
+			governanceVAASpec(1, redTeamSignersInOrder(0, 1), 121, redTeamSetMessageFeePayload())),
 		redTeamVAAFixture("rtSetMessageFeeBySet1DuplicateSigner",
-			governanceVAASpec(1, redTeamSignersInOrder(0, 0, 1), 122, setMessageFeePayload(vaa.ChainIDCanton, redTeamSetMessageFeeAmount))),
+			governanceVAASpec(1, redTeamSignersInOrder(0, 0, 1), 122, redTeamSetMessageFeePayload())),
 		redTeamVAAFixture("rtSetMessageFeeBySet1SignersOutOfOrder",
-			governanceVAASpec(1, redTeamSignersInOrder(1, 0, 2), 123, setMessageFeePayload(vaa.ChainIDCanton, redTeamSetMessageFeeAmount))),
+			governanceVAASpec(1, redTeamSignersInOrder(1, 0, 2), 123, redTeamSetMessageFeePayload())),
 		redTeamVAAFixture("rtSetMessageFeeBySet1WrongKeyAtIndex",
-			governanceVAASpec(1, []redTeamSigner{{keyIndex: 3, guardianIndex: 0}, {keyIndex: 1, guardianIndex: 1}, {keyIndex: 2, guardianIndex: 2}}, 124, setMessageFeePayload(vaa.ChainIDCanton, redTeamSetMessageFeeAmount))),
+			governanceVAASpec(1, []redTeamSigner{{keyIndex: 3, guardianIndex: 0}, {keyIndex: 1, guardianIndex: 1}, {keyIndex: 2, guardianIndex: 2}}, 124, redTeamSetMessageFeePayload())),
 		redTeamVAAFixture("rtSetMessageFeeBySet1IndexOutOfRange",
-			governanceVAASpec(1, []redTeamSigner{{keyIndex: 0, guardianIndex: 0}, {keyIndex: 1, guardianIndex: 1}, {keyIndex: 3, guardianIndex: 7}}, 125, setMessageFeePayload(vaa.ChainIDCanton, redTeamSetMessageFeeAmount))),
+			governanceVAASpec(1, []redTeamSigner{{keyIndex: 0, guardianIndex: 0}, {keyIndex: 1, guardianIndex: 1}, {keyIndex: 3, guardianIndex: 7}}, 125, redTeamSetMessageFeePayload())),
 		redTeamVAAFixture("rtSetMessageFeeBySet0AfterUpgrade",
-			governanceVAASpec(0, set0Signer, 126, setMessageFeePayload(vaa.ChainIDCanton, redTeamSetMessageFeeAmount))),
+			governanceVAASpec(0, set0Signer, 126, redTeamSetMessageFeePayload())),
 		redTeamVAAFixture("rtGuardianSetUpgradeZeroAddress",
 			governanceVAASpec(0, set0Signer, 127, guardianSetUpgradePayloadWithAddresses(vaa.ChainIDCanton, 1,
 				[][]byte{redTeamGuardianAddress(0), zeroGuardianAddress}))),

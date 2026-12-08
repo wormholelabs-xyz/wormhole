@@ -136,7 +136,7 @@ func TestGetTransactionByUpdateIDOnTransientEmitters(t *testing.T) {
 	for _, tc := range transientEmitterCases {
 		t.Run(tc.name, func(t *testing.T) {
 			countBefore := publishWithoutReadPartyStakeholderCount(t)
-			service := &fakeUpdateByIDService{response: transactionResponse(sampleUpdateIDHex, 590, tc.events...)}
+			service := &fakeUpdateByIDService{response: transactionResponse(sampleUpdateIDHex, tc.events...)}
 			client := &grpcClient{update: service, readScope: governanceReadScope, logger: zap.NewNop()}
 
 			transaction, err := client.GetTransactionByUpdateID(context.Background(), updateID, pinnedTemplate, "PublishMessage")
@@ -182,9 +182,9 @@ func TestSubscribeUpdatesOnTransientEmitters(t *testing.T) {
 	}
 }
 
-func publishUnderPackageOnContractEvent(contractID string, packageID string, sequence int64) *apiv2.Event {
-	event := publishMessageEvent(packageID, sequence)
-	event.GetExercised().ContractId = contractID
+func publishOnRegisteredEmitterUnderPackageEvent(packageID string) *apiv2.Event {
+	event := publishMessageEvent(packageID, 0)
+	event.GetExercised().ContractId = "emitter-registered"
 	event.GetExercised().AcsDelta = false
 	return event
 }
@@ -203,7 +203,7 @@ func TestMessagesFromTxOnTransientEmittersInUpgradeWindow(t *testing.T) {
 			name: "retiring create and retiring publish before the deadline are emitted as retiring",
 			events: []*apiv2.Event{
 				emitterCreatedEvent("emitter-registered", retiringPinnedPackageID, "Emitter", realEmitterSignatories, nil),
-				publishUnderPackageOnContractEvent("emitter-registered", retiringPinnedPackageID, 0),
+				publishOnRegisteredEmitterUnderPackageEvent(retiringPinnedPackageID),
 			},
 			recordTime: beforeDeadline,
 			wantRoles:  []AcceptedPackageRole{AcceptedPackageRoleRetiring},
@@ -212,7 +212,7 @@ func TestMessagesFromTxOnTransientEmittersInUpgradeWindow(t *testing.T) {
 			name: "current create and current publish are emitted as current",
 			events: []*apiv2.Event{
 				emitterCreatedEvent("emitter-registered", pinnedPackageID, "Emitter", realEmitterSignatories, nil),
-				publishUnderPackageOnContractEvent("emitter-registered", pinnedPackageID, 0),
+				publishOnRegisteredEmitterUnderPackageEvent(pinnedPackageID),
 			},
 			recordTime: beforeDeadline,
 			wantRoles:  []AcceptedPackageRole{AcceptedPackageRoleCurrent},
@@ -221,7 +221,7 @@ func TestMessagesFromTxOnTransientEmittersInUpgradeWindow(t *testing.T) {
 			name: "current create and retiring publish are dropped",
 			events: []*apiv2.Event{
 				emitterCreatedEvent("emitter-registered", pinnedPackageID, "Emitter", realEmitterSignatories, nil),
-				publishUnderPackageOnContractEvent("emitter-registered", retiringPinnedPackageID, 0),
+				publishOnRegisteredEmitterUnderPackageEvent(retiringPinnedPackageID),
 			},
 			recordTime:  beforeDeadline,
 			wantDropped: 1,
@@ -230,7 +230,7 @@ func TestMessagesFromTxOnTransientEmittersInUpgradeWindow(t *testing.T) {
 			name: "retiring create and current publish are dropped",
 			events: []*apiv2.Event{
 				emitterCreatedEvent("emitter-registered", retiringPinnedPackageID, "Emitter", realEmitterSignatories, nil),
-				publishUnderPackageOnContractEvent("emitter-registered", pinnedPackageID, 0),
+				publishOnRegisteredEmitterUnderPackageEvent(pinnedPackageID),
 			},
 			recordTime:  beforeDeadline,
 			wantDropped: 1,
@@ -239,7 +239,7 @@ func TestMessagesFromTxOnTransientEmittersInUpgradeWindow(t *testing.T) {
 			name: "retiring create and retiring publish at the deadline are dropped by the deadline",
 			events: []*apiv2.Event{
 				emitterCreatedEvent("emitter-registered", retiringPinnedPackageID, "Emitter", realEmitterSignatories, nil),
-				publishUnderPackageOnContractEvent("emitter-registered", retiringPinnedPackageID, 0),
+				publishOnRegisteredEmitterUnderPackageEvent(retiringPinnedPackageID),
 			},
 			recordTime:                 testRetiringDeadline,
 			wantAfterDeadlineIncrement: 1,

@@ -287,7 +287,7 @@ func TestOAuthTokenRequestTimesOut(t *testing.T) {
 
 	tokenHTTPClient := newOAuthTokenHTTPClient(slowTokenEndpoint.Client().Transport)
 	tokenHTTPClient.Timeout = 50 * time.Millisecond
-	tokenRequest, err := http.NewRequest(http.MethodPost, slowTokenEndpoint.URL, nil)
+	tokenRequest, err := http.NewRequestWithContext(context.Background(), http.MethodPost, slowTokenEndpoint.URL, nil)
 	require.NoError(t, err)
 	tokenResponse, err := tokenHTTPClient.Do(tokenRequest)
 	if tokenResponse != nil {

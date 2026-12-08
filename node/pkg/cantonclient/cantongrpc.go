@@ -449,6 +449,9 @@ func messagesFromTx(transaction *apiv2.Transaction, template TemplateID, choiceN
 		case PublishPackageVerdictRejectedMissingRecordTime:
 			recordPublishWithoutRecordTime(transaction.GetUpdateId(), executingPackageID, logger)
 			continue
+		case PublishPackageVerdictRejectedUnpinned:
+			recordUnpinnedPublish(transaction.GetUpdateId(), executingPackageID, template.AcceptedPackageIDs, logger)
+			continue
 		default:
 			recordUnpinnedPublish(transaction.GetUpdateId(), executingPackageID, template.AcceptedPackageIDs, logger)
 			continue
@@ -644,7 +647,7 @@ func singleConstructorVariantTextField(fields map[string]*apiv2.Value, label str
 // IsLowercaseHex reports whether every byte is 0-9 or a-f; true for empty text.
 func IsLowercaseHex(text string) bool {
 	for _, character := range []byte(text) {
-		if !((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f')) {
+		if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
 			return false
 		}
 	}

@@ -695,8 +695,8 @@ func TestActiveCoreContractCollectorEntryBound(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 14, collector.maxReceivedEntryCount())
 	for entryIndex := 0; entryIndex < collector.maxReceivedEntryCount(); entryIndex++ {
-		entryCeilingReached, err := collector.admitReceivedEntry()
-		require.NoError(t, err)
+		entryCeilingReached, admitErr := collector.admitReceivedEntry()
+		require.NoError(t, admitErr)
 		require.False(t, entryCeilingReached)
 	}
 	entryCeilingReached, err := collector.admitReceivedEntry()
@@ -706,8 +706,8 @@ func TestActiveCoreContractCollectorEntryBound(t *testing.T) {
 	singletonCollector := newSingletonContractCollector(guardianGovernance)
 	require.Equal(t, 9, singletonCollector.maxReceivedEntryCount())
 	for entryIndex := 0; entryIndex < singletonCollector.maxReceivedEntryCount(); entryIndex++ {
-		_, err := singletonCollector.admitReceivedEntry()
-		require.NoError(t, err)
+		_, singletonAdmitErr := singletonCollector.admitReceivedEntry()
+		require.NoError(t, singletonAdmitErr)
 	}
 	_, err = singletonCollector.admitReceivedEntry()
 	require.ErrorContains(t, err, "more than 9 entries")
@@ -857,8 +857,8 @@ func offsetCheckpointResponse(offset int64) *apiv2.GetUpdatesResponse {
 	return &apiv2.GetUpdatesResponse{Update: &apiv2.GetUpdatesResponse_OffsetCheckpoint{OffsetCheckpoint: &apiv2.OffsetCheckpoint{Offset: offset}}}
 }
 
-// subscribeAndCollectCoreUpdates runs the stream to its end and returns the delivered advances and the terminal error.
-func subscribeAndCollectCoreUpdates(t *testing.T, beginExclusive int64, responses ...*apiv2.GetUpdatesResponse) ([]CoreContractLedgerAdvance, error, *apiv2.GetUpdatesRequest) {
+// subscribeAndCollectCoreUpdates runs the stream to its end and returns the delivered advances, the request and the terminal error.
+func subscribeAndCollectCoreUpdates(t *testing.T, beginExclusive int64, responses ...*apiv2.GetUpdatesResponse) ([]CoreContractLedgerAdvance, *apiv2.GetUpdatesRequest, error) {
 	t.Helper()
 	service := &fakeCoreUpdatesService{stream: &scriptedCoreContractStream[apiv2.GetUpdatesResponse]{responses: responses}}
 	reader := &grpcCoreContractReader{update: service, decoder: testCoreContractDecoder(t)}
@@ -881,7 +881,7 @@ func subscribeAndCollectCoreUpdates(t *testing.T, beginExclusive int64, response
 					drained = true
 				}
 			}
-			return updates, streamErr, service.request
+			return updates, service.request, streamErr
 		case <-deadline:
 			t.Fatal("stream did not end")
 		}
@@ -889,7 +889,7 @@ func subscribeAndCollectCoreUpdates(t *testing.T, beginExclusive int64, response
 }
 
 func TestSubscribeCoreContractUpdatesDeliversOneAdvancePerTransaction(t *testing.T) {
-	advances, streamErr, request := subscribeAndCollectCoreUpdates(t, 4,
+	advances, request, streamErr := subscribeAndCollectCoreUpdates(t, 4,
 		coreTransaction(5,
 			createdLedgerEvent(createdCoreEvent(CoreContractTemplateGuardianGovernanceReplayNode, 5, testCoreContractIDHex, nil)),
 		),
@@ -980,7 +980,7 @@ func TestSubscribeCoreContractUpdatesOffsetCheckpointOrder(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			advances, streamErr, _ := subscribeAndCollectCoreUpdates(t, tc.beginExclusive, tc.responses...)
+			advances, _, streamErr := subscribeAndCollectCoreUpdates(t, tc.beginExclusive, tc.responses...)
 			offsets := []int64{}
 			for _, advance := range advances {
 				offsets = append(offsets, advance.Offset())
@@ -1052,7 +1052,7 @@ func TestSubscribeCoreContractUpdatesRejects(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			advances, streamErr, _ := subscribeAndCollectCoreUpdates(t, 4, validFirst, tc.second)
+			advances, _, streamErr := subscribeAndCollectCoreUpdates(t, 4, validFirst, tc.second)
 			require.ErrorContains(t, streamErr, tc.wantErr)
 			require.ErrorIs(t, streamErr, ErrCoreContractStreamDecode)
 			require.Len(t, advances, 1)
@@ -1062,7 +1062,7 @@ func TestSubscribeCoreContractUpdatesRejects(t *testing.T) {
 }
 
 func TestSubscribeCoreContractUpdatesRejectsFirstTransactionAtBegin(t *testing.T) {
-	updates, streamErr, _ := subscribeAndCollectCoreUpdates(t, 5,
+	updates, _, streamErr := subscribeAndCollectCoreUpdates(t, 5,
 		coreTransaction(5, createdLedgerEvent(createdCoreEvent(CoreContractTemplateCoreState, 5, testCoreContractIDHex, nil))),
 	)
 	require.ErrorContains(t, streamErr, "does not follow offset 5")
@@ -1240,7 +1240,7 @@ func TestReadActiveCoreContractsRejectsACoreGovernanceTrieAboveItsBound(t *testi
 
 // CoreContractIndex.ApplyTransaction applies archives before creates; that needs the disjoint create and archive sets of ACS_DELTA.
 func TestSubscribeCoreContractUpdatesRequestsTheAcsDeltaShapeThatTheIndexReorderingNeeds(t *testing.T) {
-	_, _, request := subscribeAndCollectCoreUpdates(t, 4, offsetCheckpointResponse(5))
+	_, request, _ := subscribeAndCollectCoreUpdates(t, 4, offsetCheckpointResponse(5))
 	transactionFormat := request.GetUpdateFormat().GetIncludeTransactions()
 	require.NotNil(t, transactionFormat)
 	require.Equal(t, apiv2.TransactionShape_TRANSACTION_SHAPE_ACS_DELTA, transactionFormat.GetTransactionShape())
