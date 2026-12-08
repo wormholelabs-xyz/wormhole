@@ -141,8 +141,8 @@ The admin changes only the fee. `guardianGovernance`, the guardian threshold par
   The ledger rejects it with an authorization failure.
   After the attempts, the real registry is the same contract with the same `nextId`.
   A second registration of the same owner gets emitter id 1 and a different address.
-- `testRedTeamA14RegistryNeedsGuardianGovernance` (`Test/TestRedTeamCore.daml`).
-  `guardianGovernance` alone creates and archives a registry. A stranger cannot.
+- `testPartyWithNoRoleHasNoCorePower` (`Test/TestOperatorIndependence.daml`).
+  A party with no role cannot create an `EmitterRegistry` that names the real `guardianGovernance`, and cannot archive one.
 - `testRedTeamA14PartyWithNoRoleCannotForgeThirdPartyEmitter` (`Test/TestRedTeamCore.daml`).
   A party with no role, alone or with an accomplice or `guardianGovernance`, cannot create the `Emitter` of a victim owner.
 - `testRedTeamA14ColludingOwnerCannotDuplicateEmitter` (`Test/TestRedTeamCore.daml`).
@@ -153,7 +153,7 @@ The admin changes only the fee. `guardianGovernance`, the guardian threshold par
   - a party with no role with `guardianGovernance`.
 
   Each attempt fails with an authorization failure.
-- `testRedTeamA14EmitterSignatoriesAreOwnerAndGovernance` and `testGovernanceSignsEveryEmitter`.
+- `testGovernanceSignsEveryEmitter` and `testCoreTemplateSignatoriesAndObservers`.
   The signatories of an `Emitter` are exactly the owner and `guardianGovernance`.
 - `testEmitterAddressUsesGuardianGovernanceAsRegistrar` and `testPartyWithNoRoleHasNoCorePower` (`Test/TestOperatorIndependence.daml`).
 - `testEmitterIdBounds` (`Test/TestCore.daml`). A table over each precondition bound, including the exhausted registry.
