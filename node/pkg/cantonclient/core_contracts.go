@@ -231,6 +231,58 @@ func ParseGuardianGovernanceReplayNamespace(text string) (ReplayNamespace, error
 	return ReplayNamespace{}, fmt.Errorf("replay namespace %q is outside the guardianGovernance namespace set", text)
 }
 
+// GuardianGovernanceKeepPriority ranks the GuardianGovernanceReplayNode families within a snapshot or index budget.
+// A lower value is kept first.
+// SECURITY: NTT manager tries and claims into the claimed-roots tree are permissionless; they rank below the NTT
+// governance tries, which grow only with guardian-signed VAAs, so their growth cannot take that budget.
+type GuardianGovernanceKeepPriority int
+
+const (
+	// KeepPriorityCoreGovernanceTrie: SubmitGovernanceVAA needs a covering node.
+	KeepPriorityCoreGovernanceTrie GuardianGovernanceKeepPriority = iota + 1
+	// KeepPriorityNttGovernanceTries: NTT governance VAAs need a covering node.
+	KeepPriorityNttGovernanceTries
+	// KeepPriorityClaimedRootsTree: ClaimReplayRoot and NTT deployment need a covering node.
+	KeepPriorityClaimedRootsTree
+	// KeepPriorityNttManagerTries: the NTT manager tries and every namespace outside the other three families.
+	KeepPriorityNttManagerTries
+)
+
+func (priority GuardianGovernanceKeepPriority) String() string {
+	switch priority {
+	case KeepPriorityCoreGovernanceTrie:
+		return "core_governance_trie"
+	case KeepPriorityNttGovernanceTries:
+		return "ntt_governance_tries"
+	case KeepPriorityClaimedRootsTree:
+		return "claimed_roots_tree"
+	case KeepPriorityNttManagerTries:
+		return "ntt_manager_tries"
+	default:
+		return fmt.Sprintf("unknown_guardian_governance_keep_priority_%d", int(priority))
+	}
+}
+
+// GuardianGovernanceKeepPriority is the keep priority of the trie family of namespace.
+func (namespace ReplayNamespace) GuardianGovernanceKeepPriority() GuardianGovernanceKeepPriority {
+	if namespace.IsCoreGovernanceReplayNamespace() {
+		return KeepPriorityCoreGovernanceTrie
+	}
+	if namespace.isNttGovernanceReplayNamespace() {
+		return KeepPriorityNttGovernanceTries
+	}
+	if namespace.text == ClaimedRootsReplayNamespace {
+		return KeepPriorityClaimedRootsTree
+	}
+	return KeepPriorityNttManagerTries
+}
+
+// isNttGovernanceReplayNamespace is true for NttGovernanceReplayNamespacePrefix followed by exactly 64 lowercase hex digits.
+func (namespace ReplayNamespace) isNttGovernanceReplayNamespace() bool {
+	hashNibbles, hasPrefix := strings.CutPrefix(namespace.text, NttGovernanceReplayNamespacePrefix)
+	return hasPrefix && len(hashNibbles) == nttReplayNamespaceHashNibbles && IsLowercaseHex(hashNibbles)
+}
+
 // IsCoreGovernanceReplayNamespace is true for the namespace of the core governance trie.
 func (namespace ReplayNamespace) IsCoreGovernanceReplayNamespace() bool {
 	return namespace.text == CoreGovernanceReplayNamespace

@@ -27,10 +27,10 @@ type CoreContractReader interface {
 
 	// ReadActiveCoreContracts returns the active disclosed core contracts at activeAtOffset with their created event blobs.
 	// It reads the singletons and the GuardianGovernanceReplayNodes; integrator ReplayNodes are outside its filter.
-	// It keeps each node of the core governance trie, up to MaxCoreGovernanceReplayNodesPerSnapshot. Above
-	// replayNodeLimit it keeps the other GuardianGovernanceReplayNodes within the limit and reports
-	// ReplayNodeTruncationReplayNodeLimit. A full read that ends at its entry ceiling or its deadline keeps the
-	// GuardianGovernanceReplayNodes received before, rereads the singletons and reports that cause.
+	// It keeps each node of the core governance trie, up to MaxCoreGovernanceReplayNodesPerSnapshot. Within
+	// replayNodeLimit it keeps the other GuardianGovernanceReplayNodes in GuardianGovernanceKeepPriority order, and
+	// above it reports ReplayNodeTruncationReplayNodeLimit. A full read that ends at its entry ceiling or its deadline
+	// keeps the GuardianGovernanceReplayNodes received before, rereads the singletons and reports that cause first.
 	ReadActiveCoreContracts(ctx context.Context, activeAtOffset int64, replayNodeLimit ReplayNodeSnapshotLimit, readTimeouts ActiveCoreContractReadTimeouts) (ActiveCoreContracts, error)
 
 	// SubscribeCoreContractUpdates delivers one CoreContractLedgerAdvance per core contract transaction and per
@@ -152,6 +152,9 @@ func NewActiveCoreContractReadTimeouts(fullRead time.Duration, singletonReread t
 type ActiveCoreContracts struct {
 	contracts            []CreatedCoreContract
 	replayNodeTruncation ReplayNodeTruncation
+	// replayNodeLimitReachedBeforeEarlyEnd: the full read also left out nodes at the replay node limit. Only with a
+	// replayNodeTruncation that ends the full read early.
+	replayNodeLimitReachedBeforeEarlyEnd bool
 }
 
 // Contracts is a copy of the kept contracts in snapshot order.
@@ -169,21 +172,50 @@ func (snapshot ActiveCoreContracts) ReplayNodeTruncation() ReplayNodeTruncation 
 	return snapshot.replayNodeTruncation
 }
 
+// ReplayNodeTruncationCauses is every cause of ReplayNodesTruncated: ReplayNodeTruncation first, then
+// ReplayNodeTruncationReplayNodeLimit when it also applied before an early full read end. Empty without truncation.
+func (snapshot ActiveCoreContracts) ReplayNodeTruncationCauses() []ReplayNodeTruncation {
+	if snapshot.replayNodeLimitReachedBeforeEarlyEnd && !snapshot.replayNodeTruncation.EndsTheFullReadEarly() {
+		panic("cantonclient: replay node limit reached before an early end without an early end")
+	}
+	switch {
+	case snapshot.replayNodeTruncation == ReplayNodeTruncationNone:
+		return []ReplayNodeTruncation{}
+	case snapshot.replayNodeLimitReachedBeforeEarlyEnd:
+		return []ReplayNodeTruncation{snapshot.replayNodeTruncation, ReplayNodeTruncationReplayNodeLimit}
+	default:
+		return []ReplayNodeTruncation{snapshot.replayNodeTruncation}
+	}
+}
+
 // activeCoreContractCollector keeps the GuardianGovernanceReplayNodes within replayNodeLimit and at most
 // maxActiveSingletonContractsPerTemplate instances of each singleton template.
 // The zero limit makes a singleton-only collector that refuses every GuardianGovernanceReplayNode.
 type activeCoreContractCollector struct {
-	guardianGovernance        PartyID
-	replayNodeLimit           ReplayNodeSnapshotLimit
-	maxFullReadEntryCount     int
-	contracts                 []CreatedCoreContract
-	keptContractIDs           map[ContractID]bool
+	guardianGovernance    PartyID
+	replayNodeLimit       ReplayNodeSnapshotLimit
+	maxFullReadEntryCount int
+	// contracts holds the kept contracts in snapshot order; an evicted position holds the zero value.
+	contracts            []CreatedCoreContract
+	evictedContractCount int
+	// keptContractIDs holds the ids of the kept contracts; at most maxKeptContractCount entries.
+	keptContractIDs map[ContractID]bool
+	// replayNodeCount and replayNodeChargedBytes count the kept nodes outside the core governance trie.
 	replayNodeCount           int
 	governanceReplayNodeCount int
 	replayNodeChargedBytes    int64
+	claimedRootsReplayNodes   evictableReplayNodeTier
+	nttManagerReplayNodes     evictableReplayNodeTier
 	replayNodesTruncated      bool
 	singletonCountsByTemplate map[CoreContractTemplate]int
 	receivedEntryCount        int
+}
+
+// evictableReplayNodeTier is the kept nodes of one evictable keep priority: their contracts positions in keep order,
+// and their charged bytes. Eviction takes the last position first.
+type evictableReplayNodeTier struct {
+	positions    []int
+	chargedBytes int64
 }
 
 // newActiveCoreContractCollector requires maxFullReadEntryCount in [1, maxReceivedEntriesPerFullRead].
@@ -238,42 +270,178 @@ func (collector *activeCoreContractCollector) admitReceivedEntry() (entryCeiling
 	return false, nil
 }
 
-// keepActiveContract leaves out a GuardianGovernanceReplayNode outside the core governance trie above the count or
-// byte limit. A core governance trie above MaxCoreGovernanceReplayNodesPerSnapshot fails the read.
+// keepActiveContract keeps a GuardianGovernanceReplayNode outside the core governance trie within the count and
+// byte limit. A node at the limit evicts the latest kept nodes of lower keep priorities, the lowest priority first,
+// when that makes room; otherwise the node is left out. A core governance trie above
+// MaxCoreGovernanceReplayNodesPerSnapshot fails the read. A repeat of a kept contract id fails the read.
 func (collector *activeCoreContractCollector) keepActiveContract(contract CreatedCoreContract) error {
+	// A dropped node, left out or evicted, is not in the snapshot, so a repeat of its id can neither duplicate nor replace a kept node.
+	if collector.keptContractIDs[contract.ContractID()] {
+		return fmt.Errorf("repeats contract id %s on synchronizer %s", contract.ContractID(), contract.SynchronizerID())
+	}
 	template := contract.TemplateID().Template()
-	if template == CoreContractTemplateGuardianGovernanceReplayNode {
-		if collector.isSingletonOnly() {
-			return fmt.Errorf("singleton read returned replay node %s", contract.ContractID())
-		}
-		replayNodeKey, isReplayNode := contract.GuardianGovernanceReplayNodeKey()
-		if !isReplayNode {
-			panic("cantonclient: decoded GuardianGovernanceReplayNode without a replay node key")
-		}
-		if replayNodeKey.Namespace().IsCoreGovernanceReplayNamespace() {
-			if collector.governanceReplayNodeCount == MaxCoreGovernanceReplayNodesPerSnapshot {
-				return fmt.Errorf("more than %d core governance replay nodes", MaxCoreGovernanceReplayNodesPerSnapshot)
-			}
-			collector.governanceReplayNodeCount++
-			return collector.appendKeptContract(contract)
-		}
-		// Blob size is bounded by the gRPC message size; the sum stays inside int64.
-		nodeChargedBytes := int64(contract.CreatedEventBlobByteCount()) + collector.replayNodeLimit.overheadBytesPerNode
-		isAboveCountLimit := collector.replayNodeCount == collector.replayNodeLimit.maxReplayNodeCount
-		isAboveByteLimit := collector.replayNodeChargedBytes+nodeChargedBytes > collector.replayNodeLimit.maxChargedBytes
-		if isAboveCountLimit || isAboveByteLimit {
-			collector.replayNodesTruncated = true
-			return nil
-		}
-		collector.replayNodeCount++
-		collector.replayNodeChargedBytes += nodeChargedBytes
-	} else {
+	if template != CoreContractTemplateGuardianGovernanceReplayNode {
 		if collector.singletonCountsByTemplate[template] == maxActiveSingletonContractsPerTemplate {
 			return fmt.Errorf("more than %d active %s", maxActiveSingletonContractsPerTemplate, template)
 		}
 		collector.singletonCountsByTemplate[template]++
+		return collector.appendKeptContract(contract)
 	}
-	return collector.appendKeptContract(contract)
+	if collector.isSingletonOnly() {
+		return fmt.Errorf("singleton read returned replay node %s", contract.ContractID())
+	}
+	replayNodeKey, isReplayNode := contract.GuardianGovernanceReplayNodeKey()
+	if !isReplayNode {
+		panic("cantonclient: decoded GuardianGovernanceReplayNode without a replay node key")
+	}
+	keepPriority := replayNodeKey.Namespace().GuardianGovernanceKeepPriority()
+	switch keepPriority {
+	case KeepPriorityCoreGovernanceTrie:
+		if collector.governanceReplayNodeCount == MaxCoreGovernanceReplayNodesPerSnapshot {
+			return fmt.Errorf("more than %d core governance replay nodes", MaxCoreGovernanceReplayNodesPerSnapshot)
+		}
+		collector.governanceReplayNodeCount++
+		return collector.appendKeptContract(contract)
+	case KeepPriorityNttGovernanceTries, KeepPriorityClaimedRootsTree, KeepPriorityNttManagerTries:
+		nodeChargedBytes := collector.replayNodeChargedBytesOf(contract)
+		collector.evictLowerPriorityReplayNodesToFit(nodeChargedBytes, keepPriority)
+		return collector.keepReplayNodeWithinTheLimit(contract, nodeChargedBytes, keepPriority)
+	default:
+		panic(fmt.Sprintf("cantonclient: unknown keep priority %s", keepPriority))
+	}
+}
+
+// evictableReplayNodeTiersBelow is the tiers that a node of keepPriority evicts, in eviction order.
+func (collector *activeCoreContractCollector) evictableReplayNodeTiersBelow(keepPriority GuardianGovernanceKeepPriority) []*evictableReplayNodeTier {
+	switch keepPriority {
+	case KeepPriorityNttGovernanceTries:
+		return []*evictableReplayNodeTier{&collector.nttManagerReplayNodes, &collector.claimedRootsReplayNodes}
+	case KeepPriorityClaimedRootsTree:
+		return []*evictableReplayNodeTier{&collector.nttManagerReplayNodes}
+	case KeepPriorityNttManagerTries:
+		return nil
+	default:
+		panic(fmt.Sprintf("cantonclient: keep priority %s is outside the replay node limit", keepPriority))
+	}
+}
+
+// replayNodeChargedBytesOf is the blob bytes plus the per-node overhead. The gRPC message size bounds the blob, so
+// the sum stays inside int64.
+func (collector *activeCoreContractCollector) replayNodeChargedBytesOf(contract CreatedCoreContract) int64 {
+	return int64(contract.CreatedEventBlobByteCount()) + collector.replayNodeLimit.overheadBytesPerNode
+}
+
+func (collector *activeCoreContractCollector) replayNodeFitsTheLimit(nodeChargedBytes int64) bool {
+	isBelowCountLimit := collector.replayNodeCount < collector.replayNodeLimit.maxReplayNodeCount
+	isWithinByteLimit := collector.replayNodeChargedBytes+nodeChargedBytes <= collector.replayNodeLimit.maxChargedBytes
+	return isBelowCountLimit && isWithinByteLimit
+}
+
+// keepReplayNodeWithinTheLimit keeps a node outside the core governance trie, or leaves it out above the limit.
+func (collector *activeCoreContractCollector) keepReplayNodeWithinTheLimit(contract CreatedCoreContract, nodeChargedBytes int64, keepPriority GuardianGovernanceKeepPriority) error {
+	if keepPriority != KeepPriorityNttGovernanceTries && keepPriority != KeepPriorityClaimedRootsTree && keepPriority != KeepPriorityNttManagerTries {
+		panic(fmt.Sprintf("cantonclient: keep priority %s is outside the replay node limit", keepPriority))
+	}
+	if !collector.replayNodeFitsTheLimit(nodeChargedBytes) {
+		collector.replayNodesTruncated = true
+		return nil
+	}
+	position := len(collector.contracts)
+	if err := collector.appendKeptContract(contract); err != nil {
+		return err
+	}
+	collector.replayNodeCount++
+	collector.replayNodeChargedBytes += nodeChargedBytes
+	var keptTier *evictableReplayNodeTier
+	switch keepPriority {
+	case KeepPriorityClaimedRootsTree:
+		keptTier = &collector.claimedRootsReplayNodes
+	case KeepPriorityNttManagerTries:
+		keptTier = &collector.nttManagerReplayNodes
+	default:
+		return nil
+	}
+	keptTier.positions = append(keptTier.positions, position)
+	keptTier.chargedBytes += nodeChargedBytes
+	return nil
+}
+
+// maxKeptContractCount bounds keptContractIDs.
+func (collector *activeCoreContractCollector) maxKeptContractCount() int {
+	return collector.replayNodeLimit.maxReplayNodeCount + MaxCoreGovernanceReplayNodesPerSnapshot + maxActiveSingletonContractsPerSnapshot
+}
+
+// evictionCountToFit is the number of latest kept nodes of evictableTiers, the lowest tier first, whose eviction makes
+// a node of nodeChargedBytes fit; fits is false when evicting all of them does not.
+func (collector *activeCoreContractCollector) evictionCountToFit(nodeChargedBytes int64, evictableTiers []*evictableReplayNodeTier) (evictionCount int, fits bool) {
+	countAfterEvictions := collector.replayNodeCount
+	chargedBytesAfterEvictions := collector.replayNodeChargedBytes
+	fitsAfterEvictions := func() bool {
+		return countAfterEvictions < collector.replayNodeLimit.maxReplayNodeCount &&
+			chargedBytesAfterEvictions+nodeChargedBytes <= collector.replayNodeLimit.maxChargedBytes
+	}
+	for _, tier := range evictableTiers {
+		// Bounded by the kept nodes of the tier.
+		for positionIndex := len(tier.positions) - 1; positionIndex >= 0 && !fitsAfterEvictions(); positionIndex-- {
+			countAfterEvictions--
+			chargedBytesAfterEvictions -= collector.replayNodeChargedBytesOf(collector.contracts[tier.positions[positionIndex]])
+			evictionCount++
+		}
+	}
+	return evictionCount, fitsAfterEvictions()
+}
+
+// evictLowerPriorityReplayNodesToFit evicts the latest kept nodes of the tiers below keepPriority, the lowest tier
+// first, until a node of nodeChargedBytes fits. It evicts only when evicting all of them makes room.
+func (collector *activeCoreContractCollector) evictLowerPriorityReplayNodesToFit(nodeChargedBytes int64, keepPriority GuardianGovernanceKeepPriority) {
+	if collector.replayNodeFitsTheLimit(nodeChargedBytes) {
+		return
+	}
+	evictableTiers := collector.evictableReplayNodeTiersBelow(keepPriority)
+	evictionCount, fits := collector.evictionCountToFit(nodeChargedBytes, evictableTiers)
+	if !fits {
+		return
+	}
+	evictedCountBefore := collector.evictedContractCount
+	for _, tier := range evictableTiers {
+		// Bounded by the kept nodes of the tier.
+		for remaining := len(tier.positions); remaining > 0 && !collector.replayNodeFitsTheLimit(nodeChargedBytes); remaining-- {
+			collector.evictLatestReplayNodeOf(tier)
+		}
+	}
+	if collector.evictedContractCount-evictedCountBefore != evictionCount {
+		panic("cantonclient: evictions differ from the planned eviction count")
+	}
+	if !collector.replayNodeFitsTheLimit(nodeChargedBytes) {
+		panic("cantonclient: planned evictions left no room")
+	}
+}
+
+func (collector *activeCoreContractCollector) evictLatestReplayNodeOf(tier *evictableReplayNodeTier) {
+	lastIndex := len(tier.positions) - 1
+	position := tier.positions[lastIndex]
+	tier.positions = tier.positions[:lastIndex]
+	evictedNode := collector.contracts[position]
+	if evictedNode.ContractID() == (ContractID{}) {
+		panic("cantonclient: eviction of an evicted position")
+	}
+	evictedChargedBytes := collector.replayNodeChargedBytesOf(evictedNode)
+	delete(collector.keptContractIDs, evictedNode.ContractID())
+	collector.contracts[position] = CreatedCoreContract{}
+	collector.evictedContractCount++
+	collector.replayNodeCount--
+	collector.replayNodeChargedBytes -= evictedChargedBytes
+	tier.chargedBytes -= evictedChargedBytes
+	collector.replayNodesTruncated = true
+	if tier.chargedBytes < 0 || collector.replayNodeCount < 0 || collector.replayNodeChargedBytes < 0 {
+		panic("cantonclient: eviction counted below zero")
+	}
+	if collector.replayNodeCount > collector.replayNodeLimit.maxReplayNodeCount {
+		panic("cantonclient: kept replay nodes exceed the count limit after an eviction")
+	}
+	if collector.replayNodeChargedBytes > collector.replayNodeLimit.maxChargedBytes {
+		panic("cantonclient: kept replay node bytes exceed the byte limit after an eviction")
+	}
 }
 
 func (collector *activeCoreContractCollector) appendKeptContract(contract CreatedCoreContract) error {
@@ -281,30 +449,50 @@ func (collector *activeCoreContractCollector) appendKeptContract(contract Create
 		return fmt.Errorf("repeats contract id %s on synchronizer %s", contract.ContractID(), contract.SynchronizerID())
 	}
 	collector.keptContractIDs[contract.ContractID()] = true
+	if len(collector.keptContractIDs) > collector.maxKeptContractCount() {
+		panic("cantonclient: kept contract ids exceed their bound")
+	}
 	collector.contracts = append(collector.contracts, contract)
 	return nil
 }
 
-// collectedActiveCoreContracts returns the kept contracts; a singleton-only collector reports truncated ReplayNodes.
+// collectedActiveCoreContracts returns the kept contracts in snapshot order; a singleton-only collector reports
+// truncated ReplayNodes.
 func (collector *activeCoreContractCollector) collectedActiveCoreContracts() ActiveCoreContracts {
-	if len(collector.contracts) != len(collector.keptContractIDs) {
+	keptContracts := make([]CreatedCoreContract, 0, len(collector.contracts)-collector.evictedContractCount)
+	for _, contract := range collector.contracts {
+		if contract.ContractID() == (ContractID{}) {
+			continue
+		}
+		keptContracts = append(keptContracts, contract)
+	}
+	if len(keptContracts) != len(collector.contracts)-collector.evictedContractCount {
+		panic("cantonclient: evicted position count differs from the eviction count")
+	}
+	if len(keptContracts) != len(collector.keptContractIDs) {
 		panic("cantonclient: kept contract count differs from the kept contract ids")
+	}
+	if len(collector.keptContractIDs) > collector.maxKeptContractCount() {
+		panic("cantonclient: kept contract ids exceed their bound")
 	}
 	singletonCount := 0
 	for _, templateCount := range collector.singletonCountsByTemplate {
 		singletonCount += templateCount
 	}
-	if len(collector.contracts) != collector.replayNodeCount+collector.governanceReplayNodeCount+singletonCount {
+	if len(keptContracts) != collector.replayNodeCount+collector.governanceReplayNodeCount+singletonCount {
 		panic("cantonclient: kept contract count differs from the replay node and singleton counts")
 	}
 	if collector.replayNodeChargedBytes > collector.replayNodeLimit.maxChargedBytes {
 		panic("cantonclient: kept replay node bytes exceed the limit")
 	}
+	if collector.replayNodeCount > collector.replayNodeLimit.maxReplayNodeCount {
+		panic("cantonclient: kept replay nodes exceed the count limit")
+	}
 	isSingletonOnly := collector.isSingletonOnly()
 	if isSingletonOnly && collector.replayNodeCount+collector.governanceReplayNodeCount != 0 {
 		panic("cantonclient: singleton read kept replay nodes")
 	}
-	for _, contract := range collector.contracts {
+	for _, contract := range keptContracts {
 		if contract.GuardianGovernance() != collector.guardianGovernance {
 			panic("cantonclient: collector kept a contract of another guardianGovernance")
 		}
@@ -313,7 +501,7 @@ func (collector *activeCoreContractCollector) collectedActiveCoreContracts() Act
 	if isSingletonOnly || collector.replayNodesTruncated {
 		replayNodeTruncation = ReplayNodeTruncationReplayNodeLimit
 	}
-	return ActiveCoreContracts{contracts: collector.contracts, replayNodeTruncation: replayNodeTruncation}
+	return ActiveCoreContracts{contracts: keptContracts, replayNodeTruncation: replayNodeTruncation}
 }
 
 // collectedReplayNodes returns the kept ReplayNodes in snapshot order.
@@ -523,7 +711,7 @@ func (reader *grpcCoreContractReader) ReadActiveCoreContracts(ctx context.Contex
 	if _, err := reader.receiveActiveCoreContracts(singletonCtx, activeAtOffset, reader.decoder.singletonEventFormat(), singletonCollector); err != nil {
 		return ActiveCoreContracts{}, fmt.Errorf("singleton read: %w", err)
 	}
-	snapshot, err := joinTruncatedSnapshot(reader.decoder.guardianGovernance, replayNodeLimit, collector.collectedReplayNodes(), singletonCollector.collectedActiveCoreContracts(), fullReadEnd)
+	snapshot, err := joinTruncatedSnapshot(reader.decoder.guardianGovernance, replayNodeLimit, collector.collectedReplayNodes(), singletonCollector.collectedActiveCoreContracts(), fullReadEnd, collector.replayNodesTruncated)
 	if err != nil {
 		return ActiveCoreContracts{}, fmt.Errorf("GetActiveContracts(%d): %w", activeAtOffset, err)
 	}
@@ -551,8 +739,9 @@ func (reader *grpcCoreContractReader) receiveFullRead(ctx context.Context, activ
 }
 
 // joinTruncatedSnapshot is the snapshot of a full read that ended early: the singletons of singletonSnapshot, then
-// replayNodes from the full read. It refuses inputs that the collectors cannot produce.
-func joinTruncatedSnapshot(guardianGovernance PartyID, replayNodeLimit ReplayNodeSnapshotLimit, replayNodes []CreatedCoreContract, singletonSnapshot ActiveCoreContracts, replayNodeTruncation ReplayNodeTruncation) (ActiveCoreContracts, error) {
+// replayNodes from the full read. replayNodeLimitReachedBeforeTheEnd is the second truncation cause. It refuses
+// inputs that the collectors cannot produce.
+func joinTruncatedSnapshot(guardianGovernance PartyID, replayNodeLimit ReplayNodeSnapshotLimit, replayNodes []CreatedCoreContract, singletonSnapshot ActiveCoreContracts, replayNodeTruncation ReplayNodeTruncation, replayNodeLimitReachedBeforeTheEnd bool) (ActiveCoreContracts, error) {
 	if !replayNodeTruncation.EndsTheFullReadEarly() {
 		return ActiveCoreContracts{}, fmt.Errorf("truncation %s does not end the full read early", replayNodeTruncation)
 	}
@@ -604,9 +793,16 @@ func joinTruncatedSnapshot(guardianGovernance PartyID, replayNodeLimit ReplayNod
 	if len(joinedContracts) != len(singletonSnapshot.contracts)+len(replayNodes) {
 		panic("cantonclient: joined snapshot lost a contract")
 	}
-	snapshot := ActiveCoreContracts{contracts: joinedContracts, replayNodeTruncation: replayNodeTruncation}
+	snapshot := ActiveCoreContracts{
+		contracts:                            joinedContracts,
+		replayNodeTruncation:                 replayNodeTruncation,
+		replayNodeLimitReachedBeforeEarlyEnd: replayNodeLimitReachedBeforeTheEnd,
+	}
 	if !snapshot.ReplayNodesTruncated() {
 		panic("cantonclient: joined snapshot does not report truncated replay nodes")
+	}
+	if snapshot.ReplayNodeTruncationCauses()[0] != replayNodeTruncation {
+		panic("cantonclient: joined snapshot reports another first truncation cause")
 	}
 	return snapshot, nil
 }

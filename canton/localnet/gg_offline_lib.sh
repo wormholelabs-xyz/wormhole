@@ -183,7 +183,8 @@ accept_genesis_arguments() {
 }
 
 # covering_guardian_governance_replay_node_id <node-events-json> <guardian-governance> <namespace> <digest-hex>: the
-# contract id of the one GuardianGovernanceReplayNode of that namespace whose prefix starts the digest.
+# contract id of the one GuardianGovernanceReplayNode of that namespace whose prefix starts the digest. The prefix is
+# text or {value: text}, as in covering_replay_node_in_acs.
 covering_guardian_governance_replay_node_id() {
   local node_events="$1" guardian_governance="$2" namespace="$3" digest_hex="$4"
   if [[ -z "$namespace" ]]; then
@@ -197,7 +198,12 @@ covering_guardian_governance_replay_node_id() {
   jq -er --arg gg "$guardian_governance" --arg namespace "$namespace" --arg digest "$digest_hex" '
     [.[] | select((.createArgument | has("consumer") | not) and .createArgument.guardianGovernance == $gg
                   and .createArgument.namespace == $namespace)
-         | select(.createArgument.prefix.value as $prefix | $digest | startswith($prefix))
+         | . as $node
+         | select(($node.createArgument.prefix
+                   | if type == "string" then .
+                     elif type == "object" and (.value | type) == "string" then .value
+                     else error("prefix of \($node.contractId) is neither text nor {value: text}") end) as $prefix
+                  | $digest | startswith($prefix))
          | .contractId]
     | if length == 1 then .[0]
       else error("expected one covering GuardianGovernanceReplayNode in \($namespace), found \(length)") end' \

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -366,6 +367,8 @@ func earlyFullReadEndAcceptanceOf(reason IndexRebuildReason) earlyFullReadEndAcc
 	}
 }
 
+const logMessageBootstrapFullReadEndedEarly = "snapshot full read ended early; the index keeps the guardianGovernance ReplayNodes received before and follows the update stream; a miss of a left-out node answers 503 until a resnapshot full read completes"
+
 // readBootstrappedIndex bootstraps a new index from the active contracts at the ledger end. The caller serves it.
 // The hosting read and the count capture come first, under hostingReadMutex: a re-hosting during the snapshot read
 // then raises the count above the captured one.
@@ -387,9 +390,10 @@ func (writer *CoreContractIndexWriter) readBootstrappedIndex(ctx context.Context
 		return followedIndex{}, err
 	}
 	replayNodeTruncation := snapshot.ReplayNodeTruncation()
+	truncationCauses := snapshot.ReplayNodeTruncationCauses()
 	if replayNodeTruncation.EndsTheFullReadEarly() && earlyFullReadEnd == earlyFullReadEndRefused {
-		snapshotReplayNodeTruncationsCounter.WithLabelValues(replayNodeTruncation.String()).Inc()
-		return followedIndex{}, fmt.Errorf("%w at offset %d: %s", errReplacementFullReadEndedEarly, ledgerEnd, replayNodeTruncation)
+		recordSnapshotReplayNodeTruncationCauses(truncationCauses)
+		return followedIndex{}, fmt.Errorf("%w at offset %d: %s", errReplacementFullReadEndedEarly, ledgerEnd, strings.Join(replayNodeTruncationCauseTexts(truncationCauses), ", "))
 	}
 	index, err := NewCoreContractIndex(writer.guardianGovernance, writer.byteCapBytes)
 	if err != nil {
@@ -399,12 +403,12 @@ func (writer *CoreContractIndexWriter) readBootstrappedIndex(ctx context.Context
 	case replayNodeTruncation == cantonclient.ReplayNodeTruncationNone:
 		err = index.ApplyBootstrapSnapshot(ledgerEnd, snapshot.Contracts())
 	case replayNodeTruncation == cantonclient.ReplayNodeTruncationReplayNodeLimit:
-		snapshotReplayNodeTruncationsCounter.WithLabelValues(replayNodeTruncation.String()).Inc()
+		recordSnapshotReplayNodeTruncationCauses(truncationCauses)
 		writer.logger.Warn("snapshot has more guardianGovernance ReplayNodes than the replay node byte budget admits; a miss of a left-out node answers 503", zap.Int64("offset", ledgerEnd), zap.Int("maxReplayNodeCount", writer.snapshotReplayNodeLimit.MaxReplayNodeCount()), zap.Int64("maxReplayNodeBytes", writer.snapshotReplayNodeLimit.MaxChargedBytes()))
 		err = index.ApplyTruncatedBootstrapSnapshot(ledgerEnd, snapshot.Contracts())
 	case replayNodeTruncation.EndsTheFullReadEarly():
-		snapshotReplayNodeTruncationsCounter.WithLabelValues(replayNodeTruncation.String()).Inc()
-		writer.logger.Warn("snapshot full read ended early; the index keeps the guardianGovernance ReplayNodes received before and follows the update stream; a miss of a left-out node answers 503 until a resnapshot full read completes", zap.Int64("offset", ledgerEnd), zap.String("cause", replayNodeTruncation.String()))
+		recordSnapshotReplayNodeTruncationCauses(truncationCauses)
+		writer.logger.Warn(logMessageBootstrapFullReadEndedEarly, zap.Int64("offset", ledgerEnd), zap.Strings("causes", replayNodeTruncationCauseTexts(truncationCauses)))
 		err = index.ApplyEarlyFullReadEndBootstrapSnapshot(ledgerEnd, snapshot.Contracts(), replayNodeTruncation)
 	default:
 		panic(fmt.Sprintf("cantondisclosure: unknown replay node truncation %s", replayNodeTruncation))

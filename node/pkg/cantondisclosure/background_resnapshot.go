@@ -10,6 +10,10 @@ import (
 	"github.com/certusone/wormhole/node/pkg/cantonclient"
 )
 
+const logMessageResnapshotFullReadEndedEarly = "resnapshot full read ended early; compared the singletons and, for an index with a complete bootstrap read, the received replay nodes"
+
+const logMessageResnapshotComparisonFailed = "resnapshot comparison failed"
+
 // resnapshotOutcomeKind is what the writer does after a resnapshot comparison.
 type resnapshotOutcomeKind int
 
@@ -56,20 +60,25 @@ func rebuildResnapshotOutcome(reason IndexRebuildReason, err error, replayNodeTr
 	return resnapshotOutcome{kind: resnapshotOutcomeRebuild, rebuildReason: reason, err: err, replayNodeTruncation: replayNodeTruncation}
 }
 
-func suspendAndRebuildResnapshotOutcome(comparison SnapshotComparison) resnapshotOutcome {
+// suspendAndRebuildResnapshotOutcome requires a complete read or one that ended early.
+func suspendAndRebuildResnapshotOutcome(comparison SnapshotComparison, replayNodeTruncation cantonclient.ReplayNodeTruncation) resnapshotOutcome {
 	if comparison.MissingFromIndexCount() == 0 && comparison.StaleInIndexCount() == 0 {
 		panic("cantondisclosure: resnapshot suspension without a missing or stale contract")
+	}
+	if replayNodeTruncation != cantonclient.ReplayNodeTruncationNone && !replayNodeTruncation.EndsTheFullReadEarly() {
+		panic(fmt.Sprintf("cantondisclosure: resnapshot suspension after a %s truncation", replayNodeTruncation))
 	}
 	return resnapshotOutcome{
 		kind:                 resnapshotOutcomeSuspendAndRebuild,
 		rebuildReason:        IndexRebuildReasonResnapshotDifference,
-		replayNodeTruncation: cantonclient.ReplayNodeTruncationNone,
+		replayNodeTruncation: replayNodeTruncation,
 		comparison:           &comparison,
 	}
 }
 
-// convertedResnapshotRead is a snapshot read at the frozen offset. contracts and conversionErr are set only for a
-// comparable frozen state and a snapshot without truncation; that is the one case that compares.
+// convertedResnapshotRead is a snapshot read at the frozen offset. contracts and conversionErr are set only for the
+// reads that decideResnapshotOutcome compares: a comparable frozen state with a snapshot without truncation, and any
+// frozen state with a snapshot whose full read ended early.
 type convertedResnapshotRead struct {
 	replayNodeTruncation cantonclient.ReplayNodeTruncation
 	contracts            []IndexedCoreContract
@@ -79,7 +88,8 @@ type convertedResnapshotRead struct {
 // convertResnapshotRead converts the snapshot contracts when decideResnapshotOutcome compares them.
 func convertResnapshotRead(frozen frozenResnapshotState, snapshot cantonclient.ActiveCoreContracts) convertedResnapshotRead {
 	converted := convertedResnapshotRead{replayNodeTruncation: snapshot.ReplayNodeTruncation()}
-	if frozen.variant != frozenResnapshotVariantComparableState || converted.replayNodeTruncation != cantonclient.ReplayNodeTruncationNone {
+	comparesACompleteRead := frozen.variant == frozenResnapshotVariantComparableState && converted.replayNodeTruncation == cantonclient.ReplayNodeTruncationNone
+	if !comparesACompleteRead && !converted.replayNodeTruncation.EndsTheFullReadEarly() {
 		return converted
 	}
 	contracts, err := indexedContractsFromSnapshotOf(snapshot.Contracts(), frozen.guardianGovernance)
@@ -92,9 +102,10 @@ func convertResnapshotRead(frozen frozenResnapshotState, snapshot cantonclient.A
 }
 
 // decideResnapshotOutcome compares a snapshot read at frozen.offset with the frozen state at that offset.
-// SECURITY: a resnapshot whose full read ends early does not rebuild: its snapshot can lack nodes that the index
-// learned from the update stream. An index whose bootstrap full read ended early rebuilds after a resnapshot full read
-// completes, and refuses a replacement whose full read ends early.
+// SECURITY: a resnapshot whose full read ends early rebuilds only on a missing or stale singleton, or on a received
+// node that a comparable frozen state lacks: its snapshot can lack nodes that the index learned from the update
+// stream. An index whose bootstrap full read ended early rebuilds after a resnapshot full read completes, and refuses
+// a replacement whose full read ends early.
 func decideResnapshotOutcome(frozen frozenResnapshotState, snapshot convertedResnapshotRead) resnapshotOutcome {
 	switch frozen.variant {
 	case frozenResnapshotVariantFullReadProbe:
@@ -108,9 +119,12 @@ func decideResnapshotOutcome(frozen frozenResnapshotState, snapshot convertedRes
 	default:
 		panic(fmt.Sprintf("cantondisclosure: unknown frozen resnapshot variant %d", int(frozen.variant)))
 	}
+	if frozen.liveSingletonsByID == nil {
+		panic("cantondisclosure: frozen state without live singletons")
+	}
 	truncation := snapshot.replayNodeTruncation
 	if truncation.EndsTheFullReadEarly() {
-		return noActionResnapshotOutcome(truncation, nil)
+		return decideEarlyEndedResnapshotOutcome(frozen, snapshot)
 	}
 	if frozen.variant == frozenResnapshotVariantFullReadProbe {
 		return rebuildResnapshotOutcome(IndexRebuildReasonFullReadCompleted, nil, truncation)
@@ -129,7 +143,33 @@ func decideResnapshotOutcome(frozen frozenResnapshotState, snapshot convertedRes
 		panic("cantondisclosure: snapshot comparison at another offset than the frozen state")
 	}
 	if comparison.MissingFromIndexCount() > 0 || comparison.StaleInIndexCount() > 0 {
-		return suspendAndRebuildResnapshotOutcome(comparison)
+		return suspendAndRebuildResnapshotOutcome(comparison, truncation)
+	}
+	return noActionResnapshotOutcome(truncation, &comparison)
+}
+
+// decideEarlyEndedResnapshotOutcome checks a snapshot whose full read ended early for drift: the singletons exactly,
+// and for a comparable frozen state each received GuardianGovernanceReplayNode.
+func decideEarlyEndedResnapshotOutcome(frozen frozenResnapshotState, snapshot convertedResnapshotRead) resnapshotOutcome {
+	truncation := snapshot.replayNodeTruncation
+	if !truncation.EndsTheFullReadEarly() {
+		panic(fmt.Sprintf("cantondisclosure: early-ended resnapshot decision for truncation %s", truncation))
+	}
+	if snapshot.conversionErr != nil {
+		return rebuildResnapshotOutcome(IndexRebuildReasonResnapshotDifference, snapshot.conversionErr, truncation)
+	}
+	comparison, err := compareEarlyEndedSnapshotSingletons(frozen.offset, snapshot.contracts, frozen.liveSingletonsByID)
+	if err != nil {
+		return rebuildResnapshotOutcome(IndexRebuildReasonResnapshotDifference, err, truncation)
+	}
+	if frozen.variant == frozenResnapshotVariantComparableState {
+		comparison.recordReceivedReplayNodeDifferences(snapshot.contracts, frozen.liveContractsByID)
+	}
+	if comparison.Offset() != frozen.offset {
+		panic("cantondisclosure: snapshot comparison at another offset than the frozen state")
+	}
+	if comparison.MissingFromIndexCount() > 0 || comparison.StaleInIndexCount() > 0 {
+		return suspendAndRebuildResnapshotOutcome(comparison, truncation)
 	}
 	return noActionResnapshotOutcome(truncation, &comparison)
 }
@@ -213,23 +253,30 @@ func (writer *CoreContractIndexWriter) readAndDecideResnapshotOutcome(ctx contex
 	if ctx.Err() != nil {
 		return noActionResnapshotOutcome(cantonclient.ReplayNodeTruncationNone, nil)
 	}
-	writer.recordResnapshotOutcome(frozen.offset, outcome)
+	writer.recordResnapshotOutcome(frozen.offset, outcome, snapshot.ReplayNodeTruncationCauses())
 	return outcome
 }
 
-// recordResnapshotOutcome logs the outcome and counts its truncation, failure and differences.
-func (writer *CoreContractIndexWriter) recordResnapshotOutcome(frozenOffset int64, outcome resnapshotOutcome) {
+// recordResnapshotOutcome logs the outcome and counts each truncation cause, the failure and the differences.
+// truncationCauses starts with outcome.replayNodeTruncation.
+func (writer *CoreContractIndexWriter) recordResnapshotOutcome(frozenOffset int64, outcome resnapshotOutcome, truncationCauses []cantonclient.ReplayNodeTruncation) {
 	truncation := outcome.replayNodeTruncation
+	if truncation == cantonclient.ReplayNodeTruncationNone && len(truncationCauses) != 0 {
+		panic("cantondisclosure: resnapshot truncation causes without a truncation")
+	}
+	if truncation != cantonclient.ReplayNodeTruncationNone && (len(truncationCauses) == 0 || truncationCauses[0] != truncation) {
+		panic("cantondisclosure: resnapshot truncation causes do not start with the truncation")
+	}
 	if truncation.EndsTheFullReadEarly() {
-		snapshotReplayNodeTruncationsCounter.WithLabelValues(truncation.String()).Inc()
-		writer.logger.Warn("resnapshot full read ended early; the index keeps following the update stream without a comparison", zap.Int64("frozenOffset", frozenOffset), zap.String("cause", truncation.String()))
+		recordSnapshotReplayNodeTruncationCauses(truncationCauses)
+		writer.logger.Warn(logMessageResnapshotFullReadEndedEarly, zap.Int64("frozenOffset", frozenOffset), zap.Strings("causes", replayNodeTruncationCauseTexts(truncationCauses)))
 	}
 	if outcome.rebuildReason == IndexRebuildReasonSnapshotReplayNodeLimit {
-		snapshotReplayNodeTruncationsCounter.WithLabelValues(truncation.String()).Inc()
+		recordSnapshotReplayNodeTruncationCauses(truncationCauses)
 	}
 	if outcome.rebuildReason == IndexRebuildReasonResnapshotDifference && outcome.err != nil {
 		resnapshotFailuresCounter.Inc()
-		writer.logger.Error("resnapshot comparison failed", zap.Int64("frozenOffset", frozenOffset), zap.Error(outcome.err))
+		writer.logger.Error(logMessageResnapshotComparisonFailed, zap.Int64("frozenOffset", frozenOffset), zap.String("truncation", truncation.String()), zap.Error(outcome.err))
 	}
 	if outcome.comparison == nil {
 		return
