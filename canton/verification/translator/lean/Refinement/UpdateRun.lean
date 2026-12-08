@@ -6,17 +6,19 @@ namespace Refinement.UpdateRun
 
 open DamlLF
 
-@[simp] theorem bindM_pureM {α β : Type} {value : α} {continuation : α → M β} :
+universe u v
+
+@[simp] theorem bindM_pureM {α : Type u} {β : Type v} {value : α} {continuation : α → M β} :
     bindM (pureM value) continuation = continuation value := rfl
 
-theorem bindM_ok {α β : Type} {computation : M α} {continuation : α → M β} {result : β}
+theorem bindM_ok {α : Type u} {β : Type v} {computation : M α} {continuation : α → M β} {result : β}
     (hcomputation : bindM computation continuation = .ok result) :
     ∃ intermediate, computation = .ok intermediate ∧ continuation intermediate = .ok result := by
   cases hcases : computation with
   | error failure => rw [hcases] at hcomputation; cases hcomputation
   | ok intermediate => rw [hcases] at hcomputation; exact ⟨intermediate, rfl, hcomputation⟩
 
-theorem pureM_ok {α : Type} {value result : α} (hcomputation : pureM value = .ok result) : value = result := by
+theorem pureM_ok {α : Type u} {value result : α} (hcomputation : pureM value = .ok result) : value = result := by
   cases hcomputation
   rfl
 
@@ -147,5 +149,35 @@ theorem createTemplate_ok {α : Type} [DamlType α] {templateId : String} {preco
     have hfinal := (pure_ok hreturn).2
     subst hfinal
     exact ⟨signatoryParties, encoded, hsignatoriesOk, hencodingOk, hevents⟩
+
+/-- The `assertMsg msg` value the generated code binds before each Daml `assert`. -/
+def assertUpdateMsg (msg : String) : M (Bool → M (Update Unit)) :=
+  bindM (LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Assert.assertMsg Update (fun _ _ => inferInstance)) fun assertion =>
+    bindM (assertion LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Assert.«$$fCanAssertUpdate») fun withMessage => withMessage msg
+
+theorem assertUpdateMsg_run_keeps_state {msg : String} {condition : M Bool} {update : Update Unit}
+    {context : UpdateContext} {state final : LedgerState} {result : Unit}
+    (hcomputation : bindM (assertUpdateMsg msg) (fun assertion => bindM condition assertion) = .ok update)
+    (hrun : update context state = .ok (result, final)) : condition = .ok true ∧ final = state := by
+  obtain ⟨assertion, hassertion, hbound⟩ := bindM_ok hcomputation
+  obtain ⟨holds, hcondition, hupdate⟩ := bindM_ok hbound
+  simp [assertUpdateMsg, LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Assert.assertMsg, LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Assert.«$$fCanAssertUpdate», DamlLF.bindM,
+    DamlLF.pureM, LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.LF.«$$fActionUpdate», LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.LF.«$$cp1Action»,
+    LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.LF.«$$fApplicativeUpdate», DamlLF.defaultFuel, LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.LF.«$$$$sc_$$fApplicativeUpdate_1»,
+    LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Assert.«$$cassertFail», LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Exception.«$$cthrow»,
+    LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Assert.«$$$$sc_$$cassertFail_1», LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Exception.«$$fHasThrowAssertionFailed»,
+    LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Exception.«$$$$sc_$$fHasThrowAssertionFailed_1»] at hassertion
+  subst hassertion
+  cases holds with
+  | true =>
+    simp at hupdate
+    subst hupdate
+    exact ⟨hcondition, (pure_ok hrun).2⟩
+  | false =>
+    simp at hupdate
+    subst hupdate
+    obtain ⟨_, _, _, hthrow⟩ := bind_ok hrun
+    obtain ⟨_, _, hfailure, _⟩ := bind_ok hthrow
+    exact absurd (ofM_ok hfailure).1 (by intro hcontra; cases hcontra)
 
 end Refinement.UpdateRun
