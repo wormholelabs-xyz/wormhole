@@ -65,7 +65,7 @@ The custody checks are redundant: `nttCustody` as custodian (`Manager.daml:394`)
 1. Hardening: `Manager.daml:935` is the only barrier against an executor that relays a rotation VAA with an attacker factory. Put the factory in the `RotateToCanonicalFactory` VAA payload as a second guard.
 2. Audit: each lock/unlock registry that the quorum vets gets nttCustody authority with caller-supplied `extraArgs`. Three paths do this: `Release` (`:1093`), `ConsolidateCustody` (`:1141`) and the merge in `Transfer` (`:963`). Make sure that the registry does not exercise an interface choice on a contract id from these inputs. The canonical CoinFactory passes this audit.
 3. Operations: after a guardian set upgrade, attach the public keys of the new guardians within one day. If the guardians do not attach a quorum of keys before the previous set expires, no set accepts VAAs.
-4. Check that `requireCanonicalFactory` (`Manager.daml:146-155`) matches by package id or by package name under Canton 3 upgrades. The proofs do not model upgrades.
+4. Govern `token-cip0056` vetting on gg hosts. `requireCanonicalFactory` matches by package name (see Phase 2b). Optional: pin the package id before the burn and mint calls.
 
 ## Out of scope
 
@@ -97,11 +97,35 @@ The spike estimated 12 to 18 days and recommended against a build. A second sess
 - `Refinement.verifyVAA_refines`: the generated `verifyVAA` accepts exactly when the phase 1 hand model accepts. The hypotheses are crypto wrapper agreement and input bounds.
 - The translator adds the decoder, the back end and the semantics of 50 builtins to the trust base. The differential tests check them. They do not prove them.
 
+## Phase 2b: closed items
+
+| Item | Result | Location |
+|---|---|---|
+| Replay trie consume refinement | The generated `consumeDigestIntoTrieNode` gives the outcome of the hand model for each input. | `translator/lean/Refinement/TrieConsume.lean` |
+| Governance refinement | The generated `applyGovernance` and `governanceOutcomeFor` give the outcome of the hand model. The parser agreement is a hypothesis. 227 differential vectors check it. | `translator/lean/Refinement/Governance*.lean` |
+| NTT choice differential | 29 of 29 choice steps agree with the Daml engine. Each load-bearing pin has a rejection case. | `translator/differential/` |
+| NTT refinement to `Emits` | Each child of the 21 NTT choices with gg or nttCustody authority is a child that `Emits` allows. | `translator/lean/Refinement/Ntt*.lean` |
+| Load-bearing pins | The seven pins are proven on the generated code at the argument level. A proof fails when the `:540` pin is disabled. | `translator/lean/Refinement/NttPins.lean` |
+| Amulet registry audit | Splice Amulet 0.10.2 satisfies `VettedBodiesKeep`. | `audits/AMULET-VETTED-BODIES.md` |
+| Package upgrades | `requireCanonicalFactory` pins the package name, not the package id. | `audits/CANONICAL-FACTORY-UPGRADES.md` |
+
+The translator audit has 252 theorems. Each uses only `propext`, `Classical.choice` and `Quot.sound`.
+
+Package upgrade result: the code that runs with gg mint authority is any `token-cip0056` version that each gg host vetted. The submitter selects the version. This agrees with the vetting decision. It adds an operations rule: vet one reviewed package id on each gg host, and unvet the old id after each upgrade.
+
+Open after phase 2b:
+
+- The generated parsers have no proof against the phase 1 parser model.
+- The ledger steps (create and archive) of the trie consume choices have no proof.
+- The pin proofs use the rule that each contract id has one contract.
+- The RegisterManager creation checks cover the gg party only.
+- No pin covers the target of the `SetAdmin` exercise in `TransferAdmin`.
+
 ## Limits
 
 - TLA+ bounds are small: 5 managers, 4 instruments, balances up to 3. Part B removes the bound for authority, not for amounts.
 - Not modelled: package upgrades, contention between transactions, topology changes, privacy.
-- Most Lean models are hand translations. The translator removes this item for `verifyVAA`, the signature check and the quorum and time functions. Replay trie consume, governance application and NTT have no refinement proof yet.
+- The translator proofs link the generated code to the hand models for `verifyVAA`, trie consume, governance and the NTT choice children. The generated parsers and the ledger steps of trie consume are still hand-model trust.
 
 ## Reports
 
@@ -110,4 +134,6 @@ The spike estimated 12 to 18 days and recommended against a build. A second sess
 - `part-d/REPORT.md`
 - `translator-spike/DECISION.md`
 - `translator/TRANSLATOR.md`
+- `audits/AMULET-VETTED-BODIES.md`
+- `audits/CANONICAL-FACTORY-UPGRADES.md`
 - Phase 1: `REPORT.md`, `FINDINGS.md`

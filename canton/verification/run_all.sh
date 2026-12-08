@@ -71,4 +71,15 @@ ntt_output="$(cd "$VERIFICATION_DIR/tla-ntt" && ./run_ntt_tlc.sh 2>&1)" \
   || { printf '%s\n' "$ntt_output" | grep -v '^ok' | tail -10; echo "FAIL tla-ntt"; exit 1; }
 printf '%s\n' "$ntt_output" | tail -1
 
+echo "== Translator: clean build, proof audit, differential"
+rm -rf "$VERIFICATION_DIR/translator/lean/.lake/build"
+translator_build_log="$(cd "$VERIFICATION_DIR/translator/lean" && PATH="$LEAN_BIN:$PATH" lake build 2>&1)" \
+  || { printf '%s\n' "$translator_build_log" | tail -5; echo "FAIL translator build"; exit 1; }
+translator_audit_log="$("$VERIFICATION_DIR/translator/audit_proofs.sh" 2>&1)" \
+  || { printf '%s\n' "$translator_audit_log" | tail -5; echo "FAIL translator audit"; exit 1; }
+printf '%s\n' "$translator_audit_log" | grep PASS
+translator_differential_log="$(PATH="$LEAN_BIN:$PATH" "$VERIFICATION_DIR/translator/differential/run_translator_differential.sh" 2>&1)" \
+  || { printf '%s\n' "$translator_differential_log" | tail -10; echo "FAIL translator differential"; exit 1; }
+printf '%s\n' "$translator_differential_log" | tail -1
+
 echo "all verification checks passed"
