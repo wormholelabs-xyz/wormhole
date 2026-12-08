@@ -103,6 +103,16 @@ theorem ranOk_resolveLedger {manager : GeneratedManager} {ledgerCid : ContractId
     exact ⟨hfetched, by assumption, hfact⟩
   · simp [pureM] at hfact
 
+/-- Manager.daml:146-154 `requireCanonicalFactory gg factory` succeeded in some ledger state. -/
+def CanonicalFactoryAccepted (guardianGovernance : Party) (factory : Manager.NttFactory) : Prop :=
+  RanOk (Ledger.ofM (bindM (Manager.requireCanonicalFactory guardianGovernance) fun check => check factory) >>=
+    fun update => update) ()
+
+theorem ranOk_canonicalFactory {guardianGovernance : Party} {factory : Manager.NttFactory} {result : Unit}
+    (hran : RanOk (Ledger.ofM (bindM (Manager.requireCanonicalFactory guardianGovernance) fun check =>
+      check factory) >>= fun update => update) result) :
+    CanonicalFactoryAccepted guardianGovernance factory := hran
+
 open Lean Meta Elab Tactic in
 /-- Adds the plain form of every `RanOk` fact of a fetch or an assertion: `FetchedAs` or `condition = .ok true`. -/
 elab "harvest_facts" : tactic => withMainContext do
@@ -110,8 +120,11 @@ elab "harvest_facts" : tactic => withMainContext do
     if declaration.isImplementationDetail then continue
     let factType ← instantiateMVars declaration.type
     unless factType.isAppOf ``RanOk do continue
-    let extractors := if (factType.find? (·.isConstOf ``Manager.resolveLedger)).isSome
-      then [``ranOk_resolveLedger] else [``ranOk_fetched, ``ranOk_asserted]
+    let mentions (name : Name) := (factType.find? (·.isConstOf name)).isSome
+    let extractors :=
+      if mentions ``Manager.resolveLedger then [``ranOk_resolveLedger]
+      else if mentions ``Manager.requireCanonicalFactory then [``ranOk_canonicalFactory]
+      else [``ranOk_fetched, ``ranOk_asserted]
     for extractor in extractors do
       try
         let proof ← mkAppM extractor #[declaration.toExpr]
@@ -130,6 +143,17 @@ macro "close_asserted_conjunction" : tactic => `(tactic| (
     | (simp only [decide_eq_true_eq, Except.ok.injEq] at *
        repeat' constructor
        all_goals assumption)))
+
+open Lean Meta Elab Tactic in
+/-- Names `h` the latest hypothesis whose type mentions the constant `c`. -/
+elab "name_hypothesis_mentioning " hypothesisName:ident c:ident : tactic => withMainContext do
+  let constant ← realizeGlobalConstNoOverloadWithInfo c
+  for declaration in (← getLCtx).decls.toList.reverse.filterMap id do
+    if declaration.isImplementationDetail then continue
+    if ((← instantiateMVars declaration.type).find? (·.isConstOf constant)).isSome then
+      replaceMainGoal [← (← getMainGoal).rename declaration.fvarId hypothesisName.getId]
+      return
+  throwError "name_hypothesis_mentioning: no hypothesis mentions {constant}"
 
 /-- `managerPublishes` (Manager.daml:627, :1005): PublishMessage only on an emitter the run fetched with the
 manager's gg as owner and gg, and the manager's transceiver emitter id. -/
@@ -324,5 +348,33 @@ theorem mint_deposits_on_own_instrument (self : ContractId GeneratedManager) (th
       assumption
     · simp only [instrumentIdEqual_eq, Except.ok.injEq, decide_eq_true_eq] at *
       assumption
+
+/-- `managerRotatesFactory` (Manager.daml:935): every created NttManager has a factory that
+`requireCanonicalFactory` accepted for the manager's gg. -/
+def CommitsCanonicalFactory (manager : GeneratedManager) : LoggedEventKind → Prop
+  | .created templateId _ payload =>
+      templateId = managerTemplateId →
+        ∃ successor : GeneratedManager, DamlType.toValue successor = .ok payload ∧
+          CanonicalFactoryAccepted manager.guardianGovernance successor.factory
+  | .exercised _ _ _ _ _ _ _ => True
+
+theorem setFactoryByVaa_commits_canonical_factory (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.SetFactoryByVaa) :
+    ComputedChildrenWithin (CommitsCanonicalFactory this)
+      (managerChoiceAction Manager.NttManager.«$choice_SetFactoryByVaa».body self this arg) := by
+  simp only [managerChoiceAction, Manager.NttManager.«$choice_SetFactoryByVaa».body, Manager.«$$$$sc_NttManager_80»,
+    bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [CommitsCanonicalFactory]; done)
+  all_goals
+    simp only [CommitsCanonicalFactory]
+    intro _
+    harvest_facts
+    name_hypothesis_mentioning hcomputed Manager.nextConfigurationOf
+    name_hypothesis_mentioning hpayload DamlType.toValue
+    obtain ⟨_, _, hrecord⟩ := bindM_ok hcomputed
+    have hsuccessor := pureM_ok hrecord
+    subst hsuccessor
+    exact ⟨_, hpayload, hfact⟩
 
 end Refinement.NttPins
