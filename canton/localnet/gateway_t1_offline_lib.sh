@@ -68,11 +68,20 @@ check_core_disclosure_url() {
   esac
 }
 
+# The NTT disclosure service refuses a --participant-list-limit outside this range.
+readonly MIN_PARTICIPANT_LIST_LIMIT=100000
+readonly MAX_PARTICIPANT_LIST_LIMIT=2147483647
+
 # disclosure_service_arguments <json-api-url> <gg-party> <ntt-custody-party> <core-disclosure-url> <listen-address>
-#   [extra flag...]: the NTT disclosure service arguments, one per line.
+#   <participant-list-limit> [extra flag...]: the NTT disclosure service arguments, one per line.
 disclosure_service_arguments() {
   local json_api_url="$1" gg_party="$2" ntt_custody_party="$3" core_disclosure_url="$4" listen_address="$5"
-  local service_argument
+  local participant_list_limit="${6:-}" service_argument
+  if [[ ! "$participant_list_limit" =~ ^[1-9][0-9]{5,9}$ ]] || ((participant_list_limit < MIN_PARTICIPANT_LIST_LIMIT)) \
+    || ((participant_list_limit > MAX_PARTICIPANT_LIST_LIMIT)); then
+    echo "--participant-list-limit $participant_list_limit is not in $MIN_PARTICIPANT_LIST_LIMIT..$MAX_PARTICIPANT_LIST_LIMIT" >&2
+    return 1
+  fi
   [[ -n "$json_api_url" ]] || { echo "--json-api is empty" >&2; return 1; }
   [[ -n "$gg_party" ]] || { echo "--guardian-governance-party is empty" >&2; return 1; }
   [[ -n "$ntt_custody_party" ]] || { echo "--ntt-custody-party is empty" >&2; return 1; }
@@ -86,7 +95,7 @@ disclosure_service_arguments() {
   done
   printf '%s\n' --json-api "$json_api_url" --guardian-governance-party "$gg_party" \
     --ntt-custody-party "$ntt_custody_party" --core-disclosure-url "$core_disclosure_url" --listen "$listen_address" \
-    "${@:6}"
+    --participant-list-limit "$participant_list_limit" "${@:7}"
 }
 
 # check_core_disclosure_readyz <http-status> <body>: HTTP 200 with status ready, ready_byte_cap_reached or ready_full_read_ended_early.

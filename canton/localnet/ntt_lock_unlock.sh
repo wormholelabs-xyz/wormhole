@@ -97,7 +97,7 @@ governance_cid="$(current_ntt_governance)"
 emitter_registry_cid="$(current_emitter_registry)"
 replay_root_registry_cid="$(core_contract_id replayRootRegistry)"
 core_state_cid="$(core_contract_id coreState)"
-claimed_roots_node_cid="$(registration_claimed_roots_node "$amulet_instrument" "$custodian_party")"
+claimed_roots_node_cid="$(registration_claimed_roots_node LockUnlock "$amulet_instrument" "$custodian_party")"
 register_transaction="$(submit_local app-provider "ntt-register-lock-unlock-$run_label" "$custodian_only" \
   "$(exercise_command "$NTT_GOVERNANCE_TEMPLATE" "$governance_cid" RegisterManager "$(jq -n \
     --arg admin "$custodian_party" --arg emitterRegistry "$emitter_registry_cid" --arg replayRootRegistry "$replay_root_registry_cid" \

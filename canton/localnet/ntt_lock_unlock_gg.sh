@@ -50,7 +50,7 @@ emitter_registry_cid="$(current_emitter_registry)"
 replay_root_registry_cid="$(core_contract_id replayRootRegistry)"
 core_state_cid="$(core_contract_id coreState)"
 amulet_instrument="$(jq -n --arg dso "$dso" '{admin: $dso, id: "Amulet"}')"
-claimed_roots_node_cid="$(registration_claimed_roots_node "$amulet_instrument" "$admin_party")"
+claimed_roots_node_cid="$(registration_claimed_roots_node LockUnlock "$amulet_instrument" "$admin_party")"
 register_transaction="$(submit_interactive "ntt-register-lock-unlock-gg-$run_label" "$admin_only" \
   "$(exercise_command "$NTT_GOVERNANCE_TEMPLATE" "$governance_cid" RegisterManager "$(jq -n \
     --arg admin "$admin_party" --arg emitterRegistry "$emitter_registry_cid" --arg replayRootRegistry "$replay_root_registry_cid" \

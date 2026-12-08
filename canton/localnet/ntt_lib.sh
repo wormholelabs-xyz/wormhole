@@ -10,17 +10,17 @@ source "$(dirname "${BASH_SOURCE[0]}")/ntt_offline_lib.sh"
 readonly WORMHOLE_CORE_VERSION="0.15.0"
 readonly WORMHOLE_CORE_PACKAGE_ID="1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225"
 # NTT_PIN_VERSION selects one entry of ntt_pinned_package_id.
-readonly NTT_VERSION="${NTT_PIN_VERSION:-0.12.0}"
+readonly NTT_VERSION="${NTT_PIN_VERSION:-0.13.0}"
 NTT_PACKAGE_ID="$(ntt_pinned_package_id "$NTT_VERSION")" || exit 1
 readonly NTT_PACKAGE_ID
 # token-cip0056 0.2.0: its CoinFactory template is the canonical burn/mint factory.
 readonly TOKEN_CIP0056_PACKAGE_ID="0a624d6a07264860159e881ca7ff6b349f58e95f393c8861529089f9cd8ba474"
 readonly NTT_CANTON_DIR="${NTT_REPO_DIR:-$(cd "$REPO_ROOT/.." && pwd)/ntt}/canton"
 readonly NTT_DAR="$NTT_CANTON_DIR/ntt/.daml/dist/ntt-$NTT_VERSION.dar"
-# wormhole-genesis 0.8.0 on ntt 0.12.0 and core 0.15.0: NTT commit NTT_PINNED_COMMIT.
+# wormhole-genesis 0.9.0 on ntt 0.13.0 and core 0.15.0: NTT commit NTT_PINNED_COMMIT.
 # ntt_upload_dars.sh checks that this DAR carries exactly the pinned ntt package.
-readonly WORMHOLE_GENESIS_VERSION="0.8.0"
-readonly WORMHOLE_GENESIS_PACKAGE_ID="7fcfcff4387461e4bd96f6e6175847f1e6cfde79b202c6147b3583ba2fdc062a"
+readonly WORMHOLE_GENESIS_VERSION="0.9.0"
+readonly WORMHOLE_GENESIS_PACKAGE_ID="fcb134b25e2cb797e04e8f80396a8448908bd26a8d9346c99f645128e842e9e1"
 readonly WORMHOLE_GENESIS_DAR="$NTT_CANTON_DIR/genesis/.daml/dist/wormhole-genesis-$WORMHOLE_GENESIS_VERSION.dar"
 
 NTT_CUSTODY_ARTIFACTS="$LOCALNET_STATE_DIR/custody-artifacts.json"
@@ -180,16 +180,31 @@ claimed_roots_node_covering() {
     "$(generate_vaa -kind claimed-root-digest -consumer-party "$1" -namespace "$2" | jq -er .digestHex)"
 }
 
-# ntt_namespace_for <instrument-json> <admin> <manager-id>: Wormhole.Ntt.Manager.nttNamespaceFor.
+# ntt_namespace_for <BurnMint|LockUnlock> <instrument-json> [<admin> <manager-id>]: Wormhole.Ntt.Manager.nttDeploymentNamespaceFor.
+# BurnMint takes the instrument only; LockUnlock also takes the registering admin and the NttGovernance nextId.
 ntt_namespace_for() {
-  generate_vaa -kind ntt-namespace -namespace-instrument-admin "$(jq -er .admin <<<"$1")" \
-    -namespace-instrument-id "$(jq -er .id <<<"$1")" -namespace-admin-party "$2" -namespace-manager-id "$3" | jq -er .namespace
+  local token_config="$1" instrument_json="$2"
+  local namespace_flags=(-namespace-token-config "$token_config" -namespace-instrument-admin "$(jq -er .admin <<<"$instrument_json")"
+    -namespace-instrument-id "$(jq -er .id <<<"$instrument_json")")
+  case "$token_config" in
+    BurnMint) (($# == 2)) || fail "ntt_namespace_for BurnMint takes only the instrument" ;;
+    LockUnlock)
+      (($# == 4)) || fail "ntt_namespace_for LockUnlock needs the admin and the manager id"
+      namespace_flags+=(-namespace-admin-party "$3" -namespace-manager-id "$4")
+      ;;
+    *) fail "ntt_namespace_for: token config $token_config is not BurnMint or LockUnlock" ;;
+  esac
+  generate_vaa -kind ntt-namespace "${namespace_flags[@]}" | jq -er .namespace
 }
 
-# registration_claimed_roots_node <instrument-json> <admin>: the claimed-roots node that covers the replay root of the
-# next registration on the current NttGovernance root (namespace from its nextId).
+# registration_claimed_roots_node <BurnMint|LockUnlock> <instrument-json> <admin>: the claimed-roots node that covers
+# the replay root of the next registration on the current NttGovernance root.
 registration_claimed_roots_node() {
-  claimed_roots_node_covering "$GG_PARTY" "$(ntt_namespace_for "$1" "$2" "$(ntt_governance_next_id)")"
+  case "$1" in
+    BurnMint) claimed_roots_node_covering "$GG_PARTY" "$(ntt_namespace_for BurnMint "$2")" ;;
+    LockUnlock) claimed_roots_node_covering "$GG_PARTY" "$(ntt_namespace_for LockUnlock "$2" "$3" "$(ntt_governance_next_id)")" ;;
+    *) fail "registration_claimed_roots_node: token config $1 is not BurnMint or LockUnlock" ;;
+  esac
 }
 
 # ntt_governance_next_id: the nextId of the NttGovernance root of guardianGovernance.

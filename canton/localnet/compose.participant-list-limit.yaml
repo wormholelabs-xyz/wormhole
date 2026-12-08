@@ -1,0 +1,10 @@
+# Sets http-list-max-elements-limit on the three LocalNet participants to PARTICIPANT_LIST_LIMIT (env.sh).
+# The NTT flow service needs a limit of 100000 or more and gets the same value as --participant-list-limit.
+# The canton entrypoint appends each ADDITIONAL_CONFIG* variable to its configuration.
+services:
+  canton:
+    environment:
+      ADDITIONAL_CONFIG_PARTICIPANT_LIST_LIMIT: |
+        canton.participants.sv.http-ledger-api.websocket-config.http-list-max-elements-limit = ${PARTICIPANT_LIST_LIMIT}
+        canton.participants.app-provider.http-ledger-api.websocket-config.http-list-max-elements-limit = ${PARTICIPANT_LIST_LIMIT}
+        canton.participants.app-user.http-ledger-api.websocket-config.http-list-max-elements-limit = ${PARTICIPANT_LIST_LIMIT}

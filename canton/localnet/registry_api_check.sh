@@ -190,7 +190,7 @@ chmod 755 "$service_dir"
 echo "== 2. Start the service with the registry API on $SERVICE_URL"
 # --behind-edge-proxy: the container binds 0.0.0.0, and Docker publishes the port on 127.0.0.1 only.
 service_arguments_text="$(disclosure_service_arguments "$PARTICIPANT_JSON_API" "$GG_PARTY" "$NTT_CUSTODY_PARTY" \
-  "$CORE_DISCLOSURE_URL" "0.0.0.0:$SERVICE_CONTAINER_PORT" \
+  "$CORE_DISCLOSURE_URL" "0.0.0.0:$SERVICE_CONTAINER_PORT" "$PARTICIPANT_LIST_LIMIT" \
   --access-token-file /etc/disclosure/gateway.jwt \
   --json-api-ca-file /etc/disclosure/ca.crt --json-api-client-cert-file /etc/disclosure/gateway-client.crt \
   --json-api-client-key-file /etc/disclosure/gateway-client.key \

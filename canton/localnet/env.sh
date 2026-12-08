@@ -20,6 +20,9 @@ export DB_PORT="${DB_PORT:-5440}"
 export ALPHA_PROTOCOL_VERSION_ENV="${ALPHA_PROTOCOL_VERSION_ENV:-}"
 # Pinned, not inherited: LocalNet uses the `unsafe` JWT secret, so its ports stay on loopback.
 export HOST_BIND_IP="127.0.0.1"
+# http-list-max-elements-limit of each participant (compose.participant-list-limit.yaml) and --participant-list-limit
+# of the NTT flow service. The flow service requires 100000 or more.
+export PARTICIPANT_LIST_LIMIT=100000
 
 COMPOSE_PROJECT="canton-localnet"
 
@@ -33,6 +36,7 @@ LOCALNET_COMPOSE=(
   -f "$LOCALNET_DIR/compose.yaml"
   -f "$LOCALNET_DIR/resource-constraints.yaml"
   -f "$LOCALNET_SCRIPT_DIR/compose.digests.yaml"
+  -f "$LOCALNET_SCRIPT_DIR/compose.participant-list-limit.yaml"
   --profile sv
   --profile app-provider
   --profile app-user
