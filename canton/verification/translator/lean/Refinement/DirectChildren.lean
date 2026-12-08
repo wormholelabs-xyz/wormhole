@@ -254,6 +254,30 @@ theorem assertion_computed {msg : String} {condition : M Bool} :
   exact of_events_kept fun _ _ _ _ hrun => by
     rw [(assertUpdateMsg_run_keeps_state (msg := msg) hupdate hrun).2]
 
+theorem foldr_computed {α β : Type} {step : α → M (Update β → M (Update β))} {initial : Update β}
+    (hinitial : DirectChildrenWithin allowed initial)
+    (hstep : ∀ element accumulated stepFunction, DirectChildrenWithin allowed accumulated →
+      step element = .ok stepFunction → ComputedChildrenWithin allowed (stepFunction accumulated)) :
+    ∀ elements, ComputedChildrenWithin allowed (Builtin.foldr step initial elements) := by
+  intro elements
+  induction elements with
+  | nil =>
+    intro update hupdate
+    cases hupdate
+    exact hinitial
+  | cons element rest hrest =>
+    intro update hupdate
+    simp only [Builtin.foldr] at hupdate
+    cases hstepResult : step element with
+    | error failure => rw [hstepResult] at hupdate; cases hupdate
+    | ok stepFunction =>
+      rw [hstepResult] at hupdate
+      cases hrestResult : Builtin.foldr step initial rest with
+      | error failure => rw [hrestResult] at hupdate; cases hupdate
+      | ok accumulated =>
+        rw [hrestResult] at hupdate
+        exact hstep element accumulated stepFunction (hrest accumulated hrestResult) hstepResult update hupdate
+
 open Lean Meta Elab Tactic in
 /-- The `M τ` result type `τ` of an expression, if any. -/
 def computedResultType? (expression : Expr) : MetaM (Option Expr) := do
@@ -329,8 +353,9 @@ elab "children_reduce_computed " hypothesisName:ident : tactic => withMainContex
     let hypothesisType ← withMainContext do instantiateMVars (← inferType (.fvar hypothesis))
     let some (_, lhs, rhs) := hypothesisType.eq? | throwError "children_reduce_computed: not an equation"
     let some value := rhs.getAppArgs.back? | throwError "children_reduce_computed: no value"
-    let valueType ← withMainContext do whnfR (← inferType value)
-    unless valueType.isForall || valueType.getAppFn.constName? == some ``DamlLF.Update do
+    let valueType ← withMainContext do whnf (← inferType value)
+    let valueHead := valueType.getAppFn.constName?.getD .anonymous
+    unless valueType.isForall || valueHead == ``DamlLF.Update || (`DamlLF.LFStruct).isPrefixOf valueHead do
       throwError "children_reduce_computed: value is data"
     if lhs.consumeMData.getAppFn.constName? == some ``DamlLF.pureM then
       evalTactic (← `(tactic| (have hvalue := pureM_ok $hypothesisName; subst hvalue)))
@@ -360,6 +385,8 @@ macro_rules
       | with_reducible refine exerciseInterfaceChoice_within (fun _ _ => ?_)
       | with_reducible refine createTemplate_within (fun _ _ _ => ?_)
       | with_reducible refine ite_within ?_ ?_
+      | (with_reducible refine foldr_computed ?_ (fun _ _ _ _ hcomputed => ?_) _; try children_reduce_computed hcomputed)
+      | assumption
       | split
       | cases_children_recursor
       | simp only [bindM_pureM])

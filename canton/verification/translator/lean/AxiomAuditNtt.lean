@@ -31,3 +31,10 @@ cannot import both. -/
 #print axioms Refinement.DirectChildren.within_of_weaker
 #print axioms Refinement.NttManager.nextConfigurationOf_keeps
 #print axioms Refinement.NttManager.setFactoryByVaa_children_within_emits
+#print axioms Refinement.DirectChildren.foldr_computed
+#print axioms Refinement.NttManager.mint_children_within_emits
+#print axioms Refinement.NttManager.acceptAdminTransferByVaa_children_within_emits
+#print axioms Refinement.NttManager.acceptAdminTransfer_children_within_emits
+#print axioms Refinement.NttManager.setFactory_children_within_emits
+#print axioms Refinement.NttManager.setPeer_children_within_emits
+#print axioms Refinement.NttManager.deposit_children_within_emits

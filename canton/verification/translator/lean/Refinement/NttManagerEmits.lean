@@ -70,4 +70,104 @@ theorem setFactoryByVaa_children_within_emits (self : ContractId GeneratedManage
     obtain ⟨hkeeps, hadmin, hreserve, _⟩ := nextConfigurationOf_keeps hnext
     exact ⟨rfl, _, hpayload, hkeeps, hadmin, hreserve, rfl⟩
 
+def emitterTemplateId : String := "wormhole-core:Wormhole.Core.State:Emitter"
+def preapprovalTemplateId : String := "ntt:Wormhole.Ntt.Deposit:DepositPreapproval"
+
+/-- Direct children by kind: each exercise matches a (template, choice) entry, where `none` admits any template
+(an interface choice), and each creation satisfies `creates`. -/
+def ChildKinds (exercises : List (Option String × String)) (creates : String → Value → Prop) :
+    LoggedEventKind → Prop
+  | .exercised templateId choiceName _ _ =>
+      ∃ entry ∈ exercises, (entry.1 = none ∨ entry.1 = some templateId) ∧ entry.2 = choiceName
+  | .created templateId _ payload => creates templateId payload
+
+def NoCreation (_ : String) (_ : Value) : Prop := False
+
+/-- `readsGuardianGovernance` and `managerConsumesVaa`. -/
+def governanceVaaExercises : List (Option String × String) :=
+  [(some coreStateTemplateId, "GetGuardianGovernance"),
+   (some coreStateTemplateId, "VerifyAndConsumeGuardianGovernanceVAA")]
+
+macro "close_child_kinds" : tactic => `(tactic| first
+  | (simp [ChildKinds, governanceVaaExercises, coreStateTemplateId, managerTemplateId, emitterTemplateId,
+      preapprovalTemplateId]; done)
+  | (simp [ChildKinds]; done))
+
+macro "close_successor_creation" : tactic => `(tactic| (
+  rename_i successor hsuccessor _ _ hpayload
+  obtain ⟨next, hnext, hrest⟩ := bindM_ok hsuccessor
+  obtain ⟨hkeeps, hadmin, hreserve, hfactory⟩ := nextConfigurationOf_keeps hnext
+  repeat (first
+    | (have hsuccessorEq := pureM_ok hrest; subst hsuccessorEq)
+    | (obtain ⟨_, _, hrest⟩ := bindM_ok hrest))
+  first
+    | exact ⟨rfl, _, hpayload, hkeeps, hadmin, hreserve, rfl⟩
+    | exact ⟨rfl, _, hpayload, hkeeps, hadmin, hreserve, hfactory⟩))
+
+/-- Mint: `readsGuardianGovernance`, `managerConsumesVaa`, `managerDeposits`. -/
+theorem mint_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.Mint) :
+    ComputedChildrenWithin (ChildKinds (governanceVaaExercises ++ [(some preapprovalTemplateId, "Deposit")]) NoCreation)
+      (managerChoiceAction Manager.NttManager.«$choice_Mint».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_Mint».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- AcceptAdminTransferByVaa: `readsGuardianGovernance`, `managerConsumesVaa`, `managerAcceptsTransferByVaa`. -/
+theorem acceptAdminTransferByVaa_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.AcceptAdminTransferByVaa) :
+    ComputedChildrenWithin
+      (ChildKinds (governanceVaaExercises ++ [(some managerTemplateId, "TransferAdmin")]) NoCreation)
+      (managerChoiceAction Manager.NttManager.«$choice_AcceptAdminTransferByVaa».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_AcceptAdminTransferByVaa».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- AcceptAdminTransfer: `managerAcceptsTransfer`. -/
+theorem acceptAdminTransfer_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.AcceptAdminTransfer) :
+    ComputedChildrenWithin (ChildKinds [(some managerTemplateId, "TransferAdmin")] NoCreation)
+      (managerChoiceAction Manager.NttManager.«$choice_AcceptAdminTransfer».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_AcceptAdminTransfer».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
+/-- SetFactory: `managerSetsFactory`. -/
+theorem setFactory_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.SetFactory) :
+    ComputedChildrenWithin
+      (ChildKinds [] fun templateId payload => templateId = managerTemplateId ∧
+        CreatesSuccessorManager this arg.newFactory payload)
+      (managerChoiceAction Manager.NttManager.«$choice_SetFactory».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_SetFactory».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals first | close_child_kinds | close_successor_creation
+
+/-- SetPeer: `managerKeepsConfiguration` and `managerPublishes`. -/
+theorem setPeer_children_within_emits (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.SetPeer) :
+    ComputedChildrenWithin
+      (ChildKinds [(some emitterTemplateId, "PublishMessage")] fun templateId payload =>
+        templateId = managerTemplateId ∧ CreatesSuccessorManager this this.factory payload)
+      (managerChoiceAction Manager.NttManager.«$choice_SetPeer».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_SetPeer».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals first | close_child_kinds | close_successor_creation
+
+/-- DepositPreapproval.Deposit: `preapprovalMints`, an interface exercise of `BurnMintFactory_BurnMint`. -/
+theorem deposit_children_within_emits (self : ContractId Deposit.DepositPreapproval) (this : Deposit.DepositPreapproval)
+    (arg : Deposit.Deposit) :
+    ComputedChildrenWithin (ChildKinds [(none, "BurnMintFactory_BurnMint")] NoCreation)
+      (bindM (bindM (Deposit.DepositPreapproval.«$choice_Deposit».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Deposit.DepositPreapproval.«$choice_Deposit».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals close_child_kinds
+
 end Refinement.NttManager
