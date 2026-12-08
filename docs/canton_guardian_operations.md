@@ -1770,6 +1770,11 @@ Each lock and each release makes a new pot. Thus only an idle pot ages.
 A call with only the pot does not refresh the pot.
 The NTT red-team finding is F4 in `canton/REDTEAM.md` of the NTT repository.
 
+A custodian must not be a validator wallet user.
+The wallet automation merges the Amulets of each wallet user, which includes the custody pot, about 3 minutes after the pot exists.
+Then `Transfer` and `Release` fail, and `ConsolidateCustody` cannot repair the `LockedLedger`.
+A custodial deployment repairs it with `ReplaceCustodyHoldings`. A deployment that `gg` administers repairs it with `ReplaceCustodyByDonation`.
+
 ### 9.3 Delegated guardians
 
 If governance configures delegated guardians for Canton, a payload above 1 MiB gets no delegated observation (`DelegatedPayloadLenMax`).

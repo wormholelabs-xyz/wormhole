@@ -725,6 +725,21 @@ after the `nttCustody` change.
   A change from `app-provider` that differs from these values fails the comparison before the signature.
   The owners still trust the console for the calculation. A production owner decodes each change (operations document, Section 7.4).
 
+## NTT end-to-end run
+
+`ntt_e2e.sh` runs the NTT flows on LocalNet. `ntt_burn_mint.sh` and `ntt_lock_unlock.sh` run one mode each.
+Set `NTT_REPO_DIR` to an NTT checkout at `NTT_PINNED_COMMIT` (`ntt_offline_lib.sh`).
+Each script prints its steps as `== N.` lines.
+
+### Pause by VAA
+
+`ntt_pause_by_vaa.sh` pauses and unpauses the deployment of `ntt_lock_unlock_gg.sh` with NTT governance action 5.
+
+### Admin handoff from guardianGovernance by VAA
+
+`ntt_admin_handoff_by_vaa.sh` moves the admin role of the deployment of `ntt_lock_unlock_gg.sh` from `guardianGovernance` with NTT governance action 6.
+Run it after `ntt_pause_by_vaa.sh`.
+
 ## Emitter retirement
 
 `core_retire_emitter.sh` needs a LocalNet after `gg_genesis.sh`.

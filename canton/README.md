@@ -48,6 +48,8 @@ In scope:
 - The Canton commands and flags of `guardiand` (`node/cmd/guardiand/admincanton.go`, `canton_disclosure_service.go`, `canton_flags.go`).
 - The `setC` change in `node/pkg/processor/processor.go`: the processor keeps the previous guardian set on a nil value.
 - Chain ID 75 in `sdk/vaa`.
+- `canton/guardian/` (guardian party setup, genesis ceremony and package vetting scripts).
+- `canton/test/` (Daml tests of `wormhole-core`) as evidence for the properties.
 
 The `TransferFees` change is the one change outside the Canton directories that applies to every chain.
 `TransferFees` accepts target chain 0 and amount 0. The `chain_id` field is `optional`.
@@ -61,6 +63,9 @@ Out of scope:
 | `node/pkg/cantonclient/proto/com/`, `proto/google/` | Ledger API protos, verbatim from Canton 3.7.3. |
 | `canton/localnet/` | Rehearsal tooling. No guardian runtime path uses it. |
 | `node/hack/canton_localnet_vaa/` tests | Tests of a LocalNet tool. |
+| `canton/dars/*.dar` | Splice token standard API packages, verbatim from Splice. |
+| `canton/devnet/` | Local sandbox bootstrap. |
+| `canton/tools/` | Operator scan scripts. They read the ledger and change no state. |
 | `canton/test-lookalike/` | Test fixture package for `TestCantonWatcherIgnoresLookalikePackage`. |
 
 Security evidence: the ACS snapshot forgery proof of concept in `canton/localnet/`.
