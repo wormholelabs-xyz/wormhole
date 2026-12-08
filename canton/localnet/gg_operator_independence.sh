@@ -396,7 +396,7 @@ registry_cid="$(core_contract_id emitterRegistry)"
 replay_registry_cid="$(core_contract_id replayRootRegistry)"
 core_state_cid="$(core_contract_id coreState)"
 ntt_admin_only="$(json_array "\"$ntt_admin\"")"
-claimed_roots_node_cid="$(registration_claimed_roots_node "$amulet_instrument" "$ntt_admin")"
+claimed_roots_node_cid="$(registration_claimed_roots_node LockUnlock "$amulet_instrument" "$ntt_admin")"
 register_manager_transaction="$(submit_local "$NTT_WALLET_VALIDATOR" "oi-ntt-register-$run_label" "$ntt_admin_only" \
   "$(exercise_command "$NTT_GOVERNANCE_TEMPLATE" "$governance_cid" RegisterManager "$(jq -n \
     --arg admin "$ntt_admin" --arg emitterRegistry "$registry_cid" --arg replayRootRegistry "$replay_registry_cid" \

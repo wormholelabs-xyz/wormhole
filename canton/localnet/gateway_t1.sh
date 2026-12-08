@@ -86,6 +86,8 @@ readonly REMOVED_SERVICE_PATHS=(
   "/v1/disclosures?template=Wormhole.Ntt.Manager:NttManager"
   "/v2/state/active-contracts"
 )
+# Any 64-hex digest: the register flow by VAA serves the NTT governance node that covers it.
+readonly BY_VAA_PROBE_DIGEST="0000000000000000000000000000000000000000000000000000000000000000"
 readonly SERVICE_ROUTES_JSON='["/v1","/v1/flows/{flow}","/v1/healthz","/v1/managers","/v1/readyz"]'
 
 mkdir -p "$GATEWAY_STATE_DIR"
@@ -259,7 +261,7 @@ register_flow_answers_ok() {
 # await_service_reads_core_contracts: the register flow needs the core contracts of the core disclosure service.
 await_service_reads_core_contracts() {
   local register_params
-  register_params="$(jq -cn --arg gg "$GG_PARTY" '{admin: $gg, "instrument-admin": $gg, "instrument-id": "Amulet"}')"
+  register_params="$(jq -cn --arg gg "$GG_PARTY" '{admin: $gg, "instrument-admin": $gg, "instrument-id": "Amulet", "token-config": "LockUnlock"}')"
   if ! await_command_succeeds "$REGISTER_FLOW_MAX_POLLS" 1 register_flow_answers_ok "$register_params"; then
     service_get "$(register_flow_path "$register_params")" >&2 || true
     docker logs --tail 30 "$SERVICE_CONTAINER" >&2 || true
@@ -277,7 +279,7 @@ gateway_up() {
   done < <(gateway_container_names)
   [[ ! -e "$CORE_SERVICE_PID_FILE" ]] || fail "$CORE_SERVICE_PID_FILE exists; run gateway_t1.sh down first"
   service_arguments_text="$(disclosure_service_arguments "https://$PROXY_CONTAINER:$PROXY_PORT" "$GG_PARTY" \
-    "$NTT_CUSTODY_PARTY" "$CORE_DISCLOSURE_URL" "0.0.0.0:$SERVICE_PORT" \
+    "$NTT_CUSTODY_PARTY" "$CORE_DISCLOSURE_URL" "0.0.0.0:$SERVICE_PORT" "$PARTICIPANT_LIST_LIMIT" \
     --json-api-ca-file /etc/disclosure/ca.crt \
     --json-api-client-cert-file /etc/disclosure/gateway-client.crt \
     --json-api-client-key-file /etc/disclosure/gateway-client.key \
@@ -452,33 +454,48 @@ register_flow_path() {
 # NttGovernance nextId, and serves the claimed-roots node that covers it.
 check_register_flow() {
   local register_params next_manager_id expected_claim_namespace expected_claimed_roots_node required_param
-  register_params="$(jq -cn --arg gg "$GG_PARTY" '{admin: $gg, "instrument-admin": $gg, "instrument-id": "Amulet"}')"
+  local burn_mint_claim_namespace
+  register_params="$(jq -cn --arg gg "$GG_PARTY" '{admin: $gg, "instrument-admin": $gg, "instrument-id": "Amulet", "token-config": "LockUnlock"}')"
   next_manager_id="$(ntt_governance_next_id)"
   [[ "$next_manager_id" =~ $CANONICAL_DECIMAL_PATTERN ]] \
     || fail "NttGovernance nextId is not a canonical decimal: $next_manager_id"
-  expected_claim_namespace="$(ntt_namespace_for "$(jq -cn --arg gg "$GG_PARTY" '{admin: $gg, id: "Amulet"}')" "$GG_PARTY" \
-    "$next_manager_id")"
+  expected_claim_namespace="$(ntt_namespace_for LockUnlock "$(jq -cn --arg gg "$GG_PARTY" '{admin: $gg, id: "Amulet"}')" \
+    "$GG_PARTY" "$next_manager_id")"
   expected_claimed_roots_node="$(claimed_roots_node_covering "$GG_PARTY" "$expected_claim_namespace")"
   check_service_answers "register flow derives the claim namespace and serves the covering claimed-roots node" \
     "$(register_flow_path "$register_params")" 200 \
-    "([.disclosures[].role] == [\"NttGovernance\", \"EmitterRegistry\", \"ReplayRootRegistry\", \"CoreState\", \"covering claimed-roots ReplayNode\"])
+    "([.disclosures[].role] == [\"NttGovernance\", \"EmitterRegistry\", \"ReplayRootRegistry\", \"CoreState\", \"covering claimed-roots GuardianGovernanceReplayNode\"])
      and (.missing == [])
      and (.claimNamespace == \"$expected_claim_namespace\")
      and ($REGISTER_RESPONSE_MANAGER_ID_JQ)
      and (.disclosures[4].contractId == \"$expected_claimed_roots_node\")
      and ([.disclosures[].templateId | split(\":\")[0]] == [\"$NTT_PACKAGE_ID\", \"$WORMHOLE_CORE_PACKAGE_ID\", \"$WORMHOLE_CORE_PACKAGE_ID\", \"$WORMHOLE_CORE_PACKAGE_ID\", \"$WORMHOLE_CORE_PACKAGE_ID\"])" \
     --arg expected_manager_id "$next_manager_id"
-  check_service_answers "register flow by VAA rejects an instrument admin other than gg" \
+  burn_mint_claim_namespace="$(ntt_namespace_for BurnMint "$(jq -cn --arg gg "$GG_PARTY" '{admin: $gg, id: "Amulet"}')")"
+  check_service_answers "register flow derives the burn/mint claim namespace from the instrument only" \
+    "$(register_flow_path "$(jq -c --arg gg "$GG_PARTY" '. + {gg: $gg, "token-config": "BurnMint"}' <<<"$register_params")")" 200 \
+    "(.claimNamespace == \"$burn_mint_claim_namespace\") and (.claimNamespace != \"$expected_claim_namespace\")"
+  check_service_answers "register flow rejects a burn/mint instrument admin other than gg" \
     "$(register_flow_path "$(jq -c --arg gg "$GG_PARTY" --arg custody "$NTT_CUSTODY_PARTY" \
-      '. + {gg: $gg, "by-vaa": "true", "instrument-admin": $custody}' <<<"$register_params")")" 400 \
+      '. + {gg: $gg, "token-config": "BurnMint", "instrument-admin": $custody}' <<<"$register_params")")" 400 \
+    '.error == "disclosure-service: instrument-admin must be gg with token-config=BurnMint"'
+  check_service_answers "register flow by VAA rejects token-config LockUnlock" \
+    "$(register_flow_path "$(jq -c --arg gg "$GG_PARTY" --arg digest "$BY_VAA_PROBE_DIGEST" \
+      '. + {gg: $gg, "by-vaa": "true", "vaa-digest": $digest}' <<<"$register_params")")" 400 \
+    '.error == "disclosure-service: token-config must be BurnMint when by-vaa=true"'
+  check_service_answers "register flow by VAA rejects an instrument admin other than gg" \
+    "$(register_flow_path "$(jq -c --arg gg "$GG_PARTY" --arg custody "$NTT_CUSTODY_PARTY" --arg digest "$BY_VAA_PROBE_DIGEST" \
+      '. + {gg: $gg, "by-vaa": "true", "vaa-digest": $digest, "token-config": "BurnMint", "instrument-admin": $custody}' \
+      <<<"$register_params")")" 400 \
     '.error == "disclosure-service: instrument-admin must be gg when by-vaa=true"'
   check_service_answers "control: register flow by VAA with gg as the instrument admin" \
-    "$(register_flow_path "$(jq -c --arg gg "$GG_PARTY" '. + {gg: $gg, "by-vaa": "true"}' <<<"$register_params")")" 200 \
-    "([.disclosures[].role] == [\"NttGovernance\", \"EmitterRegistry\", \"ReplayRootRegistry\", \"CoreState\", \"canonical CoinFactory\", \"covering claimed-roots ReplayNode\"])
+    "$(register_flow_path "$(jq -c --arg gg "$GG_PARTY" --arg digest "$BY_VAA_PROBE_DIGEST" \
+      '. + {gg: $gg, "by-vaa": "true", "vaa-digest": $digest, "token-config": "BurnMint"}' <<<"$register_params")")" 200 \
+    "([.disclosures[].role] == [\"NttGovernance\", \"EmitterRegistry\", \"ReplayRootRegistry\", \"CoreState\", \"canonical CoinFactory\", \"covering claimed-roots GuardianGovernanceReplayNode\", \"covering NTT governance GuardianGovernanceReplayNode\"])
      and ($REGISTER_RESPONSE_MANAGER_ID_JQ)" --arg expected_manager_id "$next_manager_id"
   check_service_answers "register flow with the removed namespace parameter" \
     "$(register_flow_path "$(jq -c --arg namespace "$expected_claim_namespace" '. + {namespace: $namespace}' <<<"$register_params")")" 400 -
-  for required_param in admin instrument-admin instrument-id; do
+  for required_param in admin instrument-admin instrument-id token-config; do
     check_service_answers "register flow without $required_param" \
       "$(register_flow_path "$(jq -c --arg name "$required_param" 'del(.[$name])' <<<"$register_params")")" 400 -
   done
@@ -537,7 +554,7 @@ check_mint_through_service() {
   coins_before="$(active_contracts app-user "$user_party" ":Token.CIP0056.Coin:Coin" | jq -c '[.[].createArgument.amount]')"
   if mint_transaction="$(submit_local app-user "t1-mint-$run_label" "$relayer_only" \
       "$(exercise_command "$NTT_MANAGER_TEMPLATE" "$manager_cid" Mint "$(jq -n --arg relayer "$relayer_party" \
-        --arg coreState "$(flow_role_cid "$flow" CoreState)" --arg replayNode "$(flow_role_cid "$flow" "covering ReplayNode")" \
+        --arg coreState "$(flow_role_cid "$flow" CoreState)" --arg replayNode "$(flow_role_cid "$flow" "covering GuardianGovernanceReplayNode")" \
         --arg vaa "$(jq -r .vaaHex <<<"$vaa")" --arg user "$user_party" \
         --arg preapproval "$(flow_role_cid "$flow" DepositPreapproval)" --argjson extraArgs "$EMPTY_EXTRA_ARGS" '{
           executor: $relayer, coreStateCid: $coreState, replayNodeCid: $replayNode, vaaBytes: {tag: "EncodedVaa", value: $vaa},
@@ -637,7 +654,7 @@ submit_release_response() {
   submit_local_response app-user "$1" "$relayer_only" \
     "$(exercise_command "$NTT_MANAGER_TEMPLATE" "$(flow_role_cid "$flow" NttManager)" Release "$(jq -n \
       --arg relayer "$relayer_party" --arg coreState "$(flow_role_cid "$flow" CoreState)" \
-      --arg replayNode "$(flow_role_cid "$flow" "covering ReplayNode")" --arg vaa "$(jq -r .vaaHex <<<"$vaa")" \
+      --arg replayNode "$(flow_role_cid "$flow" "covering GuardianGovernanceReplayNode")" --arg vaa "$(jq -r .vaaHex <<<"$vaa")" \
       --arg recipient "$recipient_party" \
       --arg ledger "$(flow_role_cid "$flow" LockedLedger)" --argjson extraArgs "$(registry_extra_args "$registry")" '{
         executor: $relayer, coreStateCid: $coreState, replayNodeCid: $replayNode, vaaBytes: {tag: "EncodedVaa", value: $vaa},

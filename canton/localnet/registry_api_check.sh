@@ -190,7 +190,7 @@ chmod 755 "$service_dir"
 echo "== 2. Start the service with the registry API on $SERVICE_URL"
 # --behind-edge-proxy: the container binds 0.0.0.0, and Docker publishes the port on 127.0.0.1 only.
 service_arguments_text="$(disclosure_service_arguments "$PARTICIPANT_JSON_API" "$GG_PARTY" "$NTT_CUSTODY_PARTY" \
-  "$CORE_DISCLOSURE_URL" "0.0.0.0:$SERVICE_CONTAINER_PORT" \
+  "$CORE_DISCLOSURE_URL" "0.0.0.0:$SERVICE_CONTAINER_PORT" "$PARTICIPANT_LIST_LIMIT" \
   --access-token-file /etc/disclosure/gateway.jwt \
   --json-api-ca-file /etc/disclosure/ca.crt --json-api-client-cert-file /etc/disclosure/gateway-client.crt \
   --json-api-client-key-file /etc/disclosure/gateway-client.key \
@@ -248,7 +248,7 @@ mint_flow="$(registry_ok GET "/v1/flows/mint?manager=$manager_address&digest=$(j
 flow_cid() { jq -er --arg role "$1" '[.disclosures[] | select(.role == $role) | .contractId] | if length == 1 then .[0] else error("role \($role)") end' <<<"$mint_flow"; }
 submit_local app-user "registry-mint-$run_label" "$(jq -cn --arg relayer "$relayer_party" '[$relayer]')" \
   "$(exercise_command "$NTT_MANAGER_TEMPLATE" "$(flow_cid NttManager)" Mint "$(jq -n --arg relayer "$relayer_party" \
-    --arg coreState "$(flow_cid CoreState)" --arg replayNode "$(flow_cid "covering ReplayNode")" \
+    --arg coreState "$(flow_cid CoreState)" --arg replayNode "$(flow_cid "covering GuardianGovernanceReplayNode")" \
     --arg vaa "$(jq -r .vaaHex <<<"$vaa")" --arg user "$party_a" \
     --arg preapproval "$(flow_cid DepositPreapproval)" --argjson extraArgs "$EMPTY_EXTRA_ARGS" '{
       executor: $relayer, coreStateCid: $coreState, replayNodeCid: $replayNode, vaaBytes: {tag: "EncodedVaa", value: $vaa},

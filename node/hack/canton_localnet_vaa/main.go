@@ -14,8 +14,10 @@
 //	  -source-token <peer token> -recipient-party <party id> -trimmed-decimals 8 -trimmed-amount 250000000
 //	go run ./hack/canton_localnet_vaa -kind ntt-instrument-id -admin-party <party id> -instrument-nonce 0
 //	go run ./hack/canton_localnet_vaa -kind claimed-root-digest -consumer-party <party id> -namespace <namespace>
-//	go run ./hack/canton_localnet_vaa -kind ntt-namespace -namespace-instrument-admin <party id> -namespace-instrument-id <id> \
-//	  -namespace-admin-party <party id> -namespace-manager-id <NttGovernance nextId>
+//	go run ./hack/canton_localnet_vaa -kind ntt-namespace -namespace-token-config LockUnlock -namespace-instrument-admin <party id> \
+//	  -namespace-instrument-id <id> -namespace-admin-party <party id> -namespace-manager-id <NttGovernance nextId>
+//	go run ./hack/canton_localnet_vaa -kind ntt-namespace -namespace-token-config BurnMint -namespace-instrument-admin <party id> \
+//	  -namespace-instrument-id <id>
 //	go run ./hack/canton_localnet_vaa -kind ntt-accept-admin -signing-set-index 1 -signing-key-indices 1 -sequence 8 \
 //	  -manager-address <canton manager> -config-epoch <NttManager configEpoch>
 //	go run ./hack/canton_localnet_vaa -kind ntt-set-paused -signing-set-index 1 -signing-key-indices 1 -sequence 9 \
@@ -113,14 +115,16 @@ var kindSpecificFlags = map[string]kindSpecificFlag{
 	"instrument-nonce":           {ownerKinds: []vaaKind{vaaKindNttInstrumentID}, required: true},
 	"consumer-party":             {ownerKinds: []vaaKind{vaaKindClaimedRootDigest}, required: true},
 	"namespace":                  {ownerKinds: []vaaKind{vaaKindClaimedRootDigest}, required: true},
+	"namespace-token-config":     {ownerKinds: []vaaKind{vaaKindNttNamespace}, required: true},
 	"namespace-instrument-admin": {ownerKinds: []vaaKind{vaaKindNttNamespace}, required: true},
 	"namespace-instrument-id":    {ownerKinds: []vaaKind{vaaKindNttNamespace}, required: true},
-	"namespace-admin-party":      {ownerKinds: []vaaKind{vaaKindNttNamespace}, required: true},
-	"namespace-manager-id":       {ownerKinds: []vaaKind{vaaKindNttNamespace}, required: true},
-	"manager-address":            {ownerKinds: nttManagerGovernanceKinds, required: true},
-	"config-epoch":               {ownerKinds: nttManagerGovernanceKinds, required: true},
-	"new-paused":                 {ownerKinds: []vaaKind{vaaKindNttSetPaused}, required: true},
-	"new-admin-party":            {ownerKinds: []vaaKind{vaaKindNttProposeAdmin}, required: true},
+	// Required for LockUnlock, refused for BurnMint.
+	"namespace-admin-party": {ownerKinds: []vaaKind{vaaKindNttNamespace}},
+	"namespace-manager-id":  {ownerKinds: []vaaKind{vaaKindNttNamespace}},
+	"manager-address":       {ownerKinds: nttManagerGovernanceKinds, required: true},
+	"config-epoch":          {ownerKinds: nttManagerGovernanceKinds, required: true},
+	"new-paused":            {ownerKinds: []vaaKind{vaaKindNttSetPaused}, required: true},
+	"new-admin-party":       {ownerKinds: []vaaKind{vaaKindNttProposeAdmin}, required: true},
 }
 
 type vaaRequest struct {
@@ -148,6 +152,7 @@ type vaaRequest struct {
 	claimedRootConsumerParty string
 	claimedRootNamespace     string
 	// ntt-namespace only.
+	nttNamespaceTokenConfig     nttTokenConfig
 	nttNamespaceInstrumentAdmin string
 	nttNamespaceInstrumentID    string
 	nttNamespaceAdminParty      string
@@ -341,10 +346,11 @@ func parseVAARequest(commandLine []string) (vaaRequest, error) {
 	instrumentNonce := flagSet.Uint64("instrument-nonce", 0, "ntt-instrument-id only, required: instrument nonce")
 	consumerParty := flagSet.String("consumer-party", "", "claimed-root-digest only, required: ClaimReplayRoot consumer party id")
 	replayNamespace := flagSet.String("namespace", "", "claimed-root-digest only, required: ClaimReplayRoot namespace")
+	namespaceTokenConfig := flagSet.String("namespace-token-config", "", "ntt-namespace only, required: BurnMint or LockUnlock")
 	namespaceInstrumentAdmin := flagSet.String("namespace-instrument-admin", "", "ntt-namespace only, required: instrument admin party id")
 	namespaceInstrumentID := flagSet.String("namespace-instrument-id", "", "ntt-namespace only, required: instrument id")
-	namespaceAdminParty := flagSet.String("namespace-admin-party", "", "ntt-namespace only, required: registering admin party id")
-	namespaceManagerID := flagSet.Uint64("namespace-manager-id", 0, "ntt-namespace only, required: NttGovernance nextId at registration")
+	namespaceAdminParty := flagSet.String("namespace-admin-party", "", "ntt-namespace LockUnlock only, required: registering admin party id")
+	namespaceManagerID := flagSet.Uint64("namespace-manager-id", 0, "ntt-namespace LockUnlock only, required: NttGovernance nextId at registration")
 	governanceManagerAddress := flagSet.String("manager-address", "", "ntt-accept-admin, ntt-set-paused and ntt-propose-admin, required: Canton manager address (32 bytes, lowercase hex)")
 	governanceConfigEpoch := flagSet.Uint64("config-epoch", 0, "ntt-accept-admin, ntt-set-paused and ntt-propose-admin, required: the NttManager configEpoch")
 	governanceNewPaused := flagSet.Bool("new-paused", false, "ntt-set-paused only, required: true pauses, false unpauses")
@@ -428,8 +434,22 @@ func parseVAARequest(commandLine []string) (vaaRequest, error) {
 		request.claimedRootNamespace = *replayNamespace
 	}
 	if kind == vaaKindNttNamespace {
-		for flagName, flagValue := range map[string]string{"namespace-instrument-admin": *namespaceInstrumentAdmin,
-			"namespace-instrument-id": *namespaceInstrumentID, "namespace-admin-party": *namespaceAdminParty} {
+		if request.nttNamespaceTokenConfig, err = parseNttTokenConfig(*namespaceTokenConfig); err != nil {
+			return vaaRequest{}, err
+		}
+		for _, lockUnlockFlagName := range []string{"namespace-admin-party", "namespace-manager-id"} {
+			if request.nttNamespaceTokenConfig == nttTokenConfigBurnMint && explicitFlags[lockUnlockFlagName] {
+				return vaaRequest{}, fmt.Errorf("-namespace-token-config BurnMint does not take -%s", lockUnlockFlagName)
+			}
+			if request.nttNamespaceTokenConfig == nttTokenConfigLockUnlock && !explicitFlags[lockUnlockFlagName] {
+				return vaaRequest{}, fmt.Errorf("-namespace-token-config LockUnlock requires -%s", lockUnlockFlagName)
+			}
+		}
+		requiredTexts := map[string]string{"namespace-instrument-admin": *namespaceInstrumentAdmin, "namespace-instrument-id": *namespaceInstrumentID}
+		if request.nttNamespaceTokenConfig == nttTokenConfigLockUnlock {
+			requiredTexts["namespace-admin-party"] = *namespaceAdminParty
+		}
+		for flagName, flagValue := range requiredTexts {
 			if flagValue == "" {
 				return vaaRequest{}, fmt.Errorf("-%s must not be empty", flagName)
 			}
@@ -538,8 +558,7 @@ func run() error {
 			"digestHex": claimedRootDigestHex(request.claimedRootConsumerParty, request.claimedRootNamespace)})
 	}
 	if request.kind == vaaKindNttNamespace {
-		return json.NewEncoder(os.Stdout).Encode(map[string]string{"namespace": nttNamespaceForTexts(request.nttNamespaceInstrumentAdmin,
-			request.nttNamespaceInstrumentID, request.nttNamespaceAdminParty, request.nttNamespaceManagerID)})
+		return json.NewEncoder(os.Stdout).Encode(map[string]string{"namespace": nttNamespaceOfRequest(request)})
 	}
 	emitterChain, emitterAddress, payload, err := buildPayload(request)
 	if err != nil {

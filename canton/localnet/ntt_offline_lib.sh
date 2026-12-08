@@ -284,17 +284,17 @@ check_release_after_rounds() {
 }
 
 # NTT commit of the pinned ntt and wormhole-genesis DARs. Build both DARs from it in NTT_REPO_DIR.
-# Branch canton/migrate-ntt-layer of wormholelabs-xyz/native-token-transfers (PR #129 merge).
+# Branch canton/migrate-ntt-layer of wormholelabs-xyz/native-token-transfers (PR #135 merge).
 # shellcheck disable=SC2034 # used by the scripts that source this file
-readonly NTT_PINNED_COMMIT="0eeb172e5b0bb52ecec550a769c6abec84ac5cb3"
+readonly NTT_PINNED_COMMIT="61a2c97a4c7af446332274a0e92bf8853dc908f0"
 
 # ntt_pinned_package_id <ntt-version>: the package id that ntt_upload_dars.sh requires for that version.
-# 0.12.0 on wormhole-core 0.15.0: NTT commit NTT_PINNED_COMMIT.
+# 0.13.0 on wormhole-core 0.15.0: NTT commit NTT_PINNED_COMMIT.
 ntt_pinned_package_id() {
   case "$1" in
-    0.12.0) echo "c6964fe35f223228822d389cd85b1384cf65f5ee9a01b5e7cc1849a5d307850e" ;;
+    0.13.0) echo "7cdf56820e9a7a623002d53c286847104950120d2008ca71f0ba01e51ce42970" ;;
     *)
-      echo "no ntt package pin for version '$1'; pinned versions: 0.12.0" >&2
+      echo "no ntt package pin for version '$1'; pinned versions: 0.13.0" >&2
       return 1
       ;;
   esac
@@ -302,7 +302,7 @@ ntt_pinned_package_id() {
 
 # ntt_requires_custody_party <ntt-version>: NttGovernance and NttManager have the signatory nttCustody.
 ntt_requires_custody_party() {
-  [[ "$1" == "0.12.0" ]]
+  [[ "$1" == "0.13.0" ]]
 }
 
 # check_config_epoch_advanced_by_one <manager-before-json> <manager-after-json>: NttManager create arguments.

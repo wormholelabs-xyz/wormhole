@@ -92,28 +92,43 @@ GG_PARTY_ID="gg::1220$(printf '%64s' '' | tr ' ' a)"
 CUSTODY_PARTY_ID="nttCustody::1220$(printf '%64s' '' | tr ' ' b)"
 readonly GG_PARTY_ID CUSTODY_PARTY_ID
 readonly LISTEN_ADDRESS="0.0.0.0:7599"
+readonly LIST_LIMIT=100000
 EXPECTED_ARGUMENTS="$(printf '%s\n' --json-api "$JSON_API_URL" --guardian-governance-party "$GG_PARTY_ID" \
-  --ntt-custody-party "$CUSTODY_PARTY_ID" --core-disclosure-url "$CORE_DISCLOSURE_URL" --listen "$LISTEN_ADDRESS")"
+  --ntt-custody-party "$CUSTODY_PARTY_ID" --core-disclosure-url "$CORE_DISCLOSURE_URL" --listen "$LISTEN_ADDRESS" \
+  --participant-list-limit "$LIST_LIMIT")"
 readonly EXPECTED_ARGUMENTS
 check_case "disclosure_service_arguments: core URL and the base flags" 0 "$EXPECTED_ARGUMENTS" - \
-  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS"
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" "$LIST_LIMIT"
 check_case "disclosure_service_arguments: extra flags follow in order" 0 \
   "$EXPECTED_ARGUMENTS"$'\n'"--json-api-ca-file"$'\n'"/etc/disclosure/ca.crt"$'\n'"--behind-edge-proxy" - \
-  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" \
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" "$LIST_LIMIT" \
   --json-api-ca-file /etc/disclosure/ca.crt --behind-edge-proxy
 check_case "disclosure_service_arguments: empty core URL" 1 "" "--core-disclosure-url" \
-  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "" "$LISTEN_ADDRESS"
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "" "$LISTEN_ADDRESS" "$LIST_LIMIT"
 check_case "disclosure_service_arguments: http core URL to a container name" 1 "" "must be https" \
-  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "http://t1-core-disclosure-proxy:7444" "$LISTEN_ADDRESS"
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "http://t1-core-disclosure-proxy:7444" "$LISTEN_ADDRESS" "$LIST_LIMIT"
 check_case "disclosure_service_arguments: empty guardianGovernance party" 1 "" "--guardian-governance-party" \
-  disclosure_service_arguments "$JSON_API_URL" "" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS"
+  disclosure_service_arguments "$JSON_API_URL" "" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" "$LIST_LIMIT"
 check_case "disclosure_service_arguments: empty nttCustody party" 1 "" "--ntt-custody-party" \
-  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS"
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" "$LIST_LIMIT"
 check_case "disclosure_service_arguments: empty JSON API URL" 1 "" "--json-api" \
-  disclosure_service_arguments "" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS"
+  disclosure_service_arguments "" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" "$LIST_LIMIT"
 check_case "disclosure_service_arguments: an argument with a newline" 1 "" "newline" \
-  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" \
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" "$LIST_LIMIT" \
   --cache-ttl $'1s\n--listen'
+
+check_case "disclosure_service_arguments: participant list limit 2147483647" 0 - - \
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" 2147483647
+check_case "disclosure_service_arguments: no participant list limit" 1 "" "--participant-list-limit" \
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS"
+check_case "disclosure_service_arguments: participant list limit 99999" 1 "" "--participant-list-limit 99999 is not in 100000..2147483647" \
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" 99999
+check_case "disclosure_service_arguments: participant list limit 2147483648" 1 "" "--participant-list-limit 2147483648 is not in" \
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" 2147483648
+check_case "disclosure_service_arguments: non-numeric participant list limit" 1 "" "--participant-list-limit 1e5 is not in" \
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" 1e5
+check_case "disclosure_service_arguments: participant list limit with a leading zero" 1 "" "--participant-list-limit 0100000 is not in" \
+  disclosure_service_arguments "$JSON_API_URL" "$GG_PARTY_ID" "$CUSTODY_PARTY_ID" "$CORE_DISCLOSURE_URL" "$LISTEN_ADDRESS" 0100000
 
 # --- check_core_disclosure_readyz ---
 
