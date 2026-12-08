@@ -204,9 +204,10 @@ pad32() {
 cast_uint() { echo "${1%% *}"; }
 evm_call() { cast call --rpc-url "$EVM_RPC" "$@"; }
 # evm_send <to> <signature> [args...]: fails unless the transaction succeeds. Prints the receipt JSON.
+# EVM_SENDER_KEY replaces EVM_PRIVATE_KEY as the signer.
 evm_send() {
   local receipt
-  receipt="$(cast send --rpc-url "$EVM_RPC" --private-key "$EVM_PRIVATE_KEY" --json --value "${EVM_VALUE:-0}" "$@" \
+  receipt="$(cast send --rpc-url "$EVM_RPC" --private-key "${EVM_SENDER_KEY:-$EVM_PRIVATE_KEY}" --json --value "${EVM_VALUE:-0}" "$@" \
     | sed -n '/^{/,$p' | jq -nc input)"
   [[ "$(jq -r .status <<<"$receipt")" == "0x1" ]] || fail "EVM transaction $2 to $1 reverted: $receipt"
   echo "evm tx $(jq -r .transactionHash <<<"$receipt") $2" >&2
@@ -224,8 +225,6 @@ evm_published_sequence() {
   echo $((16#$sequence_hex))
 }
 
-readonly GOVERNANCE_CHAIN_ID=1
-readonly GOVERNANCE_EMITTER="0000000000000000000000000000000000000000000000000000000000000004"
 # The public keys of devnet keys 0, 1 and 2 (node/pkg/devnet), for AttachGuardianPublicKeys.
 readonly NETWORK_GUARDIAN_PUBLIC_KEYS='["04d4a4629979f0c9fa0f0bb54edf33f87c8c5a1f42c0350a30d68f7e967023e34e495a8ebf5101036d0fd66e3b0a8c7c61b65fceeaf487ab3cd1b5b7b50beb7970","04de9544a079988df10b0c847a401862b62d8074b02b994ed5a4f96e6078ee048bd5fd0b55e75345d60511e8d822f8b618c5e8e1fa7a9db841014a8a091f7c4119","04d0ddfb81eed4d5ccbb879285c9e52641ca72cc9e89e09b4236a1530abce2d73cfcc72a3d05efaec400e7eca3dcb2bb6ddf5e1f798f8c3fa3de97fd71d4e33aa0"]'
 # Anvil account 0 of the devnet mnemonic: the EVM core deployer.
@@ -242,13 +241,13 @@ run_f0() {
   docker exec -i guardian-0 sh -c 'cat > /tmp/f0-guardian-set-update.prototxt' <<<"$template"
   docker exec guardian-0 /guardiand admin governance-vaa-inject --socket /tmp/admin.sock \
     /tmp/f0-guardian-set-update.prototxt 2>&1 | tail -1
-  vaa_hex="$(fetch_vaa_from_guardian 0 "$GOVERNANCE_CHAIN_ID" "$GOVERNANCE_EMITTER" "$sequence" "$VAA_TIMEOUT_SECONDS")" \
+  vaa_hex="$(fetch_vaa_from_guardian 0 "$GOVERNANCE_CHAIN_ID" "$GOVERNANCE_CONTRACT" "$sequence" "$VAA_TIMEOUT_SECONDS")" \
     || fail "guardian 0 has no guardian set upgrade VAA"
   check_vaa_has_quorum_of_set "$vaa_hex" 0 1
   echo "$vaa_hex" > "$GUARDIAN_NETWORK_DIR/f0.vaa.hex"
   digest="$(vaa_digest_hex "$vaa_hex")"
   echo "guardian set upgrade VAA signers $(vaa_signer_indices "$vaa_hex" 0) digest $digest"
-  EVM_PRIVATE_KEY="$EVM_GOVERNANCE_RELAYER_KEY" evm_send "$EVM_CORE_CONTRACT" "submitNewGuardianSet(bytes)" "0x$vaa_hex" >/dev/null
+  EVM_SENDER_KEY="$EVM_GOVERNANCE_RELAYER_KEY" evm_send "$EVM_CORE_CONTRACT" "submitNewGuardianSet(bytes)" "0x$vaa_hex" >/dev/null
   [[ "$(cast_uint "$(evm_call "$EVM_CORE_CONTRACT" "getCurrentGuardianSetIndex()(uint32)")")" == 1 ]] \
     || fail "the EVM core is not at guardian set 1"
   echo "EVM core: guardian set 1"
