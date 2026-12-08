@@ -1,0 +1,3 @@
+R_GovernanceShadow_noslot | exit 124 | Progress(13) at 2026-12-08 03:13:19: 145,480,444 states generated (10,094,179 s/min), 28,471,119 distinct states found (2,051,602 ds/min), 24,451,295 states left on queue. | depth  | 900s | TIMEOUT after 900s 
+R_GovernanceShadow_copies2 | exit 124 | Progress(13) at 2026-12-08 03:28:20: 150,728,923 states generated (10,658,238 s/min), 26,853,622 distinct states found (1,667,468 ds/min), 21,758,007 states left on queue. | depth  | 900s | TIMEOUT after 900s 
+R_ClaimsShadow_noslot | exit 143 | Progress(6) at 2026-12-08 03:29:21: 150,601 states generated (150,601 s/min), 66,635 distinct states found (66,635 ds/min), 63,629 states left on queue. | depth  | 14s | 
