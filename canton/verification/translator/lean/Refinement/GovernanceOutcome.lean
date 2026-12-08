@@ -323,4 +323,132 @@ theorem drop_eq {α : Type} [DamlLF.DamlType α] :
         rw [htoNat, List.drop_succ_cons]
         exact hrest
 
+/-- Every stored guardian set expiry is inside the Daml-LF timestamp range. -/
+def GuardianSetExpiriesInRange (guardianSets : DamlLF.GenMap Int GuardianSet.GuardianSet) : Prop :=
+  ∀ entry ∈ guardianSets.entries, ∀ expiry, entry.2.expirationTime = some expiry → TimestampInRange expiry
+
+theorem mapEntryTuples_abstract (guardianSets : DamlLF.GenMap Int GuardianSet.GuardianSet) :
+    (mapEntryTuples guardianSets).map (fun tuple => (tuple._1, handGuardianSet tuple._2))
+      = handGuardianSets guardianSets := by
+  simp [mapEntryTuples, handGuardianSets]
+
+/-- The generated check returns a value, and it accepts exactly when the hand check accepts. -/
+def CheckAgrees (generated : DamlLF.M (Either String Unit)) (hand : Except String Unit) : Prop :=
+  ∃ result, generated = .ok result ∧ ResultsAgree result hand
+
+theorem checkAgrees_bind (first : DamlLF.M (Either String Unit)) (rest : Either String Unit → DamlLF.M (Either String Unit))
+    (handFirst handRest : Except String Unit) (hfirst : CheckAgrees first handFirst)
+    (hleft : ∀ message, rest (.Left message) = .ok (.Left message)) (hright : CheckAgrees (rest (.Right ())) handRest) :
+    CheckAgrees (DamlLF.bindM first rest) (handFirst >>= fun _ => handRest) := by
+  obtain ⟨firstResult, hfirstEq, hfirstAgree⟩ := hfirst
+  rw [hfirstEq, DamlLF.bindM_ok]
+  cases firstResult with
+  | Left message =>
+    refine ⟨.Left message, hleft message, ?_⟩
+    cases hhand : handFirst with
+    | error => simp [ResultsAgree, bind, Except.bind]
+    | ok => simp [ResultsAgree, hhand] at hfirstAgree
+  | Right unitValue =>
+    cases unitValue
+    have hhand := hfirstAgree.mp rfl
+    simpa [hhand, bind, Except.bind] using hright
+
+theorem exceptOk_bind {β : Type} (next : Unit → Except String β) :
+    ((Except.ok () : Except String Unit) >>= next) = next () := rfl
+
+theorem checkAgrees_forEach {α β : Type} (check : α → DamlLF.M (Either String Unit))
+    (handCheck : β → Except String Unit) (abstraction : α → β) (elements : List α)
+    (hall : ∀ element ∈ elements, CheckAgrees (check element) (handCheck (abstraction element))) :
+    CheckAgrees (forEachEither check elements) (VaaGovernance.forEachOrFail handCheck (elements.map abstraction)) :=
+  forEachEither_agrees check handCheck abstraction elements hall
+
+theorem checkAgrees_assert (message handMessage : String) (condition handCondition : Bool)
+    (hcondition : condition = handCondition) :
+    CheckAgrees (.ok (assertEither message condition)) (VaaGovernance.assertMsg handMessage handCondition) := by
+  subst hcondition
+  cases condition <;> simp [CheckAgrees, assertEither, ResultsAgree, VaaGovernance.assertMsg]
+
+theorem checkGovernanceBoundsGuardianSets_agrees (applied after : State.CoreState) (now : DamlLF.Timestamp)
+    (hnow : TimestampInRange now) (happliedExpiries : GuardianSetExpiriesInRange applied.guardianSets)
+    (hafterExpiries : GuardianSetExpiriesInRange after.guardianSets)
+    (happliedCount : applied.guardianSets.entries.length < DamlLF.defaultFuel)
+    (hafterCount : after.guardianSets.entries.length < DamlLF.defaultFuel) :
+    CheckAgrees (DamlLF.bindM (DamlLF.bindM (State.checkGovernanceBoundsGuardianSets applied)
+          (fun withAfter => withAfter after)) (fun atTime => atTime now))
+      (VaaGovernance.checkGovernanceBoundsGuardianSets (handCoreState applied) (handCoreState after)
+        now.microseconds) := by
+  simp only [State.checkGovernanceBoundsGuardianSets, DamlLF.pureM_eq, DamlLF.bindM_ok,
+    DA.Internal.Prelude.«$$c$u003e$u003e$u003d1», assertMsgEitherWithMessage_eq, guardianSetMapSize_eq,
+    DamlLF.Builtin.lessEq_int, State.«$$$$sc_checkGovernanceBoundsGuardianSets_1»,
+    State.«$$$$sc_checkGovernanceBoundsGuardianSets_3», State.«$$$$sc_checkGovernanceBoundsGuardianSets_5»,
+    State.«$$$$sc_checkGovernanceBoundsGuardianSets_7», optionalGuardianSetEqual_eq, lookupGuardianSet_eq,
+    guardianSetMapToList_eq after.guardianSets hafterCount, guardianSetMapToList_eq applied.guardianSets happliedCount,
+    forA_guardianSetEntries_eq, maxWithZero_eq]
+  simp only [VaaGovernance.checkGovernanceBoundsGuardianSets, handCoreState]
+  by_cases hcapacityFails : ¬ (after.guardianSets.entries.length : Int) ≤ GuardianSet.maxStoredGuardianSets
+  · have hhandCapacity : ¬ (handGuardianSets after.guardianSets).length ≤ VaaGovernance.maxStoredGuardianSets := by
+      simp only [handGuardianSets, List.length_map]
+      simp only [GuardianSet.maxStoredGuardianSets, VaaGovernance.maxStoredGuardianSets] at hcapacityFails ⊢
+      omega
+    simp [CheckAgrees, hcapacityFails, hhandCapacity, assertEither, ResultsAgree, VaaGovernance.assertMsg, bind, Except.bind]
+  have hcapacity := Classical.not_not.mp hcapacityFails
+  have hhandCapacity : (handGuardianSets after.guardianSets).length ≤ VaaGovernance.maxStoredGuardianSets := by
+    simp only [handGuardianSets, List.length_map]
+    simp only [GuardianSet.maxStoredGuardianSets, VaaGovernance.maxStoredGuardianSets] at hcapacity ⊢
+    omega
+  simp only [hcapacity, hhandCapacity, decide_true, assertEither, ite_true, VaaGovernance.assertMsg, exceptOk_bind]
+  rw [← mapEntryTuples_abstract after.guardianSets]
+  apply checkAgrees_bind
+  · apply checkAgrees_forEach
+    intro element helement
+    obtain ⟨entry, hentry, rfl⟩ := List.mem_map.mp helement
+    rw [isActiveAt_eq entry.2 now hnow (hafterExpiries entry hentry)]
+    simp only [DamlLF.bindM_ok, handGuardianSets, orderedMapLookup_map]
+    cases hactive : VaaGovernance.isActiveAt (handGuardianSet entry.2) now.microseconds
+    · simp [CheckAgrees, ResultsAgree, bind, Except.bind]
+    · by_cases hpresent : Option.map handGuardianSet (VaaGovernance.OrderedMap.lookup entry.1 applied.guardianSets.entries)
+          = some (handGuardianSet entry.2) <;>
+        simp [CheckAgrees, ResultsAgree, hpresent, bind, Except.bind]
+  · intro message; rfl
+  · simp only []
+    rw [mapEntryTuples_abstract after.guardianSets]
+    have hkeep : ∀ tuple ∈ mapEntryTuples applied.guardianSets,
+        DamlLF.bindM (GuardianSet.isActiveAt tuple._2) (fun atTime => atTime now)
+          = .ok (VaaGovernance.isActiveAt (handGuardianSet tuple._2) now.microseconds) := by
+      intro tuple htuple
+      obtain ⟨entry, hentry, rfl⟩ := List.mem_map.mp htuple
+      exact isActiveAt_eq _ _ hnow (happliedExpiries entry hentry)
+    rw [filterList_eq _ (fun tuple => VaaGovernance.isActiveAt (handGuardianSet tuple._2) now.microseconds) _ hkeep]
+    simp only [DamlLF.bindM_ok]
+    have hactiveCount : ((mapEntryTuples applied.guardianSets).filter
+        (fun tuple => VaaGovernance.isActiveAt (handGuardianSet tuple._2) now.microseconds)).length < DamlLF.defaultFuel := by
+      have := List.length_filter_le (fun tuple : DA.Types.Tuple2 Int GuardianSet.GuardianSet =>
+        VaaGovernance.isActiveAt (handGuardianSet tuple._2) now.microseconds) (mapEntryTuples applied.guardianSets)
+      have htuplesCount : (mapEntryTuples applied.guardianSets).length = applied.guardianSets.entries.length := by
+        simp [mapEntryTuples]
+      omega
+    rw [length_eq _ (by simp only [DamlLF.defaultFuel, DamlLF.int64MaxValue] at hactiveCount ⊢; omega)]
+    simp only [DamlLF.bindM_ok]
+    rw [subInt64_ok _ _ (by simp only [DamlLF.int64MinValue, GuardianSet.maxStoredGuardianSets]; omega)
+      (by simp only [DamlLF.defaultFuel, DamlLF.int64MaxValue, GuardianSet.maxStoredGuardianSets] at hactiveCount ⊢; omega)]
+    simp only [DamlLF.bindM_ok]
+    rw [drop_eq _ _ _ hactiveCount (Int.max_le.mpr ⟨by decide,
+      by simp only [DamlLF.defaultFuel, DamlLF.int64MaxValue, GuardianSet.maxStoredGuardianSets] at hactiveCount ⊢; omega⟩)]
+    simp only [DamlLF.bindM_ok]
+    rw [← mapEntryTuples_abstract applied.guardianSets, List.filter_map, ← List.map_drop, List.length_map]
+    have hdropCount : (max 0 (((mapEntryTuples applied.guardianSets).filter
+          (fun tuple => VaaGovernance.isActiveAt (handGuardianSet tuple._2) now.microseconds)).length
+          - GuardianSet.maxStoredGuardianSets)).toNat
+        = ((mapEntryTuples applied.guardianSets).filter
+          (fun tuple => VaaGovernance.isActiveAt (handGuardianSet tuple._2) now.microseconds)).length
+          - VaaGovernance.maxStoredGuardianSets := by
+      simp only [GuardianSet.maxStoredGuardianSets, VaaGovernance.maxStoredGuardianSets]; omega
+    rw [hdropCount]
+    apply checkAgrees_forEach
+    intro element _
+    simp only [mapEntryTuples_abstract, handGuardianSets, orderedMapLookup_map]
+    by_cases hpresent : Option.map handGuardianSet (VaaGovernance.OrderedMap.lookup element._1 after.guardianSets.entries)
+        = some (handGuardianSet element._2) <;>
+      simp [CheckAgrees, ResultsAgree, hpresent]
+
 end Refinement
