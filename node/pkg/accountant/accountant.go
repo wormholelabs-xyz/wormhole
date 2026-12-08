@@ -599,7 +599,7 @@ func digestBytes(digest string) ([digestLen]byte, error) {
 // processCommittedDigest records a commit or a rejection of a transfer that a Solana backend
 // reports as committed under digest got. The VAA digest always matches. The content digest of
 // the record of the reporting program family also matches. submit_observations commits that
-// digest. It returns true when the digest matches.
+// digest. It returns true only when the digest matches and the commit is the first by that backend.
 //
 // SECURITY: the caller holds pendingTransfersLock.
 // SECURITY: precondition: a Solana backend is enabled, so newPendingEntry set vaaDigest and the record of the family.
@@ -628,8 +628,7 @@ func (acct *Accountant) processCommittedDigest(msgId string, got [32]byte, famil
 
 	if got == pe.vaaDigest || got == record.committedDigest() {
 		acct.logger.Info("acctwatch: pending transfer has been approved", zap.String("msgId", msgId), zap.String("source", source))
-		acct.recordBackendCommitAlreadyLocked(pe, solanaFamilyBackend(family), source)
-		return true
+		return acct.recordBackendCommitAlreadyLocked(pe, solanaFamilyBackend(family), source)
 	}
 
 	digestMismatches.Inc()

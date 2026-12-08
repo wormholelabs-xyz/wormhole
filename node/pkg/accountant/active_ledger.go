@@ -164,17 +164,24 @@ func (acct *Accountant) backendTag(pe *pendingEntry, backend accountantBackend) 
 	return tag
 }
 
-// recordBackendCommitAlreadyLocked records that backend committed pe. A commit by the active
-// ledger publishes pe. A commit by a backend whose outcome is set is a no-op. The caller holds
-// pendingTransfersLock.
-func (acct *Accountant) recordBackendCommitAlreadyLocked(pe *pendingEntry, backend accountantBackend, source string) {
+func backendOutcomeAfterCommit(current backendOutcome) (next backendOutcome, newlyCommitted bool) {
+	if current == backendOutcomePending {
+		return backendOutcomeCommitted, true
+	}
+	return current, false
+}
+
+// recordBackendCommitAlreadyLocked records that backend committed pe and returns true only for
+// the first commit. A commit by the active ledger publishes pe. A commit by a backend whose
+// outcome is set is a no-op. The caller holds pendingTransfersLock.
+func (acct *Accountant) recordBackendCommitAlreadyLocked(pe *pendingEntry, backend accountantBackend, source string) (newlyCommitted bool) {
 	active := acct.isActiveBackend(pe, backend)
 	pe.stateLock.Lock()
-	if pe.state.outcome[backend] != backendOutcomePending {
+	pe.state.outcome[backend], newlyCommitted = backendOutcomeAfterCommit(pe.state.outcome[backend])
+	if !newlyCommitted {
 		pe.stateLock.Unlock()
-		return
+		return false
 	}
-	pe.state.outcome[backend] = backendOutcomeCommitted
 	if active {
 		pe.state.releasedByActiveLedger = true
 		pe.state.releasedAt = time.Now()
@@ -202,6 +209,7 @@ func (acct *Accountant) recordBackendCommitAlreadyLocked(pe *pendingEntry, backe
 		acct.logger.Info("a mirror ledger committed the transfer", zap.String("msgId", pe.msgId), zap.String("source", source))
 	}
 	acct.deleteIfCompleteAlreadyLocked(pe)
+	return true
 }
 
 // recordBackendRejectionAlreadyLocked records that backend rejected pe. A rejection by the
