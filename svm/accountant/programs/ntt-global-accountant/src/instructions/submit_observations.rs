@@ -1,11 +1,11 @@
 //! `submit_observations`: NTT quorum tracker over
 //! [`accountant_operational_core::support::quorum`].
 //!
-//! A `(chain, emitter, sequence, guardian_set_index, digest)` pending PDA accumulates
+//! A pending PDA ([`global_accountant_definitions::PendingObservationsKey`]) accumulates
 //! guardian signatures. The quorum-completing observation marks NoReplay, emits the commit
 //! log, applies balances keyed on the sender's hub, and closes the pending PDA. Another
-//! guardian set or another digest uses its own sibling PDA; `close_pending` reclaims the
-//! losers.
+//! guardian set, content digest or source transaction id uses its own sibling PDA;
+//! `close_pending` reclaims the losers.
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::program_error::ProgramError;
