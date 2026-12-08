@@ -1,4 +1,5 @@
 import Refinement.Governance
+import VaaGovernance.GovernanceInvariant
 
 /-! Refinement of the generated `governanceOutcomeFor` against `VaaGovernance.governanceOutcomeFor`. -/
 
@@ -574,5 +575,96 @@ theorem pruneStoredGuardianSets_generated (now : DamlLF.Timestamp) (storedSets :
   rw [htuplesCount]
   simp only [GuardianSet.maxStoredGuardianSets, VaaGovernance.maxStoredGuardianSets]
   omega
+
+/-! ### Abstractions and hypotheses for `governanceOutcomeFor` -/
+
+def handEncodedVaa : Bytes.EncodedVaa → VaaGovernance.EncodedVaa
+  | .EncodedVaa hexText => ⟨hexText⟩
+
+def handMessagePayload : Bytes.MessagePayload → VaaGovernance.MessagePayload
+  | .MessagePayload hexText => ⟨hexText⟩
+
+def handFeeWithdrawal (feeWithdrawal : State.FeeWithdrawalAuthorization) : VaaGovernance.FeeWithdrawalAuthorization :=
+  { guardianGovernance := feeWithdrawal.guardianGovernance.text, amount := feeWithdrawal.amount,
+    recipient := handUniversalAddress feeWithdrawal.recipient, vaaHash := handVaaDigest feeWithdrawal.vaaHash }
+
+def handGovernanceOutcome (outcome : State.GovernanceOutcome) : VaaGovernance.GovernanceOutcome :=
+  { successor := handCoreState outcome.successor, feeWithdrawal := outcome.feeWithdrawal.map handFeeWithdrawal,
+    vaaDigest := handVaaDigest outcome.vaaDigest }
+
+/-- A generated parser result matches a hand parser result: both succeed with abstracted-equal values, or both fail. -/
+def ParseAgrees {α β : Type} (abstraction : α → β) (generated : DamlLF.M α) (hand : Except String β) : Prop :=
+  match generated, hand with
+  | .ok value, .ok handValue => abstraction value = handValue
+  | .error _, .error _ => True
+  | _, _ => False
+
+/-- The generated wire-format parsers agree with the hand-model parsers on every input. -/
+structure GeneratedParsersAgree (parsers : VaaGovernance.WireFormatParsers) : Prop where
+  parseVAA : ∀ encodedVaa,
+    ParseAgrees handVaa (VAA.parseVAA encodedVaa) (parsers.parseVAA (handEncodedVaa encodedVaa))
+  parseGovernance : ∀ payload,
+    ParseAgrees handGovernanceAction (Governance.parseGovernance payload)
+      (parsers.parseGovernance (handMessagePayload payload))
+
+/-- Hand-model stored sets: keys strictly ascending, expiries in the Daml-LF range, count within `bound`. -/
+structure HandGuardianSetsWellFormed (guardianSets : VaaGovernance.OrderedMap VaaGovernance.GuardianSet)
+    (bound : Nat) : Prop where
+  keysAscending : guardianSets.KeysStrictlyAscending
+  expiriesInRange : ∀ entry ∈ guardianSets, ∀ expiry, entry.2.expirationTime = some expiry →
+    TimestampInRange ⟨expiry⟩
+  countWithinBound : guardianSets.length ≤ bound
+
+theorem applyGovernance_keeps_guardianSetsWellFormed (crypto : VaaGovernance.CryptoPrimitives)
+    (before applied : VaaGovernance.CoreState) (now vaaTimestampSeconds : Int) (action : VaaGovernance.GovernanceAction)
+    (bound : Nat) (hbefore : HandGuardianSetsWellFormed before.guardianSets bound)
+    (hexpiry : TimestampInRange ⟨VaaGovernance.expiryOfReplacedGuardianSet now⟩)
+    (happlied : VaaGovernance.applyGovernance crypto before now vaaTimestampSeconds action = .ok applied) :
+    HandGuardianSetsWellFormed applied.guardianSets (bound + 2) := by
+  cases action with
+  | guardianSetUpgrade chain newIndex newKeys =>
+    obtain ⟨_, _, _, _, _, currentSet, _, rfl⟩ :=
+      (VaaGovernance.applyGovernance_guardianSetUpgrade_ok_iff ..).1 happlied
+    refine ⟨VaaGovernance.upgradedGuardianSets_ascending _ _ _ _ _ hbefore.keysAscending, ?_, ?_⟩
+    · intro entry hentry expiry hsome
+      rcases VaaGovernance.OrderedMap.mem_insert _ _ _ _ hentry with hnew | hrest
+      · subst hnew; simp [VaaGovernance.upgradedGuardianSet] at hsome
+      · rcases VaaGovernance.OrderedMap.mem_insert _ _ _ _ hrest with hreplaced | hstored
+        · subst hreplaced; simp only [Option.some.injEq] at hsome; subst hsome; exact hexpiry
+        · exact hbefore.expiriesInRange entry hstored expiry hsome
+    · have hfirst := VaaGovernance.OrderedMap.length_insert_le before.guardianSetIndex
+        { currentSet with expirationTime := some (VaaGovernance.expiryOfReplacedGuardianSet now) } before.guardianSets
+      have hsecond := VaaGovernance.OrderedMap.length_insert_le newIndex
+        (VaaGovernance.upgradedGuardianSet before newKeys)
+        (before.guardianSets.insert before.guardianSetIndex
+          { currentSet with expirationTime := some (VaaGovernance.expiryOfReplacedGuardianSet now) })
+      simp only [VaaGovernance.upgradedGuardianSets]
+      have := hbefore.countWithinBound
+      omega
+  | setMessageFee chain fee =>
+    obtain ⟨_, _, rfl⟩ := (VaaGovernance.applyGovernance_setMessageFee_ok_iff ..).1 happlied
+    exact ⟨hbefore.keysAscending, hbefore.expiriesInRange, by have := hbefore.countWithinBound; (try simp only at this ⊢); omega⟩
+  | transferFees chain amount recipient =>
+    obtain ⟨_, rfl⟩ := (VaaGovernance.applyGovernance_transferFees_ok_iff ..).1 happlied
+    exact ⟨hbefore.keysAscending, hbefore.expiriesInRange, by have := hbefore.countWithinBound; (try simp only at this ⊢); omega⟩
+  | contractUpgrade chain newContract =>
+    obtain ⟨_, rfl⟩ := (VaaGovernance.applyGovernance_contractUpgrade_ok_iff ..).1 happlied
+    exact ⟨hbefore.keysAscending, hbefore.expiriesInRange, by have := hbefore.countWithinBound; (try simp only at this ⊢); omega⟩
+
+theorem generatedGuardianSetsFacts (guardianSets : DamlLF.GenMap Int GuardianSet.GuardianSet) (bound : Nat)
+    (hfacts : HandGuardianSetsWellFormed (handGuardianSets guardianSets) bound) :
+    VaaGovernance.OrderedMap.KeysStrictlyAscending guardianSets.entries ∧
+      GuardianSetExpiriesInRange guardianSets ∧ guardianSets.entries.length ≤ bound := by
+  refine ⟨?_, ?_, ?_⟩
+  · have := hfacts.keysAscending
+    simpa [VaaGovernance.OrderedMap.KeysStrictlyAscending, handGuardianSets, List.map_map, Function.comp_def]
+      using this
+  · intro entry hentry expiry hsome
+    have hmember : (entry.1, handGuardianSet entry.2) ∈ handGuardianSets guardianSets :=
+      List.mem_map.mpr ⟨entry, hentry, rfl⟩
+    have := hfacts.expiriesInRange _ hmember expiry.microseconds (by simp [handGuardianSet, hsome])
+    exact this
+  · have := hfacts.countWithinBound
+    simpa [handGuardianSets] using this
 
 end Refinement
