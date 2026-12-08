@@ -1,6 +1,7 @@
 package accountant
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -303,15 +304,51 @@ func (acct *Accountant) publishPendingGaugesAlreadyLocked() {
 	mirrorPendingTransfers.Set(float64(acct.releasedEntryCount))
 }
 
+// hasMirroredFamily is valid only after Start sets the Solana backends.
+func (acct *Accountant) hasMirroredFamily() bool {
+	return (acct.wormchainBaseEnabled() && acct.solanaEnabled()) || (acct.wormchainNttEnabled() && acct.solanaNttEnabled())
+}
+
+// mirrorExpiry blocks only on pendingTransfersLock, so a hung audit query cannot stall it.
+func (acct *Accountant) mirrorExpiry(ctx context.Context) error {
+	return acct.expireStalledMirrorsEvery(ctx, auditInterval)
+}
+
+func (acct *Accountant) expireStalledMirrorsEvery(ctx context.Context, interval time.Duration) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			acct.expireStalledMirrors()
+		}
+	}
+}
+
+func isMirrorStalled(releasedByActiveLedger bool, releasedAt time.Time, now time.Time) bool {
+	return releasedByActiveLedger && now.Sub(releasedAt) > maxMirrorPendingAfterRelease
+}
+
+func outcomeAfterMirrorExpiry(outcome backendOutcome) backendOutcome {
+	if outcome == backendOutcomePending {
+		return backendOutcomeMirrorTimedOut
+	}
+	return outcome
+}
+
 // expireStalledMirrors times out the mirror of each transfer released more than
 // maxMirrorPendingAfterRelease ago, and deletes the transfer. It grabs the lock.
 func (acct *Accountant) expireStalledMirrors() {
+	now := time.Now()
 	acct.pendingTransfersLock.Lock()
 	defer acct.pendingTransfersLock.Unlock()
 
 	for _, pe := range acct.pendingTransfers {
 		pe.stateLock.Lock()
-		stalled := pe.state.releasedByActiveLedger && time.Since(pe.state.releasedAt) > maxMirrorPendingAfterRelease
+		stalled := isMirrorStalled(pe.state.releasedByActiveLedger, pe.state.releasedAt, now)
 		pe.stateLock.Unlock()
 		if !stalled {
 			continue
@@ -319,9 +356,7 @@ func (acct *Accountant) expireStalledMirrors() {
 		for _, backend := range acct.coveringBackends(pe) {
 			pe.stateLock.Lock()
 			timedOut := pe.state.outcome[backend] == backendOutcomePending
-			if timedOut {
-				pe.state.outcome[backend] = backendOutcomeMirrorTimedOut
-			}
+			pe.state.outcome[backend] = outcomeAfterMirrorExpiry(pe.state.outcome[backend])
 			pe.stateLock.Unlock()
 			if timedOut {
 				mirrorTimeouts.WithLabelValues(acct.backendTag(pe, backend)).Inc()

@@ -593,3 +593,85 @@ func TestDecideAccountantStartup(t *testing.T) {
 	}
 	assert.Equal(t, 288, caseCount)
 }
+
+// hangingAuditWormchainConn blocks every query until its context ends.
+type hangingAuditWormchainConn struct {
+	AuditMockWormchainConn
+	queryEntered chan struct{}
+}
+
+func (c *hangingAuditWormchainConn) SubmitQuery(ctx context.Context, _ string, _ []byte) ([]byte, error) {
+	select {
+	case c.queryEntered <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestMirrorExpiryRunsWhileWormchainAuditQueryHangs(t *testing.T) {
+	f := activeLedgerFamilies()[0]
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	acct, _, msgChan := newSolanaTestAccountant(t, ctx, f.withActiveLedger(LedgerSolana))
+	pe := submitTestPendingTransfer(t, acct, f.transfer(t, 81))
+	require.True(t, reportSolanaDigest(acct, f, pe, pe.vaaDigest))
+	require.Len(t, msgChan, 1)
+	pe.stateLock.Lock()
+	pe.state.releasedAt = time.Now().Add(-maxMirrorPendingAfterRelease - time.Hour)
+	pe.stateLock.Unlock()
+
+	hangingConn := &hangingAuditWormchainConn{queryEntered: make(chan struct{}, 1)}
+	acct.wormchainConn = hangingConn
+	auditDone := make(chan struct{})
+	go func() {
+		defer close(auditDone)
+		acct.runAudit(ctx)
+	}()
+	select {
+	case <-hangingConn.queryEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the wormchain audit did not reach its query")
+	}
+	acct.pendingTransfersLock.Lock()
+	_, presentDuringAudit := acct.pendingTransfers[pe.msgId]
+	acct.pendingTransfersLock.Unlock()
+	assert.True(t, presentDuringAudit, "the wormchain audit leaves mirror expiry to its own runnable")
+
+	timeoutsBefore := testutil.ToFloat64(mirrorTimeouts.WithLabelValues(f.wormchainTag))
+	go func() { _ = acct.expireStalledMirrorsEvery(ctx, 10*time.Millisecond) }()
+	require.Eventually(t, func() bool {
+		acct.pendingTransfersLock.Lock()
+		defer acct.pendingTransfersLock.Unlock()
+		_, present := acct.pendingTransfers[pe.msgId]
+		return !present
+	}, 5*time.Second, 10*time.Millisecond)
+
+	assert.Equal(t, backendOutcomeMirrorTimedOut, pe.backendOutcome(backendWormchain))
+	assert.Equal(t, 1.0, testutil.ToFloat64(mirrorTimeouts.WithLabelValues(f.wormchainTag))-timeoutsBefore)
+	acct.pendingTransfersLock.Lock()
+	assert.Equal(t, 0, acct.releasedEntryCount)
+	acct.pendingTransfersLock.Unlock()
+	cancel()
+	<-auditDone
+}
+
+func TestIsMirrorStalled(t *testing.T) {
+	releasedAt := time.Unix(1_700_000_000, 0)
+	assert.False(t, isMirrorStalled(false, releasedAt, releasedAt.Add(maxMirrorPendingAfterRelease+time.Hour)))
+	assert.False(t, isMirrorStalled(true, releasedAt, releasedAt.Add(maxMirrorPendingAfterRelease)))
+	assert.True(t, isMirrorStalled(true, releasedAt, releasedAt.Add(maxMirrorPendingAfterRelease+time.Nanosecond)))
+}
+
+func TestOutcomeAfterMirrorExpiry(t *testing.T) {
+	cases := map[backendOutcome]backendOutcome{
+		backendOutcomePending:        backendOutcomeMirrorTimedOut,
+		backendOutcomeCommitted:      backendOutcomeCommitted,
+		backendOutcomeRejected:       backendOutcomeRejected,
+		backendOutcomeMirrorTimedOut: backendOutcomeMirrorTimedOut,
+	}
+	for outcome, want := range cases {
+		assert.Equal(t, want, outcomeAfterMirrorExpiry(outcome))
+		assert.Equal(t, want, outcomeAfterMirrorExpiry(outcomeAfterMirrorExpiry(outcome)))
+	}
+}

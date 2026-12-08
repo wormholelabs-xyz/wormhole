@@ -177,8 +177,6 @@ func (acct *Accountant) solanaAudit(ctx context.Context, b *solanaBackend) error
 
 // runAudit is the entry point for the wormchain audits of the pending transfer map. It creates a temporary map of all pending transfers and invokes the main audit function.
 func (acct *Accountant) runAudit(ctx context.Context) {
-	acct.expireStalledMirrors()
-
 	if acct.wormchainBaseEnabled() {
 		knownPendingTransferMap := acct.createAuditMap(false)
 		acct.logger.Debug("in AuditPendingTransfers: starting base audit", zap.Int("numPending", numPendingEntries(knownPendingTransferMap)))

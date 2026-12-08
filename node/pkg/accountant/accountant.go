@@ -391,6 +391,12 @@ func (acct *Accountant) Start(ctx context.Context) error {
 		}
 	}
 
+	if acct.env != common.AccountantMock && acct.env != common.GoTest && acct.hasMirroredFamily() {
+		if err := supervisor.Run(ctx, "acctmirrorexpiry", common.WrapWithScissors(acct.mirrorExpiry, "acctmirrorexpiry")); err != nil {
+			return fmt.Errorf("failed to start mirror expiry worker: %w", err)
+		}
+	}
+
 	return nil
 }
 
