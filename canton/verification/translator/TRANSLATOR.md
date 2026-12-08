@@ -102,6 +102,9 @@ The runner does these steps:
 6. It changes one Daml outcome and makes sure that step 5 fails.
 7. It runs 47 NTT cases on the Daml Script IDE ledger.
 8. It runs the same NTT cases through the generated Lean. Then it compares the outcomes and does a mutation check.
+9. It runs 24 NTT choice steps on the Daml Script IDE ledger and records each transaction tree.
+10. It runs the same steps through the generated Lean ledger runtime. It compares the outcomes and the transaction trees with step 9.
+11. It disables the pin at `Manager.daml:540` in a copy of the generated Lean. Then it makes sure that step 10 fails.
 
 The runner builds the NTT DAR from a copy of `NTT_CANTON_DIR`.
 It writes nothing to that directory.
@@ -116,6 +119,8 @@ Results on core 0.15.0 and NTT 0.13.0:
 | Core mutation check | Step 5 fails as expected. |
 | NTT cases | 47 of 47 agree (27 decoded, 20 rejected). |
 | NTT mutation check | Step 8 fails as expected. |
+| NTT choice steps | 24 of 24 agree (17 accepted, 7 rejected, 189 tree lines). |
+| Generated-Lean pin mutation | Step 10 fails as expected. |
 
 The choice scenarios use `ParseAndVerifyVAA`, `SubmitGovernance` and `VerifyAndConsume`.
 They include bad signatures, a short quorum, unsorted indices, an expired set, a replay, a wrong namespace and a wrong consumer.
@@ -125,6 +130,29 @@ The NTT cases use six wire codecs and four amount conversions.
 The codecs are NativeTokenTransfer, NttManagerMessage, WormholeTransceiverMessage, NTT governance, TransceiverRegistration and TransceiverInit.
 The conversions are `trimToDecimals`, `untrimToDecimals`, `untrimToDecimal` and `trimmedToDecimal`.
 Each case compares the encoded hex, the `Show` text, the error message and the Decimal text.
+
+The NTT choice steps are in `ChoiceScenarios.daml` and `Differential/NttChoices.lean`.
+They use these choices:
+
+- `RegisterManager` and `RegisterManagerByVaa`;
+- `SetPeer`, `SetFactory`, `SetFactoryByVaa`, `ProposeAdminTransfer` and `AcceptAdminTransferByVaa`;
+- `Transfer` in lock mode and in burn mode;
+- `Release`, `Mint` and `ConsolidateCustody`.
+
+Seven steps make each load-bearing pin reject:
+
+| Pin | Step |
+| --- | --- |
+| `Manager.daml:419` | `Release` with a ledger of a different manager. |
+| `Manager.daml:540` | `Release` from an emitter that is not the peer transceiver. |
+| `Manager.daml:627` | `SetPeer` with an emitter of a different manager. |
+| `Manager.daml:935` | `SetFactoryByVaa` with a factory that is not canonical. |
+| `Manager.daml:1005` | `Transfer` with an emitter of a different manager. |
+| `Manager.daml:1274` | `Mint` with a deposit pre-approval of a different manager. |
+| `Cip56.daml:109` | `Transfer` with the guardian governance party as sender. |
+
+Each tree line gives the depth, the created template or the exercised template and choice.
+The last step compares the balances of all coins, ledgers and managers.
 
 ## Refinement status
 
@@ -189,6 +217,38 @@ The hypotheses of `applyGovernance_refines` are:
 The Daml-LF length builtin counts with Int64 addition.
 The text and list bounds make sure that this count does not overflow.
 
+### NTT child actions
+
+`Refinement/NttLedgerEmits.lean` relates generated NTT choices to `Emits` in `lean/DamlLedger/DamlLedger/Conformance.lean`.
+`Refinement/UpdateRun.lean` gives run lemmas for the `Update` monad.
+Each lemma splits a successful run of a composite into successful runs of its parts.
+
+| Theorem | Statement | Status |
+| --- | --- | --- |
+| `credit_refines_emits` | A successful `LockedLedger.Credit` run logs one `LockedLedger` creation. `Emits` allows this child (`ledgerSucceeds`). | Proven. |
+| `debit_refines_emits` | The same property for `LockedLedger.Debit`. | Proven. |
+| `setCustodyHoldings_refines_emits` | The same property for `LockedLedger.SetCustodyHoldings`. | Proven. |
+| `recordConsolidation_refines_emits` | The same property for `LockedLedger.RecordConsolidation`. | Proven. |
+| `setAdmin_refines_emits` | The same property for `LockedLedger.SetAdmin`. The new admin is the choice argument. | Proven. |
+| `ledgerChoiceControllers` | The generated controllers of the five choices are the guardian governance party. The model gives the same controllers. | Proven. |
+
+The conclusion `RecreatesLedgerWithinEmits` states these facts:
+
+- the run adds exactly one event to the log;
+- the event creates a `LockedLedger` with the guardian governance party as its only signatory;
+- the new contract keeps the guardian governance party and the manager address;
+- the abstract creation satisfies `Emits` for the abstract choice.
+
+The hypotheses are:
+
+- the generated body, applied to the contract id, the payload and the argument, gives an action;
+- the action runs to a result on the ledger state.
+
+The abstraction maps parties with `partyCode` and manager addresses with `addressCode`.
+The theorems apply to all values of these two maps.
+`AxiomAuditNtt.lean` audits these theorems.
+The core and NTT generated trees share structure names, so one file cannot import the two trees.
+
 The proof gates are:
 
 - no `sorry`, `admit`, `native_decide` or `axiom` declaration;
@@ -224,8 +284,15 @@ They do not prove them.
    The post-checks use the `Eq` dictionaries of `Party`, `InstrumentId`, `Optional Int` and `GuardianSet`.
    The proof also needs a hypothesis that the generated `parseVAA` and `parseGovernance` agree with `WireFormatParsers`.
 3. The ledger model in `Ledger.lean` does not model hosting, disclosure or party replication.
-4. NTT has no refinement theorem.
-5. The NTT differential covers pure functions only. NTT template choices have no differential scenario.
+4. Only the five `LockedLedger` choices have an `Emits` refinement theorem.
+   These choices hold guardian governance authority and have no proof yet:
+   - `DepositPreapproval.Deposit`;
+   - `NttManager.Transfer`, `Release`, `Mint` and `ConsolidateCustody`;
+   - `NttManager.SetPeer`, `SetFactory`, `SetFactoryByVaa`, `AcceptAdminTransfer` and `AcceptAdminTransferByVaa`;
+   - `NttManager.TopUpCustody`, `ReplaceCustodyByDonation`, `ReplaceCustodyHoldings` and `AdoptCustodyHoldings`;
+   - `NttGovernance.RegisterManager` and `RegisterManagerByVaa`.
+   A proof for these choices needs run lemmas for `exercise`, `fetch` and the interface choices.
+5. The NTT choice differential has no step for `TopUpCustody`, `ReplaceCustodyByDonation`, `ReplaceCustodyHoldings`, `AdoptCustodyHoldings` and `SetPaused`.
 6. A Daml `error` stops the whole Daml Script. The differential cannot include such a case, for example a `configEpoch` of 2^63.
 7. Fuel is an upper bound on recursion depth. A run that hits the bound gives `outOfFuel`, and Canton gives a result.
    No differential scenario reaches the bound.

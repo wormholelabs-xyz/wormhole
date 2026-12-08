@@ -8,6 +8,9 @@
 #   6. Mutation check: a changed Daml outcome must make step 5 fail.
 #   7. Run the NTT codec and amount cases on the Daml Script IDE ledger.
 #   8. Run the same cases through the generated NTT, compare the outcome lines, and check a mutated outcome fails.
+#   9. Run the NTT choice steps on the Daml Script IDE ledger: outcomes, transaction trees, final state.
+#  10. Replay the same steps through the generated NTT choices and compare.
+#  11. Mutation check: disable the Manager.daml:540 pin in a copy of the generated Lean; step 10 must fail.
 # Needs python3, dpm and lake. Build the core DAR first: `cd canton && dpm build --all`.
 # The NTT DAR is built from a copy of NTT_CANTON_DIR (the canton/ folder of the NTT branch; its ntt/ and dars/).
 # LEAN_BIN, DPM_BIN and NTT_CANTON_DIR override the defaults.
@@ -95,4 +98,29 @@ if (cd "$LEAN_DIR" && PATH="$LEAN_PATH" lake env lean --run Differential/NttPayl
   exit 1
 fi
 echo "mutated NTT outcome detected"
+
+echo "== 9. NTT choice steps on the Daml Script IDE ledger"
+"$DPM_BIN" script --dar "$work_dir/ntt-canton/ntt-translator-differential/.daml/dist/ntt-translator-differential-0.1.0.dar" \
+  --script-name TranslatorNttDifferential.ChoiceScenarios:runNttChoiceScenarios --ide-ledger \
+  --output-file "$work_dir/ntt-choice-run.json" > "$work_dir/ntt-choice-script.log" 2>&1 \
+  || { tail -20 "$work_dir/ntt-choice-script.log" >&2; exit 1; }
+
+echo "== 10. NTT choice steps through the generated Lean"
+(cd "$LEAN_DIR" && PATH="$LEAN_PATH" lake env lean --run Differential/NttChoices.lean "$work_dir/ntt-choice-run.json") | tail -1
+
+echo "== 11. generated-Lean pin mutation"
+readonly MUTANT_LEAN_DIR="$work_dir/mutant/verification/translator/lean"
+mkdir -p "$(dirname "$MUTANT_LEAN_DIR")"
+cp -R "$LEAN_DIR" "$MUTANT_LEAN_DIR"
+ln -s "$CANTON_DIR/verification/lean" "$work_dir/mutant/verification/lean"
+python3 -I "$DIFFERENTIAL_DIR/mutate_generated_pin.py" "$MUTANT_LEAN_DIR/Generated/Ntt"
+(cd "$MUTANT_LEAN_DIR" && PATH="$LEAN_PATH" lake build Generated 2>&1 | tail -1)
+if (cd "$MUTANT_LEAN_DIR" && PATH="$LEAN_PATH" lake env lean --run Differential/NttChoices.lean "$work_dir/ntt-choice-run.json") \
+  > "$work_dir/ntt-mutant.log" 2>&1; then
+  echo "FAIL: the NTT choice comparison accepted generated Lean with the Manager.daml:540 pin disabled" >&2
+  exit 1
+fi
+grep -q "FAIL reject Release wrong emitter (Manager.daml:540): Lean 'accepted'" "$work_dir/ntt-mutant.log" \
+  || { echo "FAIL: the pin mutation failed for another reason" >&2; tail -5 "$work_dir/ntt-mutant.log" >&2; exit 1; }
+echo "disabled pin detected"
 echo "translator differential run passed"

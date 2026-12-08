@@ -74,7 +74,7 @@ def setupFixture : DamlLF.M (Fixture × DamlLF.LedgerState) := do
   let rootPrefix ← parseHexTextOrFail Bytes.«$$fHexEncodedValueDigestNibblePrefix» ""
   let emptyConsumed ← LF_daml_stdlib_3_7_3_dcdd7130.DA.Set.empty Bytes.DigestNibbleSuffix
   let replayRoot : Replay.ReplayNode := ⟨relayer, guardianGovernance, "forged", rootPrefix, emptyConsumed⟩
-  let genesis : DamlLF.LedgerState := ⟨[], 0, ⟨0⟩⟩
+  let genesis : DamlLF.LedgerState := { activeContracts := [], nextContractId := 0, ledgerTime := ⟨0⟩ }
   let (coreStateCid, afterCoreState) ← submitAs [guardianGovernance, feeCustody] (State.CoreState.«$create» coreState) genesis
   let (governanceNodeCid, afterNode) ←
     submitAs [guardianGovernance] (Replay.GuardianGovernanceReplayNode.«$create» governanceNode) afterCoreState

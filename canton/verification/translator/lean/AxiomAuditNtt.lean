@@ -1,0 +1,21 @@
+import Refinement.NttLedgerEmits
+
+/-! Axiom audit of the NTT refinement theorems. The core and NTT generated trees share structure names, so one file
+cannot import both. -/
+
+#print axioms Refinement.UpdateRun.bindM_ok
+#print axioms Refinement.UpdateRun.pureM_ok
+#print axioms Refinement.UpdateRun.bind_ok
+#print axioms Refinement.UpdateRun.ofM_join_ok
+#print axioms Refinement.UpdateRun.createStored_ok
+#print axioms Refinement.UpdateRun.createTemplate_ok
+#print axioms Refinement.NttLedger.assertUpdateMsg_run_keeps_state
+#print axioms Refinement.NttLedger.ledgerSignatories
+#print axioms Refinement.NttLedger.ledgerCreate_ok
+#print axioms Refinement.NttLedger.recreation_within_emits
+#print axioms Refinement.NttLedger.setAdmin_refines_emits
+#print axioms Refinement.NttLedger.setCustodyHoldings_refines_emits
+#print axioms Refinement.NttLedger.recordConsolidation_refines_emits
+#print axioms Refinement.NttLedger.credit_refines_emits
+#print axioms Refinement.NttLedger.debit_refines_emits
+#print axioms Refinement.NttLedger.ledgerChoiceControllers

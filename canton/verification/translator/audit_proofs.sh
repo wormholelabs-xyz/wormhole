@@ -16,17 +16,22 @@ if grep -rnE "$forbidden_pattern" --include='*.lean' "$lean_dir/DamlLF" "$lean_d
 fi
 
 cd "$lean_dir"
-audit_output="$(lake env lean AxiomAudit.lean)"
-echo "$audit_output"
-theorem_count="$(grep -c '^#print axioms' AxiomAudit.lean)"
-reported_count="$(grep -c 'depends on axioms\|does not depend on any axioms' <<<"$audit_output" || true)"
-if [[ "$theorem_count" != "$reported_count" ]]; then
-  echo "FAIL: expected $theorem_count axiom reports, got $reported_count" >&2
-  exit 1
-fi
-if grep 'depends on axioms' <<<"$audit_output" | sed 's/.*\[\(.*\)\]/\1/' | tr ',' '\n' | sed 's/ //g' \
-    | grep -vxE 'propext|Classical.choice|Quot.sound'; then
-  echo "FAIL: axiom outside propext, Classical.choice, Quot.sound" >&2
-  exit 1
-fi
+total_count=0
+for audit_file in AxiomAudit.lean AxiomAuditNtt.lean; do
+  audit_output="$(lake env lean "$audit_file")"
+  echo "$audit_output"
+  theorem_count="$(grep -c '^#print axioms' "$audit_file")"
+  reported_count="$(grep -c 'depends on axioms\|does not depend on any axioms' <<<"$audit_output" || true)"
+  if [[ "$theorem_count" != "$reported_count" ]]; then
+    echo "FAIL: $audit_file: expected $theorem_count axiom reports, got $reported_count" >&2
+    exit 1
+  fi
+  if grep 'depends on axioms' <<<"$audit_output" | sed 's/.*\[\(.*\)\]/\1/' | tr ',' '\n' | sed 's/ //g' \
+      | grep -vxE 'propext|Classical.choice|Quot.sound'; then
+    echo "FAIL: $audit_file: axiom outside propext, Classical.choice, Quot.sound" >&2
+    exit 1
+  fi
+  total_count=$((total_count + theorem_count))
+done
+theorem_count="$total_count"
 echo "PASS: $theorem_count theorems, no forbidden axioms or proof escapes"

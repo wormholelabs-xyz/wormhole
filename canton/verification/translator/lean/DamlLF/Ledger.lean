@@ -18,10 +18,24 @@ structure StoredContract where
   observers : List Party
   deriving Repr, Inhabited
 
+/-- A transaction tree event, as the Daml transaction tree shows it. Fetches are not events. -/
+inductive LoggedEventKind where
+  | created (templateId : String) (signatories : List Party) (payload : Value)
+  /-- `templateId` is the template of the exercised contract, also for an interface choice. -/
+  | exercised (templateId choiceName : String) (consuming : Bool) (controllers : List Party)
+  deriving Repr, Inhabited
+
+/-- An event with its depth: the number of enclosing exercises. Pre-order. -/
+structure LoggedEvent where
+  depth : Nat
+  kind : LoggedEventKind
+  deriving Repr, Inhabited
+
 structure LedgerState where
   activeContracts : List (Nat × StoredContract)
   nextContractId : Nat
   ledgerTime : Timestamp
+  events : List LoggedEvent := []
   deriving Inhabited
 
 /-- An update of a foreign implementation: gets the authorizers, threads the ledger state. -/
@@ -39,6 +53,8 @@ abbrev ForeignTable := String → String → Option ForeignInterfaceInstance
 structure UpdateContext where
   authorizers : List Party
   foreign : ForeignTable
+  /-- The number of enclosing exercises. -/
+  depth : Nat := 0
 
 /-- Daml-LF `Update`. A definition, not an abbreviation, so that instances on `Update α` are found. -/
 def Update (α : Type) : Type := ReaderT UpdateContext (StateT LedgerState M) α
@@ -82,6 +98,13 @@ def getTime : Update Timestamp := fun _ state => pure (state.ledgerTime, state)
 def withAuthorizers {α : Type} (parties : List Party) (body : Update α) : Update α :=
   fun context state => body { context with authorizers := parties } state
 
+/-- Runs a choice body: its authorizers, one level deeper. -/
+def withBodyAuthorizers {α : Type} (parties : List Party) (body : Update α) : Update α :=
+  fun context state => body { context with authorizers := parties, depth := context.depth + 1 } state
+
+def logEvent (kind : LoggedEventKind) : Update Unit := fun context state =>
+  pure ((), { state with events := state.events ++ [⟨context.depth, kind⟩] })
+
 def runForeign {α : Type} (foreignUpdate : ForeignUpdate α) : Update α :=
   fun context state => foreignUpdate context.authorizers state
 
@@ -108,6 +131,7 @@ def createStored (stored : StoredContract) : Update Nat := do
   if stored.signatories.isEmpty then fail (.noSignatories stored.templateId)
   else
     requireAuthorized s!"create {stored.templateId}" stored.signatories
+    logEvent (.created stored.templateId stored.signatories stored.payload)
     fun _ state =>
       let contractId := state.nextContractId
       pure (contractId, { state with
@@ -156,10 +180,11 @@ def exerciseTemplate {α β ρ : Type} [DamlType α] (templateId choiceName : St
       if controllerParties.isEmpty then fail (.authorizationFailed s!"{templateId}.{choiceName}: no controllers")
       else
         requireAuthorized s!"exercise {templateId}.{choiceName}" controllerParties
+        logEvent (.exercised templateId choiceName consuming controllerParties)
         if consuming then archive contractId.raw
         let signatoryParties ← ofM (signatories payload)
         let action ← ofM (bindM (body contractId) fun withThis => bindM (withThis payload) fun withArgument => withArgument argument)
-        withAuthorizers (dedupParties (signatoryParties ++ controllerParties)) action
+        withBodyAuthorizers (dedupParties (signatoryParties ++ controllerParties)) action
 
 /-- An interface value of a stored contract whose template is outside the generated program. -/
 def foreignInterfaceValue (interfaceId : String) (stored : StoredContract) : Update InterfaceValue := do
@@ -199,9 +224,10 @@ def exerciseInterfaceChoice {β ρ : Type} (interfaceId choiceName : String) (co
   if controllerParties.isEmpty then fail (.authorizationFailed s!"{interfaceId}.{choiceName}: no controllers")
   else
     requireAuthorized s!"exercise {interfaceId}.{choiceName}" controllerParties
+    logEvent (.exercised stored.templateId choiceName consuming controllerParties)
     if consuming then archive contractId.raw
     let action ← ofM (bindM (body contractId) fun withThis => bindM (withThis interfaceValue) fun withArgument => withArgument argument)
-    withAuthorizers (dedupParties (stored.signatories ++ controllerParties)) action
+    withBodyAuthorizers (dedupParties (stored.signatories ++ controllerParties)) action
 
 /-- `to_interface`: the interface value of a payload of a generated template. -/
 def templateInterfaceValue {α : Type} [DamlType α] (templateId : String) (signatories observers : α → M (List Party))
@@ -269,7 +295,7 @@ def tryCatch {ρ : Type} (body : Update ρ) (handler : AnyException → M (Optio
 /-- A top-level submission: `update` runs with the `actAs` parties as authorizers. Failure leaves `state` unchanged. -/
 def runSubmission {α : Type} (actAs : List Party) (foreign : ForeignTable) (update : Update α) (state : LedgerState) :
     M (α × LedgerState) :=
-  update ⟨actAs, foreign⟩ state
+  update { authorizers := actAs, foreign } state
 
 /-- The foreign table with no instances: every interface value comes from a generated template. -/
 def noForeignInstances : ForeignTable := fun _ _ => none

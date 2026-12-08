@@ -6,6 +6,11 @@ defaultTargets = ["DamlLF", "Generated", "Differential", "Refinement"]
 name = "VaaGovernance"
 path = "../../lean/VaaGovernance"
 
+# Phase 2 Part B authorization model: the target of the NTT child-action refinement.
+[[require]]
+name = "DamlLedger"
+path = "../../lean/DamlLedger"
+
 [[require]]
 name = "ReplayRegistry"
 path = "../../lean/ReplayRegistry"
