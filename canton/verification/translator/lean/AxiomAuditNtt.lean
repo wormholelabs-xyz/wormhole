@@ -56,3 +56,4 @@ cannot import both. -/
 #print axioms Refinement.NttPins.ranOk_asserted
 #print axioms Refinement.NttPins.setPeer_publishes_on_own_transceiver
 #print axioms Refinement.NttPins.setPeerByVaa_publishes_on_own_transceiver
+#print axioms Refinement.NttPins.transfer_publishes_on_own_transceiver

@@ -118,4 +118,19 @@ theorem setPeerByVaa_publishes_on_own_transceiver (self : ContractId GeneratedMa
     refine ⟨_, by assumption, ?_⟩
     close_asserted_conjunction
 
+theorem transfer_publishes_on_own_transceiver (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.Transfer) :
+    ComputedChildrenWithin (PublishesOnOwnTransceiver this)
+      (managerChoiceAction Manager.NttManager.«$choice_Transfer».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_Transfer».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [PublishesOnOwnTransceiver, emitterTemplateId]; done)
+  all_goals
+    simp only [PublishesOnOwnTransceiver]
+    intro _ _
+    harvest_facts
+    refine ⟨_, by assumption, ?_⟩
+    close_asserted_conjunction
+
 end Refinement.NttPins
