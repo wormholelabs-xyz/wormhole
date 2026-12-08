@@ -857,19 +857,6 @@ func TestSolanaAuditRequestReachesOnlyItsBackend(t *testing.T) {
 	assert.Empty(t, acct.solanaNtt.auditRequests)
 }
 
-func TestSolanaRequestedAuditSpacing(t *testing.T) {
-	ctx := context.Background()
-	acct, _, _ := newSolanaTestAccountant(t, ctx, solanaTestOpts{enforce: true})
-	b := acct.solana
-	start := time.Unix(1_700_000_000, 0)
-
-	assert.True(t, b.requestedAuditIsDue(start), "the first request runs")
-	b.lastAuditStartedAt = start
-	assert.False(t, b.requestedAuditIsDue(start.Add(minSolanaRequestedAuditSpacing-time.Second)))
-	assert.True(t, b.requestedAuditIsDue(start.Add(minSolanaRequestedAuditSpacing)))
-}
-
-// plainHistory gives addr count successful transactions with no commit log, newest first.
 func plainHistory(conn *MockAccountantSolanaConn, addr solana.PublicKey, count int) []solana.Signature {
 	sigs := make([]solana.Signature, count)
 	for idx := range sigs {

@@ -265,21 +265,25 @@ func commitLogSearchGuardianSetIndices(current uint32, state solanaPendingAccoun
 }
 
 // runSolanaAudit reconciles the pending transfer map against the Solana accountant.
-func (acct *Accountant) runSolanaAudit(ctx context.Context, b *solanaBackend) {
+func (acct *Accountant) runSolanaAudit(ctx context.Context, b *solanaBackend) solanaAuditOutcome {
 	if b == nil {
 		acct.logger.Error("unable to audit the solana accountant, the backend is not configured")
-		return
+		return solanaAuditFinished
 	}
 
 	gs, index, err := acct.guardianIndex()
+	if errors.Is(err, errGuardianSetNotLoaded) {
+		acct.logger.Warn("the guardian set is not loaded, the solana audit will retry", zap.String("backend", b.tag), zap.Duration("retry", guardianSetNotLoadedAuditRetry))
+		return solanaAuditAwaitsGuardianSet
+	}
 	if err != nil {
 		acct.logger.Error("unable to audit the solana accountant", zap.String("backend", b.tag), zap.Error(err))
-		return
+		return solanaAuditFinished
 	}
 	// SECURITY: the index is inside the 128-bit signature bitmap.
 	if index >= pendingObservationsMaxGuardians {
 		acct.logger.Error("unable to audit the solana accountant, guardian index is outside the signature bitmap", zap.String("backend", b.tag), zap.Int("guardianIndex", index))
-		return
+		return solanaAuditFinished
 	}
 	guardianIndex := uint8(index) // #nosec G115 -- bounded above
 
@@ -291,6 +295,7 @@ func (acct *Accountant) runSolanaAudit(ctx context.Context, b *solanaBackend) {
 	acct.auditSolanaProgramPendingAccounts(ctx, b, gs.Index, guardianIndex, own, reconciled)
 	b.historyCursors.rotate()
 	acct.logger.Debug("in AuditPendingTransfers: finished solana audit")
+	return solanaAuditFinished
 }
 
 func (acct *Accountant) publishSolanaFeePayerBalance(ctx context.Context, b *solanaBackend) {
