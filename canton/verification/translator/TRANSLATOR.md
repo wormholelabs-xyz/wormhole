@@ -138,6 +138,9 @@ Each case compares the encoded hex, the `Show` text, the error message and the D
 | `Refinement.generatedConsume_rejects_malformed_digest_text` | A digest text that is not 64 lowercase hex characters gets the malformed-digest `Left`. | Proven. |
 | `Refinement.exists_digest_of_wellFormed_digest_text` | Each digest text of 64 lowercase hex characters is `hexOf` of a 64-nibble list. | Proven. |
 | `Refinement.generated_split_has_16_children_and_cover` | A generated split gives 16 children. One child has the covering prefix. | Proven. |
+| `Refinement.applyGovernance_refines` | For each of the four governance actions, the generated `applyGovernance` agrees with the hand model `VaaGovernance.applyGovernance`. See the outcome relation below. | Proven. |
+| `Refinement.checkGuardianAddressesAreWellFormed_agrees`, `checkGuardianSetMembersAreWellFormed_agrees`, `guardianSetMembersWithKnownKeys_agrees` | The generated guardian set checks and the key lookup agree with the hand model. | Proven. |
+| Governance outcome | The generated `governanceOutcomeFor` against `VaaGovernance.governanceOutcomeFor`. | Open. |
 
 The abstraction of `consumeDigestIntoTrieNode_refines` is as follows:
 
@@ -154,7 +157,7 @@ The hypotheses of `consumeDigestIntoTrieNode_refines` are:
 - `SuffixesAreSorted`: the suffix list is in ascending `Text` order. Each `DA.Set` value has this order.
 - The digest has at most 2^63 - 1 nibbles. `T.length` gives an `Int64`, and Daml also fails on longer text.
 - The node has at most 999999 suffixes. `Set.toList` uses `zip`, and the translator fuel is 1000000.
-  A node that the trie can reach holds at most 128 suffixes, but no theorem proves this bound.
+  Part D (`part-d/lean`, `node_holds_at_most_190`) proves that a reachable node holds at most 190 suffixes.
 
 The hypotheses of `verifyVAA_refines` are:
 
@@ -167,6 +170,24 @@ The hypotheses of `verifyVAA_refines` are:
 
 The theorem ignores error messages.
 The hand model uses shorter messages than the Daml code.
+
+`applyGovernance_refines` uses the relation `OutcomeAgrees`:
+
+- when the hand model accepts, the generated code returns `Right` with a state;
+- the function `handCoreState` maps that state to the state of the hand model;
+- when the hand model rejects, the generated code returns `Left` or a Daml-LF error.
+
+The hypotheses of `applyGovernance_refines` are:
+
+- `GeneratedCryptoAgrees crypto`, as for `verifyVAA_refines`;
+- `ApplyGovernanceInputsInRange`, which applies only to a guardian set upgrade:
+  - the current guardian set index plus 1 is in the Int64 range;
+  - the time of the call and the expiry of the replaced set are in the Daml-LF range;
+  - the count of new guardian keys and each address length are at most the Int64 maximum;
+  - each stored public key length is at most the Int64 maximum.
+
+The Daml-LF length builtin counts with Int64 addition.
+The text and list bounds make sure that this count does not overflow.
 
 The proof gates are:
 
@@ -198,7 +219,10 @@ They do not prove them.
    `consumeDigestIntoTrieNode` has a refinement theorem.
    The two pure checks of `createTrieConsumeResult` have a proof.
    The `create` and `archive` steps of the choice bodies have no proof.
-2. Governance application (`applyGovernance`, `governanceOutcomeFor`) has no refinement theorem.
+2. `governanceOutcomeFor` has no refinement theorem. `applyGovernance` is proven.
+   A proof needs lemmas for `pruneStoredGuardianSets`, `currentGuardianSetOf` and the three post-checks.
+   The post-checks use the `Eq` dictionaries of `Party`, `InstrumentId`, `Optional Int` and `GuardianSet`.
+   The proof also needs a hypothesis that the generated `parseVAA` and `parseGovernance` agree with `WireFormatParsers`.
 3. The ledger model in `Ledger.lean` does not model hosting, disclosure or party replication.
 4. NTT has no refinement theorem.
 5. The NTT differential covers pure functions only. NTT template choices have no differential scenario.

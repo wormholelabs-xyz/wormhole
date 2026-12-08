@@ -1,5 +1,6 @@
 import Refinement.VerifyVaa
 import Refinement.TrieConsume
+import Refinement.Governance
 
 /-! Axiom audit of the refinement theorems. Run with `lake env lean AxiomAudit.lean`. -/
 
@@ -58,3 +59,72 @@ import Refinement.TrieConsume
 #print axioms Refinement.exists_digest_of_wellFormed_digest_text
 #print axioms Refinement.hand_split_has_16_children_and_cover
 #print axioms Refinement.generated_split_has_16_children_and_cover
+#print axioms Refinement.equal_of_lawfulKeyOrder
+#print axioms Refinement.insertEntries_spec
+#print axioms Refinement.lookupEntries_insert
+#print axioms Refinement.mapFromList_eq
+#print axioms Refinement.lastPairValue_cons
+#print axioms Refinement.mapFromListEntries_spec
+#print axioms Refinement.length_eq_distinctElementCount
+#print axioms Refinement.keysAscending_nodup
+#print axioms Refinement.foldl_all
+#print axioms Refinement.isLowercaseHexCodePoint_char
+#print axioms Refinement.lowercaseHexCodePoints_eq
+#print axioms Refinement.checkIsLowercaseHex_eq
+#print axioms Refinement.textLength_eq
+#print axioms Refinement.notEqualInt_eq
+#print axioms Refinement.guardianAddressHexCheck_eq
+#print axioms Refinement.eftInt_eq
+#print axioms Refinement.zip_eq
+#print axioms Refinement.forA_positionedAddresses_eq
+#print axioms Refinement.zeroGuardianAddress_eq
+#print axioms Refinement.notEqualGuardianAddress_eq
+#print axioms Refinement.guardianAddressOrder_lawful
+#print axioms Refinement.handGuardianAddress_injective
+#print axioms Refinement.guardianAddressSetSize_eq
+#print axioms Refinement.positionedAddressCheck_agrees
+#print axioms Refinement.positionsFromZero_eq
+#print axioms Refinement.zipPositions_abstract
+#print axioms Refinement.mem_zipWith_second
+#print axioms Refinement.checkGuardianAddressesAreWellFormed_agrees
+#print axioms Refinement.take_apply
+#print axioms Refinement.takeTwoCharacters_eq
+#print axioms Refinement.joinFirstTwo_eq_iff
+#print axioms Refinement.eqTextDictionary_eq
+#print axioms Refinement.eqGuardianPublicKeyDictionary_eq
+#print axioms Refinement.guardianPublicKeyHexCheck_eq
+#print axioms Refinement.memberAddresses_eq
+#print axioms Refinement.forA_positionedMembers_eq
+#print axioms Refinement.membersPositionsFromZero_eq
+#print axioms Refinement.positionedMemberCheck_agrees
+#print axioms Refinement.guardianCount_of_addressesWellFormed
+#print axioms Refinement.checkGuardianSetMembersAreWellFormed_agrees
+#print axioms Refinement.foldrCons_eq
+#print axioms Refinement.listBind_eq
+#print axioms Refinement.knownKeyPairs_eq
+#print axioms Refinement.foldrMap_eq
+#print axioms Refinement.handKnownKeyPairs_eq
+#print axioms Refinement.lookupLastEntryForAddress_eq
+#print axioms Refinement.guardianSetMembersWithKnownKeys_agrees
+#print axioms Refinement.guardianAddressesOf_eq
+#print axioms Refinement.equalList_guardianAddresses
+#print axioms Refinement.guardianAddressListEqual_eq
+#print axioms Refinement.insertIntEntries_eq
+#print axioms Refinement.lookupIntEntries_eq
+#print axioms Refinement.deleteIntEntries_eq
+#print axioms Refinement.orderedMapInsert_map
+#print axioms Refinement.orderedMapLookup_map
+#print axioms Refinement.orderedMapDelete_map
+#print axioms Refinement.replacedSetExpiry_eq
+#print axioms Refinement.alterGuardianSets_present
+#print axioms Refinement.alterGuardianSets_absent
+#print axioms Refinement.insertGuardianSet_eq
+#print axioms Refinement.applyGovernance_setMessageFee
+#print axioms Refinement.applyGovernance_transferFees
+#print axioms Refinement.applyGovernance_contractUpgrade
+#print axioms Refinement.lastPairValue_mem
+#print axioms Refinement.knownKeyPairs_mem
+#print axioms Refinement.guardianSetValues_eq
+#print axioms Refinement.handGuardianSetValues_eq
+#print axioms Refinement.applyGovernance_guardianSetUpgrade
+#print axioms Refinement.applyGovernance_refines
