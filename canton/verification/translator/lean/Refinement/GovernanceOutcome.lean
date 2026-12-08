@@ -667,4 +667,223 @@ theorem generatedGuardianSetsFacts (guardianSets : DamlLF.GenMap Int GuardianSet
   · have := hfacts.countWithinBound
     simpa [handGuardianSets] using this
 
+/-! ### `governanceOutcomeFor` -/
+
+theorem handVaa_fields (vaa : VAA.VAA) :
+    (handVaa vaa).guardianSetIndex = vaa.guardianSetIndex ∧ (handVaa vaa).emitterChain = vaa.emitterChain ∧
+      (handVaa vaa).timestamp = vaa.timestamp ∧ (handVaa vaa).emitterAddress = handEmitterAddress vaa.emitterAddress ∧
+      (handVaa vaa).payload = handMessagePayload vaa.payload ∧ (handVaa vaa).hash = handVaaDigest vaa.hash := by
+  obtain ⟨version, guardianSetIndex, signatures, timestamp, nonce, emitterChain, emitterAddress, sequence,
+    consistencyLevel, payload, body, hash⟩ := vaa
+  refine ⟨rfl, rfl, rfl, ?_, ?_, rfl⟩
+  · cases emitterAddress; rfl
+  · cases payload; rfl
+
+def generatedGovernanceOutcomeFor (before : State.CoreState) (now : DamlLF.Timestamp) (encodedVaa : Bytes.EncodedVaa) :
+    DamlLF.M (Either String State.GovernanceOutcome) :=
+  DamlLF.bindM (DamlLF.bindM (State.governanceOutcomeFor before) (fun atTime => atTime now))
+    (fun withVaa => withVaa encodedVaa)
+
+/-- Bound on the stored guardian set count: two inserts and the fuel of the map and list builtins stay in range. -/
+def storedGuardianSetCountBound : Nat := 999990
+
+/-- Input bounds the generated `governanceOutcomeFor` needs. -/
+structure GovernanceOutcomeInputsInRange (before : State.CoreState) (now : DamlLF.Timestamp)
+    (encodedVaa : Bytes.EncodedVaa) : Prop where
+  nowInRange : TimestampInRange now
+  expiryInRange : TimestampInRange ⟨VaaGovernance.expiryOfReplacedGuardianSet now.microseconds⟩
+  storedSetsWellFormed : HandGuardianSetsWellFormed (handGuardianSets before.guardianSets) storedGuardianSetCountBound
+  vaaInRange : ∀ vaa, VAA.parseVAA encodedVaa = .ok vaa → ∀ currentSet,
+    VaaGovernance.OrderedMap.lookup before.guardianSetIndex before.guardianSets.entries = some currentSet →
+      VerifyVaaInputsInRange currentSet vaa now
+  actionInRange : ∀ vaa action, VAA.parseVAA encodedVaa = .ok vaa → Governance.parseGovernance vaa.payload = .ok action →
+    ApplyGovernanceInputsInRange before now action
+
+theorem exists_error_of_ne_ok {handCheck : Except String Unit} (hfails : ¬handCheck = .ok ()) :
+    ∃ failure, handCheck = .error failure := by
+  cases handCheck with
+  | error failure => exact ⟨failure, rfl⟩
+  | ok => exact absurd rfl hfails
+
+/-- Entries the generated `pruneStoredGuardianSets` keeps. -/
+def prunedGuardianSetEntries (now : DamlLF.Timestamp) (storedSets : DamlLF.GenMap Int GuardianSet.GuardianSet) :
+    List (Int × GuardianSet.GuardianSet) :=
+  (storedSets.entries.filter (fun entry => VaaGovernance.isActiveAt (handGuardianSet entry.2) now.microseconds)).drop
+    ((storedSets.entries.filter
+      (fun entry => VaaGovernance.isActiveAt (handGuardianSet entry.2) now.microseconds)).length
+      - VaaGovernance.maxStoredGuardianSets)
+
+theorem prunedGuardianSetEntries_sublist (now : DamlLF.Timestamp)
+    (storedSets : DamlLF.GenMap Int GuardianSet.GuardianSet) :
+    (prunedGuardianSetEntries now storedSets).Sublist storedSets.entries :=
+  (List.drop_sublist _ _).trans List.filter_sublist
+
+theorem handGuardianSets_pruned (now : DamlLF.Timestamp) (storedSets : DamlLF.GenMap Int GuardianSet.GuardianSet)
+    (hsorted : VaaGovernance.OrderedMap.KeysStrictlyAscending storedSets.entries) :
+    handGuardianSets ⟨prunedGuardianSetEntries now storedSets⟩
+      = VaaGovernance.pruneStoredGuardianSets now.microseconds (handGuardianSets storedSets) := by
+  have hhandSorted : VaaGovernance.OrderedMap.KeysStrictlyAscending (handGuardianSets storedSets) := by
+    simpa [VaaGovernance.OrderedMap.KeysStrictlyAscending, handGuardianSets, List.map_map, Function.comp_def]
+      using hsorted
+  rw [VaaGovernance.pruneStoredGuardianSets_eq _ _ hhandSorted]
+  simp [prunedGuardianSetEntries, handGuardianSets, List.filter_map, Function.comp_def, List.map_drop]
+
+theorem governanceOutcomeFor_refines (crypto : VaaGovernance.CryptoPrimitives) (hcrypto : GeneratedCryptoAgrees crypto)
+    (parsers : VaaGovernance.WireFormatParsers) (hparsers : GeneratedParsersAgree parsers)
+    (before : State.CoreState) (now : DamlLF.Timestamp) (encodedVaa : Bytes.EncodedVaa)
+    (hrange : GovernanceOutcomeInputsInRange before now encodedVaa) :
+    OutcomeAgrees handGovernanceOutcome (generatedGovernanceOutcomeFor before now encodedVaa)
+      (VaaGovernance.governanceOutcomeFor crypto parsers (handCoreState before) now.microseconds
+        (handEncodedVaa encodedVaa)) := by
+  have hparseVaa := hparsers.parseVAA encodedVaa
+  simp only [generatedGovernanceOutcomeFor, State.governanceOutcomeFor, DamlLF.pureM_eq, DamlLF.bindM_ok]
+  simp only [VaaGovernance.governanceOutcomeFor]
+  cases hgeneratedVaa : VAA.parseVAA encodedVaa with
+  | error failure =>
+    cases hhandVaa : parsers.parseVAA (handEncodedVaa encodedVaa) with
+    | error message => simp [OutcomeAgrees, bind, Except.bind]
+    | ok handVaaValue => simp [ParseAgrees, hgeneratedVaa, hhandVaa] at hparseVaa
+  | ok vaa =>
+  have hhandVaa : parsers.parseVAA (handEncodedVaa encodedVaa) = .ok (handVaa vaa) := by
+    cases hhand : parsers.parseVAA (handEncodedVaa encodedVaa) <;> simp_all [ParseAgrees]
+  obtain ⟨hindexField, hchainField, htimestampField, haddressField, hpayloadField, hhashField⟩ := handVaa_fields vaa
+  simp only [hhandVaa, DamlLF.bindM_ok, bind, Except.bind, hindexField, hchainField, htimestampField, haddressField,
+    hpayloadField, hhashField]
+  simp only [DA.Internal.Prelude.«$$c$u003e$u003e$u003d1», DamlLF.pureM_eq, DamlLF.bindM_ok, assertMsgEitherWithMessage_eq,
+    State.«$$$$sc_governanceOutcomeFor_1», State.«$$$$sc_governanceOutcomeFor_2», State.«$$$$sc_governanceOutcomeFor_3»,
+    DamlLF.Builtin.equal_int, emitterAddressEqual_eq, VaaGovernance.assertMsg, handCoreState]
+  by_cases hindexFails : vaa.guardianSetIndex ≠ before.guardianSetIndex
+  · simp [hindexFails, assertEither, OutcomeAgrees]
+  have hindex := Classical.not_not.mp hindexFails
+  simp only [hindex, decide_true, assertEither, ite_true, beq_self_eq_true]
+  have hhandLookup := orderedMapLookup_map handGuardianSet before.guardianSetIndex before.guardianSets.entries
+  cases hcurrent : VaaGovernance.OrderedMap.lookup before.guardianSetIndex before.guardianSets.entries with
+  | none =>
+    obtain ⟨failure, hfailure⟩ := currentGuardianSetOf_absent before hcurrent
+    simp [hfailure, OutcomeAgrees, VaaGovernance.currentGuardianSetOf, handGuardianSets, hhandLookup,
+      hcurrent, DamlLF.bindM]
+  | some currentSet =>
+  have hhandCurrent : VaaGovernance.currentGuardianSetOf (handCoreState before) = .ok (handGuardianSet currentSet) := by
+    simp [VaaGovernance.currentGuardianSetOf, handCoreState, handGuardianSets, hhandLookup, hcurrent, pure, Except.pure]
+  simp only [handCoreState] at hhandCurrent
+  obtain ⟨verifyResult, hverify, hverifyAgree⟩ :=
+    verifyVAA_refines crypto hcrypto currentSet vaa now (hrange.vaaInRange vaa hgeneratedVaa currentSet hcurrent)
+  simp only [currentGuardianSetOf_present before currentSet hcurrent, DamlLF.bindM_ok, hverify, hhandCurrent]
+  rcases verifyResult with verifyError | ⟨⟨⟩⟩
+  · cases hhandVerify : VaaGovernance.verifyVAA crypto (handGuardianSet currentSet) (handVaa vaa) now.microseconds with
+    | error => simp [OutcomeAgrees]
+    | ok => simp [ResultsAgree, hhandVerify] at hverifyAgree
+  simp only [hverifyAgree.mp rfl]
+  by_cases hchainFails : vaa.emitterChain ≠ before.governanceChainId
+  · simp [hchainFails, OutcomeAgrees]
+  have hchain := Classical.not_not.mp hchainFails
+  simp only [hchain, decide_true, ite_true, beq_self_eq_true]
+  by_cases haddressFails : handEmitterAddress vaa.emitterAddress ≠ handEmitterAddress before.governanceContract
+  · simp [haddressFails, OutcomeAgrees]
+  have haddress := Classical.not_not.mp haddressFails
+  simp only [haddress, decide_true, ite_true, beq_self_eq_true]
+  have hparseAction := hparsers.parseGovernance vaa.payload
+  cases hgeneratedAction : Governance.parseGovernance vaa.payload with
+  | error failure =>
+    cases hhandAction : parsers.parseGovernance (handMessagePayload vaa.payload) with
+    | error message => simp [OutcomeAgrees]
+    | ok handAction => simp [ParseAgrees, hgeneratedAction, hhandAction] at hparseAction
+  | ok action =>
+  have hhandAction : parsers.parseGovernance (handMessagePayload vaa.payload) = .ok (handGovernanceAction action) := by
+    cases hhand : parsers.parseGovernance (handMessagePayload vaa.payload) <;> simp_all [ParseAgrees]
+  simp only [hhandAction, DamlLF.bindM_ok]
+  have happly := applyGovernance_refines crypto hcrypto before now vaa.timestamp action
+    (hrange.actionInRange vaa action hgeneratedVaa hgeneratedAction)
+  have hfoldApply : DamlLF.bindM (DamlLF.bindM (DamlLF.bindM (State.applyGovernance before) fun atTime => atTime now)
+      fun withTimestamp => withTimestamp vaa.timestamp) (fun withAction => withAction action)
+      = generatedApplyGovernance before now vaa.timestamp action := rfl
+  rw [hfoldApply]
+  cases hhandApply : VaaGovernance.applyGovernance crypto (handCoreState before) now.microseconds vaa.timestamp
+      (handGovernanceAction action) with
+  | error message =>
+    have hhandApplyUnfolded := hhandApply
+    simp only [handCoreState] at hhandApplyUnfolded
+    simp only [hhandApplyUnfolded]
+    rw [hhandApply] at happly
+    rcases hgeneratedApply : generatedApplyGovernance before now vaa.timestamp action with failure | applyResult
+    · simp [OutcomeAgrees]
+    cases applyResult with
+    | Left => simp [OutcomeAgrees]
+    | Right => simp [hgeneratedApply, OutcomeAgrees] at happly
+  | ok handApplied =>
+  have hhandApplyUnfolded := hhandApply
+  simp only [handCoreState] at hhandApplyUnfolded
+  simp only [hhandApplyUnfolded]
+  rw [hhandApply] at happly
+  rcases hgeneratedApply : generatedApplyGovernance before now vaa.timestamp action with failure | applyResult
+  · simp [hgeneratedApply, OutcomeAgrees] at happly
+  cases applyResult with
+  | Left => simp [hgeneratedApply, OutcomeAgrees] at happly
+  | Right applied =>
+  simp only [hgeneratedApply, OutcomeAgrees] at happly
+  subst happly
+  have happliedHand : HandGuardianSetsWellFormed (handGuardianSets applied.guardianSets) (storedGuardianSetCountBound + 2) :=
+    applyGovernance_keeps_guardianSetsWellFormed crypto (handCoreState before) (handCoreState applied) now.microseconds
+      vaa.timestamp (handGovernanceAction action) storedGuardianSetCountBound hrange.storedSetsWellFormed
+      hrange.expiryInRange hhandApply
+  obtain ⟨happliedSorted, happliedExpiries, happliedCount⟩ := generatedGuardianSetsFacts applied.guardianSets _ happliedHand
+  have happliedFuel : applied.guardianSets.entries.length < DamlLF.defaultFuel := by
+    simp only [storedGuardianSetCountBound, DamlLF.defaultFuel] at happliedCount ⊢
+    omega
+  have hprune : DamlLF.bindM (State.pruneStoredGuardianSets now) (fun pruneOf => pruneOf applied.guardianSets)
+      = .ok ⟨prunedGuardianSetEntries now applied.guardianSets⟩ :=
+    pruneStoredGuardianSets_generated now applied.guardianSets hrange.nowInRange happliedExpiries happliedFuel
+      happliedSorted
+  simp only [hprune, DamlLF.bindM_ok]
+  have hprunedSublist := prunedGuardianSetEntries_sublist now applied.guardianSets
+  have hsuccessorHand : handCoreState { applied with guardianSets := ⟨prunedGuardianSetEntries now applied.guardianSets⟩ }
+      = { handCoreState applied with
+          guardianSets := VaaGovernance.pruneStoredGuardianSets now.microseconds (handCoreState applied).guardianSets } := by
+    simp only [handCoreState, handGuardianSets_pruned now applied.guardianSets happliedSorted]
+  obtain ⟨keepsResult, hkeeps, hkeepsAgree⟩ := checkGovernanceKeepsGenesisFields_agrees before
+    { applied with guardianSets := ⟨prunedGuardianSetEntries now applied.guardianSets⟩ }
+  rw [hsuccessorHand] at hkeepsAgree
+  simp only [handCoreState] at hkeepsAgree
+  simp only [hkeeps, DamlLF.bindM_ok]
+  simp only [handCoreState]
+  cases keepsResult with
+  | Left message =>
+    simp only [ResultsAgree, reduceCtorEq, false_iff] at hkeepsAgree
+    obtain ⟨failure, hfailure⟩ := exists_error_of_ne_ok hkeepsAgree
+    simp [hfailure, OutcomeAgrees]
+  | Right =>
+  rw [hkeepsAgree.mp rfl]
+  obtain ⟨feeResult, hfee, hfeeAgree⟩ := checkOnlySetMessageFeeChangesTheMessageFee_agrees before
+    { applied with guardianSets := ⟨prunedGuardianSetEntries now applied.guardianSets⟩ } action vaa.timestamp
+  rw [hsuccessorHand] at hfeeAgree
+  simp only [handCoreState] at hfeeAgree
+  simp only [hfee, DamlLF.bindM_ok]
+  cases feeResult with
+  | Left message =>
+    simp only [ResultsAgree, reduceCtorEq, false_iff] at hfeeAgree
+    obtain ⟨failure, hfailure⟩ := exists_error_of_ne_ok hfeeAgree
+    simp [hfailure, OutcomeAgrees]
+  | Right =>
+  rw [hfeeAgree.mp rfl]
+  have hsuccessorExpiries : GuardianSetExpiriesInRange ⟨prunedGuardianSetEntries now applied.guardianSets⟩ :=
+    fun entry hentry => happliedExpiries entry (hprunedSublist.subset hentry)
+  have hsuccessorFuel : (prunedGuardianSetEntries now applied.guardianSets).length < DamlLF.defaultFuel :=
+    Nat.lt_of_le_of_lt hprunedSublist.length_le happliedFuel
+  obtain ⟨boundsResult, hbounds, hboundsAgree⟩ := checkGovernanceBoundsGuardianSets_agrees applied
+    { applied with guardianSets := ⟨prunedGuardianSetEntries now applied.guardianSets⟩ } now hrange.nowInRange
+    happliedExpiries hsuccessorExpiries happliedFuel hsuccessorFuel
+  rw [hsuccessorHand] at hboundsAgree
+  simp only [handCoreState] at hboundsAgree
+  simp only [hbounds, DamlLF.bindM_ok]
+  cases boundsResult with
+  | Left message =>
+    simp only [ResultsAgree, reduceCtorEq, false_iff] at hboundsAgree
+    obtain ⟨failure, hfailure⟩ := exists_error_of_ne_ok hboundsAgree
+    simp [hfailure, OutcomeAgrees]
+  | Right =>
+  rw [hboundsAgree.mp rfl]
+  cases action <;> simp [DA.Types.«$$WRight», OutcomeAgrees, handGovernanceOutcome, handCoreState, handFeeWithdrawal,
+    handGovernanceAction, VaaGovernance.feeWithdrawalFor, pure, Except.pure, hhashField,
+    handGuardianSets_pruned now applied.guardianSets happliedSorted]
+
 end Refinement
