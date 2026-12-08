@@ -30,6 +30,13 @@ const (
 	IndexRebuildReasonReadPartyRehosted IndexRebuildReason = "read_party_rehosted"
 )
 
+// Resnapshot comparison duration buckets: 1 s to 4096 s, above the 15 min snapshot read timeout.
+const (
+	resnapshotComparisonDurationFirstBucketSeconds = 1
+	resnapshotComparisonDurationBucketFactor       = 2
+	resnapshotComparisonDurationBucketCount        = 13
+)
+
 // NewMetricsRegistry returns a registry with the disclosure metrics of served, the Go runtime metrics and the process
 // metrics. Each call returns a separate registry; the counters are shared by every registry of the process.
 func (served *ServedIndex) NewMetricsRegistry() (*prometheus.Registry, error) {
@@ -94,7 +101,7 @@ func (collector servedIndexMetricsCollector) Describe(descs chan<- *prometheus.D
 		indexSkippedReplayNodeCreatesDesc, indexEvictedReplayNodesDesc, indexReserveExceededDesc, indexReadinessDesc, serviceReadinessDesc, ledgerLagSecondsDesc, streamConnectedDesc,
 		ledgerLagOffsetsDesc, readPartyHostedDesc,
 	} {
-		descs <- desc
+		descs <- desc //nolint:channelcheck // Prometheus Collector contract: Describe sends on the registry's channel
 	}
 }
 
@@ -102,7 +109,7 @@ func (collector servedIndexMetricsCollector) Describe(descs chan<- *prometheus.D
 func (collector servedIndexMetricsCollector) Collect(metrics chan<- prometheus.Metric) {
 	snapshot := collector.served.readMetricsSnapshot()
 	gauge := func(desc *prometheus.Desc, gaugeValue float64, labelValues ...string) {
-		metrics <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, gaugeValue, labelValues...)
+		metrics <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, gaugeValue, labelValues...) //nolint:channelcheck // Prometheus Collector contract: Collect sends on the registry's channel
 	}
 	gauge(indexUsedBytesDesc, float64(snapshot.indexStatus.UsedBytes))
 	gauge(indexByteCapBytesDesc, float64(snapshot.indexStatus.ByteCapBytes))
@@ -184,11 +191,10 @@ var (
 		Name: "wormhole_canton_disclosure_resnapshot_comparison_running",
 		Help: "1 while a background resnapshot comparison runs, also after a cancel until its read ends",
 	})
-	// Buckets from 1 s to 4096 s, above the 15 min snapshot read timeout.
 	resnapshotComparisonDurationHistogram = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name:    "wormhole_canton_disclosure_resnapshot_comparison_duration_seconds",
 		Help:    "Duration of each background resnapshot comparison, from its start to the end of its goroutine",
-		Buckets: prometheus.ExponentialBuckets(1, 2, 13),
+		Buckets: prometheus.ExponentialBuckets(resnapshotComparisonDurationFirstBucketSeconds, resnapshotComparisonDurationBucketFactor, resnapshotComparisonDurationBucketCount),
 	})
 	snapshotReplayNodeTruncationsCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "wormhole_canton_disclosure_snapshot_replay_node_truncations_total",

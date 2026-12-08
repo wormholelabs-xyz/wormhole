@@ -227,7 +227,7 @@ func (session *ledgerFollowSession) startResnapshotComparison(ctx context.Contex
 	writer := session.writer
 	go func() {
 		defer close(comparison.done)
-		comparison.outcome <- writer.readAndDecideResnapshotOutcome(comparisonCtx, frozen)
+		comparison.outcome <- writer.readAndDecideResnapshotOutcome(comparisonCtx, frozen) //nolint:channelcheck // capacity 1, one send per comparison
 	}()
 	session.comparison = comparison
 	resnapshotComparisonRunningGauge.Set(1)

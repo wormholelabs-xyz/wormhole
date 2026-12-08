@@ -58,7 +58,7 @@ const (
 	// ServiceReadinessStatusReadPartyRehosted: the read party is hosted again, or hosted after an unknown hosting, and a
 	// replacement index read after that is not yet served.
 	ServiceReadinessStatusReadPartyRehosted ServiceReadinessStatus = "read_party_rehosted"
-	serviceReadinessStatusIndexPrefix                              = "index_"
+	serviceReadinessStatusIndexPrefix       string                 = "index_"
 )
 
 // ServiceReadiness is a point-in-time copy of the service state that /v1/readyz reports.
@@ -122,6 +122,9 @@ func (readiness ServiceReadiness) IsReady() bool {
 	switch readiness.Status() {
 	case ServiceReadinessStatusReady, ServiceReadinessStatusReadyByteCapReached, ServiceReadinessStatusReadyFullReadEndedEarly:
 		return true
+	case ServiceReadinessStatusBootstrapping, ServiceReadinessStatusStreamDisconnected, ServiceReadinessStatusLedgerLagAboveBound,
+		ServiceReadinessStatusReadPartyNotHosted, ServiceReadinessStatusReadPartyHostingUnknown, ServiceReadinessStatusReadPartyRehosted:
+		return false
 	default:
 		return false
 	}

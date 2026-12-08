@@ -98,7 +98,7 @@ func TestDecideResnapshotOutcome(t *testing.T) {
 	nodeWithOtherBlob := frozenNode
 	nodeWithOtherBlob.createdEventBlob = testBlob(9, testReplayNodeBlobBytes)
 	otherNode := newTestReplayNodeContract(t, 2, testNamespace, "b", testReplayNodeBlobBytes)
-	comparable := newBootstrappedTestIndex(t, testLargeIndexByteCap, frozenNode).freezeForResnapshot()
+	comparableFrozenState := newBootstrappedTestIndex(t, testLargeIndexByteCap, frozenNode).freezeForResnapshot()
 	fullReadProbe := newEarlyFullReadEndTestIndex(t, frozenNode).freezeForResnapshot()
 	snapshotOf := func(contracts ...IndexedCoreContract) convertedResnapshotRead {
 		return convertedResnapshotRead{replayNodeTruncation: cantonclient.ReplayNodeTruncationNone, contracts: append(testGenesisSingletons(t), contracts...)}
@@ -142,20 +142,20 @@ func TestDecideResnapshotOutcome(t *testing.T) {
 		{name: "full read probe ends early with a singleton content mismatch", frozen: fullReadProbe,
 			snapshot: earlyEndedSnapshotOf(entryCeiling, singletonsWithAnotherFirstBlob), expectedKind: resnapshotOutcomeNoAction,
 			expectComparison: true, expectedContentMismatch: 1},
-		{name: "comparison read ends early with equal singletons and a held node", frozen: comparable,
+		{name: "comparison read ends early with equal singletons and a held node", frozen: comparableFrozenState,
 			snapshot: earlyEndedSnapshotOf(fullReadDeadline, genesisSingletons, frozenNode), expectedKind: resnapshotOutcomeNoAction, expectComparison: true},
-		{name: "comparison read ends early before the held node", frozen: comparable,
+		{name: "comparison read ends early before the held node", frozen: comparableFrozenState,
 			snapshot: earlyEndedSnapshotOf(entryCeiling, genesisSingletons), expectedKind: resnapshotOutcomeNoAction, expectComparison: true},
-		{name: "comparison read ends early with a received node missing from the index", frozen: comparable,
+		{name: "comparison read ends early with a received node missing from the index", frozen: comparableFrozenState,
 			snapshot: earlyEndedSnapshotOf(entryCeiling, genesisSingletons, otherNode), expectedKind: resnapshotOutcomeSuspendAndRebuild,
 			expectedReason: IndexRebuildReasonResnapshotDifference, expectComparison: true, expectedMissingFromIndex: 1},
-		{name: "comparison read ends early with a received node content mismatch", frozen: comparable,
+		{name: "comparison read ends early with a received node content mismatch", frozen: comparableFrozenState,
 			snapshot: earlyEndedSnapshotOf(entryCeiling, genesisSingletons, nodeWithOtherBlob), expectedKind: resnapshotOutcomeNoAction,
 			expectComparison: true, expectedContentMismatch: 1},
-		{name: "comparison read ends early with a singleton stale in the index", frozen: comparable,
+		{name: "comparison read ends early with a singleton stale in the index", frozen: comparableFrozenState,
 			snapshot: earlyEndedSnapshotOf(fullReadDeadline, singletonsWithoutTheLast, frozenNode), expectedKind: resnapshotOutcomeSuspendAndRebuild,
 			expectedReason: IndexRebuildReasonResnapshotDifference, expectComparison: true, expectedStaleInIndex: 1},
-		{name: "comparison read ends early and repeats a contract id", frozen: comparable,
+		{name: "comparison read ends early and repeats a contract id", frozen: comparableFrozenState,
 			snapshot: earlyEndedSnapshotOf(entryCeiling, genesisSingletons, frozenNode, frozenNode), expectedKind: resnapshotOutcomeRebuild,
 			expectedReason: IndexRebuildReasonResnapshotDifference, expectedErr: ErrSnapshotRepeatsContractID},
 		{name: "early-ended snapshot conversion fails", frozen: fullReadProbe,
@@ -165,19 +165,19 @@ func TestDecideResnapshotOutcome(t *testing.T) {
 			snapshot: convertedResnapshotRead{replayNodeTruncation: cantonclient.ReplayNodeTruncationNone}, expectedKind: resnapshotOutcomeRebuild, expectedReason: IndexRebuildReasonFullReadCompleted},
 		{name: "full read probe completes above the replay node limit", frozen: fullReadProbe,
 			snapshot: convertedResnapshotRead{replayNodeTruncation: cantonclient.ReplayNodeTruncationReplayNodeLimit}, expectedKind: resnapshotOutcomeRebuild, expectedReason: IndexRebuildReasonFullReadCompleted},
-		{name: "snapshot above the replay node limit", frozen: comparable,
+		{name: "snapshot above the replay node limit", frozen: comparableFrozenState,
 			snapshot: convertedResnapshotRead{replayNodeTruncation: cantonclient.ReplayNodeTruncationReplayNodeLimit}, expectedKind: resnapshotOutcomeRebuild, expectedReason: IndexRebuildReasonSnapshotReplayNodeLimit},
-		{name: "snapshot conversion fails", frozen: comparable,
+		{name: "snapshot conversion fails", frozen: comparableFrozenState,
 			snapshot:     convertedResnapshotRead{replayNodeTruncation: cantonclient.ReplayNodeTruncationNone, conversionErr: conversionErr},
 			expectedKind: resnapshotOutcomeRebuild, expectedReason: IndexRebuildReasonResnapshotDifference, expectedErr: ErrDuplicateCreate},
-		{name: "snapshot repeats a contract id", frozen: comparable, snapshot: snapshotOf(frozenNode, frozenNode),
+		{name: "snapshot repeats a contract id", frozen: comparableFrozenState, snapshot: snapshotOf(frozenNode, frozenNode),
 			expectedKind: resnapshotOutcomeRebuild, expectedReason: IndexRebuildReasonResnapshotDifference, expectedErr: ErrSnapshotRepeatsContractID},
-		{name: "snapshot matches", frozen: comparable, snapshot: snapshotOf(frozenNode), expectedKind: resnapshotOutcomeNoAction, expectComparison: true},
-		{name: "content mismatch only", frozen: comparable, snapshot: snapshotOf(nodeWithOtherBlob), expectedKind: resnapshotOutcomeNoAction,
+		{name: "snapshot matches", frozen: comparableFrozenState, snapshot: snapshotOf(frozenNode), expectedKind: resnapshotOutcomeNoAction, expectComparison: true},
+		{name: "content mismatch only", frozen: comparableFrozenState, snapshot: snapshotOf(nodeWithOtherBlob), expectedKind: resnapshotOutcomeNoAction,
 			expectComparison: true, expectedContentMismatch: 1},
-		{name: "contract missing from the index", frozen: comparable, snapshot: snapshotOf(frozenNode, otherNode), expectedKind: resnapshotOutcomeSuspendAndRebuild,
+		{name: "contract missing from the index", frozen: comparableFrozenState, snapshot: snapshotOf(frozenNode, otherNode), expectedKind: resnapshotOutcomeSuspendAndRebuild,
 			expectedReason: IndexRebuildReasonResnapshotDifference, expectComparison: true, expectedMissingFromIndex: 1},
-		{name: "contract stale in the index", frozen: comparable, snapshot: snapshotOf(), expectedKind: resnapshotOutcomeSuspendAndRebuild,
+		{name: "contract stale in the index", frozen: comparableFrozenState, snapshot: snapshotOf(), expectedKind: resnapshotOutcomeSuspendAndRebuild,
 			expectedReason: IndexRebuildReasonResnapshotDifference, expectComparison: true, expectedStaleInIndex: 1},
 	}
 	for _, testCase := range testCases {
@@ -205,17 +205,17 @@ func TestDecideResnapshotOutcome(t *testing.T) {
 }
 
 func TestDecideResnapshotOutcomeRefusesAMalformedFrozenState(t *testing.T) {
-	comparable := newBootstrappedTestIndex(t, testLargeIndexByteCap).freezeForResnapshot()
+	comparableFrozenState := newBootstrappedTestIndex(t, testLargeIndexByteCap).freezeForResnapshot()
 	snapshot := convertedResnapshotRead{replayNodeTruncation: cantonclient.ReplayNodeTruncationNone}
 	testCases := []struct {
 		name   string
 		frozen frozenResnapshotState
 	}{
 		{name: "unknown variant", frozen: frozenResnapshotState{offset: testBootstrapOffset}},
-		{name: "full read probe with live contracts", frozen: frozenResnapshotState{variant: frozenResnapshotVariantFullReadProbe, liveContractsByID: comparable.liveContractsByID, liveSingletonsByID: comparable.liveSingletonsByID}},
+		{name: "full read probe with live contracts", frozen: frozenResnapshotState{variant: frozenResnapshotVariantFullReadProbe, liveContractsByID: comparableFrozenState.liveContractsByID, liveSingletonsByID: comparableFrozenState.liveSingletonsByID}},
 		{name: "full read probe without live singletons", frozen: frozenResnapshotState{variant: frozenResnapshotVariantFullReadProbe}},
-		{name: "comparable state without live contracts", frozen: frozenResnapshotState{variant: frozenResnapshotVariantComparableState, liveSingletonsByID: comparable.liveSingletonsByID}},
-		{name: "comparable state without live singletons", frozen: frozenResnapshotState{variant: frozenResnapshotVariantComparableState, liveContractsByID: comparable.liveContractsByID}},
+		{name: "comparable state without live contracts", frozen: frozenResnapshotState{variant: frozenResnapshotVariantComparableState, liveSingletonsByID: comparableFrozenState.liveSingletonsByID}},
+		{name: "comparable state without live singletons", frozen: frozenResnapshotState{variant: frozenResnapshotVariantComparableState, liveContractsByID: comparableFrozenState.liveContractsByID}},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -240,9 +240,9 @@ func TestConvertResnapshotReadConvertsOnlyAComparedSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	earlyEndSnapshot, err := cantonclient.CollectActiveCoreContractsWithEarlyFullReadEndForTest(decodedGenesisSnapshot(t, ledger, decodedReplayNodeEvent(1, "a")), guardianGovernance, limit, len(singletonTemplates), cantonclient.ReplayNodeTruncationEntryCeiling)
 	require.NoError(t, err)
-	comparable := newBootstrappedTestIndex(t, testLargeIndexByteCap).freezeForResnapshot()
+	comparableFrozenState := newBootstrappedTestIndex(t, testLargeIndexByteCap).freezeForResnapshot()
 	fullReadProbe := newEarlyFullReadEndTestIndex(t).freezeForResnapshot()
-	otherGuardianGovernance := comparable
+	otherGuardianGovernance := comparableFrozenState
 	otherGuardianGovernance.guardianGovernance = testPartyID(t, testConsumer)
 	testCases := []struct {
 		name                  string
@@ -251,8 +251,8 @@ func TestConvertResnapshotReadConvertsOnlyAComparedSnapshot(t *testing.T) {
 		expectedContractCount int
 		expectConversionErr   bool
 	}{
-		{name: "comparable state, full snapshot", frozen: comparable, snapshot: fullSnapshot, expectedContractCount: len(singletonTemplates) + 1},
-		{name: "comparable state, early end", frozen: comparable, snapshot: earlyEndSnapshot, expectedContractCount: len(singletonTemplates)},
+		{name: "comparable state, full snapshot", frozen: comparableFrozenState, snapshot: fullSnapshot, expectedContractCount: len(singletonTemplates) + 1},
+		{name: "comparable state, early end", frozen: comparableFrozenState, snapshot: earlyEndSnapshot, expectedContractCount: len(singletonTemplates)},
 		{name: "full read probe, full snapshot", frozen: fullReadProbe, snapshot: fullSnapshot},
 		{name: "full read probe, early end", frozen: fullReadProbe, snapshot: earlyEndSnapshot, expectedContractCount: len(singletonTemplates)},
 		{name: "another guardianGovernance", frozen: otherGuardianGovernance, snapshot: fullSnapshot, expectConversionErr: true},
@@ -367,19 +367,19 @@ func BenchmarkFreezeForResnapshot(b *testing.B) {
 	require.NoError(b, err)
 	contracts := make([]IndexedCoreContract, 0, liveEntryCount+len(singletonTemplates))
 	for templateIndex, template := range singletonTemplates {
-		contractID, err := cantonclient.ParseContractID(fmt.Sprintf("00%064x", testGenesisSerialBase+templateIndex))
-		require.NoError(b, err)
-		contract, err := newIndexedCoreContract(contractID, packageID, template, synchronizerID, replayNodeLocation{}, testBlob(templateIndex, testSingletonBlobBytes))
-		require.NoError(b, err)
+		contractID, singletonErr := cantonclient.ParseContractID(fmt.Sprintf("00%064x", testGenesisSerialBase+templateIndex))
+		require.NoError(b, singletonErr)
+		contract, singletonErr := newIndexedCoreContract(contractID, packageID, template, synchronizerID, replayNodeLocation{}, testBlob(templateIndex, testSingletonBlobBytes))
+		require.NoError(b, singletonErr)
 		contracts = append(contracts, contract)
 	}
 	for serial := 0; serial < liveEntryCount; serial++ {
-		contractID, err := cantonclient.ParseContractID(fmt.Sprintf("01%064x", serial))
-		require.NoError(b, err)
-		prefix, err := cantonclient.ParseDigestNibblePrefix(fmt.Sprintf("%05x", serial))
-		require.NoError(b, err)
-		contract, err := newIndexedCoreContract(contractID, packageID, cantonclient.CoreContractTemplateGuardianGovernanceReplayNode, synchronizerID, replayNodeLocation{namespace: namespace, prefix: prefix}, testBlob(serial, 16))
-		require.NoError(b, err)
+		contractID, replayNodeErr := cantonclient.ParseContractID(fmt.Sprintf("01%064x", serial))
+		require.NoError(b, replayNodeErr)
+		prefix, replayNodeErr := cantonclient.ParseDigestNibblePrefix(fmt.Sprintf("%05x", serial))
+		require.NoError(b, replayNodeErr)
+		contract, replayNodeErr := newIndexedCoreContract(contractID, packageID, cantonclient.CoreContractTemplateGuardianGovernanceReplayNode, synchronizerID, replayNodeLocation{namespace: namespace, prefix: prefix}, testBlob(serial, 16))
+		require.NoError(b, replayNodeErr)
 		contracts = append(contracts, contract)
 	}
 	index, err := NewCoreContractIndex(guardianGovernance, maxIndexByteCapBytes)

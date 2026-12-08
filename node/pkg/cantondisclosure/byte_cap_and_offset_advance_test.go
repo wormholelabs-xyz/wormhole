@@ -169,7 +169,7 @@ func TestTransactionUpdateCountLimit(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, uint64(testCase.updateCount), index.Status().IgnoredUnheldReplayNodeArchiveCount)
+			require.EqualValues(t, testCase.updateCount, index.Status().IgnoredUnheldReplayNodeArchiveCount)
 			publicErr := index.ApplyTransaction(12, make([]cantonclient.CoreContractUpdate, testCase.updateCount))
 			require.Error(t, publicErr)
 			require.NotErrorIs(t, publicErr, ErrTransactionUpdateCount)

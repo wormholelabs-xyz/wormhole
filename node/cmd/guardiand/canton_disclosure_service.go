@@ -133,25 +133,25 @@ func parseCantonDisclosureServiceFlags(flags cantonDisclosureServiceFlags) (cant
 	if err != nil {
 		return cantonDisclosureServiceConfig{}, err
 	}
-	if err := checkHostPortAddress(flags.listenAddress); err != nil {
-		return cantonDisclosureServiceConfig{}, fmt.Errorf("--listenAddress %q: %w", flags.listenAddress, err)
+	if listenAddressErr := checkHostPortAddress(flags.listenAddress); listenAddressErr != nil {
+		return cantonDisclosureServiceConfig{}, fmt.Errorf("--listenAddress %q: %w", flags.listenAddress, listenAddressErr)
 	}
 	if flags.statusAddress != "" {
-		if err := checkHostPortAddress(flags.statusAddress); err != nil {
-			return cantonDisclosureServiceConfig{}, fmt.Errorf("--statusAddr %q: %w", flags.statusAddress, err)
+		if statusAddressErr := checkHostPortAddress(flags.statusAddress); statusAddressErr != nil {
+			return cantonDisclosureServiceConfig{}, fmt.Errorf("--statusAddr %q: %w", flags.statusAddress, statusAddressErr)
 		}
 		if flags.statusAddress == flags.listenAddress {
 			return cantonDisclosureServiceConfig{}, errors.New("--statusAddr must differ from --listenAddress")
 		}
 	}
-	if _, err := cantondisclosure.NewCoreContractIndex(guardianGovernance, flags.indexByteCapBytes); err != nil {
-		return cantonDisclosureServiceConfig{}, fmt.Errorf("--indexByteCapBytes: %w", err)
+	if _, indexByteCapErr := cantondisclosure.NewCoreContractIndex(guardianGovernance, flags.indexByteCapBytes); indexByteCapErr != nil {
+		return cantonDisclosureServiceConfig{}, fmt.Errorf("--indexByteCapBytes: %w", indexByteCapErr)
 	}
-	if err := cantondisclosure.CheckLedgerLagBound(flags.ledgerLagBound); err != nil {
-		return cantonDisclosureServiceConfig{}, fmt.Errorf("--ledgerLagBound: %w", err)
+	if ledgerLagBoundErr := cantondisclosure.CheckLedgerLagBound(flags.ledgerLagBound); ledgerLagBoundErr != nil {
+		return cantonDisclosureServiceConfig{}, fmt.Errorf("--ledgerLagBound: %w", ledgerLagBoundErr)
 	}
-	if err := cantondisclosure.CheckProductionResnapshotInterval(flags.resnapshotInterval); err != nil {
-		return cantonDisclosureServiceConfig{}, fmt.Errorf("--resnapshotInterval: %w", err)
+	if resnapshotIntervalErr := cantondisclosure.CheckProductionResnapshotInterval(flags.resnapshotInterval); resnapshotIntervalErr != nil {
+		return cantonDisclosureServiceConfig{}, fmt.Errorf("--resnapshotInterval: %w", resnapshotIntervalErr)
 	}
 	logLevel, err := zapcore.ParseLevel(flags.logLevel)
 	if err != nil {
@@ -219,13 +219,13 @@ func runCantonDisclosureService(cmd *cobra.Command, _ []string) error {
 	}
 	defer reader.Close()
 
-	listener, err := net.Listen("tcp", config.listenAddress)
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", config.listenAddress)
 	if err != nil {
 		return fmt.Errorf("--listenAddress: %w", err)
 	}
 	var statusListener net.Listener
 	if config.statusAddress != "" {
-		statusListener, err = net.Listen("tcp", config.statusAddress)
+		statusListener, err = (&net.ListenConfig{}).Listen(ctx, "tcp", config.statusAddress)
 		if err != nil {
 			_ = listener.Close()
 			return fmt.Errorf("--statusAddr: %w", err)
@@ -307,18 +307,18 @@ func serveCantonDisclosure(ctx context.Context, config cantonDisclosureServiceCo
 			runErr = errors.New("index writer stopped")
 		}
 		if runErr != nil {
-			componentFailures <- fmt.Errorf("index writer: %w", runErr)
+			componentFailures <- fmt.Errorf("index writer: %w", runErr) //nolint:channelcheck // capacity componentCount, one send per component
 		}
 	}()
 	go func() {
 		if serveErr := disclosureServer.Serve(listener); !errors.Is(serveErr, http.ErrServerClosed) {
-			componentFailures <- fmt.Errorf("disclosure server: %w", serveErr)
+			componentFailures <- fmt.Errorf("disclosure server: %w", serveErr) //nolint:channelcheck // capacity componentCount, one send per component
 		}
 	}()
 	if statusServer != nil {
 		go func() {
 			if serveErr := statusServer.Serve(statusListener); !errors.Is(serveErr, http.ErrServerClosed) {
-				componentFailures <- fmt.Errorf("status server: %w", serveErr)
+				componentFailures <- fmt.Errorf("status server: %w", serveErr) //nolint:channelcheck // capacity componentCount, one send per component
 			}
 		}()
 	}
@@ -331,7 +331,7 @@ func serveCantonDisclosure(ctx context.Context, config cantonDisclosureServiceCo
 		logger.Error("canton disclosure service component failed", zap.Error(componentErr))
 	}
 	cancelWriter()
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), cantonDisclosureShutdownTimeout)
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.WithoutCancel(ctx), cantonDisclosureShutdownTimeout)
 	defer cancelShutdown()
 	if err := disclosureServer.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("disclosure server shutdown", zap.Error(err))

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"testing"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/certusone/wormhole/node/pkg/cantonclient"
 	"github.com/certusone/wormhole/node/pkg/cantondisclosure"
+	"github.com/certusone/wormhole/node/pkg/common"
 )
 
 func validCantonDisclosureServiceFlags() cantonDisclosureServiceFlags {
@@ -155,12 +155,28 @@ func (emptyLedgerReader) SubscribeCoreContractUpdates(ctx context.Context, _ int
 	return subscription, nil
 }
 
+func sendHTTPGetRequest(t *testing.T, url string) (*http.Response, error) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	require.NoError(t, err)
+	return http.DefaultClient.Do(request)
+}
+
+func requireHTTPGetFails(t *testing.T, url string) {
+	t.Helper()
+	response, err := sendHTTPGetRequest(t, url)
+	if err == nil {
+		_ = response.Body.Close()
+	}
+	require.Error(t, err, url)
+}
+
 func getProbeStatus(t *testing.T, url string) (int, string) {
 	t.Helper()
-	response, err := http.Get(url)
+	response, err := sendHTTPGetRequest(t, url)
 	require.NoError(t, err)
 	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
+	body, err := common.SafeRead(response.Body)
 	require.NoError(t, err)
 	var probe struct {
 		Status string `json:"status"`
@@ -172,9 +188,9 @@ func getProbeStatus(t *testing.T, url string) (int, string) {
 func TestServeCantonDisclosureShutsDownOnCancellation(t *testing.T) {
 	config, err := parseCantonDisclosureServiceFlags(validCantonDisclosureServiceFlags())
 	require.NoError(t, err)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	statusListener, err := net.Listen("tcp", "127.0.0.1:0")
+	statusListener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	baseURL := "http://" + listener.Addr().String()
 
@@ -193,9 +209,9 @@ func TestServeCantonDisclosureShutsDownOnCancellation(t *testing.T) {
 	require.Equal(t, http.StatusOK, statusCode)
 	require.Equal(t, "ok", status)
 
-	metricsResponse, err := http.Get("http://" + statusListener.Addr().String() + "/metrics")
+	metricsResponse, err := sendHTTPGetRequest(t, "http://"+statusListener.Addr().String()+"/metrics")
 	require.NoError(t, err)
-	metricsBody, err := io.ReadAll(metricsResponse.Body)
+	metricsBody, err := common.SafeRead(metricsResponse.Body)
 	require.NoError(t, err)
 	_ = metricsResponse.Body.Close()
 	require.Equal(t, http.StatusOK, metricsResponse.StatusCode)
@@ -205,13 +221,12 @@ func TestServeCantonDisclosureShutsDownOnCancellation(t *testing.T) {
 
 	cancel()
 	select {
-	case err := <-serveResult:
-		require.NoError(t, err)
+	case serveErr := <-serveResult:
+		require.NoError(t, serveErr)
 	case <-time.After(cantonDisclosureShutdownTimeout + time.Second):
 		t.Fatal("serveCantonDisclosure did not return after cancellation")
 	}
-	_, err = http.Get(baseURL + cantondisclosure.RoutePathHealthz)
-	require.Error(t, err)
+	requireHTTPGetFails(t, baseURL+cantondisclosure.RoutePathHealthz)
 }
 
 // unreachableLedgerReader fails every ledger end read, so the index writer exhausts its rebuild attempts.
@@ -229,9 +244,9 @@ func TestServeCantonDisclosureStopsWhenTheIndexWriterFails(t *testing.T) {
 	config.writerTiming.RebuildInitialDelay = time.Millisecond
 	config.writerTiming.RebuildMaxDelay = 2 * time.Millisecond
 	config.writerTiming.MaxConsecutiveRebuildAttempts = 2
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	statusListener, err := net.Listen("tcp", "127.0.0.1:0")
+	statusListener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	serveResult := make(chan error, 1)
@@ -246,7 +261,6 @@ func TestServeCantonDisclosureStopsWhenTheIndexWriterFails(t *testing.T) {
 		t.Fatal("serveCantonDisclosure did not return after the index writer failed")
 	}
 	for _, address := range []string{listener.Addr().String(), statusListener.Addr().String()} {
-		_, err := http.Get("http://" + address + cantondisclosure.RoutePathHealthz)
-		require.Error(t, err, address)
+		requireHTTPGetFails(t, "http://"+address+cantondisclosure.RoutePathHealthz)
 	}
 }

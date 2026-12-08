@@ -2,6 +2,7 @@ package cantondisclosure
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -73,7 +74,7 @@ func testReplayDigest(t *testing.T, hexText string) ReplayDigest {
 func testBlob(serial int, byteCount int) []byte {
 	blob := make([]byte, byteCount)
 	for byteIndex := range blob {
-		blob[byteIndex] = byte(serial + byteIndex)
+		blob[byteIndex] = byte((serial + byteIndex) & math.MaxUint8)
 	}
 	return blob
 }

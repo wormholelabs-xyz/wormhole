@@ -78,10 +78,12 @@ func TestSingletonCreatesApplyBeforeReplayNodeCreatesInOneTransaction(t *testing
 			require.NoError(t, err)
 			replacement := newTestSingletonContract(t, 800, cantonclient.CoreContractTemplateCoreState, testCase.replacementBlobBytes)
 			appNode := newTestReplayNodeContract(t, 801, testNamespace, "", testAppNodeFillingBudgetBlobBytes)
+			governanceRoot := newTestReplayNodeContract(t, 802, cantonclient.CoreGovernanceReplayNamespace, "", testReplayNodeBlobBytes)
 			updatesByRole := map[transactionUpdateRole]coreContractIndexUpdate{
-				appReplayNodeCreate:        createdIndexUpdate(appNode),
-				coreStateArchive:           archivedIndexUpdate(current.Contract()),
-				coreStateReplacementCreate: createdIndexUpdate(replacement),
+				appReplayNodeCreate:            createdIndexUpdate(appNode),
+				coreStateArchive:               archivedIndexUpdate(current.Contract()),
+				coreStateReplacementCreate:     createdIndexUpdate(replacement),
+				coreGovernanceReplayNodeCreate: createdIndexUpdate(governanceRoot),
 			}
 			updates := make([]coreContractIndexUpdate, 0, len(testCase.updateOrder))
 			for _, role := range testCase.updateOrder {
@@ -122,10 +124,15 @@ func TestCoreGovernanceReplayNodeCreatesApplyBeforeAppNodeCreatesInOneTransactio
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			index := newBootstrappedTestIndex(t, testSmallByteCapBytes)
+			current, err := index.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
+			require.NoError(t, err)
+			replacement := newTestSingletonContract(t, 800, cantonclient.CoreContractTemplateCoreState, testSingletonBlobBytes)
 			appNode := newTestReplayNodeContract(t, 801, testNamespace, "", testAppNodeFillingBudgetBlobBytes)
 			governanceRoot := newTestReplayNodeContract(t, 802, cantonclient.CoreGovernanceReplayNamespace, "", governanceRootBlobBytes)
 			updatesByRole := map[transactionUpdateRole]coreContractIndexUpdate{
 				appReplayNodeCreate:            createdIndexUpdate(appNode),
+				coreStateArchive:               archivedIndexUpdate(current.Contract()),
+				coreStateReplacementCreate:     createdIndexUpdate(replacement),
 				coreGovernanceReplayNodeCreate: createdIndexUpdate(governanceRoot),
 			}
 			updates := make([]coreContractIndexUpdate, 0, len(testCase.updateOrder))

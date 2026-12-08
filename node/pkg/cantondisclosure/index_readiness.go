@@ -63,6 +63,9 @@ func (readiness IndexReadiness) ServesLookups() bool {
 	switch readiness {
 	case IndexReadinessReady, IndexReadinessReadyNearByteCap, IndexReadinessByteCapReached, IndexReadinessFullReadEndedEarly:
 		return true
+	case IndexReadinessBootstrapping, IndexReadinessSingletonMissing, IndexReadinessSingletonConflict, IndexReadinessInconsistent,
+		IndexReadinessResnapshotDifference:
+		return false
 	default:
 		return false
 	}

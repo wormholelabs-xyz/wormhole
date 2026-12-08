@@ -1,6 +1,7 @@
 package cantondisclosure
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -87,7 +88,7 @@ func newTestHTTPHandler(t *testing.T, lookups CoreContractLookups, maxConcurrent
 
 func serveTestRequest(handler http.Handler, method string, target string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(method, target, nil))
+	handler.ServeHTTP(recorder, httptest.NewRequestWithContext(context.Background(), method, target, nil))
 	return recorder
 }
 
@@ -259,10 +260,10 @@ func TestRequestWithABodyIsRefused(t *testing.T) {
 		request func() *http.Request
 	}{
 		{name: "content length", request: func() *http.Request {
-			return httptest.NewRequest(http.MethodGet, RoutePathCoreState, strings.NewReader("{}"))
+			return httptest.NewRequestWithContext(context.Background(), http.MethodGet, RoutePathCoreState, strings.NewReader("{}"))
 		}},
 		{name: "chunked", request: func() *http.Request {
-			request := httptest.NewRequest(http.MethodGet, RoutePathCoreState, io.NopCloser(strings.NewReader("{}")))
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, RoutePathCoreState, io.NopCloser(strings.NewReader("{}")))
 			request.ContentLength = -1
 			request.TransferEncoding = []string{"chunked"}
 			return request
@@ -464,18 +465,20 @@ func TestDisclosureHTTPServerLimits(t *testing.T) {
 	require.Equal(t, httpIdleTimeout, server.IdleTimeout)
 	require.Equal(t, httpMaxHeaderBytes, server.MaxHeaderBytes)
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	baseURL := "http://" + listener.Addr().String()
 
-	healthResponse, err := http.Get(baseURL + RoutePathHealthz)
+	healthRequest, err := http.NewRequestWithContext(context.Background(), http.MethodGet, baseURL+RoutePathHealthz, nil)
+	require.NoError(t, err)
+	healthResponse, err := http.DefaultClient.Do(healthRequest)
 	require.NoError(t, err)
 	_ = healthResponse.Body.Close()
 	require.Equal(t, http.StatusOK, healthResponse.StatusCode)
 
-	request, err := http.NewRequest(http.MethodGet, baseURL+RoutePathHealthz, nil)
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, baseURL+RoutePathHealthz, nil)
 	require.NoError(t, err)
 	request.Header.Set("X-Padding", strings.Repeat("p", 2*httpMaxHeaderBytes))
 	oversizedResponse, err := http.DefaultClient.Do(request)

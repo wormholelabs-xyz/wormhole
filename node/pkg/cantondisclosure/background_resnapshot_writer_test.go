@@ -51,7 +51,7 @@ func TestWriterAppliesAdvancesDuringAGatedResnapshotRead(t *testing.T) {
 	requireEventuallyServiceStatus(t, served, ServiceReadinessStatusReady)
 	requireEventuallySnapshotReads(t, reader, 2)
 
-	reader.setLedgerEnd(testBootstrapOffset + 2)
+	reader.setLedgerEndTwoOffsetsPastBootstrap()
 	advanceFeed <- ledger.DecodeTransaction(t, testBootstrapOffset, testBootstrapOffset+2,
 		cantonclienttest.Archived(frozenNode), cantonclienttest.Created(nodeCreatedAfterTheFreeze))
 	requireReadinessStaysReadyUntil(t, served, func() bool {
@@ -114,7 +114,7 @@ func TestWriterSuspendsOnAResnapshotDifferenceFoundAfterLaterAdvances(t *testing
 			served, stop := runTestWriter(t, reader, testLargeIndexByteCap, timing)
 			requireEventuallySnapshotReads(t, reader, 2)
 
-			reader.setLedgerEnd(testBootstrapOffset + 2)
+			reader.setLedgerEndTwoOffsetsPastBootstrap()
 			advanceFeed <- ledger.DecodeOffsetCheckpoint(t, testBootstrapOffset, testBootstrapOffset+2)
 			requireEventuallyIndexOffset(t, served, testBootstrapOffset+2)
 			require.Equal(t, ServiceReadinessStatusReady, served.ServiceReadiness().Status())
@@ -158,7 +158,7 @@ func TestWriterAppliesAdvancesDuringAGatedFullReadOfAnEarlyEndIndex(t *testing.T
 	requireEventuallyServiceStatus(t, served, ServiceReadinessStatusReadyFullReadEndedEarly)
 	requireEventuallySnapshotReads(t, reader, 2)
 
-	reader.setLedgerEnd(testBootstrapOffset + 2)
+	reader.setLedgerEndTwoOffsetsPastBootstrap()
 	advanceFeed <- ledger.DecodeOffsetCheckpoint(t, testBootstrapOffset, testBootstrapOffset+2)
 	requireReadinessStaysReadyUntil(t, served, func() bool {
 		status, _ := served.IndexStatus()
@@ -204,7 +204,7 @@ func TestWriterRetriesAFailedResnapshotReadAtTheNextTick(t *testing.T) {
 			prunedRebuildsBefore := rebuildCount(IndexRebuildReasonPrunedOffset)
 			served, stop := runTestWriter(t, reader, testLargeIndexByteCap, timing)
 			requireEventuallySnapshotReads(t, reader, 2)
-			reader.setLedgerEnd(testBootstrapOffset + 2)
+			reader.setLedgerEndTwoOffsetsPastBootstrap()
 			advanceFeed <- ledger.DecodeOffsetCheckpoint(t, testBootstrapOffset, testBootstrapOffset+2)
 			requireEventuallyIndexOffset(t, served, testBootstrapOffset+2)
 
@@ -236,7 +236,7 @@ func TestWriterRunsOneResnapshotComparisonAtATime(t *testing.T) {
 	timing.ResnapshotInterval = 2 * time.Millisecond
 	served, stop := runTestWriter(t, reader, testLargeIndexByteCap, timing)
 	requireEventuallySnapshotReads(t, reader, 2)
-	reader.setLedgerEnd(testBootstrapOffset + 2)
+	reader.setLedgerEndTwoOffsetsPastBootstrap()
 	advanceFeed <- ledger.DecodeOffsetCheckpoint(t, testBootstrapOffset, testBootstrapOffset+2)
 	requireEventuallyIndexOffset(t, served, testBootstrapOffset+2)
 	<-time.After(50 * timing.ResnapshotInterval)
@@ -297,7 +297,7 @@ func TestWriterStartsAByteCapRetryDuringAResnapshotComparison(t *testing.T) {
 	served, stop := runTestWriter(t, reader, byteCapBytes, timing)
 	requireEventuallySnapshotReads(t, reader, 2)
 
-	reader.setLedgerEnd(testBootstrapOffset + 2)
+	reader.setLedgerEndTwoOffsetsPastBootstrap()
 	advanceFeed <- ledger.DecodeTransaction(t, testBootstrapOffset, testBootstrapOffset+2, cantonclienttest.Created(oversizedNode))
 	requireEventuallySnapshotReads(t, reader, 3)
 	requireReadinessStaysReadyUntil(t, served, func() bool { return served.ServiceReadiness().Status() == ServiceReadinessStatusReady })
@@ -339,7 +339,7 @@ func TestWriterStartsARehostReplacementDuringAResnapshotComparison(t *testing.T)
 	reader.setReadPartyHosting(false, nil)
 	requireEventuallySnapshotReads(t, reader, 3)
 	// The cancelled comparison read still waits at its gate; the writer applies advances meanwhile.
-	reader.setLedgerEnd(testBootstrapOffset + 2)
+	reader.setLedgerEndTwoOffsetsPastBootstrap()
 	advanceFeed <- ledger.DecodeOffsetCheckpoint(t, testBootstrapOffset, testBootstrapOffset+2)
 	requireEventuallyIndexOffset(t, served, testBootstrapOffset+2)
 
@@ -377,7 +377,7 @@ func TestWriterDropsTheResnapshotComparisonOfARefusedUpdate(t *testing.T) {
 	served, stop := runTestWriter(t, reader, testLargeIndexByteCap, timing)
 	requireEventuallySnapshotReads(t, reader, 2)
 
-	reader.setLedgerEnd(testBootstrapOffset + 2)
+	reader.setLedgerEndTwoOffsetsPastBootstrap()
 	advanceFeed <- ledger.DecodeOffsetCheckpoint(t, testBootstrapOffset, testBootstrapOffset+2)
 	advanceFeed <- ledger.DecodeOffsetCheckpoint(t, testBootstrapOffset, testBootstrapOffset+1)
 	requireEventuallySnapshotReads(t, reader, 3)
