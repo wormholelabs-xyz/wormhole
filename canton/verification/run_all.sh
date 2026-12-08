@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Re-checks every verification artifact: Lean proofs, TLC model checks (main and mutation configs), differential tests.
+# Re-checks every verification artifact: Lean proofs, TLC model checks (main and mutation configs), differential tests, phase 2 packages.
 # Needs LEAN_BIN (Lean 4.36.0 bin dir) and TLA2TOOLS_JAR; dpm, go, jq and java on PATH.
 set -euo pipefail
 readonly VERIFICATION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,5 +58,17 @@ cd "$VERIFICATION_DIR"
 
 echo "== Differential"
 "$VERIFICATION_DIR/differential/run_differential.sh" | tail -3
+
+echo "== Phase 2: Lean DamlLedger and Part D (clean build, axiom gate)"
+for package_dir in lean/DamlLedger part-d/lean; do
+  gate_output="$(cd "$VERIFICATION_DIR/$package_dir" && ./check.sh 2>&1)" \
+    || { printf '%s\n' "$gate_output" | tail -5; echo "FAIL $package_dir"; exit 1; }
+  printf '%s\n' "$gate_output" | tail -1
+done
+
+echo "== Phase 2: NTT TLC runs and pin mutations"
+ntt_output="$(cd "$VERIFICATION_DIR/tla-ntt" && ./run_ntt_tlc.sh 2>&1)" \
+  || { printf '%s\n' "$ntt_output" | grep -v '^ok' | tail -10; echo "FAIL tla-ntt"; exit 1; }
+printf '%s\n' "$ntt_output" | tail -1
 
 echo "all verification checks passed"
