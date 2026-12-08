@@ -72,6 +72,32 @@ theorem applyGovernance_setMessageFee (crypto : VaaGovernance.CryptoPrimitives) 
   all_goals rename_i lastSeconds
   all_goals by_cases hlater : lastSeconds < vaaTimestampSeconds <;> simp [hlater]
 
+open LF_daml_stdlib_3_7_3_dcdd7130 in
+theorem applyGovernance_transferFees (crypto : VaaGovernance.CryptoPrimitives) (coreState : State.CoreState)
+    (now : DamlLF.Timestamp) (vaaTimestampSeconds : Int) (action : Governance.GovernanceAction.TransferFees) :
+    OutcomeAgrees handCoreState (generatedApplyGovernance coreState now vaaTimestampSeconds (.«TransferFees'» action))
+      (VaaGovernance.applyGovernance crypto (handCoreState coreState) now.microseconds vaaTimestampSeconds
+        (handGovernanceAction (.«TransferFees'» action))) := by
+  simp only [generatedApplyGovernance, State.applyGovernance, DamlLF.pureM_eq, DamlLF.bindM_ok]
+  simp [State.«$$$$sc_applyGovernance_12», assertMsgEitherWithMessage_eq, DA.Internal.Prelude.«$$c$u003e$u003e$u003d1»]
+  simp only [VaaGovernance.applyGovernance, handGovernanceAction, VaaGovernance.assertMsg, handCoreState]
+  by_cases hzero : action.chain = 0 <;> cases hcurrent : decide (action.chain = coreState.chainId) <;>
+    simp_all [assertEither, OutcomeAgrees, handCoreState, LF_daml_prim_DA_Types_1_0_0_5aee9b21.DA.Types.«$$WRight»,
+      bind, Except.bind, pure, Except.pure]
+
+open LF_daml_stdlib_3_7_3_dcdd7130 in
+theorem applyGovernance_contractUpgrade (crypto : VaaGovernance.CryptoPrimitives) (coreState : State.CoreState)
+    (now : DamlLF.Timestamp) (vaaTimestampSeconds : Int) (action : Governance.GovernanceAction.ContractUpgrade) :
+    OutcomeAgrees handCoreState (generatedApplyGovernance coreState now vaaTimestampSeconds (.«ContractUpgrade'» action))
+      (VaaGovernance.applyGovernance crypto (handCoreState coreState) now.microseconds vaaTimestampSeconds
+        (handGovernanceAction (.«ContractUpgrade'» action))) := by
+  simp only [generatedApplyGovernance, State.applyGovernance, DamlLF.pureM_eq, DamlLF.bindM_ok]
+  simp [State.«$$$$sc_applyGovernance_1», assertMsgEitherWithMessage_eq, DA.Internal.Prelude.«$$c$u003e$u003e$u003d1»]
+  simp only [VaaGovernance.applyGovernance, handGovernanceAction, VaaGovernance.assertMsg, handCoreState]
+  by_cases hchain : action.chain = coreState.chainId <;>
+    simp [hchain, assertEither, OutcomeAgrees, handCoreState, LF_daml_prim_DA_Types_1_0_0_5aee9b21.DA.Types.«$$WRight»,
+      bind, Except.bind, pure, Except.pure]
+
 open Classical in
 theorem lastPairValue_mem {κ α : Type} (target : κ) (pairs : List (LF_daml_prim_DA_Types_1_0_0_5aee9b21.DA.Types.Tuple2 κ α))
     (value : α) (hvalue : lastPairValue target pairs = some value) : ∃ pair ∈ pairs, pair._2 = value := by
@@ -133,7 +159,7 @@ theorem applyGovernance_guardianSetUpgrade (crypto : VaaGovernance.CryptoPrimiti
   have hchain := Classical.not_not.mp hchainFails
   have hhandChain : (action.chain == coreState.chainId || action.chain == 0) = true := by
     rcases hchain with h | h <;> simp [h]
-  simp only [hhandChain, if_true]
+  simp only [hhandChain, ite_true]
   have hzeroOf : decide (action.chain = coreState.chainId) = false → decide (action.chain = 0) = true := by
     intro hcurrent
     rcases hchain with h | h
@@ -222,5 +248,24 @@ theorem applyGovernance_guardianSetUpgrade (crypto : VaaGovernance.CryptoPrimiti
         handGuardianSets, orderedMapInsert_map, handGuardianSet]
       exact (orderedMapInsert_map handGuardianSet _ _ _).trans
         (congrArg _ (orderedMapInsert_map handGuardianSet _ _ _))
+
+/-- Input bounds for one governance action; only the guardian set upgrade has any. -/
+def ApplyGovernanceInputsInRange (coreState : State.CoreState) (now : DamlLF.Timestamp) :
+    Governance.GovernanceAction → Prop
+  | .«GuardianSetUpgrade'» action => GuardianSetUpgradeInputsInRange coreState now action
+  | _ => True
+
+theorem applyGovernance_refines (crypto : VaaGovernance.CryptoPrimitives) (hcrypto : GeneratedCryptoAgrees crypto)
+    (coreState : State.CoreState) (now : DamlLF.Timestamp) (vaaTimestampSeconds : Int)
+    (action : Governance.GovernanceAction) (hrange : ApplyGovernanceInputsInRange coreState now action) :
+    OutcomeAgrees handCoreState (generatedApplyGovernance coreState now vaaTimestampSeconds action)
+      (VaaGovernance.applyGovernance crypto (handCoreState coreState) now.microseconds vaaTimestampSeconds
+        (handGovernanceAction action)) := by
+  cases action with
+  | «ContractUpgrade'» action => exact applyGovernance_contractUpgrade crypto coreState now vaaTimestampSeconds action
+  | «GuardianSetUpgrade'» action =>
+    exact applyGovernance_guardianSetUpgrade crypto hcrypto coreState now vaaTimestampSeconds action hrange
+  | «SetMessageFee'» action => exact applyGovernance_setMessageFee crypto coreState now vaaTimestampSeconds action
+  | «TransferFees'» action => exact applyGovernance_transferFees crypto coreState now vaaTimestampSeconds action
 
 end Refinement
