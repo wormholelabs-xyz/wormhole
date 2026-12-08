@@ -71,14 +71,24 @@ var (
 // history entry before the search counts it as examined.
 const maxSolanaTransactionFetchFailures = 3
 
+// maxHistoryCursorIdleAudits drops a cursor after 24 h without a search of its address.
+const maxHistoryCursorIdleAudits = int(24 * time.Hour / auditInterval)
+
+type solanaHistoryCursor struct {
+	oldestExamined solana.Signature
+	idleAudits     int
+}
+
 // solanaHistoryCursors resumes each address history search below the oldest entry that the
-// previous audit examined. Spam that lands after a search is newer than its cursor.
+// last search of that address examined. Spam that lands after a search is newer than its
+// cursor.
 //
-// SECURITY: precondition: only the audit goroutine of its backend uses it. Each audit reads the cursors of
-// the previous audit and writes at most maxHistoryCursors new ones.
+// SECURITY: precondition: only the audit goroutine of its backend uses it. Each audit reads the
+// cursors of the previous audit. rotate leaves at most maxHistoryCursors.
 type solanaHistoryCursors struct {
-	previous map[solana.PublicKey]solana.Signature
-	next     map[solana.PublicKey]solana.Signature
+	previous map[solana.PublicKey]solanaHistoryCursor
+	next     map[solana.PublicKey]solanaHistoryCursor
+	ended    map[solana.PublicKey]struct{}
 	// failures holds the failed fetches of the entry at each cursor. rotate keeps the
 	// addresses that keep a cursor, so it holds at most maxHistoryCursors entries.
 	failures map[solana.PublicKey]solanaFetchFailures
@@ -111,25 +121,54 @@ func (c *solanaHistoryCursors) recordFetchFailure(addr solana.PublicKey, sig sol
 
 // before is the page start for addr. The zero signature starts at the newest entry.
 func (c *solanaHistoryCursors) before(addr solana.PublicKey) solana.Signature {
-	return c.previous[addr]
+	return c.previous[addr].oldestExamined
 }
 
 // save keeps oldest as the next audit's page start for addr. It returns false at the cap.
 func (c *solanaHistoryCursors) save(addr solana.PublicKey, oldest solana.Signature) bool {
 	if c.next == nil {
-		c.next = make(map[solana.PublicKey]solana.Signature, maxHistoryCursors)
+		c.next = make(map[solana.PublicKey]solanaHistoryCursor, maxHistoryCursors)
 	}
 	if _, exists := c.next[addr]; !exists && len(c.next) == maxHistoryCursors {
 		return false
 	}
-	c.next[addr] = oldest
+	c.next[addr] = solanaHistoryCursor{oldestExamined: oldest}
 	return true
 }
 
-// rotate ends an audit. Cursors the audit did not save are dropped.
+// end drops the cursor of addr at rotate. The next search of addr starts at the newest entry.
+func (c *solanaHistoryCursors) end(addr solana.PublicKey) {
+	if c.ended == nil {
+		c.ended = make(map[solana.PublicKey]struct{})
+	}
+	c.ended[addr] = struct{}{}
+}
+
+// rotate ends an audit. A cursor the audit neither saved nor ended is kept with one more idle
+// audit, up to maxHistoryCursorIdleAudits and while the map has room. Saves take the room first.
 func (c *solanaHistoryCursors) rotate() {
+	if c.next == nil {
+		c.next = make(map[solana.PublicKey]solanaHistoryCursor, len(c.previous))
+	}
+	for addr, cursor := range c.previous {
+		if len(c.next) == maxHistoryCursors {
+			break
+		}
+		if _, saved := c.next[addr]; saved {
+			continue
+		}
+		if _, ended := c.ended[addr]; ended {
+			continue
+		}
+		if cursor.idleAudits == maxHistoryCursorIdleAudits {
+			continue
+		}
+		cursor.idleAudits++
+		c.next[addr] = cursor
+	}
 	c.previous = c.next
 	c.next = nil
+	c.ended = nil
 	for addr := range c.failures {
 		if _, kept := c.previous[addr]; !kept {
 			delete(c.failures, addr)
@@ -674,9 +713,9 @@ func (acct *Accountant) searchNoreplayBucketForCommitLogs(ctx context.Context, b
 // limit transactions from one history page, starting below the cursor of addr.
 //
 // The cursor moves to the oldest entry examined. A failed entry counts as examined without a
-// fetch. A page that ends the history, with every entry examined, clears the cursor. A
-// non-zero floor ends the walk and clears the cursor at the first entry with a known block
-// time before it.
+// fetch. Three paths end the lap and clear the cursor: visit returns true, a page that ends the
+// history has every entry examined, and a non-zero floor is passed by an entry with a known
+// block time. A read error keeps the cursor for the next audit.
 func (acct *Accountant) visitAddressTransactions(ctx context.Context, b *solanaBackend, addr solana.PublicKey, limit int, floor time.Time, visit func(solana.Signature, *solacctconn.TransactionResult) bool) bool {
 	entries, err := b.conn.GetSignaturesForAddress(ctx, addr, b.historyCursors.before(addr), getSignaturesForAddressPageLength)
 	if err != nil {
@@ -697,6 +736,7 @@ func (acct *Accountant) visitAddressTransactions(ctx context.Context, b *solanaB
 		if !floor.IsZero() && !entry.BlockTime.IsZero() && entry.BlockTime.Before(floor) {
 			b.metrics.auditErrors.Inc()
 			acct.logger.Error("a history search reached its timestamp floor, the next audit restarts at the newest entry", zap.Stringer("address", addr), zap.Time("floor", floor))
+			b.historyCursors.end(addr)
 			return false
 		}
 		if entry.Failed {
@@ -727,11 +767,13 @@ func (acct *Accountant) visitAddressTransactions(ctx context.Context, b *solanaB
 			continue
 		}
 		if visit(entry.Signature, tx) {
+			b.historyCursors.end(addr)
 			return true
 		}
 	}
 
 	if examined == len(entries) && len(entries) < getSignaturesForAddressPageLength {
+		b.historyCursors.end(addr)
 		return false
 	}
 	if oldest.IsZero() {

@@ -27,8 +27,10 @@ type MockGetSignaturesForAddressCall struct {
 // before the code under test runs.
 type MockAccountantSolanaConn struct {
 	GetOwnedAccountsErr error
-	ProgramAccounts     []solacctconn.ProgramAccount
-	ProgramAccountsErr  error
+	// SignaturesForAddressErr fails GetSignaturesForAddress for each address it holds.
+	SignaturesForAddressErr map[solana.PublicKey]error
+	ProgramAccounts         []solacctconn.ProgramAccount
+	ProgramAccountsErr      error
 	// ProgramAccountsMaxResults models the RPC response size limit. Zero disables it.
 	ProgramAccountsMaxResults int
 	ProgramAccountsPartitions []solacctconn.TxIDPartition
@@ -162,6 +164,9 @@ func (c *MockAccountantSolanaConn) GetSignaturesForAddress(ctx context.Context, 
 	c.GetSignaturesForAddressCalls = append(c.GetSignaturesForAddressCalls, MockGetSignaturesForAddressCall{
 		Addr: addr, Before: before, Limit: limit,
 	})
+	if err := c.SignaturesForAddressErr[addr]; err != nil {
+		return nil, err
+	}
 	history := c.signatures[addr]
 	start := 0
 	if !before.IsZero() {
