@@ -107,8 +107,9 @@ func gossipedObservationMessageIDs(t *testing.T, gossipBytes []byte) []string {
 	return messageIDs
 }
 
-// waitForProcessorGoroutinesToExit polls the goroutine stacks until no processor goroutine runs. The processor is the
-// only database user of the test guardian, and the supervisor has no join.
+// waitForProcessorGoroutinesToExit polls the goroutine stacks until no processor goroutine runs. The supervisor has no
+// join. The poll covers pkg/processor goroutines only: today the processor is the only database user of the test
+// guardian. Extend the poll when another option of the test guardian uses the database.
 func waitForProcessorGoroutinesToExit(t *testing.T) {
 	t.Helper()
 	processorFrame := []byte("pkg/processor.(*Processor)")

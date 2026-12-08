@@ -1594,6 +1594,7 @@ It applies the same party, template and `--cantonPackageID` filters as the strea
 
 After a restart, send a reobservation request only when your guardian receives heartbeats from more than one other guardian.
 `guardiand admin list-nodes --socket <admin socket path>` shows each guardian that sent a heartbeat to your guardian.
+The row of your own guardian does not count.
 A request in the first seconds after a restart can reach only the bootstrap peer.
 Then the other guardians observe the message again only at the processor resubmission, after 5 minutes.
 
@@ -1712,11 +1713,14 @@ Do these steps for the `reason` label `pruned_offset_read_failed`:
 1. In the `guardiand` log, find the lines "canton resume offset is pruned, and the pruned offset read failed".
 2. Record the lowest `resumeOffset` value of these lines. This is the start offset.
 3. Correct the cause in the `error` field of these lines.
-4. If the counter stops its increase, the watcher moved its cursor. Then use the pruned cursor rule of Section 8.1.
-5. If the counter continues its increase, do steps 1 to 4 of Section 8.5.
-6. Do steps 3 to 6 of Section 8.4 with the start offset of step 2.
+4. Monitor `wormhole_canton_pruned_resume_offset_skips_total`. Also monitor the log for the skipped range line (Section 8.1).
+5. If the counter increases or the log line occurs, the watcher moved its cursor past the pruned range. Go to step 8.
+6. If the `reason` label changes to `pruned_offset_not_above_cursor`, do the procedure for that label.
+7. If neither occurs within 5 minutes, do steps 1 to 4 of Section 8.5.
+8. Do steps 3 to 6 of Section 8.4 with the start offset of step 2.
 
-NOTE: Your participant can have pruned a part of the range after the start offset.
+NOTE: Step 8 also covers the skipped range after the watcher moved its cursor.
+Your participant pruned a part of the range after the start offset.
 For each pruned part, use the pruned range rule of Section 8.1.
 
 ### 8.7 Recover from a BadgerDB that does not open
@@ -1736,20 +1740,24 @@ A new empty database has these effects:
 - The Governor of your guardian starts with no transfers. For 24 hours, it can allow more value than its limits.
 - Your guardian does not release its pending Governor transfers. These transfers get a VAA when a quorum of other guardians releases them.
 - Your guardian loses the pending accountant transfers. Reobservation recovers them.
-- Your notary loses its delayed and blackholed messages. Your guardian can then sign a blackholed message after a reobservation request.
+- Your notary loses its delayed and blackholed messages. Your guardian can then sign such a message after a reobservation request.
 - The manager service loses its aggregated signatures.
 
 Do these steps:
 
 1. Stop the restart loop of `guardiand`. For example, set the replica count to 0, or stop the container.
-2. Copy `<dataDir>/db` to a backup location outside `<dataDir>`. Keep the backup for the analysis.
-3. Move `<dataDir>/db` out of `<dataDir>`. Do not change the other files in `<dataDir>`.
+2. Move `<dataDir>/db` to a backup location outside `<dataDir>`. Keep the backup for the analysis.
+3. Do not change the other files in `<dataDir>`.
 4. Tell the other guardian operators about the effects above, and the time of the recovery.
 5. Start `guardiand`. It makes a new empty database in `<dataDir>/db`.
-6. Do steps 4 and 5 of Section 8.5.
+6. Get two lists from the operator of another guardian that runs the notary.
+   The lists are the output of `guardiand admin notary-list-blackholed-messages` and `guardiand admin notary-list-delayed-messages`.
+7. Keep these message IDs as your exclusion list.
+8. Do steps 4 and 5 of Section 8.5. Do not send a reobservation request for a message ID of the exclusion list.
 
-CAUTION: Do not send reobservation requests for messages that the notary of another guardian blackholed.
-Your notary does not know these messages after the recovery.
+CAUTION: `notary-inject-blackholed-message` and `notary-inject-delayed-message` cannot load the message IDs of step 6.
+They make one synthetic test message, and they fail outside unsafe dev mode.
+Thus your notary does not hold these messages after the recovery. The exclusion list of step 7 replaces it.
 
 ## 9. Cross-chain limits
 
