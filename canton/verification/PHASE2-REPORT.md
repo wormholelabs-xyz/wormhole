@@ -20,7 +20,7 @@ Run all checks: `LEAN_BIN=<lean bin> TLA2TOOLS_JAR=<jar> ./run_all.sh`. Last run
 |---|---|---|---|
 | A. NTT isolation | TLA+ model, 44 runs and pin mutations | `tla-ntt/` | Holds in scope. Finds F1 on `bceac13d`. |
 | B. Authority flow | Lean Daml ledger library, induction on the transaction tree | `lean/DamlLedger/` | Holds for each tree depth and each number of deployments. 30 theorems. |
-| C. Daml-LF translator | Spike | `translator-spike/` | Not built here. Estimate 12 to 18 days. A separate effort continues on branch `canton/daml-lf-translator`. |
+| C. Daml-LF translator | Protobuf decoder and Lean back end | `translator/` | Translates all of core 0.15.0 and NTT 0.13.0. `verifyVAA` and its helpers are proven equal to the phase 1 hand model. |
 | D. Smaller items | Lean | `part-d/` | All hold. 21 theorems. |
 
 Each Lean package builds clean. It has no `sorry`, `native_decide` or `axiom`. Each main theorem uses only `propext`, `Classical.choice` and `Quot.sound`.
@@ -87,11 +87,21 @@ The vetting decision covers both. With a vetted registry, neither occurs.
   - vetted code gives gg and nttCustody authority only to vetted code;
   - the core issues each emitter id one time, and claims each namespace one time.
 
+## Translator (Part C)
+
+The spike estimated 12 to 18 days and recommended against a build. A second session built it anyway:
+
+- The decoder reads Daml-LF 2 protobuf with the Python standard library only.
+- Lean output for core and NTT builds clean.
+- Differential tests against the Daml engine pass: 227 parser vectors, 51 core choice scenarios, 47 NTT codec and amount cases. Both mutation checks catch the change.
+- `Refinement.verifyVAA_refines`: the generated `verifyVAA` accepts exactly when the phase 1 hand model accepts. The hypotheses are crypto wrapper agreement and input bounds.
+- The translator adds the decoder, the back end and the semantics of 50 builtins to the trust base. The differential tests check them. They do not prove them.
+
 ## Limits
 
 - TLA+ bounds are small: 5 managers, 4 instruments, balances up to 3. Part B removes the bound for authority, not for amounts.
 - Not modelled: package upgrades, contention between transactions, topology changes, privacy.
-- The Lean models are hand translations. The translator effort aims to remove this item from the trust base.
+- Most Lean models are hand translations. The translator removes this item for `verifyVAA`, the signature check and the quorum and time functions. Replay trie consume, governance application and NTT have no refinement proof yet.
 
 ## Reports
 
@@ -99,4 +109,5 @@ The vetting decision covers both. With a vetted registry, neither occurs.
 - `lean/DamlLedger/REPORT.md`
 - `part-d/REPORT.md`
 - `translator-spike/DECISION.md`
+- `translator/TRANSLATOR.md`
 - Phase 1: `REPORT.md`, `FINDINGS.md`
