@@ -205,8 +205,17 @@ func GuardianOptionAccountant(
 			// will be passed to it for processing. It will forward all token bridge transfers to the accountant contract.
 			// If accountantCheckEnabled is set to true, token bridge transfers will not be signed and published until they
 			// are approved by the accountant smart contract.
-			solanaEnabled := solanaCfg.Conn != nil
-			if contract == "" && nttContract == "" && !solanaEnabled {
+			startup, err := accountant.DecideAccountantStartup(activeLedgers, accountant.ConfiguredBackends{
+				WormchainWTT:     contract != "",
+				WormchainNTT:     nttContract != "",
+				SolanaWTT:        !solanaCfg.Program.IsZero(),
+				SolanaNTT:        !solanaCfg.NttProgram.IsZero(),
+				SolanaConnection: solanaCfg.Conn != nil,
+			})
+			if err != nil {
+				return err
+			}
+			if startup == accountant.AccountantStartupDisabled {
 				logger.Info("accountant is disabled", zap.String("component", "gacct"))
 				return nil
 			}

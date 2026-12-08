@@ -953,6 +953,24 @@ func TestGuardianConfigs(t *testing.T) {
 			err: "accountantSubmitObservationBatchSize must be greater than zero",
 		},
 		{
+			name: "active-ledger-without-accountant-backend",
+			opts: []*GuardianOption{
+				GuardianOptionDatabase(nil),
+				GuardianOptionAccountant(
+					"",                                  // websocket
+					"",                                  // contract
+					false,                               // enforcing
+					nil,                                 // wormchainConn
+					"",                                  // nttContract
+					nil,                                 // nttWormchainConn
+					accountant.AccountantSolanaConfig{}, // solanaCfg
+					accountant.ActiveLedgers{NTT: accountant.LedgerSolana}, // activeLedgers
+					100, // submitObservationBatchSize
+				),
+			},
+			err: "the active NTT ledger is solana, but the solana NTT accountant is not enabled",
+		},
+		{
 			name: "double-configuration",
 			opts: []*GuardianOption{
 				GuardianOptionDatabase(nil),
