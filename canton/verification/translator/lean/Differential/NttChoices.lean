@@ -53,7 +53,7 @@ def templateNameOf (templateId : String) : String :=
 
 def treeLineOf (event : DamlLF.LoggedEvent) : String :=
   match event.kind with
-  | .created templateId _ => s!"{event.depth}|created {templateNameOf templateId}"
+  | .created templateId _ _ => s!"{event.depth}|created {templateNameOf templateId}"
   | .exercised templateId choiceName _ _ => s!"{event.depth}|exercised {templateNameOf templateId} {choiceName}"
 
 /-- The message a Daml rejection must contain: the thrown message, or the error itself for ledger-model failures. -/

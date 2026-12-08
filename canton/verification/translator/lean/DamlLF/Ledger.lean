@@ -20,7 +20,7 @@ structure StoredContract where
 
 /-- A transaction tree event, as the Daml transaction tree shows it. Fetches are not events. -/
 inductive LoggedEventKind where
-  | created (templateId : String) (signatories : List Party)
+  | created (templateId : String) (signatories : List Party) (payload : Value)
   /-- `templateId` is the template of the exercised contract, also for an interface choice. -/
   | exercised (templateId choiceName : String) (consuming : Bool) (controllers : List Party)
   deriving Repr, Inhabited
@@ -131,7 +131,7 @@ def createStored (stored : StoredContract) : Update Nat := do
   if stored.signatories.isEmpty then fail (.noSignatories stored.templateId)
   else
     requireAuthorized s!"create {stored.templateId}" stored.signatories
-    logEvent (.created stored.templateId stored.signatories)
+    logEvent (.created stored.templateId stored.signatories stored.payload)
     fun _ state =>
       let contractId := state.nextContractId
       pure (contractId, { state with
