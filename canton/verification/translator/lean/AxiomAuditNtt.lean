@@ -1,5 +1,6 @@
 import Refinement.NttLedgerEmits
 import Refinement.NttManagerEmits
+import Refinement.NttPins
 
 /-! Axiom audit of the NTT refinement theorems. The core and NTT generated trees share structure names, so one file
 cannot import both. -/
@@ -50,3 +51,8 @@ cannot import both. -/
 #print axioms Refinement.NttManager.transferAdmin_children_within_emits
 #print axioms Refinement.NttManager.registerManager_children_within_emits
 #print axioms Refinement.NttManager.registerManagerByVaa_children_within_emits
+#print axioms Refinement.DirectChildren.bind_within_after
+#print axioms Refinement.NttPins.ranOk_fetched
+#print axioms Refinement.NttPins.ranOk_asserted
+#print axioms Refinement.NttPins.setPeer_publishes_on_own_transceiver
+#print axioms Refinement.NttPins.setPeerByVaa_publishes_on_own_transceiver
