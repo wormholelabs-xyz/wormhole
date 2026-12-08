@@ -377,4 +377,237 @@ theorem setFactoryByVaa_commits_canonical_factory (self : ContractId GeneratedMa
     subst hsuccessor
     exact ⟨_, hpayload, hfact⟩
 
+abbrev GeneratedTransferFactoryTransfer :=
+  LF_splice_api_token_transfer_instruction_v1_1_0_0_55ba4deb.Splice.Api.Token.TransferInstructionV1.TransferFactory_Transfer
+
+theorem notEqual_party_eq (fuel : Nat) (left right : Party) :
+    bindM (DA.Internal.LF.«$$c$u002f$u003d» (fuel + 2)) (fun notEqual => bindM (notEqual left) fun withRight =>
+      withRight right) = .ok (!decide (left = right)) := by
+  simp only [DA.Internal.LF.«$$c$u002f$u003d», DA.Internal.LF.«$$fEqParty»,
+    LF_daml_prim_0_0_0_c83d3218.GHC.Classes.«$$dm$u002f$u003d», bindM_pureM, equal_party_eq, bindM_ok_value]
+  by_cases hequal : left = right <;> simp [hequal, LF_daml_prim_0_0_0_c83d3218.GHC.Classes.not]
+
+theorem notEqual_party_default (left right : Party) :
+    bindM (DA.Internal.LF.«$$c$u002f$u003d» defaultFuel) (fun notEqual => bindM (notEqual left) fun withRight =>
+      withRight right) = .ok (!decide (left = right)) :=
+  notEqual_party_eq 999998 left right
+
+/-- The TransferFactory_Transfer controller is the transfer's sender. -/
+theorem transferFactoryTransfer_controllers {interfaceValue : InterfaceValue}
+    {argument : GeneratedTransferFactoryTransfer} {controllerParties : List Party}
+    (hcontrollers : bindM (LF_splice_api_token_transfer_instruction_v1_1_0_0_55ba4deb.Splice.Api.Token.TransferInstructionV1.TransferFactory.«$choice_TransferFactory_Transfer».controllers
+      interfaceValue) (fun controllersOf => controllersOf argument) = .ok controllerParties) :
+    controllerParties = [argument.transfer.sender] := by
+  simp [LF_splice_api_token_transfer_instruction_v1_1_0_0_55ba4deb.Splice.Api.Token.TransferInstructionV1.TransferFactory.«$choice_TransferFactory_Transfer».controllers,
+    LF_daml_stdlib_3_3_0_20250502_13767_0_9d1a644e.DA.Internal.Template.Functions.toParties,
+    LF_daml_stdlib_3_3_0_20250502_13767_0_9d1a644e.DA.Internal.Template.Functions.«$$fIsPartiesParty»,
+    LF_daml_stdlib_3_3_0_20250502_13767_0_9d1a644e.DA.Internal.Template.Functions.«$$ctoParties»] at hcontrollers
+  exact hcontrollers.symm
+
+open Lean Meta Elab Tactic in
+/-- Splits `h : bindM computation continuation = .ok result` into its steps, at most 64 of them, and substitutes
+each `pureM value = .ok result` whose result is a local. -/
+elab "peel_ok " hypothesisName:ident : tactic => do
+  let mut pending : List Name := [hypothesisName.getId]
+  let mut remaining := 64
+  while remaining > 0 do
+    remaining := remaining - 1
+    match pending with
+    | [] => return
+    | current :: rest =>
+      pending := rest
+      let currentIdent := mkIdent current
+      let firstName ← mkFreshUserName `hpeel
+      let secondName ← mkFreshUserName `hpeel
+      try
+        evalTactic (← `(tactic| obtain ⟨_, $(mkIdent firstName):ident, $(mkIdent secondName):ident⟩ :=
+          bindM_ok $currentIdent))
+        pending := firstName :: secondName :: pending
+      catch _ =>
+        try evalTactic (← `(tactic| (have hvalue := pureM_ok $currentIdent; subst hvalue)))
+        catch _ => pure ()
+
+/-- `managerSpendsReserve` and `managerTakesDeposit` (Cip56.daml:109): a TransferFactory_Transfer child never has
+the manager's gg among its controllers. -/
+def TransferSenderIsNotGuardianGovernance (manager : GeneratedManager) : LoggedEventKind → Prop
+  | .exercised _ choiceName _ controllers _ _ _ =>
+      choiceName = "TransferFactory_Transfer" → manager.guardianGovernance ∉ controllers
+  | .created _ _ _ => True
+
+theorem release_transfer_sender_is_not_guardianGovernance (self : ContractId GeneratedManager)
+    (this : GeneratedManager) (arg : Manager.Release) :
+    ComputedChildrenWithin (TransferSenderIsNotGuardianGovernance this)
+      (managerChoiceAction Manager.NttManager.«$choice_Release».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_Release».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [TransferSenderIsNotGuardianGovernance]; done)
+  all_goals
+    simp only [TransferSenderIsNotGuardianGovernance]
+    intro _
+    harvest_facts
+    name_hypothesis_mentioning hcontrollers LF_splice_api_token_transfer_instruction_v1_1_0_0_55ba4deb.Splice.Api.Token.TransferInstructionV1.TransferFactory.«$choice_TransferFactory_Transfer».controllers
+    obtain ⟨_, hcontrollers⟩ := hcontrollers
+    rw [transferFactoryTransfer_controllers hcontrollers]
+    name_hypothesis_mentioning hargument Cip56.transferValidity
+    peel_ok hargument
+    name_hypothesis_mentioning hsender DA.Internal.LF.«$$c$u002f$u003d»
+    simp only [notEqual_party_default, Except.ok.injEq, Bool.not_eq_true', decide_eq_false_iff_not] at hsender
+    simp only [List.mem_singleton]
+    exact fun hequal => hsender hequal.symm
+
+theorem transfer_transfer_sender_is_not_guardianGovernance (self : ContractId GeneratedManager)
+    (this : GeneratedManager) (arg : Manager.Transfer) :
+    ComputedChildrenWithin (TransferSenderIsNotGuardianGovernance this)
+      (managerChoiceAction Manager.NttManager.«$choice_Transfer».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_Transfer».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [TransferSenderIsNotGuardianGovernance]; done)
+  all_goals
+    simp only [TransferSenderIsNotGuardianGovernance]
+    intro _
+    harvest_facts
+    name_hypothesis_mentioning hcontrollers LF_splice_api_token_transfer_instruction_v1_1_0_0_55ba4deb.Splice.Api.Token.TransferInstructionV1.TransferFactory.«$choice_TransferFactory_Transfer».controllers
+    obtain ⟨_, hcontrollers⟩ := hcontrollers
+    rw [transferFactoryTransfer_controllers hcontrollers]
+    name_hypothesis_mentioning hargument Cip56.transferValidity
+    peel_ok hargument
+    name_hypothesis_mentioning hsender DA.Internal.LF.«$$c$u002f$u003d»
+    simp only [notEqual_party_default, Except.ok.injEq, Bool.not_eq_true', decide_eq_false_iff_not] at hsender
+    simp only [List.mem_singleton]
+    exact fun hequal => hsender hequal.symm
+
+theorem consolidateCustody_transfer_sender_is_not_guardianGovernance (self : ContractId GeneratedManager)
+    (this : GeneratedManager) (arg : Manager.ConsolidateCustody) :
+    ComputedChildrenWithin (TransferSenderIsNotGuardianGovernance this)
+      (managerChoiceAction Manager.NttManager.«$choice_ConsolidateCustody».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_ConsolidateCustody».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [TransferSenderIsNotGuardianGovernance]; done)
+  all_goals
+    simp only [TransferSenderIsNotGuardianGovernance]
+    intro _
+    harvest_facts
+    name_hypothesis_mentioning hcontrollers LF_splice_api_token_transfer_instruction_v1_1_0_0_55ba4deb.Splice.Api.Token.TransferInstructionV1.TransferFactory.«$choice_TransferFactory_Transfer».controllers
+    obtain ⟨_, hcontrollers⟩ := hcontrollers
+    rw [transferFactoryTransfer_controllers hcontrollers]
+    name_hypothesis_mentioning hargument Cip56.transferValidity
+    peel_ok hargument
+    name_hypothesis_mentioning hsender DA.Internal.LF.«$$c$u002f$u003d»
+    simp only [notEqual_party_default, Except.ok.injEq, Bool.not_eq_true', decide_eq_false_iff_not] at hsender
+    simp only [List.mem_singleton]
+    exact fun hequal => hsender hequal.symm
+
+theorem topUpCustody_transfer_sender_is_not_guardianGovernance (self : ContractId GeneratedManager)
+    (this : GeneratedManager) (arg : Manager.TopUpCustody) :
+    ComputedChildrenWithin (TransferSenderIsNotGuardianGovernance this)
+      (managerChoiceAction Manager.NttManager.«$choice_TopUpCustody».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_TopUpCustody».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [TransferSenderIsNotGuardianGovernance]; done)
+  all_goals
+    simp only [TransferSenderIsNotGuardianGovernance]
+    intro _
+    harvest_facts
+    name_hypothesis_mentioning hcontrollers LF_splice_api_token_transfer_instruction_v1_1_0_0_55ba4deb.Splice.Api.Token.TransferInstructionV1.TransferFactory.«$choice_TransferFactory_Transfer».controllers
+    obtain ⟨_, hcontrollers⟩ := hcontrollers
+    rw [transferFactoryTransfer_controllers hcontrollers]
+    name_hypothesis_mentioning hargument Cip56.transferValidity
+    peel_ok hargument
+    name_hypothesis_mentioning hsender DA.Internal.LF.«$$c$u002f$u003d»
+    simp only [notEqual_party_default, Except.ok.injEq, Bool.not_eq_true', decide_eq_false_iff_not] at hsender
+    simp only [List.mem_singleton]
+    exact fun hequal => hsender hequal.symm
+
+theorem replaceCustodyByDonation_transfer_sender_is_not_guardianGovernance (self : ContractId GeneratedManager)
+    (this : GeneratedManager) (arg : Manager.ReplaceCustodyByDonation) :
+    ComputedChildrenWithin (TransferSenderIsNotGuardianGovernance this)
+      (managerChoiceAction Manager.NttManager.«$choice_ReplaceCustodyByDonation».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_ReplaceCustodyByDonation».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [TransferSenderIsNotGuardianGovernance]; done)
+  all_goals
+    simp only [TransferSenderIsNotGuardianGovernance]
+    intro _
+    harvest_facts
+    name_hypothesis_mentioning hcontrollers LF_splice_api_token_transfer_instruction_v1_1_0_0_55ba4deb.Splice.Api.Token.TransferInstructionV1.TransferFactory.«$choice_TransferFactory_Transfer».controllers
+    obtain ⟨_, hcontrollers⟩ := hcontrollers
+    rw [transferFactoryTransfer_controllers hcontrollers]
+    name_hypothesis_mentioning hargument Cip56.transferValidity
+    peel_ok hargument
+    name_hypothesis_mentioning hsender DA.Internal.LF.«$$c$u002f$u003d»
+    simp only [notEqual_party_default, Except.ok.injEq, Bool.not_eq_true', decide_eq_false_iff_not] at hsender
+    simp only [List.mem_singleton]
+    exact fun hequal => hsender hequal.symm
+
+theorem replaceCustodyHoldings_transfer_sender_is_not_guardianGovernance (self : ContractId GeneratedManager)
+    (this : GeneratedManager) (arg : Manager.ReplaceCustodyHoldings) :
+    ComputedChildrenWithin (TransferSenderIsNotGuardianGovernance this)
+      (managerChoiceAction Manager.NttManager.«$choice_ReplaceCustodyHoldings».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_ReplaceCustodyHoldings».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [TransferSenderIsNotGuardianGovernance]; done)
+  all_goals
+    simp only [TransferSenderIsNotGuardianGovernance]
+    intro _
+    harvest_facts
+    name_hypothesis_mentioning hcontrollers LF_splice_api_token_transfer_instruction_v1_1_0_0_55ba4deb.Splice.Api.Token.TransferInstructionV1.TransferFactory.«$choice_TransferFactory_Transfer».controllers
+    obtain ⟨_, hcontrollers⟩ := hcontrollers
+    rw [transferFactoryTransfer_controllers hcontrollers]
+    name_hypothesis_mentioning hargument Cip56.transferValidity
+    peel_ok hargument
+    name_hypothesis_mentioning hsender DA.Internal.LF.«$$c$u002f$u003d»
+    simp only [notEqual_party_default, Except.ok.injEq, Bool.not_eq_true', decide_eq_false_iff_not] at hsender
+    simp only [List.mem_singleton]
+    exact fun hequal => hsender hequal.symm
+
+theorem adoptCustodyHoldings_transfer_sender_is_not_guardianGovernance (self : ContractId GeneratedManager)
+    (this : GeneratedManager) (arg : Manager.AdoptCustodyHoldings) :
+    ComputedChildrenWithin (TransferSenderIsNotGuardianGovernance this)
+      (managerChoiceAction Manager.NttManager.«$choice_AdoptCustodyHoldings».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_AdoptCustodyHoldings».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [TransferSenderIsNotGuardianGovernance]; done)
+  all_goals
+    simp only [TransferSenderIsNotGuardianGovernance]
+    intro _
+    harvest_facts
+    name_hypothesis_mentioning hcontrollers LF_splice_api_token_transfer_instruction_v1_1_0_0_55ba4deb.Splice.Api.Token.TransferInstructionV1.TransferFactory.«$choice_TransferFactory_Transfer».controllers
+    obtain ⟨_, hcontrollers⟩ := hcontrollers
+    rw [transferFactoryTransfer_controllers hcontrollers]
+    name_hypothesis_mentioning hargument Cip56.transferValidity
+    peel_ok hargument
+    name_hypothesis_mentioning hsender DA.Internal.LF.«$$c$u002f$u003d»
+    simp only [notEqual_party_default, Except.ok.injEq, Bool.not_eq_true', decide_eq_false_iff_not] at hsender
+    simp only [List.mem_singleton]
+    exact fun hequal => hsender hequal.symm
+
+theorem transferAdmin_transfer_sender_is_not_guardianGovernance (self : ContractId GeneratedManager)
+    (this : GeneratedManager) (arg : Manager.TransferAdmin) :
+    ComputedChildrenWithin (TransferSenderIsNotGuardianGovernance this)
+      (managerChoiceAction Manager.NttManager.«$choice_TransferAdmin».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_TransferAdmin».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [TransferSenderIsNotGuardianGovernance]; done)
+  all_goals
+    simp only [TransferSenderIsNotGuardianGovernance]
+    intro _
+    harvest_facts
+    name_hypothesis_mentioning hcontrollers LF_splice_api_token_transfer_instruction_v1_1_0_0_55ba4deb.Splice.Api.Token.TransferInstructionV1.TransferFactory.«$choice_TransferFactory_Transfer».controllers
+    obtain ⟨_, hcontrollers⟩ := hcontrollers
+    rw [transferFactoryTransfer_controllers hcontrollers]
+    name_hypothesis_mentioning hargument Cip56.transferValidity
+    peel_ok hargument
+    name_hypothesis_mentioning hsender DA.Internal.LF.«$$c$u002f$u003d»
+    simp only [notEqual_party_default, Except.ok.injEq, Bool.not_eq_true', decide_eq_false_iff_not] at hsender
+    simp only [List.mem_singleton]
+    exact fun hequal => hsender hequal.symm
+
 end Refinement.NttPins
