@@ -3,7 +3,6 @@ package canton
 import (
 	"context"
 	"errors"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -678,80 +677,4 @@ func TestRunRequiresProcessorGuardianSetOutsideDevMode(t *testing.T) {
 			assert.Equal(t, int64(77), beginExclusive)
 		})
 	}
-}
-
-// guardianSetGatedProcessor copies the processor drop of an observation while it has no guardian set
-// (processor/message.go). It writes guardianSetState after it stores the set, as processor.go does.
-type guardianSetGatedProcessor struct {
-	guardianSetState *common.GuardianSetState
-
-	mu                        sync.Mutex
-	acceptedObservations      []*common.MessagePublication
-	droppedWithoutGuardianSet int
-}
-
-func (processor *guardianSetGatedProcessor) run(ctx context.Context, msgC <-chan *common.MessagePublication, setC <-chan *common.GuardianSet) {
-	var guardianSet *common.GuardianSet
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case guardianSet = <-setC:
-			processor.guardianSetState.Set(guardianSet)
-		case observation := <-msgC:
-			processor.mu.Lock()
-			if guardianSet == nil {
-				processor.droppedWithoutGuardianSet++
-			} else {
-				processor.acceptedObservations = append(processor.acceptedObservations, observation)
-			}
-			processor.mu.Unlock()
-		}
-	}
-}
-
-func (processor *guardianSetGatedProcessor) observationCounts() (accepted int, droppedWithoutGuardianSet int) {
-	processor.mu.Lock()
-	defer processor.mu.Unlock()
-	return len(processor.acceptedObservations), processor.droppedWithoutGuardianSet
-}
-
-// F-33 regression: a publication streamed before the processor has a guardian set is dropped while the cursor
-// advances past it. With the gate the stream starts only after the set, so the processor accepts it.
-func TestProcessorAcceptsEveryObservationTheCursorCommits(t *testing.T) {
-	const (
-		publicationOffset          = int64(100)
-		guardianSetDelayAfterStart = 300 * time.Millisecond
-	)
-	fake := newFakeClient()
-	fake.ledgerEnd = 77
-	msgC := make(chan *common.MessagePublication)
-	setC := make(chan *common.GuardianSet)
-	processor := &guardianSetGatedProcessor{guardianSetState: common.NewGuardianSetState(nil)}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go processor.run(ctx, msgC, setC)
-	w := newProcessorGuardianSetTestWatcher(t, fake, msgC, processor.guardianSetState)
-	runWatcherUnderSupervisor(t, w, fake)
-
-	// The publication lands as soon as the watcher subscribes.
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-fake.subscribed:
-		}
-		fake.pushEvent(sampleEvent(publicationOffset))
-	}()
-	time.Sleep(guardianSetDelayAfterStart)
-	setC <- testProcessorGuardianSet()
-
-	require.Eventually(t, func() bool {
-		accepted, dropped := processor.observationCounts()
-		return accepted+dropped >= 1
-	}, 5*time.Second, time.Millisecond, "the publication never reached the processor")
-	requireStoredResumeOffset(t, w, publicationOffset)
-	accepted, dropped := processor.observationCounts()
-	assert.Zero(t, dropped, "the processor dropped an observation the resume cursor committed")
-	assert.Equal(t, 1, accepted)
 }

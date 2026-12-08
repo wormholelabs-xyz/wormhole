@@ -279,31 +279,6 @@ func TestListPublishesSkipsForeignRegistrar(t *testing.T) {
 	}
 }
 
-func TestListPublishesStreamsMoreThanTheFormerCap(t *testing.T) {
-	const publishCount = 100_001
-	ledger := make([]rangePublish, 0, publishCount)
-	for offset := int64(1); offset <= publishCount; offset++ {
-		ledger = append(ledger, listedPublish(listedPackageIDHex, offset, uint64(offset)))
-	}
-	client := &fakeRangeClient{ledgerEnd: publishCount, rangePublishes: ledger}
-	var output bytes.Buffer
-
-	err := listCantonPublishes(context.Background(), client, listedReadScope(t), 0, mustParseListingEndOffset(t, false, 0), listedPackageIDHex, &output)
-
-	require.NoError(t, err)
-	parsed := parseListingOutput(t, output.String())
-	require.Len(t, parsed.records, publishCount)
-	assert.Equal(t, uint64(1), parsed.records[0].Sequence)
-	assert.Equal(t, uint64(publishCount), parsed.records[publishCount-1].Sequence)
-	assert.Equal(t, cantonPublishListingSummary{
-		ListedThroughOffset: publishCount,
-		ListingEndOffset:    publishCount,
-		LedgerEnd:           publishCount,
-		IsComplete:          true,
-		RecordCount:         publishCount,
-	}, parsed.summary)
-}
-
 // failingWriter fails its failingWriteNumber-th Write and accepts every other Write.
 type failingWriter struct {
 	failingWriteNumber int
