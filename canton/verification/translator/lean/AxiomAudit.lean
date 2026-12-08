@@ -1,6 +1,7 @@
 import Refinement.VerifyVaa
 import Refinement.TrieConsume
 import Refinement.Governance
+import Refinement.GovernanceOutcome
 
 /-! Axiom audit of the refinement theorems. Run with `lake env lean AxiomAudit.lean`. -/
 
@@ -128,3 +129,50 @@ import Refinement.Governance
 #print axioms Refinement.handGuardianSetValues_eq
 #print axioms Refinement.applyGovernance_guardianSetUpgrade
 #print axioms Refinement.applyGovernance_refines
+#print axioms Refinement.optionalIntEqual_eq
+#print axioms Refinement.optionalIntGreater_eq
+#print axioms Refinement.map_injective_of_injective
+#print axioms Refinement.handGuardianSetMember_injective
+#print axioms Refinement.handGuardianSet_injective
+#print axioms Refinement.guardianPublicKeyEqual_eq
+#print axioms Refinement.guardianSetMemberEqual_eq
+#print axioms Refinement.equal_timestamp
+#print axioms Refinement.equalList_decide
+#print axioms Refinement.guardianSetMemberListEqual_eq
+#print axioms Refinement.guardianSetEqual_eq
+#print axioms Refinement.optionalGuardianSetEqual_eq
+#print axioms Refinement.equal_party
+#print axioms Refinement.emitterAddressEqual_eq
+#print axioms Refinement.instrumentIdEqual_eq
+#print axioms Refinement.checkGovernanceKeepsGenesisFields_agrees
+#print axioms Refinement.checkOnlySetMessageFee_agrees
+#print axioms Refinement.guardianSetMapSize_eq
+#print axioms Refinement.guardianSetMapToList_eq
+#print axioms Refinement.forA_guardianSetEntries_eq
+#print axioms Refinement.lookupGuardianSet_eq
+#print axioms Refinement.foldrFilter_eq
+#print axioms Refinement.filterList_eq
+#print axioms Refinement.maxWithZero_eq
+#print axioms Refinement.drop_eq
+#print axioms Refinement.mapEntryTuples_abstract
+#print axioms Refinement.checkAgrees_bind
+#print axioms Refinement.exceptOk_bind
+#print axioms Refinement.checkAgrees_forEach
+#print axioms Refinement.checkAgrees_assert
+#print axioms Refinement.checkGovernanceBoundsGuardianSets_agrees
+#print axioms Refinement.currentGuardianSetOf_present
+#print axioms Refinement.currentGuardianSetOf_absent
+#print axioms Refinement.foldlInsertIntEntries_eq
+#print axioms Refinement.intMapFromListEntries_eq
+#print axioms Refinement.pruneMaxWithZero_eq
+#print axioms Refinement.tupleEntries_mapEntryTuples
+#print axioms Refinement.tupleEntries_filter_mapEntryTuples
+#print axioms Refinement.tupleEntries_drop
+#print axioms Refinement.pruneStoredGuardianSets_generated
+#print axioms Refinement.applyGovernance_keeps_guardianSetsWellFormed
+#print axioms Refinement.generatedGuardianSetsFacts
+#print axioms Refinement.handVaa_fields
+#print axioms Refinement.exists_error_of_ne_ok
+#print axioms Refinement.prunedGuardianSetEntries_sublist
+#print axioms Refinement.handGuardianSets_pruned
+#print axioms Refinement.governanceOutcomeFor_refines
