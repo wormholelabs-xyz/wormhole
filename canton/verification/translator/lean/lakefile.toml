@@ -1,0 +1,8 @@
+name = "DamlLFTranslation"
+defaultTargets = ["DamlLF"]
+
+[[lean_lib]]
+name = "DamlLF"
+
+[[lean_lib]]
+name = "Generated"
