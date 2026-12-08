@@ -125,6 +125,7 @@ func TestClassifySolanaTxError(t *testing.T) {
 		{name: "not the first instruction", txErr: customTxError(solanaErrInstructionNotFirst), wantDisposition: solanaTxFailed, wantReason: "transaction build defect"},
 		{name: "cpi invocation", txErr: customTxError(solanaErrCpiInvocation), wantDisposition: solanaTxFailed, wantReason: "transaction build defect"},
 		{name: "already signed", txErr: customTxError(solanaErrAlreadySigned), wantDisposition: solanaTxAlreadyDone},
+		{name: "already accounted", txErr: customTxError(solanaErrAlreadyAccounted), wantDisposition: solanaTxAlreadyAccounted},
 		{name: "payer mismatch", txErr: customTxError(solanaErrPayerMismatch), wantDisposition: solanaTxRetryNextRound},
 		{name: "invalid signature", txErr: customTxError(solanaErrInvalidSignature), wantDisposition: solanaTxFailed},
 		{name: "balance overflow", txErr: customTxError(solanaErrBalanceOverflow), wantDisposition: solanaTxInsufficientBalance, wantReason: "insufficient balance"},

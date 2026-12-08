@@ -118,13 +118,8 @@ type solanaBackend struct {
 	programAuditPartition uint8
 	// Capacity 1, so requests that arrive during an audit coalesce into one more audit.
 	auditRequests chan struct{}
-	// The audit goroutine of this backend owns it.
-	lastAuditStartedAt time.Time
-	metrics            solanaBackendMetrics
+	metrics       solanaBackendMetrics
 }
-
-// minSolanaRequestedAuditSpacing bounds how often watcher restarts can start an audit.
-const minSolanaRequestedAuditSpacing = time.Minute
 
 // requestAudit asks the audit goroutine of b for one audit. A request already queued covers
 // this one.
@@ -133,12 +128,6 @@ func (b *solanaBackend) requestAudit() {
 	case b.auditRequests <- struct{}{}:
 	default:
 	}
-}
-
-// requestedAuditIsDue returns true if an audit request at now is at least
-// minSolanaRequestedAuditSpacing after the start of the last audit.
-func (b *solanaBackend) requestedAuditIsDue(now time.Time) bool {
-	return now.Sub(b.lastAuditStartedAt) >= minSolanaRequestedAuditSpacing
 }
 
 // covers reports whether the backend's program accounts pe.

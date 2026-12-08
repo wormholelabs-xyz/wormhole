@@ -158,20 +158,46 @@ func (acct *Accountant) audit(ctx context.Context) error {
 func (acct *Accountant) solanaAudit(ctx context.Context, b *solanaBackend) error {
 	ticker := time.NewTicker(auditInterval)
 	defer ticker.Stop()
+	wakeTimer := time.NewTimer(auditInterval)
+	wakeTimer.Stop()
+	defer wakeTimer.Stop()
+
+	loopStartedAt := time.Now()
+	elapsedNs := func() uint64 { return uint64(time.Since(loopStartedAt)) } // #nosec G115 -- monotonic clock, not negative
+	var schedule solanaAuditSchedule
 
 	for {
+		var trigger solanaAuditTrigger
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			trigger = solanaAuditTriggerTick
 		case <-b.auditRequests:
-			if !b.requestedAuditIsDue(time.Now()) {
-				acct.logger.Debug("skipping a requested solana audit, the last one started recently", zap.String("backend", b.tag))
-				continue
-			}
+			trigger = solanaAuditTriggerRequest
+		case <-wakeTimer.C:
+			trigger = solanaAuditTriggerWake
 		}
-		b.lastAuditStartedAt = time.Now()
-		acct.runSolanaAudit(ctx, b)
+
+		startedAtNs := elapsedNs()
+		wasArmed := schedule.wakeArmed
+		var decision solanaAuditDecision
+		schedule, decision = nextSolanaAuditDecision(schedule, trigger, startedAtNs)
+		if decision == solanaAuditDecisionWait {
+			if schedule.wakeArmed && !wasArmed {
+				wakeTimer.Reset(time.Duration(schedule.wakeAtNs - startedAtNs)) // #nosec G115 -- at most minSolanaAuditSpacing
+				acct.logger.Debug("deferring a solana audit, the last one started recently", zap.String("backend", b.tag))
+			}
+			continue
+		}
+
+		wakeTimer.Stop()
+		outcome := acct.runSolanaAudit(ctx, b)
+		finishedAtNs := elapsedNs()
+		schedule = recordSolanaAuditOutcome(schedule, outcome, startedAtNs, finishedAtNs)
+		if schedule.wakeArmed {
+			wakeTimer.Reset(time.Duration(schedule.wakeAtNs - finishedAtNs)) // #nosec G115 -- guardianSetNotLoadedAuditRetry
+		}
 	}
 }
 

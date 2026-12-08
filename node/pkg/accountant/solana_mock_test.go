@@ -182,6 +182,13 @@ func (c *MockAccountantSolanaConn) GetSignaturesForAddress(ctx context.Context, 
 	return slices.Clone(history[start:end]), nil
 }
 
+// BalanceCallCount returns the number of GetBalance calls. Each solana audit that runs makes one.
+func (c *MockAccountantSolanaConn) BalanceCallCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.GetBalanceCalls)
+}
+
 func (c *MockAccountantSolanaConn) SetTransaction(sig solana.Signature, tx *solacctconn.TransactionResult) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

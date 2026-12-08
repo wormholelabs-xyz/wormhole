@@ -51,6 +51,7 @@ type solanaTxDisposition uint8
 const (
 	solanaTxFailed solanaTxDisposition = iota
 	solanaTxAlreadyDone
+	solanaTxAlreadyAccounted
 	solanaTxRetryNextRound
 	solanaTxFeePayerCannotPay
 	solanaTxInsufficientBalance
@@ -285,12 +286,14 @@ func (acct *Accountant) readBatch(ctx context.Context, subChan chan *common.Mess
 	return acct.removeCompleted(msgs, backend), nil
 }
 
+var errGuardianSetNotLoaded = errors.New("failed to get the guardian set")
+
 // guardianIndex returns the live guardian set and this guardian's index in it. Callers
 // bound the index for their encoding.
 func (acct *Accountant) guardianIndex() (*common.GuardianSet, int, error) {
 	gs := acct.gst.Get()
 	if gs == nil {
-		return nil, 0, errors.New("failed to get the guardian set")
+		return nil, 0, errGuardianSetNotLoaded
 	}
 	index, found := gs.KeyIndex(acct.guardianAddr)
 	if !found {
@@ -764,6 +767,24 @@ func (acct *Accountant) confirmSolanaSubmissions(ctx context.Context, b *solanaB
 	return retry
 }
 
+// solanaCommitFinalityGrace is the time the live subscription gets to deliver a commit that
+// preflight saw at confirmed commitment.
+const solanaCommitFinalityGrace = 30 * time.Second
+
+// requestSolanaAuditIfStillUnsettled requests one audit of b after solanaCommitFinalityGrace if
+// msgId is then pending and unsettled for b.
+func (acct *Accountant) requestSolanaAuditIfStillUnsettled(b *solanaBackend, msgId string) {
+	time.AfterFunc(solanaCommitFinalityGrace, func() {
+		acct.pendingTransfersLock.Lock()
+		pe, exists := acct.pendingTransfers[msgId]
+		unsettled := exists && !pe.backendSettled(b.backend)
+		acct.pendingTransfersLock.Unlock()
+		if unsettled {
+			b.requestAudit()
+		}
+	})
+}
+
 // handleSolanaTxError counts and logs one transaction error and returns its disposition.
 func (acct *Accountant) handleSolanaTxError(b *solanaBackend, sub *solanaSubmission, txErr error, phase string) solanaTxDisposition {
 	disposition, reason := classifySolanaTxError(txErr)
@@ -779,6 +800,9 @@ func (acct *Accountant) handleSolanaTxError(b *solanaBackend, sub *solanaSubmiss
 	switch disposition {
 	case solanaTxAlreadyDone:
 		acct.logger.Info("a solana observation did not apply", fields...)
+	case solanaTxAlreadyAccounted:
+		acct.logger.Info("a solana observation did not apply", fields...)
+		acct.requestSolanaAuditIfStillUnsettled(b, sub.msgId)
 	case solanaTxRetryNextRound:
 		acct.logger.Warn("retrying a solana observation", fields...)
 	case solanaTxFeePayerCannotPay:
@@ -832,7 +856,7 @@ func classifySolanaTxError(err error) (solanaTxDisposition, string) {
 		case solanaErrAlreadySigned:
 			return solanaTxAlreadyDone, "this guardian already signed"
 		case solanaErrAlreadyAccounted:
-			return solanaTxAlreadyDone, "the transfer reached quorum without this observation"
+			return solanaTxAlreadyAccounted, "the transfer reached quorum without this observation"
 		case solanaErrPayerMismatch:
 			return solanaTxRetryNextRound, "the recorded payer changed"
 		case solanaErrBalanceOverflow, solanaErrBalanceUnderflow:
