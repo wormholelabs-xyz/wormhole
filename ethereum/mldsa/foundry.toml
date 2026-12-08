@@ -1,0 +1,27 @@
+# A separate Foundry project from ethereum/, because the vendored verifier
+# needs a newer compiler and EVM version (mcopy) than the Core contracts.
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+cache_path = "cache"
+libs = ["../lib"]
+remappings = ["forge-std/=../lib/forge-std/src/"]
+solc_version = "0.8.30"
+# Cancun is the oldest EVM version with mcopy, which the vendored code uses.
+evm_version = "cancun"
+# The upstream build settings, which its gas figures were measured with.
+via_ir = true
+optimizer = true
+optimizer_runs = 10000
+# The vector test publishes ~70 keys at ~11M gas each.
+gas_limit = 9223372036854775807
+# Tests read the fixtures and the helper runtime they deploy.
+fs_permissions = [
+    { access = "read", path = "./test/fixtures" },
+    { access = "read", path = "./vendor/fireblocks/helpers" },
+]
+
+[fmt]
+line_length = 120
+ignore = ["vendor/**"]
