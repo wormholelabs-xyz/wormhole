@@ -98,9 +98,15 @@ def getTime : Update Timestamp := fun _ state => pure (state.ledgerTime, state)
 def withAuthorizers {α : Type} (parties : List Party) (body : Update α) : Update α :=
   fun context state => body { context with authorizers := parties } state
 
-/-- Runs a choice body: its authorizers, one level deeper. -/
+/-- The events a nested body adds, below `parentDepth`. A no-op for bodies built from this file's operations. -/
+def nestedEvents (parentDepth : Nat) (before after : List LoggedEvent) : List LoggedEvent :=
+  (after.drop before.length).map fun event => { event with depth := max event.depth (parentDepth + 1) }
+
+/-- Runs a choice body: its authorizers, one level deeper. The body cannot rewrite or lift the parent's events. -/
 def withBodyAuthorizers {α : Type} (parties : List Party) (body : Update α) : Update α :=
-  fun context state => body { context with authorizers := parties, depth := context.depth + 1 } state
+  fun context state => do
+    let (result, after) ← body { context with authorizers := parties, depth := context.depth + 1 } state
+    pure (result, { after with events := state.events ++ nestedEvents context.depth state.events after.events })
 
 def logEvent (kind : LoggedEventKind) : Update Unit := fun context state =>
   pure ((), { state with events := state.events ++ [⟨context.depth, kind⟩] })

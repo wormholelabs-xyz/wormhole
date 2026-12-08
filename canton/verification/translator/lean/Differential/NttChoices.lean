@@ -462,6 +462,29 @@ def runSteps : HarnessM Unit := do
   discard <| recordStep "ConsolidateCustody A" [world.relayer] (Manager.NttManager.«$choice_ConsolidateCustody».exercise managerCidA {
     caller := world.relayer, ledgerCid := ledgerCidA, extraArgs := ← preapprovalArgs custodianPreapprovalA })
 
+  let topUpCoin ← mintCoin world.issuer world.issuerFactoryCid (issuerInstrument world) world.user (decimalOf 1)
+  let ledgerCidTopUp ← ledgerOf addressA
+  discard <| recordStep "TopUpCustody A" [world.user] (Manager.NttManager.«$choice_TopUpCustody».exercise managerCidA {
+    donor := world.user, ledgerCid := ledgerCidTopUp, amount := decimalOf 1, donorHoldingCids := [topUpCoin]
+    extraArgs := ← preapprovalArgs custodianPreapprovalA })
+  let donationCoin ← mintCoin world.issuer world.issuerFactoryCid (issuerInstrument world) world.user (decimalOf 1)
+  let ledgerCidDonation ← ledgerOf addressA
+  discard <| recordStep "ReplaceCustodyByDonation A" [world.user]
+    (Manager.NttManager.«$choice_ReplaceCustodyByDonation».exercise managerCidA {
+      donor := world.user, ledgerCid := ledgerCidDonation, amount := decimalOf 1, donorHoldingCids := [donationCoin]
+      extraArgs := ← preapprovalArgs custodianPreapprovalA })
+  let ledgerCidReplace ← ledgerOf addressA
+  let ledgers ← activeOf Ledger.LockedLedger "ntt:Wormhole.Ntt.Ledger:LockedLedger"
+  let (_, ledgerReplace) ← exactlyOne "ledger A" (ledgers.filter fun (cid, _) => cid.raw == ledgerCidReplace.raw)
+  discard <| recordStep "ReplaceCustodyHoldings A" [adminA]
+    (Manager.NttManager.«$choice_ReplaceCustodyHoldings».exercise managerCidA {
+      ledgerCid := ledgerCidReplace, replacementHoldingCids := ledgerReplace.custodyHoldingCids })
+  let adoptedCoin ← mintCoin world.issuer world.issuerFactoryCid (issuerInstrument world) adminA (decimalOf 1)
+  let ledgerCidAdopt ← ledgerOf addressA
+  discard <| recordStep "AdoptCustodyHoldings A" [adminA]
+    (Manager.NttManager.«$choice_AdoptCustodyHoldings».exercise managerCidA {
+      ledgerCid := ledgerCidAdopt, adoptedHoldingCids := [adoptedCoin] })
+
   let burnMintInstrument : HoldingV1.InstrumentId := ⟨world.gg, ← valueOf "burnMintInstrumentId"⟩
   let recipientDeposit ← setupSubmit [world.recipient] (Deposit.DepositPreapproval.«$create» ⟨world.recipient, burnMintInstrument⟩)
   let userDeposit ← setupSubmit [world.user] (Deposit.DepositPreapproval.«$create» ⟨world.user, burnMintInstrument⟩)
@@ -482,6 +505,9 @@ def runSteps : HarnessM Unit := do
   let issuerFactory2 ← setupSubmit [world.issuer] (CoinFactory.CoinFactory.«$create» ⟨world.issuer⟩)
   discard <| recordStep "SetFactory A2" [adminA2] (Manager.NttManager.«$choice_SetFactory».exercise managerCidA2 {
     newFactory := .TransferFactoryCid ⟨issuerFactory2.raw⟩ })
+  let (managerCidA2Paused, _) ← managerAt addressA2
+  discard <| recordStep "SetPaused A2" [adminA2] (Manager.NttManager.«$choice_SetPaused».exercise managerCidA2Paused {
+    newPaused := true })
 
   let (managerCidB, _) ← managerAt addressB
   discard <| recordStep "ProposeAdminTransfer B to gg" [adminB] (Manager.NttManager.«$choice_ProposeAdminTransfer».exercise managerCidB {

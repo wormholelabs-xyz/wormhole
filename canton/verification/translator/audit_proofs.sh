@@ -18,7 +18,8 @@ fi
 cd "$lean_dir"
 total_count=0
 for audit_file in AxiomAudit.lean AxiomAuditNtt.lean; do
-  audit_output="$(lake env lean "$audit_file")"
+  # Lean wraps long axiom reports; join each report onto one line.
+  audit_output="$(lake env lean "$audit_file" | awk '/^ / { joined = joined $0; next } { if (joined != "") print joined; joined = $0 } END { if (joined != "") print joined }')"
   echo "$audit_output"
   theorem_count="$(grep -c '^#print axioms' "$audit_file")"
   reported_count="$(grep -c 'depends on axioms\|does not depend on any axioms' <<<"$audit_output" || true)"

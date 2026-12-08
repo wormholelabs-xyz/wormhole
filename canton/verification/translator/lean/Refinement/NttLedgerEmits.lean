@@ -22,36 +22,6 @@ def choiceAction {argument : Type} (body : ContractId GeneratedLedger → M (Gen
     (arg : argument) : M (Update (ContractId GeneratedLedger)) :=
   bindM (bindM (body self) fun withThis => withThis this) fun withArgument => withArgument arg
 
-/-- The `assertMsg msg` value the generated code binds before each Daml `assert`. -/
-def assertUpdateMsg (msg : String) : M (Bool → M (Update Unit)) :=
-  bindM (DA.Internal.Assert.assertMsg Update (fun _ _ => inferInstance)) fun assertion =>
-    bindM (assertion DA.Internal.Assert.«$$fCanAssertUpdate») fun withMessage => withMessage msg
-
-theorem assertUpdateMsg_run_keeps_state {msg : String} {condition : M Bool} {update : Update Unit}
-    {context : UpdateContext} {state final : LedgerState} {result : Unit}
-    (hcomputation : bindM (assertUpdateMsg msg) (fun assertion => bindM condition assertion) = .ok update)
-    (hrun : update context state = .ok (result, final)) : condition = .ok true ∧ final = state := by
-  obtain ⟨assertion, hassertion, hbound⟩ := bindM_ok hcomputation
-  obtain ⟨holds, hcondition, hupdate⟩ := bindM_ok hbound
-  simp [assertUpdateMsg, DA.Internal.Assert.assertMsg, DA.Internal.Assert.«$$fCanAssertUpdate», DamlLF.bindM,
-    DamlLF.pureM, DA.Internal.LF.«$$fActionUpdate», DA.Internal.LF.«$$cp1Action»,
-    DA.Internal.LF.«$$fApplicativeUpdate», DamlLF.defaultFuel, DA.Internal.LF.«$$$$sc_$$fApplicativeUpdate_1»,
-    DA.Internal.Assert.«$$cassertFail», DA.Internal.Exception.«$$cthrow»,
-    DA.Internal.Assert.«$$$$sc_$$cassertFail_1», DA.Internal.Exception.«$$fHasThrowAssertionFailed»,
-    DA.Internal.Exception.«$$$$sc_$$fHasThrowAssertionFailed_1»] at hassertion
-  subst hassertion
-  cases holds with
-  | true =>
-    simp at hupdate
-    subst hupdate
-    exact ⟨hcondition, (pure_ok hrun).2⟩
-  | false =>
-    simp at hupdate
-    subst hupdate
-    obtain ⟨_, _, _, hthrow⟩ := bind_ok hrun
-    obtain ⟨_, _, hfailure, _⟩ := bind_ok hthrow
-    exact absurd (ofM_ok hfailure).1 (by intro hcontra; cases hcontra)
-
 theorem ledgerSignatories (ledger : GeneratedLedger) :
     Ledger.LockedLedger.«$signatories» ledger = .ok [ledger.guardianGovernance] := by
   simp [Ledger.LockedLedger.«$signatories», Ledger.«$$csignatory»,

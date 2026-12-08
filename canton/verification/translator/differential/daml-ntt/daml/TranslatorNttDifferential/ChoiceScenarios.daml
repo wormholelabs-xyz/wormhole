@@ -527,6 +527,29 @@ runNttChoiceScenarios = do
     exerciseCmd managerCidA ConsolidateCustody with
       caller = relayer, ledgerCid = ledgerCidA, extraArgs = preapprovalArgs custodianPreapprovalA
 
+  topUpCoin <- mintCoin issuer issuerFactoryCid (issuerInstrument world) user 1.0
+  ledgerCidTopUp <- ledgerOf world addressA
+  (topUpA, _) <- recordStep "TopUpCustody A" (readers world [user] <> readAs [adminA]) do
+    exerciseCmd managerCidA TopUpCustody with
+      donor = user, ledgerCid = ledgerCidTopUp, amount = 1.0, donorHoldingCids = [topUpCoin]
+      extraArgs = preapprovalArgs custodianPreapprovalA
+  donationCoin <- mintCoin issuer issuerFactoryCid (issuerInstrument world) user 1.0
+  ledgerCidDonation <- ledgerOf world addressA
+  (replaceByDonationA, _) <- recordStep "ReplaceCustodyByDonation A" (readers world [user] <> readAs [adminA]) do
+    exerciseCmd managerCidA ReplaceCustodyByDonation with
+      donor = user, ledgerCid = ledgerCidDonation, amount = 1.0, donorHoldingCids = [donationCoin]
+      extraArgs = preapprovalArgs custodianPreapprovalA
+  ledgerCidReplace <- ledgerOf world addressA
+  Some ledgerReplace <- queryContractId world.gg ledgerCidReplace
+  (replaceHoldingsA, _) <- recordStep "ReplaceCustodyHoldings A" (readers world [adminA]) do
+    exerciseCmd managerCidA ReplaceCustodyHoldings with
+      ledgerCid = ledgerCidReplace, replacementHoldingCids = ledgerReplace.custodyHoldingCids
+  adoptedCoin <- mintCoin issuer issuerFactoryCid (issuerInstrument world) adminA 1.0
+  ledgerCidAdopt <- ledgerOf world addressA
+  (adoptA, _) <- recordStep "AdoptCustodyHoldings A" (readers world [adminA]) do
+    exerciseCmd managerCidA AdoptCustodyHoldings with
+      ledgerCid = ledgerCidAdopt, adoptedHoldingCids = [adoptedCoin]
+
   recipientDeposit <- submit recipient do createCmd DepositPreapproval with owner = recipient, instrumentId = burnMintInstrument
   userDeposit <- submit user do createCmd DepositPreapproval with owner = user, instrumentId = burnMintInstrument
   mintVaa <- inboundVaa world testPeerTransceiverAddress addressB recipient 4 100000000
@@ -552,6 +575,9 @@ runNttChoiceScenarios = do
   (setFactoryA2, _) <- recordStep "SetFactory A2" (readers world [adminA2]) do
     exerciseCmd managerCidA2 SetFactory with
       newFactory = TransferFactoryCid (toInterfaceContractId @TransferFactory issuerFactory2)
+  (managerCidA2Paused, _) <- managerAt world addressA2
+  (pauseA2, _) <- recordStep "SetPaused A2" (readers world [adminA2]) do
+    exerciseCmd managerCidA2Paused SetPaused with newPaused = True
 
   (managerCidB, _) <- managerAt world addressB
   (proposeB, _) <- recordStep "ProposeAdminTransfer B to gg" (readers world [adminB]) do
@@ -608,5 +634,6 @@ runNttChoiceScenarios = do
       , rejectSetPeer, setPeerA, setPeerA2, setPeerB
       , rejectTransferEmitter, lockA, rejectGgSender, lockA2
       , rejectEmitter, rejectLedger, releaseA, consolidate
+      , topUpA, replaceByDonationA, replaceHoldingsA, adoptA
       , rejectDeposit, mintB, burnB
-      , rejectFactory, rotateB, setFactoryA2, proposeB, acceptB, finalState ]
+      , rejectFactory, rotateB, setFactoryA2, pauseA2, proposeB, acceptB, finalState ]
