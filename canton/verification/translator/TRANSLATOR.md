@@ -140,7 +140,9 @@ Each case compares the encoded hex, the `Show` text, the error message and the D
 | `Refinement.generated_split_has_16_children_and_cover` | A generated split gives 16 children. One child has the covering prefix. | Proven. |
 | `Refinement.applyGovernance_refines` | For each of the four governance actions, the generated `applyGovernance` agrees with the hand model `VaaGovernance.applyGovernance`. See the outcome relation below. | Proven. |
 | `Refinement.checkGuardianAddressesAreWellFormed_agrees`, `checkGuardianSetMembersAreWellFormed_agrees`, `guardianSetMembersWithKnownKeys_agrees` | The generated guardian set checks and the key lookup agree with the hand model. | Proven. |
-| Governance outcome | The generated `governanceOutcomeFor` against `VaaGovernance.governanceOutcomeFor`. | Open. |
+| `Refinement.governanceOutcomeFor_refines` | The generated `governanceOutcomeFor` agrees with the hand model `VaaGovernance.governanceOutcomeFor` under `OutcomeAgrees` and the abstraction `handGovernanceOutcome`. | Proven, with the parser hypothesis below. |
+| `Refinement.currentGuardianSetOf_present`, `currentGuardianSetOf_absent`, `pruneStoredGuardianSets_generated`, `handGuardianSets_pruned` | The generated guardian set lookup and prune agree with the hand model. | Proven. |
+| `Refinement.checkGovernanceKeepsGenesisFields_agrees`, `checkOnlySetMessageFee_agrees`, `checkGovernanceBoundsGuardianSets_agrees` | The three generated post-checks agree with the hand model checks. | Proven. |
 
 The abstraction of `consumeDigestIntoTrieNode_refines` is as follows:
 
@@ -189,6 +191,24 @@ The hypotheses of `applyGovernance_refines` are:
 The Daml-LF length builtin counts with Int64 addition.
 The text and list bounds make sure that this count does not overflow.
 
+The hypotheses of `governanceOutcomeFor_refines` are:
+
+- `GeneratedCryptoAgrees crypto`, as for `verifyVAA_refines`;
+- `GeneratedParsersAgree parsers`: the generated `parseVAA` and `parseGovernance` agree with `WireFormatParsers`:
+  - when both parsers succeed, the abstraction of the generated value is equal to the hand value;
+  - when one parser fails, the other parser also fails;
+- `GovernanceOutcomeInputsInRange`, the input bounds that the generated code needs:
+  - the time of the call and the expiry of a replaced guardian set are in the Daml-LF range;
+  - the stored guardian sets have strictly ascending keys and expiry times in the Daml-LF range;
+  - the count of stored guardian sets is at most 999990;
+  - the parsed VAA satisfies `VerifyVaaInputsInRange` for the current guardian set;
+  - the parsed action satisfies `ApplyGovernanceInputsInRange`.
+
+The parser hypothesis is not a proof.
+The generated parsers do byte-level decoding, and `WireFormatParsers` is an abstract interface.
+The count bound keeps two inserts and the map builtins below the fuel of 1000000.
+`applyGovernance_keeps_guardianSetsWellFormed` proves that `applyGovernance` keeps the key order and the expiry range.
+
 The proof gates are:
 
 - no `sorry`, `admit`, `native_decide` or `axiom` declaration;
@@ -219,10 +239,8 @@ They do not prove them.
    `consumeDigestIntoTrieNode` has a refinement theorem.
    The two pure checks of `createTrieConsumeResult` have a proof.
    The `create` and `archive` steps of the choice bodies have no proof.
-2. `governanceOutcomeFor` has no refinement theorem. `applyGovernance` is proven.
-   A proof needs lemmas for `pruneStoredGuardianSets`, `currentGuardianSetOf` and the three post-checks.
-   The post-checks use the `Eq` dictionaries of `Party`, `InstrumentId`, `Optional Int` and `GuardianSet`.
-   The proof also needs a hypothesis that the generated `parseVAA` and `parseGovernance` agree with `WireFormatParsers`.
+2. `governanceOutcomeFor_refines` uses the hypothesis `GeneratedParsersAgree`.
+   No theorem links the generated `parseVAA` and `parseGovernance` to the byte-level wire format.
 3. The ledger model in `Ledger.lean` does not model hosting, disclosure or party replication.
 4. NTT has no refinement theorem.
 5. The NTT differential covers pure functions only. NTT template choices have no differential scenario.
