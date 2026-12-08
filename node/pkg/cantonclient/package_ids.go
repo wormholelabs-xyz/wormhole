@@ -171,6 +171,8 @@ func (verdict PublishPackageVerdict) AcceptedRole() (AcceptedPackageRole, bool) 
 		return AcceptedPackageRoleCurrent, true
 	case PublishPackageVerdictAcceptedRetiring:
 		return AcceptedPackageRoleRetiring, true
+	case PublishPackageVerdictRejectedUnpinned, PublishPackageVerdictRejectedRetiringAfterDeadline, PublishPackageVerdictRejectedMissingRecordTime:
+		return 0, false
 	default:
 		return 0, false
 	}

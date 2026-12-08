@@ -57,7 +57,7 @@ func TestMessageEventsCarryRecordTime(t *testing.T) {
 		t.Run(tc.name+" on reobservation", func(t *testing.T) {
 			updateID, err := ParseUpdateID(sampleUpdateIDHex)
 			require.NoError(t, err)
-			response := transactionResponse(sampleUpdateIDHex, 590, publishMessageEvent(pinnedPackageID, 5))
+			response := transactionResponse(sampleUpdateIDHex, publishMessageEvent(pinnedPackageID, 5))
 			withLedgerTimes(response.GetTransaction(), sampleEffectiveAt, tc.recordTime)
 			client := &grpcClient{update: &fakeUpdateByIDService{response: response}, readScope: governanceReadScope, logger: zap.NewNop()}
 

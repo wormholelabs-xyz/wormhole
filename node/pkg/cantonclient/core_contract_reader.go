@@ -320,6 +320,8 @@ func (collector *activeCoreContractCollector) evictableReplayNodeTiersBelow(keep
 		return []*evictableReplayNodeTier{&collector.nttManagerReplayNodes}
 	case KeepPriorityNttManagerTries:
 		return nil
+	case KeepPriorityCoreGovernanceTrie:
+		panic(fmt.Sprintf("cantonclient: keep priority %s is outside the replay node limit", keepPriority))
 	default:
 		panic(fmt.Sprintf("cantonclient: keep priority %s is outside the replay node limit", keepPriority))
 	}
@@ -358,6 +360,8 @@ func (collector *activeCoreContractCollector) keepReplayNodeWithinTheLimit(contr
 		keptTier = &collector.claimedRootsReplayNodes
 	case KeepPriorityNttManagerTries:
 		keptTier = &collector.nttManagerReplayNodes
+	case KeepPriorityCoreGovernanceTrie, KeepPriorityNttGovernanceTries:
+		return nil
 	default:
 		return nil
 	}
@@ -708,8 +712,8 @@ func (reader *grpcCoreContractReader) ReadActiveCoreContracts(ctx context.Contex
 	singletonCollector := newSingletonContractCollector(reader.decoder.guardianGovernance)
 	singletonCtx, cancelSingletonReread := context.WithTimeout(ctx, readTimeouts.singletonReread)
 	defer cancelSingletonReread()
-	if _, err := reader.receiveActiveCoreContracts(singletonCtx, activeAtOffset, reader.decoder.singletonEventFormat(), singletonCollector); err != nil {
-		return ActiveCoreContracts{}, fmt.Errorf("singleton read: %w", err)
+	if _, singletonReadErr := reader.receiveActiveCoreContracts(singletonCtx, activeAtOffset, reader.decoder.singletonEventFormat(), singletonCollector); singletonReadErr != nil {
+		return ActiveCoreContracts{}, fmt.Errorf("singleton read: %w", singletonReadErr)
 	}
 	snapshot, err := joinTruncatedSnapshot(reader.decoder.guardianGovernance, replayNodeLimit, collector.collectedReplayNodes(), singletonCollector.collectedActiveCoreContracts(), fullReadEnd, collector.replayNodesTruncated)
 	if err != nil {
@@ -900,7 +904,7 @@ func (reader *grpcCoreContractReader) SubscribeCoreContractUpdates(ctx context.C
 			select {
 			case <-streamCtx.Done():
 				return
-			case advanceSink <- advance:
+			case advanceSink <- advance: //nolint:channelcheck // send waits for the consumer and ends with the stream context
 			}
 		}
 	}()

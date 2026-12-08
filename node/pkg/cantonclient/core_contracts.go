@@ -110,8 +110,8 @@ func parseCoreTemplateID(identifier *apiv2.Identifier, approved ApprovedCorePack
 	if err != nil {
 		return CoreTemplateID{}, fmt.Errorf("template id: %w", err)
 	}
-	if err := approved.CheckCorePackageIDApproved(packageID); err != nil {
-		return CoreTemplateID{}, fmt.Errorf("template id: %w", err)
+	if approvalErr := approved.CheckCorePackageIDApproved(packageID); approvalErr != nil {
+		return CoreTemplateID{}, fmt.Errorf("template id: %w", approvalErr)
 	}
 	template, err := parseCoreContractTemplate(identifier.GetModuleName(), identifier.GetEntityName())
 	if err != nil {
@@ -469,9 +469,9 @@ func decodeGuardianGovernanceReplayNodeKey(createArguments map[string]*apiv2.Val
 		return GuardianGovernanceReplayNodeKey{}, fmt.Errorf("field %q: %w", "namespace", err)
 	}
 	prefixNibbles, err := singleConstructorVariantTextField(createArguments, "prefix", digestNibblePrefixVariant, func(variantPackageID string) error {
-		packageID, err := ParsePackageID(variantPackageID)
-		if err != nil {
-			return err
+		packageID, parseErr := ParsePackageID(variantPackageID)
+		if parseErr != nil {
+			return parseErr
 		}
 		return approved.CheckCorePackageIDApproved(packageID)
 	})
