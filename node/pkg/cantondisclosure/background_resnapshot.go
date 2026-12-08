@@ -193,7 +193,7 @@ func (session *ledgerFollowSession) handleResnapshotTick(ctx context.Context) {
 	if session.replacement != nil || session.followed.swapPending {
 		return
 	}
-	// The skip flag can turn on after the freeze of a running comparison.
+	// The left-out flag can turn on after the freeze of a running comparison.
 	indexStatus := session.followed.index.Status()
 	if indexStatus.ReplayNodesLeftOutAtByteBudget && !indexStatus.BootstrapFullReadEndedEarly {
 		session.writer.logger.Warn("building a replacement core disclosure index", zap.String("reason", string(IndexRebuildReasonByteCapRetry)))
@@ -374,7 +374,8 @@ func (session *ledgerFollowSession) stopResnapshotComparison() {
 	session.finishResnapshotComparison()
 }
 
-// finishResnapshotComparison releases the comparison context and clears the handle. Call it after done closed.
+// finishResnapshotComparison releases the comparison context and clears the handle. Call it after done closed or
+// after the stop wait ended.
 func (session *ledgerFollowSession) finishResnapshotComparison() {
 	session.comparison.cancel()
 	resnapshotComparisonDurationHistogram.Observe(time.Since(session.comparison.startedAt).Seconds())

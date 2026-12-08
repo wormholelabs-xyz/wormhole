@@ -19,7 +19,7 @@ var (
 func newTestFillerOfAllButOneReplayNode(t *testing.T, byteCapBytes int64) IndexedCoreContract {
 	t.Helper()
 	oneNodeBytes := int64(testReplayNodeBlobBytes) + indexEntryOverheadBytes
-	fillerBlobBytes := int(replayNodeByteBudgetBytesOf(byteCapBytes) - genesisUsedBytes - indexEntryOverheadBytes - oneNodeBytes)
+	fillerBlobBytes := int(testReplayNodeRoomBytesOf(byteCapBytes) - indexEntryOverheadBytes - oneNodeBytes)
 	return newTestReplayNodeContract(t, 1, testOtherNttGovernanceNamespace, "", fillerBlobBytes)
 }
 

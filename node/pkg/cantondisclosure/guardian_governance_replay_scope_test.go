@@ -86,12 +86,12 @@ func TestThirdPartyReplayConsumerLookupIsNotServed(t *testing.T) {
 }
 
 func TestSingletonGrowsIntoTheReserveAboveTheReplayNodeBudget(t *testing.T) {
-	const replayNodeByteBudgetBytes = int64(18_000)
-	require.Equal(t, replayNodeByteBudgetBytes, replayNodeByteBudgetBytesOf(testScopeByteCapBytes))
-	heldNodeBlobBytes := int(replayNodeByteBudgetBytes - genesisUsedBytes - indexEntryOverheadBytes)
+	const replayNodeByteBudgetBytes = int64(90_000)
+	require.Equal(t, replayNodeByteBudgetBytes, replayNodeByteBudgetBytesOf(testParityByteCapBytes))
+	heldNodeBlobBytes := int(replayNodeByteBudgetBytes - indexEntryOverheadBytes)
 	heldNode := newTestReplayNodeContract(t, 1, testNamespace, "a", heldNodeBlobBytes)
-	index := newBootstrappedTestIndex(t, testScopeByteCapBytes, heldNode)
-	require.Equal(t, replayNodeByteBudgetBytes, index.Status().UsedBytes)
+	index := newBootstrappedTestIndex(t, testParityByteCapBytes, heldNode)
+	require.Equal(t, genesisUsedBytes+replayNodeByteBudgetBytes, index.Status().UsedBytes)
 
 	nodeAboveTheBudget := newTestReplayNodeContract(t, 2, testNamespace, "b", 1)
 	require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+1, []coreContractIndexUpdate{createdIndexUpdate(nodeAboveTheBudget)}))
@@ -100,12 +100,12 @@ func TestSingletonGrowsIntoTheReserveAboveTheReplayNodeBudget(t *testing.T) {
 
 	current, err := index.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 	require.NoError(t, err)
-	reserveBytes := int(testScopeByteCapBytes - replayNodeByteBudgetBytes)
-	grownCoreState := newTestSingletonContract(t, 900, cantonclient.CoreContractTemplateCoreState, testSingletonBlobBytes+reserveBytes)
+	freeReserveBytes := int(testParityByteCapBytes - genesisUsedBytes - replayNodeByteBudgetBytes)
+	grownCoreState := newTestSingletonContract(t, 900, cantonclient.CoreContractTemplateCoreState, testSingletonBlobBytes+freeReserveBytes)
 	require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+2, []coreContractIndexUpdate{archivedIndexUpdate(current.Contract()), createdIndexUpdate(grownCoreState)}))
 
 	status := index.Status()
-	require.Equal(t, testScopeByteCapBytes, status.UsedBytes)
+	require.Equal(t, testParityByteCapBytes, status.UsedBytes)
 	require.Equal(t, 1, status.LiveReplayNodeCount)
 	coreState, err := index.LookupSingleton(cantonclient.CoreContractTemplateCoreState)
 	require.NoError(t, err)

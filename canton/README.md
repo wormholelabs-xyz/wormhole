@@ -1093,7 +1093,7 @@ If the index is not ready, the answer is 503.
 - The index is consistent, and it has exactly one live instance of each singleton.
 
 The index has a byte cap (`--indexByteCapBytes`, default 4 GiB). The cap applies to the blob bytes plus 1536 bytes for each contract.
-The `GuardianGovernanceReplayNode` contracts can use 90 % of the cap. The remaining 10 % is a reserve for the singletons.
+The `GuardianGovernanceReplayNode` contracts outside the core governance trie can use 90 % of the cap. The remaining 10 % is a reserve for the singletons and the core governance trie nodes.
 If a node create does not fit, the index skips it. The nodes that the index holds continue to serve.
 In each transaction, the index applies the archives first. Then it applies the creates in this order: singletons, core governance trie nodes, NTT governance nodes, claimed-roots nodes, NTT manager nodes.
 After a skip, a lookup that finds no covering node gives 503, because the skipped node can cover the digest.

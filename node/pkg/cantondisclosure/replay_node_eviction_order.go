@@ -10,9 +10,11 @@ import (
 const evictionOrderCompactionMinimumLength = 64
 
 // replayNodeEvictionOrder is the held nodes of one evictable keep priority family, in insert order.
-// A removed contract id stays in insertOrderedContractIDs until an eviction pops it or a compaction drops it. Canton
-// creates each contract id once, so an id that is not live is a removed node.
-// Memory: at most max(evictionOrderCompactionMinimumLength, 2*heldNodeCount) ids plus slice growth, inside the
+// A removed contract id stays in insertOrderedContractIDs until an eviction pops it or a compaction drops it.
+// SECURITY: Canton creates each contract id once, so an id that is not live is a removed node. A repeated id makes
+// the next compaction panic.
+// Memory: a removed id keeps up to about 272 bytes (header and hex text). Compaction keeps at most
+// heldNodeCount/2+1 removed ids, or evictionOrderCompactionMinimumLength: about 180 bytes per held node, inside the
 // headroom of indexEntryOverheadBytes.
 type replayNodeEvictionOrder struct {
 	insertOrderedContractIDs []cantonclient.ContractID
@@ -40,7 +42,7 @@ func (order *replayNodeEvictionOrder) recordRemovedNode(entryBytes int64, liveCo
 		panic("cantondisclosure: eviction order holds negative bytes")
 	}
 	removedIDCount := len(order.insertOrderedContractIDs) - order.heldNodeCount
-	if len(order.insertOrderedContractIDs) > evictionOrderCompactionMinimumLength && removedIDCount > order.heldNodeCount {
+	if len(order.insertOrderedContractIDs) > evictionOrderCompactionMinimumLength && 2*removedIDCount > order.heldNodeCount {
 		order.dropRemovedContractIDs(liveContractsByID)
 	}
 }
@@ -59,8 +61,9 @@ func (order *replayNodeEvictionOrder) dropRemovedContractIDs(liveContractsByID m
 	order.insertOrderedContractIDs = heldContractIDs
 }
 
-// latestHeldNode pops removed ids from the end and returns the latest live id. The order must hold a node.
-func (order *replayNodeEvictionOrder) latestHeldNode(liveContractsByID map[cantonclient.ContractID]IndexedCoreContract) cantonclient.ContractID {
+// dropRemovedTailAndReturnLatestHeldContractID pops removed ids from the end and returns the latest live id. The
+// order must hold a node.
+func (order *replayNodeEvictionOrder) dropRemovedTailAndReturnLatestHeldContractID(liveContractsByID map[cantonclient.ContractID]IndexedCoreContract) cantonclient.ContractID {
 	if order.heldNodeCount == 0 {
 		panic("cantondisclosure: latest node of an empty eviction order")
 	}

@@ -38,8 +38,8 @@ func TestReplayNodeEvictionOrderDropsRemovedIDsAndKeepsInsertOrder(t *testing.T)
 
 			require.Equal(t, testCase.heldNodeCount-testCase.removedNodeCount, evictionOrder.heldNodeCount)
 			require.Equal(t, int64(evictionOrder.heldNodeCount)*testOneReplayNodeEntryBytes, evictionOrder.heldBytes)
-			require.LessOrEqual(t, len(evictionOrder.insertOrderedContractIDs), max(evictionOrderCompactionMinimumLength, 2*evictionOrder.heldNodeCount)+1)
-			require.Equal(t, testContractID(t, testCase.expectedLatestHeldSerial), evictionOrder.latestHeldNode(liveContractsByID))
+			require.LessOrEqual(t, len(evictionOrder.insertOrderedContractIDs), max(evictionOrderCompactionMinimumLength, evictionOrder.heldNodeCount+evictionOrder.heldNodeCount/2+1))
+			require.Equal(t, testContractID(t, testCase.expectedLatestHeldSerial), evictionOrder.dropRemovedTailAndReturnLatestHeldContractID(liveContractsByID))
 		})
 	}
 }
@@ -51,7 +51,7 @@ func TestReplayNodeEvictionOrderRefusesMalformedUse(t *testing.T) {
 	}{
 		{name: "latest node of an empty order", misuse: func(*testing.T) {
 			var evictionOrder replayNodeEvictionOrder
-			evictionOrder.latestHeldNode(map[cantonclient.ContractID]IndexedCoreContract{})
+			evictionOrder.dropRemovedTailAndReturnLatestHeldContractID(map[cantonclient.ContractID]IndexedCoreContract{})
 		}},
 		{name: "held node of zero bytes", misuse: func(t *testing.T) {
 			var evictionOrder replayNodeEvictionOrder
@@ -64,7 +64,7 @@ func TestReplayNodeEvictionOrderRefusesMalformedUse(t *testing.T) {
 		{name: "held count without a live listed node", misuse: func(t *testing.T) {
 			var evictionOrder replayNodeEvictionOrder
 			evictionOrder.recordHeldNode(testContractID(t, 1), testOneReplayNodeEntryBytes)
-			evictionOrder.latestHeldNode(map[cantonclient.ContractID]IndexedCoreContract{})
+			evictionOrder.dropRemovedTailAndReturnLatestHeldContractID(map[cantonclient.ContractID]IndexedCoreContract{})
 		}},
 	}
 	for _, testCase := range testCases {

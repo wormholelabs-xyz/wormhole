@@ -1395,7 +1395,7 @@ The service also has its own limits:
 | `index_inconsistent` | The index refused an update. The service builds a new index. |
 | `index_resnapshot_difference` | A periodic snapshot found a stale or missing contract. The service builds a new index. |
 
-The status `ready_byte_cap_reached` gives 200. In this state, the index skipped a `GuardianGovernanceReplayNode` create.
+The status `ready_byte_cap_reached` gives 200. In this state, the index skipped or evicted a `GuardianGovernanceReplayNode`.
 The nodes that the index holds continue to serve.
 A lookup that finds no covering node gives 503, not 404.
 At each `--resnapshotInterval`, the service builds a new index and tries again.
@@ -1478,7 +1478,7 @@ After one second without a 503 of that cause, the next request writes the last s
 | `wormhole_canton_disclosure_resnapshot_comparison_running` | The value is 1 for more than 20 minutes. A comparison does not end. |
 | `wormhole_canton_disclosure_resnapshot_comparison_duration_seconds` | The duration nears 15 minutes, the time limit of a snapshot read. |
 | `wormhole_canton_disclosure_index_ignored_unknown_archives` | The value increases. |
-| `wormhole_canton_disclosure_index_singletons_above_reserve` | The value is 1. The singletons use more than 10 % of `--indexByteCapBytes`. The service also writes a warning at each index build. Increase `--indexByteCapBytes`. |
+| `wormhole_canton_disclosure_index_reserve_exceeded` | The value is 1. The singletons and the core governance trie nodes use more than 10 % of `--indexByteCapBytes`. The service also writes a warning at each index build. Increase `--indexByteCapBytes`. |
 | `wormhole_canton_disclosure_index_skipped_replay_node_creates` | The value increases. The index is at its replay node budget. A miss of a skipped node gives 503 until a rebuild. Increase `--indexByteCapBytes`. |
 | `wormhole_canton_disclosure_index_evicted_replay_nodes` | The value increases. The index is at its replay node budget and removed a claimed-roots or NTT manager node to keep a node of a higher priority. A miss of an evicted node gives 503 until a rebuild. Increase `--indexByteCapBytes`. |
 

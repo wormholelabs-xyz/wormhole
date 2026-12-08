@@ -84,6 +84,9 @@ func (limit ReplayNodeSnapshotLimit) MaxReplayNodeCount() int { return limit.max
 // MaxChargedBytes is the largest sum of blob bytes plus overhead bytes of the kept ReplayNodes.
 func (limit ReplayNodeSnapshotLimit) MaxChargedBytes() int64 { return limit.maxChargedBytes }
 
+// OverheadBytesPerNode is the fixed byte count charged per node in addition to its blob.
+func (limit ReplayNodeSnapshotLimit) OverheadBytesPerNode() int64 { return limit.overheadBytesPerNode }
+
 // MaxCoreGovernanceReplayNodesPerSnapshot bounds the core governance trie nodes of one read. One node holds 128
 // digests before a 16-way split, so the bound is far above the governance actions of the guardian set.
 const MaxCoreGovernanceReplayNodesPerSnapshot = 1 << 12
