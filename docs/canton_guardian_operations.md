@@ -1719,6 +1719,10 @@ Do these steps for the `reason` label `pruned_offset_read_failed`:
 7. If neither occurs within 5 minutes, do steps 1 to 4 of Section 8.5.
 8. Do steps 3 to 6 of Section 8.4 with the start offset of step 2.
 
+NOTE: The 5 minutes of step 7 come from the restart backoff of the supervisor of `guardiand` (`node/pkg/supervisor`).
+The backoff is at most 60 seconds, plus a random part of up to 50 %. Thus each restart starts within 90 seconds.
+In 5 minutes, the watcher tries at least three times.
+
 NOTE: Step 8 also covers the skipped range after the watcher moved its cursor.
 Your participant pruned a part of the range after the start offset.
 For each pruned part, use the pruned range rule of Section 8.1.
@@ -1747,17 +1751,23 @@ Do these steps:
 
 1. Stop the restart loop of `guardiand`. For example, set the replica count to 0, or stop the container.
 2. Move `<dataDir>/db` to a backup location outside `<dataDir>`. Keep the backup for the analysis.
-3. Do not change the other files in `<dataDir>`.
-4. Tell the other guardian operators about the effects above, and the time of the recovery.
-5. Start `guardiand`. It makes a new empty database in `<dataDir>/db`.
-6. Get two lists from the operator of another guardian that runs the notary.
+3. Tell the other guardian operators about the effects above, and the time of the recovery.
+4. Start `guardiand`. It makes a new empty database in `<dataDir>/db`.
+5. Get two lists from the operator of another guardian that runs the notary.
    The lists are the output of `guardiand admin notary-list-blackholed-messages` and `guardiand admin notary-list-delayed-messages`.
-7. Keep these message IDs as your exclusion list.
-8. Do steps 4 and 5 of Section 8.5. Do not send a reobservation request for a message ID of the exclusion list.
+6. Keep these message IDs as your exclusion list.
+7. Do steps 4 and 5 of Section 8.5. Do not send a reobservation request for a message ID of the exclusion list.
 
-CAUTION: `notary-inject-blackholed-message` and `notary-inject-delayed-message` cannot load the message IDs of step 6.
+NOTE: Step 2 moves only `<dataDir>/db`. Keep the other files in `<dataDir>` unchanged.
+
+NOTE: A delayed message is not a malicious message. The notary of the other guardian delays it for a time.
+Remove a delayed message ID from the exclusion list when the notary of the other guardian releases it.
+Then the ID is not in the `notary-list-delayed-messages` output of that guardian.
+A blackholed message ID stays on the exclusion list.
+
+CAUTION: `notary-inject-blackholed-message` and `notary-inject-delayed-message` cannot load the message IDs of step 5.
 They make one synthetic test message, and they fail outside unsafe dev mode.
-Thus your notary does not hold these messages after the recovery. The exclusion list of step 7 replaces it.
+Thus your notary does not hold these messages after the recovery. The exclusion list of step 6 replaces it.
 
 ## 9. Cross-chain limits
 
