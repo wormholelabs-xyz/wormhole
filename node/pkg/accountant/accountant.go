@@ -647,6 +647,7 @@ func (acct *Accountant) processCommittedDigest(msgId string, got [32]byte, famil
 // backend that accounts the entry.
 //
 // SECURITY: postcondition: while a Solana backend is enabled, every entry has vaaDigest.
+// SECURITY: postcondition: an entry with a Solana record has a msg.TxID that newSolanaTxID accepts.
 // solanaRecordErr is the failure to build the Solana record, and pe then has no record for
 // that family. err is a digest decode failure, and pe is then nil. Both come from the
 // message itself.
@@ -663,7 +664,9 @@ func (acct *Accountant) newPendingEntry(msg *common.MessagePublication, msgId st
 
 	if isNTT {
 		if acct.solanaNttEnabled() {
-			if fields, recordErr := acct.solanaNttObservationFieldsFromMessage(msg, vaaDigest); recordErr != nil {
+			if _, txIDErr := newSolanaTxID(msg.TxID); txIDErr != nil {
+				solanaRecordErr = txIDErr
+			} else if fields, recordErr := acct.solanaNttObservationFieldsFromMessage(msg, vaaDigest); recordErr != nil {
 				solanaRecordErr = recordErr
 			} else {
 				pe.solanaNttFields = fields
@@ -673,7 +676,9 @@ func (acct *Accountant) newPendingEntry(msg *common.MessagePublication, msgId st
 	}
 
 	if acct.solanaEnabled() {
-		if fields, recordErr := solanaObservationFieldsFromPayload(msg.EmitterChain, msg.EmitterAddress, msg.Sequence, msg.Payload, vaaDigest); recordErr != nil {
+		if _, txIDErr := newSolanaTxID(msg.TxID); txIDErr != nil {
+			solanaRecordErr = txIDErr
+		} else if fields, recordErr := solanaObservationFieldsFromPayload(msg.EmitterChain, msg.EmitterAddress, msg.Sequence, msg.Payload, vaaDigest); recordErr != nil {
 			solanaRecordErr = recordErr
 		} else {
 			pe.solanaFields = fields

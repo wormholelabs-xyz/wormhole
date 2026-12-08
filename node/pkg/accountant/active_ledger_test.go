@@ -1,7 +1,9 @@
 package accountant
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -509,5 +511,38 @@ func TestRepeatedSolanaCommitCountsOneApproval(t *testing.T) {
 			require.Contains(t, acct.pendingTransfers, pe.msgId)
 			assert.Equal(t, backendOutcomeCommitted, pe.backendOutcome(f.solanaBackend))
 		})
+	}
+}
+
+func TestSolanaRecordRequiresTxIDOfSupportedLength(t *testing.T) {
+	for _, f := range activeLedgerFamilies() {
+		for _, activeLedger := range []Ledger{LedgerWormchain, LedgerSolana} {
+			for _, txIDLen := range []int{0, 31, 32, 33, 40, 63, 64, 65, 255} {
+				t.Run(fmt.Sprintf("%s/%s/%d", f.name, activeLedger, txIDLen), func(t *testing.T) {
+					acct, _, _ := newSolanaTestAccountant(t, context.Background(), f.withActiveLedger(activeLedger))
+					msg := f.transfer(t, uint64(70+txIDLen))
+					msg.TxID = bytes.Repeat([]byte{0x5a}, txIDLen)
+					supported := txIDLen == hashTxIDLen || txIDLen == signatureTxIDLen
+
+					shouldPublish, err := acct.SubmitObservation(msg)
+					require.NoError(t, err)
+					assert.False(t, shouldPublish)
+					pe, present := acct.pendingTransfers[msg.MessageIDString()]
+
+					switch {
+					case supported:
+						require.True(t, present)
+						assert.Equal(t, backendOutcomePending, pe.backendOutcome(f.solanaBackend))
+						assert.NotNil(t, pe.solanaRecord(f.solanaFamily))
+					case activeLedger == LedgerSolana:
+						assert.False(t, present, "the active solana ledger cannot account the transfer")
+					default:
+						require.True(t, present, "the wormchain ledger still accounts the transfer")
+						assert.Equal(t, backendOutcomeRejected, pe.backendOutcome(f.solanaBackend))
+						assert.Nil(t, pe.solanaRecord(f.solanaFamily))
+					}
+				})
+			}
+		}
 	}
 }
