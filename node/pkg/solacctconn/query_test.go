@@ -467,3 +467,39 @@ func anySlice(lines []string) []any {
 	}
 	return out
 }
+
+func TestFirstAvailableBlockTime(t *testing.T) {
+	tests := []struct {
+		name      string
+		blockTime any
+		wantErr   bool
+	}{
+		{name: "known block time", blockTime: 1_700_000_000},
+		{name: "block time unavailable", blockTime: nil, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, conn := newTestRPC(t, func(call rpcCall) (any, *jsonrpc.RPCError) {
+				switch call.Method {
+				case "getFirstAvailableBlock":
+					return 4242, nil
+				case "getBlockTime":
+					if string(call.Params[0]) != "4242" {
+						return nil, &jsonrpc.RPCError{Code: -32602, Message: "wrong slot"}
+					}
+					return tt.blockTime, nil
+				}
+				return nil, &jsonrpc.RPCError{Code: -32601, Message: call.Method}
+			})
+
+			got, err := conn.FirstAvailableBlockTime(context.Background())
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, time.Unix(1_700_000_000, 0), got)
+			assert.Len(t, srv.calls, 2)
+		})
+	}
+}

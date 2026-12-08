@@ -139,6 +139,11 @@ var (
 			Name: "global_accountant_solana_connection_errors_total",
 			Help: "Total number of solana accountant connection errors",
 		}, solanaMetricLabels)
+	solanaUnreachableCommits = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "global_accountant_solana_unreachable_commits",
+			Help: "Accounted transfers whose commit is older than the history of the solana node",
+		}, solanaMetricLabels)
 	solanaAuditErrors = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "global_accountant_solana_audit_errors_total",

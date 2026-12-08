@@ -291,9 +291,12 @@ func (acct *Accountant) runSolanaAudit(ctx context.Context, b *solanaBackend) so
 
 	own := acct.snapshotSolanaOwnPendingTransfers(b, gs.Index)
 	acct.logger.Debug("in AuditPendingTransfers: starting solana audit", zap.Int("numPending", len(own)))
+	firstVisitOfAudit := b.commitSearch.visitCount
 	reconciled := acct.auditSolanaOwnPendingTransfers(ctx, b, gs.Index, guardianIndex, own)
 	acct.auditSolanaProgramPendingAccounts(ctx, b, gs.Index, guardianIndex, own, reconciled)
 	b.historyCursors.rotate()
+	b.commitSearch.prune(own, firstVisitOfAudit)
+	b.metrics.unreachableCommits.Set(float64(len(b.commitSearch.unreachable)))
 	acct.logger.Debug("in AuditPendingTransfers: finished solana audit")
 	return solanaAuditFinished
 }
@@ -449,6 +452,7 @@ func (acct *Accountant) auditSolanaOwnPendingTransfers(ctx context.Context, b *s
 		return reconciled
 	}
 
+	var retention solanaRetention
 	commitSearches := 0
 	skippedCommitSearches := 0
 	// Sibling tx ids of one transfer share one commit, so each transfer searches once.
@@ -482,6 +486,14 @@ func (acct *Accountant) auditSolanaOwnPendingTransfers(ctx context.Context, b *s
 				continue
 			}
 			commitSearched[transfer.pe.msgId] = struct{}{}
+			if b.commitSearch.isUnreachable(transfer.pe.msgId) {
+				known, start := acct.readSolanaRetention(ctx, b, &retention)
+				if keepUnreachableSolanaCommitMark(known, start, earliestSolanaCommitTime(transfer)) {
+					continue
+				}
+				delete(b.commitSearch.unreachable, transfer.pe.msgId)
+				acct.logger.Info("the solana node history now reaches the commit of a transfer, resuming its commit search", zap.String("backend", b.tag), zap.String("msgId", transfer.pe.msgId))
+			}
 			if commitSearches == pendingAccountCommitLogSearchLimits.maxSearchesPerAudit {
 				skippedCommitSearches++
 				continue
@@ -507,8 +519,20 @@ func (acct *Accountant) auditSolanaOwnPendingTransfers(ctx context.Context, b *s
 
 	for _, bucket := range missedBuckets {
 		group := missed[bucket]
-		acct.searchNoreplayBucketForCommitLogs(ctx, b, bucket, group)
-		for _, transfer := range group {
+		visit := acct.searchNoreplayBucketForCommitLogs(ctx, b, bucket, group)
+		if visit.read {
+			b.commitSearch.recordBucketVisit(bucket, group, visit)
+		}
+		for msgId, transfer := range group {
+			if visit.read && b.commitSearch.coverage[msgId].covering && visit.lapEndedWithoutMatch {
+				known, start := acct.readSolanaRetention(ctx, b, &retention)
+				if classifyUnresolvedSolanaCommit(true, true, known, start, earliestSolanaCommitTime(transfer)) {
+					b.commitSearch.markUnreachable(msgId)
+					b.metrics.auditErrors.Inc()
+					acct.logger.Error("the commit of an accounted transfer is older than the solana node history, the transfer stays pending until the history covers it", zap.String("backend", b.tag), zap.String("msgId", msgId), zap.Time("retentionStart", start), zap.Time("earliestCommit", earliestSolanaCommitTime(transfer)))
+					continue
+				}
+			}
 			acct.logUnresolvedSolanaCommit(b, transfer)
 		}
 	}
@@ -647,7 +671,7 @@ func (acct *Accountant) commitLogSearchPendingAccounts(b *solanaBackend, transfe
 func (acct *Accountant) searchPendingAccountsForCommitLog(ctx context.Context, b *solanaBackend, transfer solanaOwnPendingTransfer, pdas []solana.PublicKey) bool {
 	chain, emitter, sequence := transfer.record.identity()
 	for _, pda := range pdas {
-		found := acct.visitAddressTransactions(ctx, b, pda, pendingAccountCommitLogSearchLimits.maxTransactionFetchesPerAddress, time.Time{}, func(sig solana.Signature, tx *solacctconn.TransactionResult) bool {
+		visit := acct.visitAddressTransactions(ctx, b, pda, pendingAccountCommitLogSearchLimits.maxTransactionFetchesPerAddress, time.Time{}, func(sig solana.Signature, tx *solacctconn.TransactionResult) bool {
 			commits, err := parseSolanaCommitLogs(tx.LogMessages, b.program)
 			if err != nil {
 				b.metrics.malformedLogs.Inc()
@@ -662,7 +686,7 @@ func (acct *Accountant) searchPendingAccountsForCommitLog(ctx context.Context, b
 			}
 			return false
 		})
-		if found {
+		if visit.found {
 			return true
 		}
 	}
@@ -683,9 +707,9 @@ func (acct *Accountant) logUnresolvedSolanaCommit(b *solanaBackend, transfer sol
 // still compares the digest and drops a mismatch.
 // SECURITY: precondition len(group) > 0. The search stops below the oldest message timestamp
 // of group, less noreplayBucketSearchTimestampMargin.
-func (acct *Accountant) searchNoreplayBucketForCommitLogs(ctx context.Context, b *solanaBackend, bucket solana.PublicKey, group map[string]solanaOwnPendingTransfer) {
+func (acct *Accountant) searchNoreplayBucketForCommitLogs(ctx context.Context, b *solanaBackend, bucket solana.PublicKey, group map[string]solanaOwnPendingTransfer) solanaHistoryVisit {
 	if len(group) == 0 {
-		return
+		return solanaHistoryVisit{}
 	}
 	var floor time.Time
 	for _, transfer := range group {
@@ -695,7 +719,7 @@ func (acct *Accountant) searchNoreplayBucketForCommitLogs(ctx context.Context, b
 	}
 	floor = floor.Add(-noreplayBucketSearchTimestampMargin)
 
-	acct.visitAddressTransactions(ctx, b, bucket, noreplayBucketCommitLogSearchLimits.maxTransactionFetchesPerAddress, floor, func(sig solana.Signature, tx *solacctconn.TransactionResult) bool {
+	return acct.visitAddressTransactions(ctx, b, bucket, noreplayBucketCommitLogSearchLimits.maxTransactionFetchesPerAddress, floor, func(sig solana.Signature, tx *solacctconn.TransactionResult) bool {
 		commits, err := parseSolanaCommitLogs(tx.LogMessages, b.program)
 		if err != nil {
 			b.metrics.malformedLogs.Inc()
@@ -713,26 +737,37 @@ func (acct *Accountant) searchNoreplayBucketForCommitLogs(ctx context.Context, b
 	})
 }
 
+// solanaHistoryVisit is the outcome of one visitAddressTransactions call.
+type solanaHistoryVisit struct {
+	read                 bool
+	found                bool
+	lapEndedWithoutMatch bool
+	startsAtNewestEntry  bool
+	skippedUnreadEntry   bool
+}
+
 // visitAddressTransactions calls visit on the successful transactions that mention addr,
-// newest first, until visit returns true. It returns whether visit did. It fetches at most
-// limit transactions from one history page, starting below the cursor of addr.
+// newest first, until visit returns true. It fetches at most limit transactions from one
+// history page, starting below the cursor of addr.
 //
 // The cursor moves to the oldest entry examined. A failed entry counts as examined without a
 // fetch. Three paths end the lap and clear the cursor: visit returns true, a page that ends the
 // history has every entry examined, and a non-zero floor is passed by an entry with a known
 // block time. A read error keeps the cursor for the next audit.
-func (acct *Accountant) visitAddressTransactions(ctx context.Context, b *solanaBackend, addr solana.PublicKey, limit int, floor time.Time, visit func(solana.Signature, *solacctconn.TransactionResult) bool) bool {
-	entries, err := b.conn.GetSignaturesForAddress(ctx, addr, b.historyCursors.before(addr), getSignaturesForAddressPageLength)
+func (acct *Accountant) visitAddressTransactions(ctx context.Context, b *solanaBackend, addr solana.PublicKey, limit int, floor time.Time, visit func(solana.Signature, *solacctconn.TransactionResult) bool) solanaHistoryVisit {
+	before := b.historyCursors.before(addr)
+	entries, err := b.conn.GetSignaturesForAddress(ctx, addr, before, getSignaturesForAddressPageLength)
 	if err != nil {
 		b.metrics.auditErrors.Inc()
 		acct.logger.Error("failed to read the signatures of a pending account", zap.Stringer("pendingPda", addr), zap.Error(err))
-		return false
+		return solanaHistoryVisit{}
 	}
 	if len(entries) > getSignaturesForAddressPageLength {
 		b.metrics.auditErrors.Inc()
 		acct.logger.Error("the signatures of a pending account exceed one page", zap.Stringer("pendingPda", addr), zap.Int("got", len(entries)), zap.Int("limit", getSignaturesForAddressPageLength))
-		return false
+		return solanaHistoryVisit{}
 	}
+	result := solanaHistoryVisit{read: true, startsAtNewestEntry: before.IsZero()}
 
 	var oldest solana.Signature
 	examined := 0
@@ -742,7 +777,8 @@ func (acct *Accountant) visitAddressTransactions(ctx context.Context, b *solanaB
 			b.metrics.auditErrors.Inc()
 			acct.logger.Error("a history search reached its timestamp floor, the next audit restarts at the newest entry", zap.Stringer("address", addr), zap.Time("floor", floor))
 			b.historyCursors.end(addr)
-			return false
+			result.lapEndedWithoutMatch = true
+			return result
 		}
 		if entry.Failed {
 			oldest = entry.Signature
@@ -762,24 +798,31 @@ func (acct *Accountant) visitAddressTransactions(ctx context.Context, b *solanaB
 				break
 			}
 			acct.logger.Error("skipping a history entry after repeated fetch failures", zap.Stringer("address", addr), zap.Stringer("signature", entry.Signature), zap.Int("failures", maxSolanaTransactionFetchFailures))
+			result.skippedUnreadEntry = true
 			oldest = entry.Signature
 			examined++
 			continue
 		}
 		oldest = entry.Signature
 		examined++
-		if tx == nil || tx.Failed {
+		if tx == nil {
+			result.skippedUnreadEntry = true
+			continue
+		}
+		if tx.Failed {
 			continue
 		}
 		if visit(entry.Signature, tx) {
 			b.historyCursors.end(addr)
-			return true
+			result.found = true
+			return result
 		}
 	}
 
 	if examined == len(entries) && len(entries) < getSignaturesForAddressPageLength {
 		b.historyCursors.end(addr)
-		return false
+		result.lapEndedWithoutMatch = true
+		return result
 	}
 	if oldest.IsZero() {
 		oldest = b.historyCursors.before(addr)
@@ -788,7 +831,7 @@ func (acct *Accountant) visitAddressTransactions(ctx context.Context, b *solanaB
 		b.metrics.auditErrors.Inc()
 		acct.logger.Error("the solana audit history cursors are full, the search restarts at the newest entry", zap.Stringer("pendingPda", addr), zap.Int("limit", maxHistoryCursors))
 	}
-	return false
+	return result
 }
 
 // readSolanaPendingAccounts reads the program's pending accounts at guardianSetIndex. A

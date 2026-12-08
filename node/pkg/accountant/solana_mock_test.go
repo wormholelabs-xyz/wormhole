@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/certusone/wormhole/node/pkg/solacctconn"
 	"github.com/gagliardetto/solana-go"
@@ -45,6 +46,9 @@ type MockAccountantSolanaConn struct {
 	SignatureStatusesErr   error
 	Balance                uint64
 	BalanceErr             error
+	// RetentionStart answers FirstAvailableBlockTime.
+	RetentionStart    time.Time
+	RetentionStartErr error
 
 	GetOwnedAccountsCalls        []MockGetOwnedAccountsCall
 	GetSignaturesForAddressCalls []MockGetSignaturesForAddressCall
@@ -296,6 +300,12 @@ func (c *MockAccountantSolanaConn) GetSignatureStatuses(ctx context.Context, sig
 		out[i] = c.DefaultSignatureStatus
 	}
 	return out, nil
+}
+
+func (c *MockAccountantSolanaConn) FirstAvailableBlockTime(ctx context.Context) (time.Time, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.RetentionStart, c.RetentionStartErr
 }
 
 func (c *MockAccountantSolanaConn) GetBalance(ctx context.Context, addr solana.PublicKey) (uint64, error) {
