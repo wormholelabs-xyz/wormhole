@@ -226,7 +226,6 @@ reobserves
 repoint
 reposted
 reserialize
-reserialized
 RLUSD
 Robinhood
 runtimes
@@ -352,8 +351,6 @@ SPKI
 temurin
 genproto
 vectorgen
-scalapb
-pekko
 googleapis
 preimage
 builtins

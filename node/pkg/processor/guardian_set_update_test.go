@@ -127,7 +127,7 @@ func attestedMessageIDs(t *testing.T, gossipAttestationSendC <-chan []byte, wait
 	}
 }
 
-// The canton watcher gate (F-33) requires that p.gs stays set after the first guardian set.
+// The canton watcher gate requires that p.gs stays set after the first guardian set.
 func TestProcessorKeepsItsGuardianSetWhenSetCCarriesNil(t *testing.T) {
 	const updateWithGuardianSet, updateWithNil = "guardian set", "nil"
 	testCases := []struct {

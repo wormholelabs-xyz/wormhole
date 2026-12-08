@@ -69,7 +69,7 @@ func requireResubscribedAt(t *testing.T, fake *fakeClient, wantBeginExclusive in
 	assert.Equal(t, wantBeginExclusive, begin)
 }
 
-// F-20: a transaction is committed only after the processor took every message. A cancel at any point before
+// A transaction is committed only after the processor took every message. A cancel at any point before
 // that leaves the cursor, and the next pump publishes the whole transaction.
 func TestPumpCommitsTransactionOnlyAfterEveryMessageIsHandedOver(t *testing.T) {
 	cases := []struct {
@@ -123,7 +123,7 @@ func TestPumpCommitsTransactionOnlyAfterEveryMessageIsHandedOver(t *testing.T) {
 	}
 }
 
-// F-19: the first ledger end is the cursor from the start, so a Run that fails before any transaction resumes there.
+// The first ledger end is the cursor from the start, so a Run that fails before any transaction resumes there.
 func TestRunResumesAtFirstLedgerEndWhenFirstRunFailsEarly(t *testing.T) {
 	cases := []struct {
 		name               string

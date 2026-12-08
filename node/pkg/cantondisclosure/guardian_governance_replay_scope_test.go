@@ -19,7 +19,7 @@ const (
 )
 
 // integratorReplayNodeCreateResponse is a transaction that creates an integrator Wormhole.Core.Replay:ReplayNode.
-// guardianGovernance signs the node, but the template is outside the core contract filter (F-32).
+// guardianGovernance signs the node, but the template is outside the core contract filter.
 func integratorReplayNodeCreateResponse(offset int64) *apiv2.GetUpdatesResponse {
 	ledger := testDecodingLedger()
 	created := ledger.CreatedEvent(offset, decodedReplayNodeEvent(900, ""))

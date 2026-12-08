@@ -1,5 +1,5 @@
 -- | guardianGovernance tries live in 'GuardianGovernanceReplayNode', integrator tries in 'ReplayNode'
--- (F-32, D2). Both templates apply 'consumeDigestIntoTrieNode'.
+-- Both templates apply 'consumeDigestIntoTrieNode'.
 module Test.TestGuardianGovernanceReplayNode where
 
 import Daml.Script

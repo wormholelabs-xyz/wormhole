@@ -1,4 +1,4 @@
--- | Fee floor of permissionless state (F-21): each emitter registration and each replay root claim
+-- | Fee floor of permissionless state: each emitter registration and each replay root claim
 -- pays at least 'minimumRegistrationFee' or 'minimumClaimFee'.
 module Test.TestOnboardingFeeFloor where
 

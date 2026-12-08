@@ -30,7 +30,7 @@ import Test.TestTransferFees (tfTransferFeesResignedBySet1, tfTransferFeesToAllC
 grtContractUpgradeResignedBySet1 : EncodedVaa
 grtContractUpgradeResignedBySet1 = parseHexTextOrAbort "010000000103004a2237ae9cab4bad8c28f577b7edb614a8c49fd03c2dde4c6faa35b1766d34030f0a3e8f99609dfd1386125b4fbda4fec99ab3dacd8a324245c0c9da9863308500018c71530a0df2569f2ed081c61580e328ab5391906e78b731c9eae128627e78495077cc731be17d30ae6072a9cfdf7f92e88899e974f885f7530244d3ffc425a300021203e633a44e535a6eb79f0ab9caf3e6ccef0639f33bf5db31cbdb071a1a52491fa0de4e24fa568781c38e7251eabf67840ff1496019053b1eac4c8416558cd3016afef874000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000050000000000000000000000000000000000000000000000000000000000436f726501004bc1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 
--- | More digests than the old 32-entry capacity, and one split of the trie root.
+-- | More digests than one node's capacity, and one split of the trie root.
 syntheticHistoryDigestCount : Int
 syntheticHistoryDigestCount = replayNodeSplitThreshold + 1
 
@@ -47,9 +47,9 @@ coreGovernanceTrieNodes guardianGovernance =
   filter (\(_, node) -> node.namespace == coreGovernanceReplayNamespace)
     <$> query @GuardianGovernanceReplayNode guardianGovernance
 
--- 1. History beyond the old capacity
+-- 1. History beyond one node's capacity
 
--- | With a trie that holds more digests than the old capacity and has split, each
+-- | With a trie that holds more digests than one node's capacity and has split, each
 -- governance action kind applies, stays recorded and cannot apply again.
 testConsumedGovernanceStaysRecordedAfterManyActions : Script ()
 testConsumedGovernanceStaysRecordedAfterManyActions = do
@@ -100,7 +100,7 @@ testGovernanceReplayFailsOnTheTrie = do
 -- 2. Timestamp order
 
 -- | A governance VAA older than every applied one still applies once, after a
--- history larger than the old capacity.
+-- history larger than one node's capacity.
 testOlderUnappliedGovernanceAppliesAfterManyActions : Script ()
 testOlderUnappliedGovernanceAppliesAfterManyActions = do
   (guardianGovernance, coreStateCid) <- setupWithPartyLabel "OlderUnapplied" None

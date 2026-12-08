@@ -5,12 +5,12 @@ lint:
 
 .PHONY: test
 test: 
-	go test -count=1 -v ./...
+	go test -v ./...
 	timeout 5s go test -fuzz=FuzzMessagePublicationUnmarshalBinary -fuzztime=3s ./pkg/common || true
 
 .PHONY: test-fast
 test-fast:
-	go test -count=1 -short ./...
+	go test -short ./...
 
 .PHONY: test-coverage
 test-coverage:

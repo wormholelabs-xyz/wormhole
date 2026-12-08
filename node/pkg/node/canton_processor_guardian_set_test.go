@@ -120,7 +120,7 @@ func waitForProcessorGoroutinesToExit(t *testing.T) {
 	}, 10*time.Second, 10*time.Millisecond, "the processor goroutines did not exit after the cancel")
 }
 
-// F-33 regression through the guardiand wiring: the GuardianOptionWatchers per-chain forwarder, the options.go
+// Regression through the guardiand wiring: the GuardianOptionWatchers per-chain forwarder, the options.go
 // processor guardian set wiring of the Canton watcher, and the processor from GuardianOptionProcessor.
 // A mock watcher on the Canton chain shares the forwarder with the Canton watcher and delivers the guardian set.
 // The Canton watcher reads a fake Ledger API with an empty update stream; the mock watcher carries the publications.

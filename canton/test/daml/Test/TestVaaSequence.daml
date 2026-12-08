@@ -1,4 +1,4 @@
--- | uint64 VAA sequences (F-24) and SetMessageFee ordered by VAA timestamp (F-25).
+-- | uint64 VAA sequences and SetMessageFee ordered by VAA timestamp.
 -- Fixtures: node/pkg/cantonclient/vaa_sequence_vectorgen_test.go, signed by devnet key 0 under set 0.
 module Test.TestVaaSequence where
 

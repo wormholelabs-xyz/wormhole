@@ -1180,7 +1180,7 @@ func integratorReplayNodeEvent(offset int64, serial int) *apiv2.CreatedEvent {
 	}
 }
 
-// The filter leaves out the integrator ReplayNode template; a participant that still sends one fails the read (F-32).
+// The filter leaves out the integrator ReplayNode template; a participant that still sends one fails the read.
 func TestReadActiveCoreContractsRefusesAnIntegratorReplayNode(t *testing.T) {
 	coreState := activeContractResponse(createdCoreEvent(CoreContractTemplateCoreState, 1, snapshotContractIDHex(100), nil))
 	cases := []struct {
