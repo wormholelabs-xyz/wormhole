@@ -195,7 +195,7 @@ theorem checkGovernanceKeepsGenesisFields_agrees (before after : State.CoreState
   by_cases hrecipient : after.feeRecipient.text = before.feeRecipient.text <;>
     simp [hrecipient, assertEither, ResultsAgree]
 
-theorem checkOnlySetMessageFeeChangesTheMessageFee_agrees (before after : State.CoreState)
+theorem checkOnlySetMessageFee_agrees (before after : State.CoreState)
     (action : Governance.GovernanceAction) (vaaTimestampSeconds : Int) :
     ∃ result, DamlLF.bindM (DamlLF.bindM (DamlLF.bindM
           (State.checkOnlySetMessageFeeChangesTheMessageFee before) (fun withAfter => withAfter after))
@@ -853,7 +853,7 @@ theorem governanceOutcomeFor_refines (crypto : VaaGovernance.CryptoPrimitives) (
     simp [hfailure, OutcomeAgrees]
   | Right =>
   rw [hkeepsAgree.mp rfl]
-  obtain ⟨feeResult, hfee, hfeeAgree⟩ := checkOnlySetMessageFeeChangesTheMessageFee_agrees before
+  obtain ⟨feeResult, hfee, hfeeAgree⟩ := checkOnlySetMessageFee_agrees before
     { applied with guardianSets := ⟨prunedGuardianSetEntries now applied.guardianSets⟩ } action vaa.timestamp
   rw [hsuccessorHand] at hfeeAgree
   simp only [handCoreState] at hfeeAgree
