@@ -49,7 +49,7 @@ theorem nextConfigurationOf_keeps {manager successor : GeneratedManager}
 /-- Direct children `Emits` allows for SetFactoryByVaa: `readsGuardianGovernance`, `managerConsumesVaa` and
 `managerRotatesFactory`. -/
 def SetFactoryByVaaChildren (manager : GeneratedManager) (arg : Manager.SetFactoryByVaa) : LoggedEventKind → Prop
-  | .exercised templateId choiceName _ _ => templateId = coreStateTemplateId ∧
+  | .exercised templateId choiceName _ _ _ _ _ => templateId = coreStateTemplateId ∧
       (choiceName = "GetGuardianGovernance" ∨ choiceName = "VerifyAndConsumeGuardianGovernanceVAA")
   | .created templateId _ payload => templateId = managerTemplateId ∧
       CreatesSuccessorManager manager arg.newFactory payload
@@ -81,7 +81,7 @@ def replayRootRegistryTemplateId : String := "wormhole-core:Wormhole.Core.State:
 (an interface choice), and each creation satisfies `creates`. -/
 def ChildKinds (exercises : List (Option String × String)) (creates : String → Value → Prop) :
     LoggedEventKind → Prop
-  | .exercised templateId choiceName _ _ =>
+  | .exercised templateId choiceName _ _ _ _ _ =>
       ∃ entry ∈ exercises, (entry.1 = none ∨ entry.1 = some templateId) ∧ entry.2 = choiceName
   | .created templateId _ payload => creates templateId payload
 

@@ -51,6 +51,27 @@ theorem bind_within {α β : Type} {action : Update α} {continuation : α → U
   · exact hfirstAllowed event hmember
   · exact hsecondAllowed event hmember
 
+/-- A fact an earlier step of a run establishes: `action` can succeed with `result`. -/
+def RanOk {α : Type} (action : Update α) (result : α) : Prop :=
+  ∃ context state final, action context state = .ok (result, final)
+
+/-- `bind_within`, with the fact that the first action produced the continuation's argument. -/
+theorem bind_within_after {α β : Type} {action : Update α} {continuation : α → Update β}
+    (haction : DirectChildrenWithin allowed action)
+    (hcontinuation : ∀ intermediate, RanOk action intermediate →
+      DirectChildrenWithin allowed (continuation intermediate)) :
+    DirectChildrenWithin allowed (action >>= continuation) := by
+  intro context state result final hrun
+  obtain ⟨intermediate, middle, hfirst, hsecond⟩ := bind_ok hrun
+  obtain ⟨addedFirst, hfirstEvents, hfirstAllowed⟩ := haction context state intermediate middle hfirst
+  obtain ⟨addedSecond, hsecondEvents, hsecondAllowed⟩ :=
+    hcontinuation intermediate ⟨context, state, middle, hfirst⟩ context middle result final hsecond
+  refine ⟨addedFirst ++ addedSecond, by rw [hsecondEvents, hfirstEvents, List.append_assoc], ?_⟩
+  intro event hevent
+  rcases List.mem_append.mp hevent with hmember | hmember
+  · exact hfirstAllowed event hmember
+  · exact hsecondAllowed event hmember
+
 theorem ofM_join_within {α : Type} {computation : M (Update α)}
     (hcomputed : ComputedChildrenWithin allowed computation) :
     DirectChildrenWithin allowed (Ledger.ofM computation >>= fun update => update) := by
@@ -205,11 +226,12 @@ theorem createTemplate_within {α : Type} [DamlType α] {templateId : String} {p
   subst hfinal
   exact createStored_within (hallowed _ encoded hencodedOk) _ _ _ _ hstore
 
-/-- `exercise`: one exercised event at this depth; the body runs one level deeper. -/
-theorem exerciseTemplate_within {α β ρ : Type} [DamlType α] {templateId choiceName : String} {consuming : Bool}
-    {signatories : α → M (List Party)} {controllers : α → M (β → M (List Party))}
+/-- `exercise`: one exercised event at this depth, on `contractId`; the body runs one level deeper. -/
+theorem exerciseTemplate_within {α β ρ : Type} [DamlType α] [DamlType β] {templateId choiceName : String}
+    {consuming : Bool} {signatories : α → M (List Party)} {controllers : α → M (β → M (List Party))}
     {body : ContractId α → M (α → M (β → M (Update ρ)))} {contractId : ContractId α} {argument : β}
-    (hallowed : ∀ controllerParties, allowed (.exercised templateId choiceName consuming controllerParties)) :
+    (hallowed : ∀ controllerParties targetPayload, allowed (.exercised templateId choiceName consuming
+      controllerParties contractId.raw targetPayload (Ledger.encodeArgument argument))) :
     DirectChildrenWithin allowed
       (Ledger.exerciseTemplate templateId choiceName consuming signatories controllers body contractId argument) := by
   unfold Ledger.exerciseTemplate
@@ -217,26 +239,33 @@ theorem exerciseTemplate_within {α β ρ : Type} [DamlType α] {templateId choi
   split
   · exact fail_within
   · refine bind_within ofM_within fun controllerParties => ite_within fail_within ?_
-    refine bind_within requireAuthorized_within fun _ => bind_within (logEvent_within (hallowed _)) fun _ => ?_
+    refine bind_within requireAuthorized_within fun _ => bind_within (logEvent_within (hallowed _ _)) fun _ => ?_
     dsimp only
     split
     · exact bind_within archive_within fun _ => bind_within ofM_within fun _ => bind_within ofM_within fun _ =>
         withBodyAuthorizers_within
     · exact bind_within ofM_within fun _ => bind_within ofM_within fun _ => withBodyAuthorizers_within
 
-/-- `exercise` of an interface choice: the event carries the template of the exercised contract. -/
-theorem exerciseInterfaceChoice_within {β ρ : Type} {interfaceId choiceName : String} {consuming : Bool}
-    {knownInstance : StoredContract → Option (M InterfaceValue)}
+/-- `exercise` of an interface choice: the event carries the template of the exercised contract, and its
+controllers are the interface choice's controllers of some interface value. -/
+theorem exerciseInterfaceChoice_within {β ρ : Type} [DamlType β] {interfaceId choiceName : String}
+    {consuming : Bool} {knownInstance : StoredContract → Option (M InterfaceValue)}
     {controllers : InterfaceValue → M (β → M (List Party))}
     {body : ContractId InterfaceValue → M (InterfaceValue → M (β → M (Update ρ)))}
     {contractId : ContractId InterfaceValue} {argument : β}
-    (hallowed : ∀ templateId controllerParties, allowed (.exercised templateId choiceName consuming controllerParties)) :
+    (hallowed : ∀ templateId controllerParties targetPayload,
+      (∃ interfaceValue, bindM (controllers interfaceValue) (fun controllersOf => controllersOf argument) =
+        .ok controllerParties) →
+      allowed (.exercised templateId choiceName consuming controllerParties contractId.raw targetPayload
+        (Ledger.encodeArgument argument))) :
     DirectChildrenWithin allowed (Ledger.exerciseInterfaceChoice interfaceId choiceName consuming knownInstance
       controllers body contractId argument) := by
   unfold Ledger.exerciseInterfaceChoice
-  refine bind_within lookupActive_within fun stored => bind_within interfaceValueOf_within fun _ => ?_
-  refine bind_within ofM_within fun controllerParties => ite_within fail_within ?_
-  refine bind_within requireAuthorized_within fun _ => bind_within (logEvent_within (hallowed _ _)) fun _ => ?_
+  refine bind_within lookupActive_within fun stored => bind_within interfaceValueOf_within fun interfaceValue => ?_
+  refine bind_within_after ofM_within fun controllerParties hcontrollers => ite_within fail_within ?_
+  obtain ⟨_, _, _, hcomputed⟩ := hcontrollers
+  refine bind_within requireAuthorized_within fun _ =>
+    bind_within (logEvent_within (hallowed _ _ _ ⟨interfaceValue, (ofM_ok hcomputed).1⟩)) fun _ => ?_
   dsimp only
   split
   · exact bind_within archive_within fun _ => bind_within ofM_within fun _ => withBodyAuthorizers_within
@@ -410,12 +439,12 @@ macro_rules
       | with_reducible exact authorizers_within | with_reducible exact archive_within
       | with_reducible exact withBodyAuthorizers_within
       | with_reducible refine ofM_join_within ?_
-      | with_reducible refine bind_within ?_ (fun _ => ?_)
+      | with_reducible refine bind_within_after ?_ (fun _ _ => ?_)
       | with_reducible refine pureM_computed ?_
       | unfold_children_head
       | (with_reducible refine bindM_computed (fun _ hcomputed => ?_); try children_reduce_computed hcomputed)
-      | with_reducible refine exerciseTemplate_within (fun _ => ?_)
-      | with_reducible refine exerciseInterfaceChoice_within (fun _ _ => ?_)
+      | with_reducible refine exerciseTemplate_within (fun _ _ => ?_)
+      | with_reducible refine exerciseInterfaceChoice_within (fun _ _ _ _ => ?_)
       | with_reducible refine createTemplate_within (fun _ _ _ => ?_)
       | with_reducible refine ite_within ?_ ?_
       | (with_reducible refine foldr_computed ?_ (fun _ _ _ _ hcomputed => ?_) _ <;> try children_reduce_computed hcomputed)

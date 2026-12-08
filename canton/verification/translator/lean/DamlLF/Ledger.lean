@@ -21,8 +21,10 @@ structure StoredContract where
 /-- A transaction tree event, as the Daml transaction tree shows it. Fetches are not events. -/
 inductive LoggedEventKind where
   | created (templateId : String) (signatories : List Party) (payload : Value)
-  /-- `templateId` is the template of the exercised contract, also for an interface choice. -/
-  | exercised (templateId choiceName : String) (consuming : Bool) (controllers : List Party)
+  /-- `templateId` is the template of the exercised contract, also for an interface choice. `target` and
+  `targetPayload` are the exercised contract id and its stored payload; `argument` is the encoded choice argument. -/
+  | exercised (templateId choiceName : String) (consuming : Bool) (controllers : List Party) (target : Nat)
+      (targetPayload : Value) (argument : Option Value)
   deriving Repr, Inhabited
 
 /-- An event with its depth: the number of enclosing exercises. Pre-order. -/
@@ -168,12 +170,18 @@ def fetchTemplate {α : Type} [DamlType α] (templateId : String) (contractId : 
     | some payload => pure payload
     | none => fail (.wronglyTypedContract templateId "payload does not decode")
 
+/-- The encoded choice argument; `none` when it does not encode. -/
+def encodeArgument {β : Type} [DamlType β] (argument : β) : Option Value :=
+  match DamlType.toValue argument with
+  | .ok encoded => some encoded
+  | .error _ => none
+
 /--
 `exercise @T choice cid arg`: the contract is active and of template `T`; the controllers are non-empty
 and authorized; a consuming choice archives the contract; the body runs with signatories plus controllers.
 `controllers` and `body` are the curried generated forms.
 -/
-def exerciseTemplate {α β ρ : Type} [DamlType α] (templateId choiceName : String) (consuming : Bool)
+def exerciseTemplate {α β ρ : Type} [DamlType α] [DamlType β] (templateId choiceName : String) (consuming : Bool)
     (signatories : α → M (List Party)) (controllers : α → M (β → M (List Party)))
     (body : ContractId α → M (α → M (β → M (Update ρ)))) (contractId : ContractId α) (argument : β) : Update ρ := do
   let stored ← lookupActive contractId.raw
@@ -186,7 +194,8 @@ def exerciseTemplate {α β ρ : Type} [DamlType α] (templateId choiceName : St
       if controllerParties.isEmpty then fail (.authorizationFailed s!"{templateId}.{choiceName}: no controllers")
       else
         requireAuthorized s!"exercise {templateId}.{choiceName}" controllerParties
-        logEvent (.exercised templateId choiceName consuming controllerParties)
+        logEvent (.exercised templateId choiceName consuming controllerParties contractId.raw stored.payload
+          (encodeArgument argument))
         if consuming then archive contractId.raw
         let signatoryParties ← ofM (signatories payload)
         let action ← ofM (bindM (body contractId) fun withThis => bindM (withThis payload) fun withArgument => withArgument argument)
@@ -219,7 +228,7 @@ def interfaceValueOf (interfaceId : String) (knownInstance : StoredContract → 
   | none => foreignInterfaceValue interfaceId stored
 
 /-- `exercise_interface @I choice cid arg`: as `exerciseTemplate`, with the interface choice's controllers and body. -/
-def exerciseInterfaceChoice {β ρ : Type} (interfaceId choiceName : String) (consuming : Bool)
+def exerciseInterfaceChoice {β ρ : Type} [DamlType β] (interfaceId choiceName : String) (consuming : Bool)
     (knownInstance : StoredContract → Option (M InterfaceValue))
     (controllers : InterfaceValue → M (β → M (List Party)))
     (body : ContractId InterfaceValue → M (InterfaceValue → M (β → M (Update ρ))))
@@ -230,7 +239,8 @@ def exerciseInterfaceChoice {β ρ : Type} (interfaceId choiceName : String) (co
   if controllerParties.isEmpty then fail (.authorizationFailed s!"{interfaceId}.{choiceName}: no controllers")
   else
     requireAuthorized s!"exercise {interfaceId}.{choiceName}" controllerParties
-    logEvent (.exercised stored.templateId choiceName consuming controllerParties)
+    logEvent (.exercised stored.templateId choiceName consuming controllerParties contractId.raw stored.payload
+      (encodeArgument argument))
     if consuming then archive contractId.raw
     let action ← ofM (bindM (body contractId) fun withThis => bindM (withThis interfaceValue) fun withArgument => withArgument argument)
     withBodyAuthorizers (dedupParties (stored.signatories ++ controllerParties)) action
