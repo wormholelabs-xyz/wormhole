@@ -234,7 +234,8 @@ func ParseGuardianGovernanceReplayNamespace(text string) (ReplayNamespace, error
 // GuardianGovernanceKeepPriority ranks the GuardianGovernanceReplayNode families within a snapshot or index budget.
 // A lower value is kept first.
 // SECURITY: NTT manager tries and claims into the claimed-roots tree are permissionless; they rank below the NTT
-// governance tries, which grow only with guardian-signed VAAs, so their growth cannot take that budget.
+// governance tries, which grow only with guardian-signed VAAs, so their growth cannot take that budget. The snapshot
+// reader and the live index both evict held nodes of a lower priority to fit a node of a higher priority.
 type GuardianGovernanceKeepPriority int
 
 const (
