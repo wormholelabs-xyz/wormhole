@@ -5,7 +5,7 @@
 
 use anchor_lang::prelude::*;
 
-/// Fixed accounts for `BackfillNoReplay`: 4 accounts plus variadic bucket PDAs in
+/// Fixed accounts for `BackfillNoReplay`: 5 accounts plus variadic bucket PDAs in
 /// `ctx.remaining_accounts`.
 #[derive(Accounts)]
 pub struct BackfillNoReplayAccounts<'info> {
@@ -18,6 +18,8 @@ pub struct BackfillNoReplayAccounts<'info> {
     pub noreplay_authority: UncheckedAccount<'info>,
     /// CHECK: System Program, passed through positionally to the NoReplay CPI.
     pub system_program: UncheckedAccount<'info>,
+    /// CHECK: address checked in `quorum::require_first_top_level_instruction`.
+    pub instructions_sysvar: UncheckedAccount<'info>,
 }
 
 /// Fixed accounts for `BackfillBalance`: 2 accounts plus variadic balance PDAs in

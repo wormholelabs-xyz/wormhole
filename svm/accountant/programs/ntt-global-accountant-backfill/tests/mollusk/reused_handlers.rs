@@ -80,6 +80,7 @@ fn noreplay_case(signer: Pubkey) -> Case {
         AccountMeta::new_readonly(noreplay_program_id(), false),
         AccountMeta::new_readonly(authority, false),
         AccountMeta::new_readonly(system_program_id(), false),
+        instructions_sysvar_meta(),
         AccountMeta::new(bucket, false),
     ];
     Case {

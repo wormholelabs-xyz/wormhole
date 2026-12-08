@@ -72,7 +72,13 @@ pub mod ntt_global_accountant_backfill {
     ) -> Result<()> {
         let accounts = flatten_accounts!(
             ctx,
-            [payer, noreplay_program, noreplay_authority, system_program],
+            [
+                payer,
+                noreplay_program,
+                noreplay_authority,
+                system_program,
+                instructions_sysvar
+            ],
             remaining
         );
         backfill::backfill_noreplay::process(

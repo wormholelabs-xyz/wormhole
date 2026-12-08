@@ -10,6 +10,9 @@ const accountantDigestLogLen = 86
 // ACCOUNTANT_DIGEST_LOG_TAG.
 var accountantDigestLogTag = [8]byte{0x41, 0x43, 0x43, 0x44, 0x47, 0x53, 0x54, 0x00}
 
+// MAX_COMMIT_LOGS_PER_TRANSACTION.
+const maxSolanaCommitEventsPerTx = 64
+
 // accountantDigestLogWire is AccountantDigestLog.
 type accountantDigestLogWire struct {
 	Tag              [8]byte

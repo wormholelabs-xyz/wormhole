@@ -85,7 +85,11 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::constants::noreplay::NOREPLAY_BITS_PER_BUCKET;
 use crate::error::GlobalAccountantError;
+use crate::instructions::noreplay_log_budget::{
+    starts_new_bucket, NoReplayBatchShape, NoReplayLogBudget,
+};
 use crate::pda::{BelongsToHub, TransceiverHubKey, TransceiverPeerKey};
 use crate::primitives::Uint256;
 use crate::state::{TransceiverHubLayout, TransceiverPeerLayout};
@@ -604,21 +608,21 @@ impl<'a> TransceiverPeerBatch<'a> {
 /// NoReplay groups, strictly ascending by `(chain, emitter)`, each group non-empty,
 /// each group's sequences strictly ascending. `parse` is the only constructor.
 ///
-/// The instruction-trace budget binds on buckets here, not entries: the handler sends one
-/// `MarkUsedBulk` CPI per unique `(chain, emitter, sequence / NOREPLAY_BITS_PER_BUCKET)`, and
-/// a bucket the NoReplay program has to create costs a second, nested CPI. The trace cost of
-/// a given batch therefore depends on which bucket accounts already exist on chain, so
-/// [`MAX_BATCH_ENTRIES`] has no counterpart here. The caller instead passes one bucket
-/// account per bucket and `backfill_noreplay` requires the two counts to match, which puts
-/// the ceiling in the transaction's own account list.
+/// The handler logs one commit log per entry and sends one `MarkUsedBulk` CPI per unique
+/// `(chain, emitter, sequence / NOREPLAY_BITS_PER_BUCKET)`. `parse` accepts a batch only if
+/// [`NoReplayBatchShape`] accepts its entry and bucket counts under the caller's log budget.
 pub struct NoReplayBatch<'a> {
     body: &'a [u8],
     group_count: u8,
+    shape: NoReplayBatchShape,
 }
 
 impl<'a> NoReplayBatch<'a> {
     /// Wire: `group_count (u8) ‖ group_count × (header ‖ entry_count × entry)`.
-    pub fn parse(data: &'a [u8]) -> Result<Self, GlobalAccountantError> {
+    pub fn parse(
+        data: &'a [u8],
+        log_budget: &NoReplayLogBudget,
+    ) -> Result<Self, GlobalAccountantError> {
         let (&group_count, mut rest) = data
             .split_first()
             .ok_or(GlobalAccountantError::InvalidInstructionData)?;
@@ -629,6 +633,9 @@ impl<'a> NoReplayBatch<'a> {
 
         let mut prev_group: Option<(u16, [u8; 32])> = None;
         let mut prev_full: Option<(u16, [u8; 32], u64)> = None;
+        // At most 255 groups of 255 entries: fits `u16`.
+        let mut commit_log_count: u16 = 0;
+        let mut bucket_count: u16 = 0;
 
         for _ in 0..group_count {
             let (header_bytes, after_header) = rest
@@ -661,6 +668,10 @@ impl<'a> NoReplayBatch<'a> {
             let mut prev_seq: Option<u64> = None;
             for entry in entries {
                 let sequence = entry.sequence();
+                commit_log_count += 1;
+                if starts_new_bucket(NOREPLAY_BITS_PER_BUCKET, prev_seq, sequence) {
+                    bucket_count += 1;
+                }
                 if let Some(prev) = prev_seq {
                     if sequence <= prev {
                         return Err(GlobalAccountantError::InvalidInstructionData);
@@ -684,7 +695,21 @@ impl<'a> NoReplayBatch<'a> {
             return Err(GlobalAccountantError::InvalidInstructionData);
         }
 
-        Ok(Self { body, group_count })
+        let shape = NoReplayBatchShape::check_commit_logs_fit_the_transaction_log(
+            log_budget,
+            commit_log_count,
+            bucket_count,
+        )
+        .ok_or(GlobalAccountantError::InvalidInstructionData)?;
+        Ok(Self {
+            body,
+            group_count,
+            shape,
+        })
+    }
+
+    pub fn shape(&self) -> NoReplayBatchShape {
+        self.shape
     }
 
     /// Infallible; `parse` proved the framing.
@@ -849,6 +874,14 @@ mod tests {
         assert_eq!(bytes.len(), BackfillBalanceEntry::LEN);
     }
 
+    const BUDGET_WITH_ROOM_FOR_ANY_BATCH: NoReplayLogBudget = NoReplayLogBudget {
+        transaction_log_limit_bytes: u64::MAX,
+        max_commit_logs_per_transaction: u16::MAX,
+        commit_log_line_bytes: 1,
+        bucket_flush_log_max_bytes: 1,
+        instruction_frame_log_max_bytes: 1,
+    };
+
     fn noreplay_group(
         chain: u16,
         emitter: [u8; 32],
@@ -912,7 +945,8 @@ mod tests {
         ];
         for (name, groups, group_count, entry_counts) in cases {
             let data = encode_noreplay_batch(&groups);
-            let batch = NoReplayBatch::parse(&data).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let batch = NoReplayBatch::parse(&data, &BUDGET_WITH_ROOM_FOR_ANY_BATCH)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
             let collected: std::vec::Vec<_> = batch.groups().collect();
             assert_eq!(collected.len(), group_count, "{name}");
             for (group, &expected_len) in collected.iter().zip(entry_counts) {
@@ -969,16 +1003,109 @@ mod tests {
         ];
         for (name, data) in cases {
             assert_eq!(
-                NoReplayBatch::parse(&data).err(),
+                NoReplayBatch::parse(&data, &BUDGET_WITH_ROOM_FOR_ANY_BATCH).err(),
                 Some(GlobalAccountantError::InvalidInstructionData),
                 "{name}"
             );
         }
         assert_eq!(
-            NoReplayBatch::parse(&encode_noreplay_batch(&desc_seq_group)).err(),
+            NoReplayBatch::parse(
+                &encode_noreplay_batch(&desc_seq_group),
+                &BUDGET_WITH_ROOM_FOR_ANY_BATCH
+            )
+            .err(),
             Some(GlobalAccountantError::InvalidInstructionData),
             "descending sequence"
         );
+    }
+
+    #[test]
+    fn noreplay_batch_counts_commit_logs_and_buckets() {
+        let first_bucket_end = NOREPLAY_BITS_PER_BUCKET - 1;
+        let cases: [(&str, std::vec::Vec<std::vec::Vec<u8>>, u16, u16); 4] = [
+            (
+                "one bucket",
+                std::vec![noreplay_group(1, [0xAA; 32], &[(1, [1; 32]), (2, [2; 32])])],
+                2,
+                1,
+            ),
+            (
+                "bucket boundary",
+                std::vec![noreplay_group(
+                    1,
+                    [0xAA; 32],
+                    &[(first_bucket_end, [1; 32]), (first_bucket_end + 1, [2; 32])],
+                )],
+                2,
+                2,
+            ),
+            (
+                "same bucket index in two groups",
+                std::vec![
+                    noreplay_group(1, [0xAA; 32], &[(1, [1; 32])]),
+                    noreplay_group(1, [0xBB; 32], &[(1, [1; 32])]),
+                ],
+                2,
+                2,
+            ),
+            (
+                "gap of several buckets",
+                std::vec![noreplay_group(
+                    1,
+                    [0xAA; 32],
+                    &[(1, [1; 32]), (5 * NOREPLAY_BITS_PER_BUCKET, [2; 32])],
+                )],
+                2,
+                2,
+            ),
+        ];
+        for (name, groups, commit_log_count, bucket_count) in cases {
+            let data = encode_noreplay_batch(&groups);
+            let shape = NoReplayBatch::parse(&data, &BUDGET_WITH_ROOM_FOR_ANY_BATCH)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                .shape();
+            assert_eq!(shape.commit_log_count(), commit_log_count, "{name}");
+            assert_eq!(shape.bucket_count(), bucket_count, "{name}");
+        }
+    }
+
+    #[test]
+    fn noreplay_batch_rejects_a_shape_over_the_log_budget() {
+        let two_entries_one_bucket =
+            encode_noreplay_batch(&[noreplay_group(1, [0xAA; 32], &[(1, [1; 32]), (2, [2; 32])])]);
+        let two_entries_two_buckets = encode_noreplay_batch(&[
+            noreplay_group(1, [0xAA; 32], &[(1, [1; 32])]),
+            noreplay_group(1, [0xBB; 32], &[(1, [1; 32])]),
+        ]);
+        let cap_of_one = NoReplayLogBudget {
+            max_commit_logs_per_transaction: 1,
+            ..BUDGET_WITH_ROOM_FOR_ANY_BATCH
+        };
+        // Frame 1 + 2 commit logs + 1 flush fits below 5; a second flush reaches it.
+        let limit_for_one_bucket = NoReplayLogBudget {
+            transaction_log_limit_bytes: 5,
+            ..BUDGET_WITH_ROOM_FOR_ANY_BATCH
+        };
+        assert!(NoReplayBatch::parse(&two_entries_one_bucket, &limit_for_one_bucket).is_ok());
+        let cases = [
+            (
+                "over the commit log cap",
+                &two_entries_one_bucket,
+                cap_of_one,
+            ),
+            (
+                "over the byte limit",
+                &two_entries_two_buckets,
+                limit_for_one_bucket,
+            ),
+        ];
+        for (name, data, budget) in cases {
+            assert_eq!(
+                NoReplayBatch::parse(data, &budget).err(),
+                Some(GlobalAccountantError::InvalidInstructionData),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -991,7 +1118,7 @@ mod tests {
         let mut data = std::vec![1u8];
         data.extend_from_slice(bytemuck::bytes_of(&header));
         data.extend_from_slice(bytes);
-        let batch = NoReplayBatch::parse(&data).unwrap();
+        let batch = NoReplayBatch::parse(&data, &BUDGET_WITH_ROOM_FOR_ANY_BATCH).unwrap();
         let groups: std::vec::Vec<_> = batch.groups().collect();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].header.chain(), 3);

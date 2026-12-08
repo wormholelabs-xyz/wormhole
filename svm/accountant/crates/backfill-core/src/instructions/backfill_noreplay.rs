@@ -9,21 +9,30 @@
 //! runs before the parser, so the parser sees operator-supplied data only. `mark_used_bulk`
 //! re-derives the authority PDA and the bucket PDA from the entry's own namespace, so a
 //! substituted bucket account fails with `InvalidPda` ahead of the CPI. The bucket slot count
-//! must equal the number of bucket transitions the walk makes, which pins each mask to the
-//! account the caller passed for it. `reject_if_marked` fails an entry whose bit is already
-//! set with `AlreadyAccounted`, before that entry's log, so a replayed batch fails at its
-//! first entry as the sibling arms do.
+//! must equal the parser's bucket count and the number of bucket transitions the walk makes,
+//! which pins each mask to the account the caller passed for it. `reject_if_marked` fails an
+//! entry whose bit is already set with `AlreadyAccounted`, before that entry's log, so a
+//! replayed batch fails at its first entry as the sibling arms do.
+//!
+//! SECURITY: the guardian parser caps commit logs per transaction and Agave caps log bytes per
+//! transaction. The instruction runs only as the first top-level instruction, and `parse`
+//! accepts only a batch whose log stays below both caps under [`NOREPLAY_LOG_BUDGET`].
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::program_error::ProgramError;
 
 use accountant_operational_core::support::commit_log;
+use accountant_operational_core::support::quorum::require_first_top_level_instruction;
 use accountant_operational_core::{err, ProgramResult};
 
 use crate::cpi::noreplay::{mark_used_bulk, reject_if_marked};
 use crate::definitions::{
     GlobalAccountantError, NoReplayBatch, NoReplayBitmapAccount, NoReplayNamespace,
     NOREPLAY_BITMAP_BYTES, UNPINNED_GUARDIAN_SET_INDEX,
+};
+use crate::noreplay_log_budget::{
+    BACKFILL_NOREPLAY_ENTRY_COUNT_LOG_PREFIX, BACKFILL_NOREPLAY_ENTRY_COUNT_LOG_SUFFIX,
+    NOREPLAY_LOG_BUDGET,
 };
 use crate::support::authority::require_authority;
 
@@ -35,8 +44,9 @@ struct BucketKey {
     bucket_index: u64,
 }
 
-/// Order: account framing, authority, wire parse, then the bucket walk: per entry the replay
-/// check and the log, one `MarkUsedBulk` CPI per bucket transition, and a final flush.
+/// Order: account framing, authority, first-instruction check, wire parse, bucket count, then
+/// the bucket walk: per entry the replay check and the log, one `MarkUsedBulk` CPI per bucket
+/// transition, and a final flush.
 pub fn process(
     program_id: &Pubkey,
     accounts: &[AccountInfo],
@@ -48,21 +58,27 @@ pub fn process(
     //   1.  `[]`              solana-noreplay program (CPI target)
     //   2.  `[]`              noreplay-authority PDA (signs `MarkUsedBulk` via `invoke_signed`)
     //   3.  `[]`              system program
-    //   4.. `[WRITE]`         bucket PDA, one per unique `(chain, emitter, bucket_index)`,
+    //   4.  `[]`              instructions sysvar
+    //   5.. `[WRITE]`         bucket PDA, one per unique `(chain, emitter, bucket_index)`,
     //                         in walk order
-    let [payer, _noreplay_program, noreplay_authority, system_program, buckets @ ..] = accounts
+    let [payer, _noreplay_program, noreplay_authority, system_program, instructions_sysvar, buckets @ ..] =
+        accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     require_authority(payer, expected_authority)?;
+    require_first_top_level_instruction(instructions_sysvar)?;
 
-    let batch = NoReplayBatch::parse(data).map_err(err)?;
+    let batch = NoReplayBatch::parse(data, &NOREPLAY_LOG_BUDGET).map_err(err)?;
+    let shape = batch.shape();
+    if buckets.len() != usize::from(shape.bucket_count()) {
+        return Err(err(GlobalAccountantError::InvalidInstructionData));
+    }
     msg!(
-        "BackfillNoReplay: {} entries",
-        batch
-            .groups()
-            .map(|group| group.entries.len())
-            .sum::<usize>()
+        "{}{}{}",
+        BACKFILL_NOREPLAY_ENTRY_COUNT_LOG_PREFIX,
+        shape.commit_log_count(),
+        BACKFILL_NOREPLAY_ENTRY_COUNT_LOG_SUFFIX
     );
 
     let mut previous_bucket: Option<BucketKey> = None;

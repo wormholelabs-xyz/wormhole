@@ -20,8 +20,6 @@ import (
 const (
 	solanaProgramDataPrefix = "Program data: "
 
-	maxSolanaCommitEventsPerTx = 64
-
 	// Agave max invoke stack height is 5, and 9 under SIMD-0268.
 	maxSolanaInvokeDepth = 16
 )
