@@ -27,12 +27,12 @@ theorem foldl_all {α : Type} (step : Bool → DamlLF.M (α → DamlLF.M Bool)) 
       simp only [hhead, foldl_all step predicate hstep rest, List.all_cons, Bool.and_assoc]
 
 /-- Daml `isLowercaseHexDigit` in `Wormhole.Core.Bytes`, on a code point. -/
-def isLowercaseHexCodePoint (codePoint : Int) : Bool :=
+def isLowercaseHexCodePointForGovernance (codePoint : Int) : Bool :=
   (decide (codePoint ≥ 48) && decide (codePoint ≤ 57)) || (decide (codePoint ≥ 97) && decide (codePoint ≤ 102))
 
 theorem isLowercaseHexCodePoint_char (character : Char) :
-    isLowercaseHexCodePoint (character.toNat : Int) = VaaGovernance.isLowercaseHexDigit character := by
-  simp only [isLowercaseHexCodePoint, VaaGovernance.isLowercaseHexDigit, Char.le_def]
+    isLowercaseHexCodePointForGovernance (character.toNat : Int) = VaaGovernance.isLowercaseHexDigit character := by
+  simp only [isLowercaseHexCodePointForGovernance, VaaGovernance.isLowercaseHexDigit, Char.le_def]
   have h0 : ('0' : Char).val.toNat = 48 := rfl
   have h9 : ('9' : Char).val.toNat = 57 := rfl
   have ha : ('a' : Char).val.toNat = 97 := rfl
@@ -49,20 +49,20 @@ theorem lowercaseHexCodePoints_eq :
     Bytes.«$$$$sc_checkIsLowercaseHex_3» = .ok ⟨48, 57, 97, 102⟩ := by
   rfl
 
-theorem checkIsLowercaseHex_eq (hexText : String) :
+theorem checkIsLowercaseHexForGovernance_eq (hexText : String) :
     Bytes.checkIsLowercaseHex hexText = .ok (hexText.toList.all VaaGovernance.isLowercaseHexDigit) := by
   simp only [Bytes.checkIsLowercaseHex, lowercaseHexCodePoints_eq, DamlLF.bindM_ok, DamlLF.pureM_eq,
     DA.Internal.Prelude.all, DA.Internal.Prelude.foldl, DA.Text.toCodePoints, DamlLF.Builtin.textToCodePoints,
     exceptPure_eq]
-  rw [foldl_all _ isLowercaseHexCodePoint]
+  rw [foldl_all _ isLowercaseHexCodePointForGovernance]
   · simp [List.all_map, Function.comp_def, isLowercaseHexCodePoint_char]
   · intro soFar codePoint
-    cases soFar <;> simp only [isLowercaseHexCodePoint, DamlLF.Builtin.greaterEq_int, DamlLF.Builtin.lessEq_int,
+    cases soFar <;> simp only [isLowercaseHexCodePointForGovernance, DamlLF.Builtin.greaterEq_int, DamlLF.Builtin.lessEq_int,
       DamlLF.bindM_ok, Bool.false_and, Bool.true_and]
     by_cases hlow : 48 ≤ codePoint <;> by_cases hdigit : codePoint ≤ 57 <;> by_cases hletter : 97 ≤ codePoint <;>
       simp [hlow, hdigit, hletter]
 
-theorem textLength_eq (text : String) (hlength : text.length ≤ DamlLF.int64MaxValue) :
+theorem textLengthForGovernance_eq (text : String) (hlength : text.length ≤ DamlLF.int64MaxValue) :
     DamlLF.bindM DA.Text.length (fun lengthOf => lengthOf text) = .ok (text.length : Int) := by
   have hcount := length_eq (text.toList.map String.singleton) (by simpa [String.length_toList] using hlength)
   simp only [List.length_map, String.length_toList] at hcount
@@ -89,10 +89,10 @@ theorem guardianAddressHexCheck_eq (address : Bytes.GuardianAddress)
     Bytes.«$$fHexEncodedValueGuardianAddress», Bytes.«$$fEqGuardianAddress», GHC.Classes.«$$fEqEither»,
     GHC.Classes.«$$fEqText», Bytes.«$$chexTextOf7», Bytes.«$$cparseHexText5», DamlLF.defaultFuel,
     GHC.Base.«$u002e», DA.Internal.Prelude.«$$cfmap1», Bytes.«$$WGuardianAddress», Bytes.parseExactByteWidthHex,
-    Bytes.parseLowercaseHexBytes, Bytes.parseLowercaseHexNibbles, checkIsLowercaseHex_eq, GHC.Classes.not,
+    Bytes.parseLowercaseHexBytes, Bytes.parseLowercaseHexNibbles, checkIsLowercaseHexForGovernance_eq, GHC.Classes.not,
     DA.Internal.Prelude.«$$c$u003e$u003e$u003d1»]
   have hlengthBound : (hexText.length : Int) ≤ DamlLF.int64MaxValue := hlength
-  simp only [textLength_eq hexText hlengthBound, DamlLF.defaultFuel, notEqualInt_eq, GHC.Num.«$u0025», DamlLF.Builtin.modInt64, DamlLF.Builtin.mulInt64,
+  simp only [textLengthForGovernance_eq hexText hlengthBound, DamlLF.defaultFuel, notEqualInt_eq, GHC.Num.«$u0025», DamlLF.Builtin.modInt64, DamlLF.Builtin.mulInt64,
     DamlLF.Builtin.checkInt64, GHC.Classes.«$$c$u003d$u003d1», Bytes.«$$c$u003d$u003d8», handGuardianAddress,
     VaaGovernance.GuardianAddress.checkHexValueIsWellFormed, VaaGovernance.checkIsExactByteWidthLowercaseHex,
     String.all_bool_eq]
@@ -101,7 +101,7 @@ theorem guardianAddressHexCheck_eq (address : Bytes.GuardianAddress)
     by_cases heven : (hexText.length : Int).tmod 2 = 0 <;>
     simp [hall, heven, hforty, Bytes.«$$c$u003d$u003d8», Bytes.«$$$$sc_parseExactByteWidthHex_1»,
       Bytes.«$$$$sc_parseExactByteWidthHex_2», Bytes.«$$$$sc_parseLowercaseHexBytes_1», hforty, GHC.Classes.not, DamlLF.Builtin.appendText, DamlLF.Builtin.int64ToText, exceptPure_eq,
-      textLength_eq hexText hlengthBound, GHC.Classes.«$$$$sc_$$c$u003d$u003d2_1», DamlLF.int64MinValue,
+      textLengthForGovernance_eq hexText hlengthBound, GHC.Classes.«$$$$sc_$$c$u003d$u003d2_1», DamlLF.int64MinValue,
       DamlLF.int64MaxValue]
   all_goals omega
 
@@ -423,7 +423,7 @@ theorem guardianPublicKeyHexCheck_eq (publicKey : Bytes.GuardianPublicKey)
     eqTextDictionary_eq, eqGuardianPublicKeyDictionary_eq, Bytes.«$$chexTextOf8»,
     Bytes.«$$$$sc_$$cparseHexText4_1», Bytes.«$$$$sc_$$cparseHexText4_4», Bytes.«$$$$sc_$$cparseHexText4_3»,
     takeTwoCharacters_eq, Bytes.parseExactByteWidthHex, Bytes.parseLowercaseHexBytes, Bytes.parseLowercaseHexNibbles,
-    checkIsLowercaseHex_eq, GHC.Classes.not, DA.Internal.Prelude.«$$c$u003e$u003e$u003d1», DamlLF.defaultFuel,
+    checkIsLowercaseHexForGovernance_eq, GHC.Classes.not, DA.Internal.Prelude.«$$c$u003e$u003e$u003d1», DamlLF.defaultFuel,
     notEqualInt_eq, GHC.Num.«$u0025», DamlLF.Builtin.modInt64, DamlLF.Builtin.mulInt64, DamlLF.Builtin.checkInt64,
     GHC.Classes.«$$c$u003d$u003d1», handGuardianPublicKey, VaaGovernance.GuardianPublicKey.checkHexValueIsWellFormed,
     VaaGovernance.checkIsExactByteWidthLowercaseHex, String.all_bool_eq]
@@ -433,7 +433,7 @@ theorem guardianPublicKeyHexCheck_eq (publicKey : Bytes.GuardianPublicKey)
     by_cases hprefix : ['0', '4'] <+: hexText.toList <;>
     simp [hall, heven, hwidth, hprefix, Bytes.«$$c$u003d$u003d9», Bytes.«$$$$sc_parseExactByteWidthHex_1»,
       Bytes.«$$$$sc_parseExactByteWidthHex_2», Bytes.«$$$$sc_parseLowercaseHexBytes_1», GHC.Classes.not,
-      DamlLF.Builtin.appendText, DamlLF.Builtin.int64ToText, exceptPure_eq, textLength_eq hexText hlengthBound,
+      DamlLF.Builtin.appendText, DamlLF.Builtin.int64ToText, exceptPure_eq, textLengthForGovernance_eq hexText hlengthBound,
       GHC.Classes.«$$$$sc_$$c$u003d$u003d2_1», DamlLF.int64MinValue, DamlLF.int64MaxValue, joinFirstTwo_eq_iff]
   all_goals omega
 

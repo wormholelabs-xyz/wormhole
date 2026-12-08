@@ -70,8 +70,8 @@ import Refinement.Governance
 #print axioms Refinement.foldl_all
 #print axioms Refinement.isLowercaseHexCodePoint_char
 #print axioms Refinement.lowercaseHexCodePoints_eq
-#print axioms Refinement.checkIsLowercaseHex_eq
-#print axioms Refinement.textLength_eq
+#print axioms Refinement.checkIsLowercaseHexForGovernance_eq
+#print axioms Refinement.textLengthForGovernance_eq
 #print axioms Refinement.notEqualInt_eq
 #print axioms Refinement.guardianAddressHexCheck_eq
 #print axioms Refinement.eftInt_eq
