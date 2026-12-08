@@ -134,6 +134,9 @@ Each case compares the encoded hex, the `Show` text, the error message and the D
 | `Refinement.generatedSignatureCheck_agrees` | The same property for `verifyGuardianSignature`. | Proven. |
 | `Refinement.checkIsStrictlyAscending_refines` | The generated check is equal to the hand model check. | Proven. |
 | `Refinement.isActiveAt_eq`, `truncateToWholeSecond_eq`, `quorum_eq` | The generated time and quorum functions are equal to the hand model functions. | Proven. |
+| `Refinement.applyGovernance_refines` | For each of the four governance actions, the generated `applyGovernance` agrees with the hand model `VaaGovernance.applyGovernance`. See the outcome relation below. | Proven. |
+| `Refinement.checkGuardianAddressesAreWellFormed_agrees`, `checkGuardianSetMembersAreWellFormed_agrees`, `guardianSetMembersWithKnownKeys_agrees` | The generated guardian set checks and the key lookup agree with the hand model. | Proven. |
+| Governance outcome | The generated `governanceOutcomeFor` against `VaaGovernance.governanceOutcomeFor`. | Open. |
 | Replay trie consume | The generated `consumeDigestIntoTrieNode` against `ReplayRegistry.consumeDigestIntoTrieNode`. | Open. |
 
 The hypotheses of `verifyVAA_refines` are:
@@ -147,6 +150,24 @@ The hypotheses of `verifyVAA_refines` are:
 
 The theorem ignores error messages.
 The hand model uses shorter messages than the Daml code.
+
+`applyGovernance_refines` uses the relation `OutcomeAgrees`:
+
+- when the hand model accepts, the generated code returns `Right` with a state;
+- the function `handCoreState` maps that state to the state of the hand model;
+- when the hand model rejects, the generated code returns `Left` or a Daml-LF error.
+
+The hypotheses of `applyGovernance_refines` are:
+
+- `GeneratedCryptoAgrees crypto`, as for `verifyVAA_refines`;
+- `ApplyGovernanceInputsInRange`, which applies only to a guardian set upgrade:
+  - the current guardian set index plus 1 is in the Int64 range;
+  - the time of the call and the expiry of the replaced set are in the Daml-LF range;
+  - the count of new guardian keys and each address length are at most the Int64 maximum;
+  - each stored public key length is at most the Int64 maximum.
+
+The Daml-LF length builtin counts with Int64 addition.
+The text and list bounds make sure that this count does not overflow.
 
 The proof gates are:
 
@@ -177,7 +198,10 @@ They do not prove them.
 1. Replay trie consume has no refinement theorem.
    The generated code uses Text prefix operations, `DA.Set` over `GenMap` and a 16-way split.
    A proof needs an abstraction from hex Text to nibble lists and lemmas for the `DA.Set` operations.
-2. Governance application (`applyGovernance`, `governanceOutcomeFor`) has no refinement theorem.
+2. `governanceOutcomeFor` has no refinement theorem. `applyGovernance` is proven.
+   A proof needs lemmas for `pruneStoredGuardianSets`, `currentGuardianSetOf` and the three post-checks.
+   The post-checks use the `Eq` dictionaries of `Party`, `InstrumentId`, `Optional Int` and `GuardianSet`.
+   The proof also needs a hypothesis that the generated `parseVAA` and `parseGovernance` agree with `WireFormatParsers`.
 3. The ledger model in `Ledger.lean` does not model hosting, disclosure or party replication.
 4. NTT has no refinement theorem.
 5. The NTT differential covers pure functions only. NTT template choices have no differential scenario.
