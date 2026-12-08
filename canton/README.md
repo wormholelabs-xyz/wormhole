@@ -72,7 +72,7 @@ Reviewed in another repository:
 
 | Component | Repository | Source |
 | - | - | - |
-| NTT (`ntt`, `wormhole-genesis`, flow service, NTT TS) | `wormholelabs-xyz/native-token-transfers` | Branch `canton/migrate-ntt-layer`. |
+| NTT (`ntt`, `wormhole-genesis`, flow service, NTT TS) | `wormholelabs-xyz/native-token-transfers` | Branch `canton/migrate-ntt-layer`, commit `80d05db2`. |
 | `token-cip0056` | `wormholelabs-xyz/CantonExamples` | Tag `token-cip0056-v0.3.0`. |
 | Canton TS SDK | `wormholelabs-xyz/wormhole-sdk-ts` | Branch `upstream-main` at `24056f58`. Review PR #13. |
 

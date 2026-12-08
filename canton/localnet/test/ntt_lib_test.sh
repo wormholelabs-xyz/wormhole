@@ -488,9 +488,8 @@ jq '(.packages[] | select(.name == "wormhole-core") | .packageId) |= .[0:63] + (
 check_case "package list entry with a mutated core id differs from the ntt_lib.sh pin" 1 - - \
   test "$(guardian_package_list_entry "$mutated_id_package_list" wormhole-core)" == "$pinned_core_version $pinned_core_package_id"
 
-# TODO(NTT #149): replace ff08eee with the #149 squash-merge commit here and in ntt_offline_lib.sh.
-check_case "NTT_PINNED_COMMIT is the NTT #149 head ff08eee" 0 - - \
-  test "$NTT_PINNED_COMMIT" == "ff08eeec5173aac01192317abb6c6913f9f157f4"
+check_case "NTT_PINNED_COMMIT is the NTT #149 merge commit 80d05db2" 0 - - \
+  test "$NTT_PINNED_COMMIT" == "80d05db227a124f4841b9b4952bb76e8a002222d"
 check_case "NTT_PINNED_COMMIT is not the replaced NTT #135 merge 61a2c97a" 0 - - \
   test "$NTT_PINNED_COMMIT" != "61a2c97a4c7af446332274a0e92bf8853dc908f0"
 check_case "NTT_PINNED_COMMIT is not the replaced NTT #129 merge 0eeb172e" 0 - - \

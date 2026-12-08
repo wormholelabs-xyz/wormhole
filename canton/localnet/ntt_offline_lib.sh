@@ -284,10 +284,9 @@ check_release_after_rounds() {
 }
 
 # NTT commit of the pinned ntt and wormhole-genesis DARs. Build both DARs from it in NTT_REPO_DIR.
-# Head of wormholelabs-xyz/native-token-transfers PR #149 (branch canton/align-token-030-sdk).
-# TODO(NTT #149): replace with the #149 squash-merge commit on canton/migrate-ntt-layer; the DAR bytes do not change.
+# wormholelabs-xyz/native-token-transfers canton/migrate-ntt-layer, PR #149 squash merge.
 # shellcheck disable=SC2034 # used by the scripts that source this file
-readonly NTT_PINNED_COMMIT="ff08eeec5173aac01192317abb6c6913f9f157f4"
+readonly NTT_PINNED_COMMIT="80d05db227a124f4841b9b4952bb76e8a002222d"
 
 # ntt_pinned_package_id <ntt-version>: the package id that ntt_upload_dars.sh requires for that version.
 # 0.14.0 on wormhole-core 0.15.0 and token-cip0056 0.3.0: NTT commit NTT_PINNED_COMMIT.
