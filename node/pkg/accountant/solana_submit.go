@@ -711,24 +711,20 @@ func (acct *Accountant) confirmSolanaSubmissions(ctx context.Context, b *solanaB
 		for idx, status := range statuses {
 			sig := sigs[idx]
 			sub := outstanding[sig]
-			if status == nil {
+			switch classifySolanaSignatureStatus(status) {
+			case solanaSignatureUnseen:
 				unseen = append(unseen, sig)
-				continue
-			}
-			if status.Err != nil {
+			case solanaSignatureUnconfirmed:
+			case solanaSignatureConfirmedFailure:
 				delete(outstanding, sig)
 				if acct.handleSolanaTxError(b, sub, status.Err, "confirm") == solanaTxRetryNextRound {
 					retry = append(retry, sub)
 				}
-				continue
+			case solanaSignatureConfirmedSuccess:
+				delete(outstanding, sig)
+				b.metrics.transfersSubmitted.Inc()
+				acct.logger.Info("submitted an observation to the solana accountant", zap.String("backend", b.tag), zap.String("msgId", sub.msgId), zap.Stringer("signature", sub.txSignature))
 			}
-			if !status.Confirmed {
-				continue
-			}
-
-			delete(outstanding, sig)
-			b.metrics.transfersSubmitted.Inc()
-			acct.logger.Info("submitted an observation to the solana accountant", zap.String("backend", b.tag), zap.String("msgId", sub.msgId), zap.Stringer("signature", sub.txSignature))
 		}
 		if len(outstanding) == 0 {
 			break
@@ -797,6 +793,30 @@ func (acct *Accountant) handleSolanaTxError(b *solanaBackend, sub *solanaSubmiss
 		acct.logger.Error("a solana observation failed", fields...)
 	}
 	return disposition
+}
+
+type solanaSignatureStatusClass uint8
+
+const (
+	solanaSignatureUnseen solanaSignatureStatusClass = iota + 1
+	solanaSignatureUnconfirmed
+	solanaSignatureConfirmedSuccess
+	solanaSignatureConfirmedFailure
+)
+
+// SECURITY: a processed status can come from a fork that the cluster drops, so its error is
+// unconfirmed.
+func classifySolanaSignatureStatus(status *solacctconn.SignatureStatus) solanaSignatureStatusClass {
+	switch {
+	case status == nil:
+		return solanaSignatureUnseen
+	case !status.Confirmed:
+		return solanaSignatureUnconfirmed
+	case status.Err != nil:
+		return solanaSignatureConfirmedFailure
+	default:
+		return solanaSignatureConfirmedSuccess
+	}
 }
 
 // classifySolanaTxError maps a transaction error to its disposition and a reason for the

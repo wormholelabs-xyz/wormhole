@@ -470,7 +470,7 @@ func TestHandleSolanaBatch(t *testing.T) {
 		{
 			name: "confirm payer mismatch retries once",
 			setup: func(t *testing.T, f *solanaBatchFixture) {
-				f.conn.DefaultSignatureStatus = &solacctconn.SignatureStatus{Err: customTxError(solanaErrPayerMismatch)}
+				f.conn.DefaultSignatureStatus = &solacctconn.SignatureStatus{Confirmed: true, Err: customTxError(solanaErrPayerMismatch)}
 			},
 			wantSent:    maxSolanaSubmitRounds,
 			wantPending: 1,
@@ -478,7 +478,7 @@ func TestHandleSolanaBatch(t *testing.T) {
 		{
 			name: "confirm program failure",
 			setup: func(t *testing.T, f *solanaBatchFixture) {
-				f.conn.DefaultSignatureStatus = &solacctconn.SignatureStatus{Err: customTxError(solanaErrInvalidSignature)}
+				f.conn.DefaultSignatureStatus = &solacctconn.SignatureStatus{Confirmed: true, Err: customTxError(solanaErrInvalidSignature)}
 			},
 			wantSent:    1,
 			wantPending: 1,
@@ -597,6 +597,25 @@ func TestHandleSolanaBatchPayerMismatchUsesLoggedPayer(t *testing.T) {
 }
 
 // TestConfirmSolanaSubmissions covers the block height expiry and context cancellation.
+func TestClassifySolanaSignatureStatus(t *testing.T) {
+	tests := []struct {
+		name   string
+		status *solacctconn.SignatureStatus
+		want   solanaSignatureStatusClass
+	}{
+		{name: "unknown", status: nil, want: solanaSignatureUnseen},
+		{name: "processed success", status: &solacctconn.SignatureStatus{}, want: solanaSignatureUnconfirmed},
+		{name: "processed error", status: &solacctconn.SignatureStatus{Err: customTxError(solanaErrPayerMismatch)}, want: solanaSignatureUnconfirmed},
+		{name: "confirmed success", status: &solacctconn.SignatureStatus{Confirmed: true}, want: solanaSignatureConfirmedSuccess},
+		{name: "confirmed error", status: &solacctconn.SignatureStatus{Confirmed: true, Err: customTxError(solanaErrPayerMismatch)}, want: solanaSignatureConfirmedFailure},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, classifySolanaSignatureStatus(tt.status))
+		})
+	}
+}
+
 func TestConfirmSolanaSubmissions(t *testing.T) {
 	tests := []struct {
 		name string
@@ -605,6 +624,9 @@ func TestConfirmSolanaSubmissions(t *testing.T) {
 		cancel        bool
 		wantSubmitted int
 		wantDropped   int
+		wantRetry     int
+		wantFailed    int
+		wantTimedOut  int
 	}{
 		{
 			// Lands between the height read that passes expiry and the next status read.
@@ -645,6 +667,50 @@ func TestConfirmSolanaSubmissions(t *testing.T) {
 			name:   "context cancelled",
 			cancel: true,
 		},
+		{
+			name: "processed error then confirmed success",
+			setup: func(f *solanaBatchFixture) {
+				f.conn.DefaultSignatureStatus = &solacctconn.SignatureStatus{Err: customTxError(solanaErrPayerMismatch)}
+				f.conn.SetBlockHeightHook(func() {
+					if len(f.conn.GetSignatureStatusesCalls) == 1 {
+						f.conn.DefaultSignatureStatus = &solacctconn.SignatureStatus{Confirmed: true}
+					}
+				})
+			},
+			wantSubmitted: 1,
+		},
+		{
+			name: "processed error then confirmed error",
+			setup: func(f *solanaBatchFixture) {
+				f.conn.DefaultSignatureStatus = &solacctconn.SignatureStatus{Err: customTxError(solanaErrPayerMismatch)}
+				f.conn.SetBlockHeightHook(func() {
+					if len(f.conn.GetSignatureStatusesCalls) == 1 {
+						f.conn.DefaultSignatureStatus = &solacctconn.SignatureStatus{Confirmed: true, Err: customTxError(solanaErrPayerMismatch)}
+					}
+				})
+			},
+			wantRetry: 1,
+		},
+		{
+			name: "processed balance error then dropped",
+			setup: func(f *solanaBatchFixture) {
+				f.conn.DefaultSignatureStatus = &solacctconn.SignatureStatus{Err: customTxError(solanaErrBalanceUnderflow)}
+				f.conn.SetBlockHeightHook(func() {
+					if len(f.conn.GetSignatureStatusesCalls) == 1 {
+						f.conn.DefaultSignatureStatus = nil
+						f.conn.BlockHeight = 2000
+					}
+				})
+			},
+			wantDropped: 1,
+		},
+		{
+			name: "processed error for the full budget",
+			setup: func(f *solanaBatchFixture) {
+				f.conn.DefaultSignatureStatus = &solacctconn.SignatureStatus{Err: customTxError(solanaErrInvalidSignature)}
+			},
+			wantTimedOut: 1,
+		},
 	}
 
 	for _, tt := range tests {
@@ -666,9 +732,13 @@ func TestConfirmSolanaSubmissions(t *testing.T) {
 			f.sub.lastValidBlockHeight = 1000
 			retry := f.acct.confirmSolanaSubmissions(ctx, f.acct.solana, []*solanaSubmission{f.sub})
 
-			assert.Empty(t, retry)
+			assert.Len(t, retry, tt.wantRetry)
+			assert.Equal(t, tt.wantRetry, logs.FilterMessage("retrying a solana observation").Len())
 			assert.Equal(t, tt.wantSubmitted, logs.FilterMessage("submitted an observation to the solana accountant").Len())
 			assert.Equal(t, tt.wantDropped, logs.FilterMessage("a solana observation was dropped, the audit will retry").Len())
+			assert.Equal(t, tt.wantFailed, logs.FilterMessage("a solana observation failed").Len())
+			assert.Equal(t, tt.wantTimedOut, logs.FilterMessage("a solana observation did not confirm in time, the audit will retry").Len())
+			assert.Zero(t, logs.FilterMessage("insufficient balance error detected").Len())
 			if tt.cancel {
 				assert.Empty(t, f.conn.GetSignatureStatusesCalls)
 			}
