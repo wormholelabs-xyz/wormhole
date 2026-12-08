@@ -716,4 +716,47 @@ theorem mint_pays_out_only_from_configured_peer (self : ContractId GeneratedMana
     harvest_facts
     assumption
 
+theorem reserveCustodianFor_eq (parties : Manager.ReserveCustodyParties) :
+    Manager.reserveCustodianFor parties =
+      .ok (if parties.admin = parties.guardianGovernance then parties.nttCustody else parties.admin) := by
+  by_cases hadmin : parties.admin = parties.guardianGovernance <;>
+    simp [Manager.reserveCustodianFor, equal_party_eq, hadmin, pureM]
+
+/-- `managerTransfersAdmin` (Manager.daml:770-772): the created NttManager is the same deployment with the new
+admin, the reserve custodian for the new admin, and the same factory. -/
+def TransfersAdminTo (manager : GeneratedManager) (newAdmin : Party) : LoggedEventKind → Prop
+  | .created templateId _ payload =>
+      templateId = managerTemplateId →
+        ∃ successor : GeneratedManager, DamlType.toValue successor = .ok payload ∧
+          KeepsDeployment successor manager ∧ successor.admin = newAdmin ∧
+          successor.reserveCustodian =
+            (if newAdmin = manager.guardianGovernance then manager.nttCustody else newAdmin) ∧
+          successor.factory = manager.factory
+  | .exercised _ _ _ _ _ _ _ => True
+
+theorem transferAdmin_creates_successor (self : ContractId GeneratedManager) (this : GeneratedManager)
+    (arg : Manager.TransferAdmin) :
+    ComputedChildrenWithin (TransfersAdminTo this arg.newAdmin)
+      (managerChoiceAction Manager.NttManager.«$choice_TransferAdmin».body self this arg) := by
+  unfold managerChoiceAction Manager.NttManager.«$choice_TransferAdmin».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [TransfersAdminTo]; done)
+  all_goals
+    simp only [TransfersAdminTo]
+    intro _
+    name_hypothesis_mentioning hcustodian Manager.reserveCustodianFor
+    name_hypothesis_mentioning hcomputed Manager.nextConfigurationOf
+    name_hypothesis_mentioning hpayload DamlType.toValue
+    rw [reserveCustodianFor_eq, Except.ok.injEq] at hcustodian
+    subst hcustodian
+    obtain ⟨_, hbase, hrest⟩ := bindM_ok hcomputed
+    obtain ⟨_, hnext, hrecord⟩ := bindM_ok hbase
+    have hbaseEq := pureM_ok hrecord
+    subst hbaseEq
+    have hsuccessorEq := pureM_ok hrest
+    subst hsuccessorEq
+    obtain ⟨hkeeps, _, _, hfactory⟩ := nextConfigurationOf_keeps hnext
+    exact ⟨_, hpayload, hkeeps, rfl, rfl, hfactory⟩
+
 end Refinement.NttPins

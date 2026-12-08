@@ -81,3 +81,5 @@ cannot import both. -/
 #print axioms Refinement.NttPins.ranOk_verifyInboundTransfer
 #print axioms Refinement.NttPins.release_pays_out_only_from_configured_peer
 #print axioms Refinement.NttPins.mint_pays_out_only_from_configured_peer
+#print axioms Refinement.NttPins.reserveCustodianFor_eq
+#print axioms Refinement.NttPins.transferAdmin_creates_successor
