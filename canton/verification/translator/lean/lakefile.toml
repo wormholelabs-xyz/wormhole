@@ -11,6 +11,10 @@ path = "../../lean/VaaGovernance"
 name = "DamlLedger"
 path = "../../lean/DamlLedger"
 
+[[require]]
+name = "ReplayRegistry"
+path = "../../lean/ReplayRegistry"
+
 [[lean_lib]]
 name = "DamlLF"
 
