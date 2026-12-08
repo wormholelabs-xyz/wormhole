@@ -83,3 +83,6 @@ cannot import both. -/
 #print axioms Refinement.NttPins.mint_pays_out_only_from_configured_peer
 #print axioms Refinement.NttPins.reserveCustodianFor_eq
 #print axioms Refinement.NttPins.transferAdmin_creates_successor
+#print axioms Refinement.NttPins.addInt64_ok
+#print axioms Refinement.NttPins.registerManager_registers_under_own_root
+#print axioms Refinement.NttPins.registerManagerByVaa_registers_under_own_root

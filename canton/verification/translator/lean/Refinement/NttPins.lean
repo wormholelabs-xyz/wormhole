@@ -195,12 +195,15 @@ elab "harvest_facts" : tactic => withMainContext do
       else if mentions ``Manager.requireCanonicalFactory then [``ranOk_canonicalFactory]
       else [``ranOk_fetched, ``ranOk_asserted]
     for extractor in extractors do
-      try
-        let proof ← mkAppM extractor #[declaration.toExpr]
-        let (_, goal) ← (← (← getMainGoal).assert `hfact (← inferType proof) proof).intro1P
-        replaceMainGoal [← goal.casesAnd]
-        break
-      catch _ => pure ()
+      let extracted ← tryCatchRuntimeEx
+        (withCurrHeartbeats <| withTheReader Core.Context (fun context => { context with maxHeartbeats := 20000000 })
+          do
+            let proof ← mkAppM extractor #[declaration.toExpr]
+            let (_, goal) ← (← (← getMainGoal).assert `hfact (← inferType proof) proof).intro1P
+            replaceMainGoal [← goal.casesAnd]
+            pure true)
+        (fun _ => pure false)
+      if extracted then break
 
 set_option hygiene false in
 /-- Closes a conjunction of equalities from the assertion `hfact` that checks them in order. -/
@@ -474,8 +477,15 @@ theorem transferFactoryTransfer_controllers {interfaceValue : InterfaceValue}
   exact hcontrollers.symm
 
 open Lean Meta Elab Tactic in
-/-- Splits `h : bindM computation continuation = .ok result` into its steps, at most 64 of them, and substitutes
-each `pureM value = .ok result` whose result is a local. -/
+/-- The head constant of the left side of a hypothesis `lhs = rhs`, after beta reduction. -/
+def equationLeftHead? (hypothesisName : Name) : TacticM (Option Name) := withMainContext do
+  let some declaration := (← getLCtx).findFromUserName? hypothesisName | return none
+  let some (_, lhs, _) := (← instantiateMVars declaration.type).eq? | return none
+  return lhs.headBeta.getAppFn.constName?
+
+open Lean Meta Elab Tactic in
+/-- Splits `h : bindM computation continuation = .ok result` into its syntactic steps, at most 64 of them, and
+substitutes each `pureM value = .ok result` whose result is a local. Generated definitions stay folded. -/
 elab "peel_ok " hypothesisName:ident : tactic => do
   let mut pending : List Name := [hypothesisName.getId]
   let mut remaining := 64
@@ -486,15 +496,18 @@ elab "peel_ok " hypothesisName:ident : tactic => do
     | current :: rest =>
       pending := rest
       let currentIdent := mkIdent current
-      let firstName ← mkFreshUserName `hpeel
-      let secondName ← mkFreshUserName `hpeel
-      try
+      match ← equationLeftHead? current with
+      | some ``DamlLF.bindM =>
+        let firstName ← mkFreshUserName `hpeel
+        let secondName ← mkFreshUserName `hpeel
         evalTactic (← `(tactic| obtain ⟨_, $(mkIdent firstName):ident, $(mkIdent secondName):ident⟩ :=
           bindM_ok $currentIdent))
-        pending := firstName :: secondName :: pending
-      catch _ =>
+        evalTactic (← `(tactic| try simp only [] at $(mkIdent secondName):ident))
+        pending := secondName :: firstName :: pending
+      | some ``DamlLF.pureM =>
         try evalTactic (← `(tactic| (have hvalue := pureM_ok $currentIdent; subst hvalue)))
         catch _ => pure ()
+      | _ => pure ()
 
 /-- `managerSpendsReserve` and `managerTakesDeposit` (Cip56.daml:109): a TransferFactory_Transfer child never has
 the manager's gg among its controllers. -/
@@ -758,5 +771,96 @@ theorem transferAdmin_creates_successor (self : ContractId GeneratedManager) (th
     subst hsuccessorEq
     obtain ⟨hkeeps, _, _, hfactory⟩ := nextConfigurationOf_keeps hnext
     exact ⟨_, hpayload, hkeeps, rfl, rfl, hfactory⟩
+
+abbrev GeneratedGovernance := Governance.NttGovernance
+
+theorem addInt64_ok {left right sum : Int} (hsum : Builtin.addInt64 left right = .ok sum) : sum = left + right := by
+  unfold Builtin.addInt64 Builtin.checkInt64 at hsum
+  split at hsum
+  · cases hsum
+    rfl
+  · cases hsum
+
+/-- Governance.daml:122,222,331,351: the created NttManager, LockedLedger and successor root keep the root's gg and
+custody party; the manager takes the root's next id. Governance.daml:297-300,361: TransceiverInit only on an
+emitter the run fetched with the root's gg as owner and gg. -/
+def RegistersUnderOwnRoot (governance : GeneratedGovernance) : LoggedEventKind → Prop
+  | .created templateId _ payload =>
+      (templateId = managerTemplateId →
+        ∃ manager : GeneratedManager, DamlType.toValue manager = .ok payload ∧
+          manager.guardianGovernance = governance.guardianGovernance ∧ manager.nttCustody = governance.nttCustody ∧
+          manager.managerId = governance.nextId ∧ manager.configEpoch = 0 ∧ manager.pendingAdmin = none) ∧
+      (templateId = ledgerTemplateId →
+        ∃ ledger : GeneratedLedger, DamlType.toValue ledger = .ok payload ∧
+          ledger.guardianGovernance = governance.guardianGovernance) ∧
+      (templateId = governanceTemplateId →
+        ∃ successor : GeneratedGovernance, DamlType.toValue successor = .ok payload ∧
+          successor.guardianGovernance = governance.guardianGovernance ∧
+          successor.nttCustody = governance.nttCustody ∧ successor.nextId = governance.nextId + 1)
+  | .exercised templateId choiceName _ _ target _ _ =>
+      templateId = emitterTemplateId → choiceName = "PublishMessage" →
+        ∃ emitter : GeneratedEmitter, FetchedAs emitterTemplateId target emitter ∧
+          emitter.guardianGovernance = governance.guardianGovernance ∧
+          emitter.owner = governance.guardianGovernance
+
+set_option hygiene false in
+/-- Closes one `RegistersUnderOwnRoot` leaf: the TransceiverInit exercise or a created payload. -/
+macro "close_registration_child" : tactic => `(tactic| first
+  | (intro _ _
+     try (name_hypothesis_mentioning hregistration Governance.ManagerRegistration.mk
+          peel_ok hregistration)
+     harvest_facts
+     refine ⟨_, by assumption, ?_, ?_⟩
+     · name_hypothesis_mentioning hguardianGovernance
+         LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.State.Emitter.guardianGovernance
+       simp only [equal_party_eq, Except.ok.injEq, decide_eq_true_eq] at hguardianGovernance
+       exact hguardianGovernance
+     · name_hypothesis_mentioning howner LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.State.Emitter.owner
+       simp only [equal_party_eq, Except.ok.injEq, decide_eq_true_eq] at howner
+       exact howner)
+  | (try (name_hypothesis_mentioning hregistration Governance.ManagerRegistration.mk
+          peel_ok hregistration)
+     refine ⟨fun htemplate => ?_, fun htemplate => ?_, fun htemplate => ?_⟩
+     all_goals first
+       | (simp [managerTemplateId, ledgerTemplateId, governanceTemplateId] at htemplate; done)
+       | (name_hypothesis_mentioning hpayload DamlType.toValue
+          exact ⟨_, hpayload, rfl⟩)
+       | (name_hypothesis_mentioning hpayload DamlType.toValue
+          name_hypothesis_mentioning hcomputed Payload.nttTokenAddressFor
+          peel_ok hcomputed
+          exact ⟨_, hpayload, rfl, rfl, rfl, rfl, rfl⟩)
+       | (name_hypothesis_mentioning hpayload DamlType.toValue
+          name_hypothesis_mentioning hcomputed Builtin.addInt64
+          obtain ⟨_, hnext, hrecord⟩ := bindM_ok hcomputed
+          have hsuccessor := pureM_ok hrecord
+          subst hsuccessor
+          exact ⟨_, hpayload, rfl, rfl, addInt64_ok hnext⟩)))
+
+theorem registerManager_registers_under_own_root (self : ContractId GeneratedGovernance)
+    (this : GeneratedGovernance) (arg : Governance.RegisterManager) :
+    ComputedChildrenWithin (RegistersUnderOwnRoot this)
+      (bindM (bindM (Governance.NttGovernance.«$choice_RegisterManager».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Governance.NttGovernance.«$choice_RegisterManager».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [RegistersUnderOwnRoot, emitterTemplateId]; done)
+  all_goals
+    simp only [RegistersUnderOwnRoot]
+    close_registration_child
+
+set_option maxHeartbeats 1000000 in
+theorem registerManagerByVaa_registers_under_own_root (self : ContractId GeneratedGovernance)
+    (this : GeneratedGovernance) (arg : Governance.RegisterManagerByVaa) :
+    ComputedChildrenWithin (RegistersUnderOwnRoot this)
+      (bindM (bindM (Governance.NttGovernance.«$choice_RegisterManagerByVaa».body self) fun withThis => withThis this)
+        fun withArgument => withArgument arg) := by
+  unfold Governance.NttGovernance.«$choice_RegisterManagerByVaa».body
+  simp only [bindM_pureM]
+  repeat' children_step
+  all_goals try (simp [RegistersUnderOwnRoot, emitterTemplateId]; done)
+  all_goals
+    simp only [RegistersUnderOwnRoot]
+    close_registration_child
 
 end Refinement.NttPins
