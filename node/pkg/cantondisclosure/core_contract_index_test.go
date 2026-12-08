@@ -499,7 +499,7 @@ func TestByteCapBoundaries(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, genesisUsedBytes, status.UsedBytes)
 				require.Equal(t, 0, status.LiveReplayNodeCount)
-				require.True(t, status.ReplayNodeCreateSkippedAtByteCap)
+				require.True(t, status.ReplayNodesLeftOutAtByteBudget)
 				require.Equal(t, uint64(1), status.SkippedReplayNodeCreateCount)
 				require.ErrorIs(t, lookupErr, ErrReplayNodeMissAfterByteCapSkip)
 				_, singletonErr := index.LookupSingleton(cantonclient.CoreContractTemplateCoreState)

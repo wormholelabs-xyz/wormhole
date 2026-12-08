@@ -843,7 +843,7 @@ func TestWriterKeepsReplayNodesPastTheSnapshotReplayNodeLimit(t *testing.T) {
 			status, hasIndex := served.IndexStatus()
 			require.True(t, hasIndex)
 			require.Equal(t, IndexReadinessByteCapReached, status.Readiness)
-			require.True(t, status.ReplayNodeCreateSkippedAtByteCap)
+			require.True(t, status.ReplayNodesLeftOutAtByteBudget)
 			require.Positive(t, status.LiveReplayNodeCount)
 			require.LessOrEqual(t, status.UsedBytes, replayNodeByteBudgetBytesOf(testReplayNodeLimitByteCapBytes))
 			for _, template := range singletonTemplates {
@@ -1248,11 +1248,11 @@ func TestWriterLeavesTheCountTruncatedIndexWhenTheLedgerShrinks(t *testing.T) {
 		return served.ServiceReadiness().Status() == ServiceReadinessStatusReadyByteCapReached
 	}, 5*time.Second, time.Millisecond)
 	status, _ := served.IndexStatus()
-	require.True(t, status.ReplayNodeCreateSkippedAtByteCap)
+	require.True(t, status.ReplayNodesLeftOutAtByteBudget)
 
 	requireReadinessStaysReadyUntil(t, served, func() bool { return served.ServiceReadiness().Status() == ServiceReadinessStatusReady })
 	status, _ = served.IndexStatus()
-	require.False(t, status.ReplayNodeCreateSkippedAtByteCap)
+	require.False(t, status.ReplayNodesLeftOutAtByteBudget)
 	require.Equal(t, 1, status.LiveReplayNodeCount)
 	result, err := served.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
 	require.NoError(t, err)
@@ -1582,7 +1582,7 @@ func TestWriterFollowsTheStreamAfterAnEarlyFullReadEnd(t *testing.T) {
 			status, _ := served.IndexStatus()
 			require.Equal(t, IndexReadinessFullReadEndedEarly, status.Readiness)
 			require.True(t, status.BootstrapFullReadEndedEarly)
-			require.False(t, status.ReplayNodeCreateSkippedAtByteCap)
+			require.False(t, status.ReplayNodesLeftOutAtByteBudget)
 			require.Equal(t, 1, status.LiveReplayNodeCount)
 			require.GreaterOrEqual(t, snapshotTruncationCount(fullReadEnd), truncationsBefore+1)
 

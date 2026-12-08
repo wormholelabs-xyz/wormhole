@@ -49,7 +49,7 @@ func TestByteCapSkipsReplayNodeCreatesAndKeepsHeldNodes(t *testing.T) {
 			}
 			status := index.Status()
 			require.Equal(t, IndexReadinessByteCapReached, status.Readiness)
-			require.True(t, status.ReplayNodeCreateSkippedAtByteCap)
+			require.True(t, status.ReplayNodesLeftOutAtByteBudget)
 			require.Equal(t, testCase.expectedLiveReplayNodes, status.LiveReplayNodeCount)
 			require.Equal(t, len(singletonTemplates)+testCase.expectedLiveReplayNodes, status.LiveContractCount)
 			require.Equal(t, testCase.expectedSkippedCreates, status.SkippedReplayNodeCreateCount)
@@ -65,7 +65,7 @@ func TestByteCapSkipsReplayNodeCreatesAndKeepsHeldNodes(t *testing.T) {
 			_, err = index.LookupClaimedRootsNode(testPartyID(t, testConsumer), testReplayNamespace(t, testNamespace))
 			require.ErrorIs(t, err, ErrReplayNodeMissAfterByteCapSkip)
 			_, err = index.compareWithIndexedSnapshot(status.Offset, testGenesisSingletons(t))
-			require.ErrorIs(t, err, ErrReplayNodeCreateSkippedAtByteCap)
+			require.ErrorIs(t, err, ErrReplayNodesLeftOutAtByteBudget)
 		})
 	}
 }
@@ -243,7 +243,7 @@ func TestTruncatedBootstrapSnapshot(t *testing.T) {
 			require.NoError(t, err)
 			status := index.Status()
 			require.Equal(t, IndexReadinessByteCapReached, status.Readiness)
-			require.True(t, status.ReplayNodeCreateSkippedAtByteCap)
+			require.True(t, status.ReplayNodesLeftOutAtByteBudget)
 			require.Equal(t, testBootstrapOffset, status.Offset)
 			require.Equal(t, testCase.expectedLiveReplayNodes, status.LiveReplayNodeCount)
 			for _, template := range singletonTemplates {
@@ -371,7 +371,7 @@ func TestEarlyFullReadEndBootstrapSnapshot(t *testing.T) {
 			status := index.Status()
 			require.Equal(t, IndexReadinessFullReadEndedEarly, status.Readiness)
 			require.True(t, status.BootstrapFullReadEndedEarly)
-			require.Equal(t, testCase.expectedSkippedAtCap, status.ReplayNodeCreateSkippedAtByteCap)
+			require.Equal(t, testCase.expectedSkippedAtCap, status.ReplayNodesLeftOutAtByteBudget)
 			require.Equal(t, testBootstrapOffset, status.Offset)
 			require.Equal(t, testCase.expectedLiveReplayNodes, status.LiveReplayNodeCount)
 			for _, template := range singletonTemplates {
