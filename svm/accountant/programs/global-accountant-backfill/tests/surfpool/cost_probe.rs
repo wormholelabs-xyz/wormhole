@@ -10,11 +10,12 @@
 //!
 //! Run: `just e2e-backfill-probe`.
 
+use accountant_backfill_core::noreplay_log_budget::NOREPLAY_LOG_BUDGET;
 use accountant_operational_core::accounts::balance;
 use accountant_operational_core::cpi::noreplay::derive_bucket_pda;
 use global_accountant_definitions::global_accountant_backfill::Instruction as Arm;
 use global_accountant_definitions::{
-    BackfillBalanceEntry, NoReplayBitmapAccount, NOREPLAY_PROGRAM_ID,
+    BackfillBalanceEntry, NoReplayBatchShape, NoReplayBitmapAccount, NOREPLAY_PROGRAM_ID,
 };
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
@@ -38,10 +39,6 @@ const FULL_MODIFICATION_COUNT: u64 = 6;
 const TRANSFER_SAMPLE: usize = 100;
 const ACCOUNT_SAMPLE: usize = 50;
 
-/// `BackfillNoReplay` entries per transaction v1: one `(chain, emitter)` group across up to
-/// three buckets fits 91 entries in 4096 bytes. [`chunk_by_emitter`] keeps one group per
-/// transaction.
-pub(crate) const TRANSFER_BATCH: usize = 91;
 /// `BackfillBalance` entries per transaction v1: 38 fit in 4096 bytes, under the 58-entry
 /// heap bound and `MAX_BATCH_ENTRIES`.
 const ACCOUNT_BATCH: usize = 38;
@@ -88,6 +85,7 @@ pub(crate) fn noreplay_ix(
         AccountMeta::new_readonly(Pubkey::new_from_array(NOREPLAY_PROGRAM_ID), false),
         AccountMeta::new_readonly(*noreplay_authority, false),
         AccountMeta::new_readonly(system_program_id(), false),
+        instructions_sysvar_meta(),
     ];
     accounts.extend(bucket_metas(noreplay_authority, entries));
     let data = wire::encode_noreplay_batch(Arm::BackfillNoReplay as u8, entries);
@@ -125,20 +123,35 @@ fn balance_ix(
     }
 }
 
-/// Split into transactions: a new chunk starts at the batch size or at an emitter
-/// change, because crossing emitters costs another 35-byte group header.
+/// One `(chain, emitter)` group per chunk; a chunk ends where one more entry would make
+/// [`NoReplayBatchShape`] reject the batch under [`NOREPLAY_LOG_BUDGET`].
 pub(crate) fn chunk_by_emitter(transfers: &[wire::NoReplayEntry]) -> Vec<Vec<wire::NoReplayEntry>> {
     let mut chunks: Vec<Vec<wire::NoReplayEntry>> = Vec::new();
     let mut current: Vec<wire::NoReplayEntry> = Vec::new();
-    let mut emitter: Option<(u16, [u8; 32])> = None;
+    let mut bucket_count: u16 = 0;
     for entry in transfers {
-        let key = (entry.chain, entry.emitter);
-        let crossed = emitter.is_some() && emitter != Some(key);
-        if !current.is_empty() && (crossed || current.len() >= TRANSFER_BATCH) {
+        let previous = current.last();
+        let same_group =
+            previous.is_some_and(|last| (last.chain, last.emitter) == (entry.chain, entry.emitter));
+        let opens_bucket = !previous.is_some_and(|last| {
+            same_group
+                && NoReplayBitmapAccount::bucket_index(last.sequence)
+                    == NoReplayBitmapAccount::bucket_index(entry.sequence)
+        });
+        let next_bucket_count = bucket_count + u16::from(opens_bucket);
+        let next_commit_log_count = u16::try_from(current.len() + 1).expect("chunk fits u16");
+        let fits = NoReplayBatchShape::check_commit_logs_fit_the_transaction_log(
+            &NOREPLAY_LOG_BUDGET,
+            next_commit_log_count,
+            next_bucket_count,
+        )
+        .is_some();
+        if !current.is_empty() && (!same_group || !fits) {
             chunks.push(std::mem::take(&mut current));
+            bucket_count = 0;
         }
+        bucket_count += u16::from(current.is_empty() || opens_bucket);
         current.push(*entry);
-        emitter = Some(key);
     }
     if !current.is_empty() {
         chunks.push(current);

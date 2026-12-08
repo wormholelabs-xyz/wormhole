@@ -26,6 +26,7 @@ dependencies = [
  "accountant-operational-core",
  "anchor-lang",
  "bytemuck",
+ "const-crypto",
  "global-accountant-definitions",
 ]
 
@@ -2299,6 +2300,7 @@ dependencies = [
  "solana-rent 3.1.0",
  "solana-signature",
  "solana-signer",
+ "solana-svm-log-collector",
  "tokio",
 ]
 

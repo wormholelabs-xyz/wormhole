@@ -269,8 +269,16 @@ pub fn encode_noreplay_batch(discriminator: u8, entries: &[NoReplayEntry]) -> Ve
 mod tests {
     use super::*;
     use global_accountant_definitions::{
-        BalanceBatch, ChainRegistrationBatch, ModifyBalanceBatch, NoReplayBatch,
+        BalanceBatch, ChainRegistrationBatch, ModifyBalanceBatch, NoReplayBatch, NoReplayLogBudget,
         RegisterChainRecordBatch, TransceiverHubBatch, TransceiverPeerBatch,
+    };
+
+    const BUDGET_WITH_ROOM_FOR_ANY_BATCH: NoReplayLogBudget = NoReplayLogBudget {
+        transaction_log_limit_bytes: u64::MAX,
+        max_commit_logs_per_transaction: u16::MAX,
+        commit_log_line_bytes: 1,
+        bucket_flush_log_max_bytes: 1,
+        instruction_frame_log_max_bytes: 1,
     };
 
     /// Any byte: these encoders frame a batch, the discriminator names the program's arm.
@@ -374,7 +382,7 @@ mod tests {
         ];
         let data = encode_noreplay_batch(DISC, &entries);
         assert_eq!(data[0], DISC);
-        let batch = NoReplayBatch::parse(&data[1..]).unwrap();
+        let batch = NoReplayBatch::parse(&data[1..], &BUDGET_WITH_ROOM_FOR_ANY_BATCH).unwrap();
         let groups: Vec<_> = batch.groups().collect();
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].header.chain(), 1);

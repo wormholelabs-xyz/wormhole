@@ -13,6 +13,7 @@
 
 pub mod cpi;
 pub mod instructions;
+pub mod noreplay_log_budget;
 pub mod support;
 
 pub use global_accountant_definitions as definitions;

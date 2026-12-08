@@ -85,6 +85,7 @@ fn surfpool_backfill_lifecycle() {
             AccountMeta::new_readonly(noreplay_program_id(), false),
             AccountMeta::new_readonly(noreplay_authority, false),
             AccountMeta::new_readonly(system_program_id(), false),
+            instructions_sysvar_meta(),
         ]
     };
     let write_head = |signer: &Pubkey| {

@@ -225,6 +225,7 @@ fn surfpool_ntt_cutover_rehearsal() {
         AccountMeta::new_readonly(noreplay_program_id(), false),
         AccountMeta::new_readonly(noreplay_authority, false),
         AccountMeta::new_readonly(system_program_id(), false),
+        instructions_sysvar_meta(),
         AccountMeta::new(bucket(consumed), false),
     ];
     send(

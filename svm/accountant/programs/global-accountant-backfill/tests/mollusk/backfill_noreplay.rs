@@ -1,17 +1,25 @@
 //! `BackfillNoReplay` against the pinned `solana_noreplay.so`: one `MarkUsedBulk` CPI per
 //! unique `(chain, emitter, sequence / 1024)` bucket, one `ACCDGST\0` log per entry.
 
+use accountant_backfill_core::noreplay_log_budget::{
+    AGAVE_TRANSACTION_LOG_LIMIT_BYTES, BACKFILL_NOREPLAY_ANCHOR_INSTRUCTION_NAME,
+    NOREPLAY_LOG_BUDGET,
+};
 use accountant_operational_core::cpi::noreplay::derive_bucket_pda;
 use anchor_lang::error::ErrorCode as AnchorError;
 use global_accountant_backfill::BACKFILL_AUTHORITY;
 use global_accountant_definitions::global_accountant_backfill::Instruction;
-use global_accountant_definitions::{GlobalAccountantError, NoReplayBitmapAccount};
+use global_accountant_definitions::{
+    instruction_log_max_bytes, GlobalAccountantError, NoReplayBatchShape, NoReplayBitmapAccount,
+    MAX_COMMIT_LOGS_PER_TRANSACTION,
+};
 use mollusk_svm::program::keyed_account_for_system_program;
 use mollusk_svm::result::InstructionResult;
 use mollusk_svm::Mollusk;
 use solana_account::Account;
 use solana_instruction::{AccountMeta, Instruction as SolanaInstruction};
 use solana_pubkey::Pubkey;
+use solana_svm_log_collector::LogCollector;
 
 use crate::common::wire::NoReplayEntry as Entry;
 use crate::common::*;
@@ -35,11 +43,22 @@ fn entry(chain: u16, emitter: [u8; 32], sequence: u64, digest: [u8; 32]) -> Entr
     }
 }
 
-/// Accounts: payer, NoReplay program, NoReplay authority PDA, system program, then one
-/// bucket PDA per unique bucket in walk order.
+/// Fixed metas before the bucket PDAs.
+const FIXED_META_COUNT: usize = 5;
+/// Fixed accounts before the bucket PDAs: mollusk supplies the instructions sysvar.
+const FIXED_ACCOUNT_COUNT: usize = FIXED_META_COUNT - 1;
+
+/// A system-owned bucket with lamports: NoReplay creates it with Transfer, Allocate and Assign.
+fn noreplay_bucket_prefunded() -> Account {
+    system_owned_account(1)
+}
+
+/// Accounts: payer, NoReplay program, NoReplay authority PDA, system program, instructions
+/// sysvar, then one bucket PDA per unique bucket in walk order.
 struct Batch {
     signer: Pubkey,
     entries: Vec<Entry>,
+    bucket_account: fn() -> Account,
 }
 
 impl Batch {
@@ -51,6 +70,14 @@ impl Batch {
         Self {
             signer,
             entries: entries.to_vec(),
+            bucket_account: noreplay_bucket_unmarked,
+        }
+    }
+
+    fn with_prefunded_buckets(entries: &[Entry]) -> Self {
+        Self {
+            bucket_account: noreplay_bucket_prefunded,
+            ..Self::new(entries)
         }
     }
 
@@ -90,7 +117,7 @@ impl Batch {
         accounts.extend(
             self.buckets()
                 .into_iter()
-                .map(|bucket| (bucket, noreplay_bucket_unmarked())),
+                .map(|bucket| (bucket, (self.bucket_account)())),
         );
         accounts
     }
@@ -101,6 +128,7 @@ impl Batch {
             AccountMeta::new_readonly(noreplay_program_id(), false),
             AccountMeta::new_readonly(noreplay_authority_pda(&program_id()), false),
             AccountMeta::new_readonly(system_program_id(), false),
+            instructions_sysvar_meta(),
         ];
         metas.extend(
             self.buckets()
@@ -144,24 +172,60 @@ fn backfill_authority_const_matches_test_keypair() {
     );
 }
 
+fn entries_in_one_bucket(emitter: [u8; 32], count: u16) -> Vec<Entry> {
+    (0..u64::from(count))
+        .map(|sequence| entry(ETHEREUM, emitter, sequence, [sequence as u8; 32]))
+        .collect()
+}
+
+fn one_entry_per_emitter(count: u16) -> Vec<Entry> {
+    (0..count)
+        .map(|index| {
+            let mut group_emitter = [0u8; 32];
+            group_emitter[30..].copy_from_slice(&index.to_be_bytes());
+            entry(ETHEREUM, group_emitter, 1, [0xEEu8; 32])
+        })
+        .collect()
+}
+
+fn accepts(commit_log_count: u16, bucket_count: u16) -> bool {
+    NoReplayBatchShape::check_commit_logs_fit_the_transaction_log(
+        &NOREPLAY_LOG_BUDGET,
+        commit_log_count,
+        bucket_count,
+    )
+    .is_some()
+}
+
+fn max_single_entry_bucket_count() -> u16 {
+    (1..=MAX_COMMIT_LOGS_PER_TRANSACTION)
+        .rev()
+        .find(|&count| accepts(count, count))
+        .expect("one entry in one bucket fits")
+}
+
+/// Most buckets the budget accepts for the guardian cap of entries, as consecutive
+/// sequences in one group: one bucket per `NOREPLAY_BITS_PER_BUCKET` step.
+fn cap_entries_in_most_buckets(emitter: [u8; 32]) -> Vec<Entry> {
+    let bucket_count = (1..=MAX_COMMIT_LOGS_PER_TRANSACTION)
+        .rev()
+        .find(|&count| accepts(MAX_COMMIT_LOGS_PER_TRANSACTION, count))
+        .expect("the cap fits in one bucket");
+    (0..u64::from(MAX_COMMIT_LOGS_PER_TRANSACTION))
+        .map(|index| {
+            let bucket = index.min(u64::from(bucket_count) - 1);
+            let sequence = bucket * global_accountant_definitions::NOREPLAY_BITS_PER_BUCKET + index;
+            entry(ETHEREUM, emitter, sequence, [index as u8; 32])
+        })
+        .collect()
+}
+
 #[test]
 fn marks_noreplay_buckets() {
     let mollusk = mollusk();
     let emitter = [0x22u8; 32];
-    // `entry_count` is one wire byte; 255 is its maximum.
-    let full_bucket: Vec<Entry> = (0u64..255)
-        .map(|i| entry(ETHEREUM, emitter, i, [i as u8; 32]))
-        .collect();
-    // `MAX_BATCH_ENTRIES` does not bind this arm: the cost is one CPI per bucket plus a
-    // nested create for a new bucket, and Solana caps an instruction trace at 64 entries, so
-    // 30 groups is the practical ceiling.
-    let many_groups: Vec<Entry> = (0u16..30)
-        .map(|i| {
-            let mut group_emitter = [0u8; 32];
-            group_emitter[30..].copy_from_slice(&i.to_be_bytes());
-            entry(ETHEREUM, group_emitter, 1, [0xEEu8; 32])
-        })
-        .collect();
+    let full_bucket = entries_in_one_bucket(emitter, MAX_COMMIT_LOGS_PER_TRANSACTION);
+    let many_groups = one_entry_per_emitter(max_single_entry_bucket_count());
 
     // (label, entries, unique buckets)
     let cases: [(&str, Vec<Entry>, usize); 6] = [
@@ -196,8 +260,12 @@ fn marks_noreplay_buckets() {
             ],
             2,
         ),
-        ("255 entries in one bucket", full_bucket, 1),
-        ("30 emitters, one bucket each", many_groups, 30),
+        ("guardian cap of entries in one bucket", full_bucket, 1),
+        (
+            "most emitters the log budget accepts",
+            many_groups.clone(),
+            many_groups.len(),
+        ),
     ];
 
     for (label, entries, unique_buckets) in cases {
@@ -254,8 +322,8 @@ fn rejects() {
     );
     let (mid_flush_accounts, mid_flush_metas) = {
         let (mut accounts, mut metas) = (three_buckets.accounts(), three_buckets.metas());
-        accounts.truncate(4 + 1);
-        metas.truncate(4 + 1);
+        accounts.truncate(FIXED_ACCOUNT_COUNT + 1);
+        metas.truncate(FIXED_META_COUNT + 1);
         (accounts, metas)
     };
     let (trailing_accounts, trailing_metas) = {
@@ -265,14 +333,56 @@ fn rejects() {
         metas.push(AccountMeta::new(dead_bucket, false));
         (accounts, metas)
     };
+    let over_cap = Batch::new(&entries_in_one_bucket(
+        [0x12u8; 32],
+        MAX_COMMIT_LOGS_PER_TRANSACTION + 1,
+    ));
+    let over_log_budget = Batch::new(&one_entry_per_emitter(max_single_entry_bucket_count() + 1));
+    let wrong_sysvar_metas = {
+        let mut metas = one.metas();
+        metas[FIXED_META_COUNT - 1] =
+            AccountMeta::new_readonly(Pubkey::new_from_array([0x15u8; 32]), false);
+        metas
+    };
+    let wrong_sysvar_accounts = {
+        let mut accounts = one.accounts();
+        accounts.push((
+            Pubkey::new_from_array([0x15u8; 32]),
+            system_owned_account(1_000_000),
+        ));
+        accounts
+    };
     let (swapped_accounts, swapped_metas) = {
         let (mut accounts, mut metas) = (two_buckets.accounts(), two_buckets.metas());
-        accounts.swap(4, 5);
-        metas.swap(4, 5);
+        accounts.swap(FIXED_ACCOUNT_COUNT, FIXED_ACCOUNT_COUNT + 1);
+        metas.swap(FIXED_META_COUNT, FIXED_META_COUNT + 1);
         (accounts, metas)
     };
 
-    let cases: [Case; 10] = [
+    let cases: [Case; 13] = [
+        Case {
+            label: "one entry over the guardian commit log cap",
+            data: over_cap.data(),
+            accounts: over_cap.accounts(),
+            metas: over_cap.metas(),
+            expected: GlobalAccountantError::InvalidInstructionData as u64,
+        },
+        Case {
+            label: "one bucket over the log budget",
+            data: over_log_budget.data(),
+            accounts: over_log_budget.accounts(),
+            metas: over_log_budget.metas(),
+            expected: GlobalAccountantError::InvalidInstructionData as u64,
+        },
+        Case {
+            label: "wrong instructions sysvar",
+            data: one.data(),
+            accounts: wrong_sysvar_accounts,
+            metas: wrong_sysvar_metas,
+            expected: u64::from(
+                anchor_lang::solana_program::program_error::ProgramError::UnsupportedSysvar,
+            ),
+        },
         Case {
             label: "signer is not the backfill authority",
             data: wrong_signer.data(),
@@ -311,8 +421,8 @@ fn rejects() {
         Case {
             label: "descending group keys",
             data: descending,
-            accounts: one.accounts()[..4].to_vec(),
-            metas: one.metas()[..4].to_vec(),
+            accounts: one.accounts()[..FIXED_ACCOUNT_COUNT].to_vec(),
+            metas: one.metas()[..FIXED_META_COUNT].to_vec(),
             expected: GlobalAccountantError::InvalidInstructionData as u64,
         },
         Case {
@@ -325,8 +435,8 @@ fn rejects() {
         Case {
             label: "no bucket account for the final flush",
             data: one.data(),
-            accounts: one.accounts()[..4].to_vec(),
-            metas: one.metas()[..4].to_vec(),
+            accounts: one.accounts()[..FIXED_ACCOUNT_COUNT].to_vec(),
+            metas: one.metas()[..FIXED_META_COUNT].to_vec(),
             expected: GlobalAccountantError::InvalidInstructionData as u64,
         },
         Case {
@@ -407,4 +517,84 @@ fn cpi_target_is_compiled_in_not_caller_supplied() {
         message.contains(&noreplay_program_id().to_string()),
         "panic must name the compiled-in NoReplay program id, got: {message}"
     );
+}
+
+#[test]
+fn log_limit_matches_agave() {
+    assert_eq!(
+        LogCollector::default().bytes_limit,
+        Some(AGAVE_TRANSACTION_LOG_LIMIT_BYTES as usize)
+    );
+}
+
+#[test]
+fn rejects_second_instruction() {
+    let mollusk = mollusk();
+    let batch = Batch::new(&[entry(ETHEREUM, [0x11u8; 32], 42, [0x77u8; 32])]);
+    let ix = SolanaInstruction::new_with_bytes(program_id(), &batch.data(), batch.metas());
+    let mut accounts = batch.accounts();
+    accounts.push((SUBMITTER, system_owned_account(1_000_000_000)));
+    let result = process_as_second_instruction(&mollusk, &ix, &accounts);
+    assert_tx_error(
+        &result,
+        1,
+        GlobalAccountantError::InstructionNotFirst as u64,
+        "BackfillNoReplay as the second instruction",
+    );
+}
+
+/// The largest accepted shapes, buckets created from prefunded accounts, under the Agave
+/// default collector: every line is kept and the bytes stay within the budget.
+#[test]
+fn largest_accepted_batches_keep_every_log_line() {
+    let mut mollusk = mollusk();
+    let cases = [
+        (
+            "guardian cap of entries in one bucket",
+            entries_in_one_bucket([0x21u8; 32], MAX_COMMIT_LOGS_PER_TRANSACTION),
+        ),
+        (
+            "guardian cap of entries in the most buckets",
+            cap_entries_in_most_buckets([0x22u8; 32]),
+        ),
+        (
+            "one entry in each of the most buckets",
+            one_entry_per_emitter(max_single_entry_bucket_count()),
+        ),
+    ];
+    for (label, entries) in cases {
+        let batch = Batch::with_prefunded_buckets(&entries);
+        let logs = LogCollector::new_ref();
+        mollusk.logger = Some(logs.clone());
+        let result = batch.submit(&mollusk);
+        assert_success(&result, label);
+
+        let collector = logs.borrow();
+        let lines = collector.get_recorded_content();
+        assert!(!collector.limit_warning, "{label}: log truncated");
+        let commit_log_count = lines
+            .iter()
+            .filter(|line| line.starts_with("Program data: "))
+            .count();
+        assert_eq!(commit_log_count, entries.len(), "{label}: commit logs");
+        assert!(
+            lines.contains(&format!(
+                "Program log: Instruction: {BACKFILL_NOREPLAY_ANCHOR_INSTRUCTION_NAME}"
+            )),
+            "{label}: Anchor instruction name line"
+        );
+        let bucket_count = u16::try_from(batch.buckets().len()).expect("bucket count");
+        let budget_bytes = instruction_log_max_bytes(
+            &NOREPLAY_LOG_BUDGET,
+            u16::try_from(entries.len()).expect("entry count"),
+            bucket_count,
+        )
+        .expect("budget fits u64");
+        assert!(
+            collector.bytes_written as u64 <= budget_bytes,
+            "{label}: {} bytes written, budget {budget_bytes}",
+            collector.bytes_written
+        );
+    }
+    mollusk.logger = None;
 }

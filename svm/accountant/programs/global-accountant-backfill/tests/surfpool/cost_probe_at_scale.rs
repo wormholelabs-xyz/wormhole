@@ -19,7 +19,7 @@ use tokio::sync::Semaphore;
 
 use crate::common::probe::{catalogue_lines, cost_line, measure_tx, parse_hex32, TxCost};
 use crate::common::*;
-use crate::cost_probe::{chunk_by_emitter, noreplay_ix, TRANSFER_BATCH};
+use crate::cost_probe::{chunk_by_emitter, noreplay_ix};
 use crate::harness::{
     deploy_programs, fund, rpc_client, start_surfpool, try_send, ProgramImage, SurfpoolOptions,
 };
@@ -210,7 +210,7 @@ fn surfpool_cost_probe_at_scale() {
         .map(|cost| cost.cu_consumed)
         .sum::<u64>()
         / (tally.sampled.len().max(1) as u64);
-    let full_txs = FULL_TRANSFER_COUNT.div_ceil(TRANSFER_BATCH as u64);
+    let full_txs = (FULL_TRANSFER_COUNT * tally.txs).div_ceil(transfers.len() as u64);
     let full_fees = full_txs * BASE_FEE_LAMPORTS;
     let full_rent = rent_per_bucket * FULL_BUCKET_COUNT;
 

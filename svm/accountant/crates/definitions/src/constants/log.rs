@@ -7,6 +7,9 @@ use bytemuck::{Pod, Zeroable};
 /// 8-byte tag on every commit log entry.
 pub const ACCOUNTANT_DIGEST_LOG_TAG: [u8; 8] = *b"ACCDGST\0";
 
+/// Commit logs the guardian parser accepts per transaction. go-codegen writes the Go constant.
+pub const MAX_COMMIT_LOGS_PER_TRANSACTION: u16 = 64;
+
 /// `guardian_set_index` on a backfilled digest, whose signing set is not recorded in the
 /// wormchain snapshot. Auditors verify such an entry against the VAA archive.
 pub const UNPINNED_GUARDIAN_SET_INDEX: u32 = 0;

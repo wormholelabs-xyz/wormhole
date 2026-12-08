@@ -89,7 +89,8 @@ ride in `ctx.remaining_accounts`, in wire order.
 | 1 | NoReplay program | | | The runtime loads it; the CPI target is the constant `NOREPLAY_PROGRAM_ID`. |
 | 2 | NoReplay authority PDA | | | This program's `[b"noreplay_authority"]` PDA. |
 | 3 | system program | | | |
-| 4.. | NoReplay bitmap bucket | W | | One per bucket, in walk order. |
+| 4 | instructions sysvar | | | Checks that this is the first instruction. |
+| 5.. | NoReplay bitmap bucket | W | | One per bucket, in walk order. |
 
 The other four instructions:
 
@@ -183,13 +184,25 @@ Entry, 40 bytes:
 | 8 | 32 | digest |
 
 Groups ascend strictly by `(chain, emitter)`. Sequences ascend strictly inside a
-group. `MAX_BATCH_ENTRIES` does not apply here: the cost is one CPI per bucket,
-plus a second nested CPI for each bucket the NoReplay program still has to
-create, so the ceiling depends on which buckets already exist on chain. The
-bucket account list is the operator's bound. A bucket holds 1024 bits: the
-bucket index is `sequence / 1024`, and the bit index is `sequence % 1024`. The
-handler ORs the bits of consecutive entries that share one bucket into one
-128-byte mask. It then sends one `MarkUsedBulk` CPI per bucket.
+group. `MAX_BATCH_ENTRIES` does not apply here. A batch has two limits instead:
+
+- At most `MAX_COMMIT_LOGS_PER_TRANSACTION` (64) entries. The guardian parser
+  reads no more commit logs from one transaction.
+- The log bytes of the instruction must stay below the Agave log limit of
+  10,000 bytes. Each entry and each bucket adds log lines. A bucket that the
+  NoReplay program creates adds up to three System program calls.
+
+`backfill-core/src/noreplay_log_budget.rs` gives the byte sizes. A batch of 64
+entries can use at most 2 buckets. A batch of one entry per bucket can use at
+most 14 buckets. A batch over a limit raises `InvalidInstructionData`.
+
+`BackfillNoReplay` must be the first instruction of its transaction. Otherwise
+it raises `InstructionNotFirst`.
+
+A bucket holds 1024 bits: the bucket index is `sequence / 1024`, and the bit
+index is `sequence % 1024`. The handler ORs the bits of consecutive entries that
+share one bucket into one 128-byte mask. It then sends one `MarkUsedBulk` CPI
+per bucket.
 
 The caller passes one bucket account per bucket, in walk order. A short or a
 long bucket list raises `InvalidInstructionData`.
@@ -407,11 +420,13 @@ Anchor's `+6000` offset does not apply.
 
 | Code | Name | Cause |
 |---|---|---|
-| 1 | `InvalidInstructionData` | A malformed batch, or a PDA account count that the entry count does not match. |
+| 1 | `InvalidInstructionData` | A malformed batch, a PDA account count that the entry count does not match, or a `BackfillNoReplay` batch over its commit log cap or log budget. |
 | 2 | `InvalidPda` | The PDA address is not the derived address, or the account already holds data. |
 | 7 | `AlreadyAccounted` | A `BackfillNoReplay` entry's bit is already set. |
 | 25 | `InvalidModificationKind` | A `ModifyBalance` entry carries a `kind` byte other than 1 or 2. |
 | 33 | `UnauthorizedCaller` | The payer is not `BACKFILL_AUTHORITY`. |
+| 49 | `CpiInvocation` | `BackfillNoReplay` runs under a CPI. |
+| 50 | `InstructionNotFirst` | `BackfillNoReplay` is not the first instruction of its transaction. |
 
 Anchor raises three more codes before a handler runs:
 
