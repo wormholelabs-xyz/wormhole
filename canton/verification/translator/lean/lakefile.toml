@@ -6,6 +6,10 @@ defaultTargets = ["DamlLF", "Generated", "Differential", "Refinement"]
 name = "VaaGovernance"
 path = "../../lean/VaaGovernance"
 
+[[require]]
+name = "ReplayRegistry"
+path = "../../lean/ReplayRegistry"
+
 [[lean_lib]]
 name = "DamlLF"
 
