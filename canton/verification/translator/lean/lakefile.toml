@@ -1,5 +1,10 @@
 name = "DamlLFTranslation"
-defaultTargets = ["DamlLF", "Generated", "Differential"]
+defaultTargets = ["DamlLF", "Generated", "Differential", "Refinement"]
+
+# Phase 1 hand model: the refinement target.
+[[require]]
+name = "VaaGovernance"
+path = "../../lean/VaaGovernance"
 
 [[lean_lib]]
 name = "DamlLF"
@@ -11,3 +16,7 @@ globs = ["Generated.+"]
 [[lean_lib]]
 name = "Differential"
 globs = ["Differential.+"]
+
+[[lean_lib]]
+name = "Refinement"
+globs = ["Refinement.+"]
