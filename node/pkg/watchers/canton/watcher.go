@@ -230,11 +230,27 @@ var (
 			Name: "wormhole_canton_pruned_resume_skipped_offsets_total",
 			Help: "Participant offsets that pruned resume offsets skipped; reobservation must cover them",
 		})
+	cantonPrunedResumeOffsetKept = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "wormhole_canton_pruned_resume_offset_kept_total",
+			Help: "Update stream restarts at a pruned resume offset, by reason: the participant pruned-up-to offset is at or below it, or its read failed",
+		}, []string{"reason"})
 	retiringPackageAcceptedUntilGauge = promauto.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "wormhole_canton_retiring_package_accepted_until_seconds",
 			Help: "Exclusive record-time deadline of the retiring wormhole-core package id (Unix seconds); 0 outside an upgrade window",
 		})
+)
+
+// Reasons of wormhole_canton_pruned_resume_offset_kept_total.
+const (
+	prunedResumeOffsetKeptReasonNotAboveCursor = "pruned_offset_not_above_cursor"
+	prunedResumeOffsetKeptReasonReadFailed     = "pruned_offset_read_failed"
+)
+
+const (
+	prunedOffsetNotAboveResumeCursorMessage = "canton resume offset is pruned, but the participant pruned offset is not above it: the next run starts at the resume offset"
+	prunedOffsetReadFailedMessage           = "canton resume offset is pruned, and the pruned offset read failed: the next run starts at the resume offset"
 )
 
 const prunedResumeRangeSkippedMessage = "canton resume offset is pruned: the next run starts at the participant pruned-up-to offset; request reobservation of the skipped range"
@@ -333,7 +349,6 @@ func checkReadScopeAllowed(readScope cantonclient.ReadScope, unsafeDevMode bool)
 // defaultPackageMetadataRecheckInterval is the vetting metadata recheck period in production.
 const defaultPackageMetadataRecheckInterval = 60 * time.Second
 
-// defaultProcessorGuardianSetPollInterval is the poll period of the wait for the processor guardian set in production.
 const defaultProcessorGuardianSetPollInterval = time.Second
 
 // NewWatcher creates a new Canton watcher. Outside unsafe dev mode every
@@ -578,7 +593,7 @@ func (e *Watcher) Run(ctx context.Context) error {
 	reportAcceptedPackageIDs(logger, e.acceptedPackageIDs, time.Now())
 
 	// SECURITY: the processor drops observations until it has a guardian set, and the cursor would pass them (F-33).
-	// Assumes setC never carries nil: the processor stores a nil set in p.gs but not in its guardian set state.
+	// The processor keeps its set once it has one: it refuses a nil set from setC.
 	if err := e.waitForProcessorGuardianSet(ctx, logger); err != nil {
 		return err
 	}
@@ -686,7 +701,6 @@ func (e *Watcher) Run(ctx context.Context) error {
 	}
 }
 
-// processorGuardianSetWaitLogInterval is the period of the log line while Run waits for the processor guardian set.
 const processorGuardianSetWaitLogInterval = 30 * time.Second
 
 // waitForProcessorGuardianSet returns nil once the processor has a guardian set, or ctx.Err().
@@ -775,16 +789,17 @@ func (e *Watcher) publishStreamPosition(ctx context.Context, logger *zap.Logger,
 	if positionOffset <= 0 {
 		return 0, fmt.Errorf("canton_data_pump: stream offset %d is not positive", positionOffset)
 	}
+	// Matches the client's checkStreamOffsetFollows: the client forwards only positions above the previous one.
 	if positionOffset < streamOffset {
 		return 0, fmt.Errorf("canton_data_pump: stream offset %d precedes the committed offset %d", positionOffset, streamOffset)
+	}
+	if positionOffset == streamOffset {
+		return 0, fmt.Errorf("canton_data_pump: stream position repeats the committed offset %d", streamOffset)
 	}
 	switch streamPosition := position.(type) {
 	case cantonclient.OffsetCheckpoint, cantonclient.TransactionWithoutMessages:
 		return 0, nil
 	case cantonclient.CantonTransaction:
-		if positionOffset == streamOffset {
-			return 0, fmt.Errorf("canton_data_pump: transaction repeats the committed offset %d", streamOffset)
-		}
 		if len(streamPosition.Messages) == 0 {
 			return 0, fmt.Errorf("canton_data_pump: transaction at offset %d has no message", positionOffset)
 		}
@@ -844,14 +859,16 @@ func (e *Watcher) moveResumeCursorPastPrunedRange(ctx context.Context, logger *z
 	}
 	prunedUpToInclusive, err := client.GetParticipantPrunedUpToInclusive(ctx)
 	if err != nil {
+		cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonReadFailed).Inc()
 		p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
-		logger.Error("canton resume offset is pruned, and the pruned offset read failed: the next run starts at the resume offset",
+		logger.Error(prunedOffsetReadFailedMessage,
 			zap.Int64("resumeOffset", resumeOffset), zap.NamedError("streamError", streamErr), zap.Error(err))
 		return
 	}
 	if prunedUpToInclusive <= resumeOffset {
+		cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonNotAboveCursor).Inc()
 		p2p.DefaultRegistry.AddErrorCount(vaa.ChainIDCanton, 1)
-		logger.Error("canton resume offset is pruned, but the participant pruned offset is not above it: the next run starts at the resume offset",
+		logger.Error(prunedOffsetNotAboveResumeCursorMessage,
 			zap.Int64("resumeOffset", resumeOffset), zap.Int64("participantPrunedUpToInclusive", prunedUpToInclusive), zap.Error(streamErr))
 		return
 	}

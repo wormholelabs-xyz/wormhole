@@ -161,6 +161,7 @@ monad
 Monad
 moonscan
 moretags
+mremap
 multichecker
 multihash
 Neodyme

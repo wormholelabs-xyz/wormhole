@@ -1346,6 +1346,8 @@ Resume cursor rules:
 5. A transaction without a Wormhole message and an offset checkpoint also move
    the cursor. The client skips an offset checkpoint at or below the previous
    offset. A transaction at or below the previous offset stops the stream.
+   The watcher also stops the stream at each position at or below the previous
+   stream position.
 6. In unsafe dev mode, the gate can drop a message of a role whose package
    metadata check never passed. Then the cursor stays before that transaction
    until the next `Run`. The pump continues to publish the later messages.
@@ -1354,8 +1356,14 @@ Resume cursor rules:
    after that offset. The watcher logs the skipped offset range at error level.
    It increments `wormhole_canton_pruned_resume_offset_skips_total` and adds the
    skipped offset count to `wormhole_canton_pruned_resume_skipped_offsets_total`.
-   Reobservation must recover the messages in the skipped range. If the read
-   fails, the cursor does not move.
+   Your participant pruned the skipped range, so your guardian cannot reobserve
+   it. Reobservation recovers these messages only from the participants of the
+   other guardians. If the read fails, the cursor does not move. If the pruned
+   offset is at or below the cursor, the cursor does not move. Then the next
+   `Run` can fail at the same cursor again. The watcher logs this and a failed
+   read at error level. It increments
+   `wormhole_canton_pruned_resume_offset_kept_total`, with the `reason` label
+   `pruned_offset_not_above_cursor` or `pruned_offset_read_failed`.
 
 The processor handles a second copy of an observation idempotently by its
 digest, so a transaction that the pump reads two times is harmless. The cursor is in memory
@@ -1526,8 +1534,8 @@ No participant outside LocalNet vetted 0.7.0, 0.8.0, 0.8.1, 0.8.2, 0.8.3 or 0.9.
 0.8.0, 0.8.1 and 0.8.2 are withdrawn: their fee registry code runs with the authority of `guardianGovernance` (`REDTEAM.md`, F1-core).
 0.8.3 (`9d546b11014d1272be6b09a0ff9f6204a3401333829531d360e20fabd1b4163d`, and the first build
 `b5613c61c1aac18db84a87e2eb13cde6d544dd953d10c40de0440747e92a7e69`) is withdrawn: the operator signs its core contracts.
-`node/pkg/cantonclient/approved_core_packages.json` approves only 0.14.0.
-A test rejects the 0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.9.0, 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.12.3, 0.12.4, 0.12.5, 0.12.6 and 0.13.0 package ids.
+`node/pkg/cantonclient/approved_core_packages.json` approves only 0.15.0.
+A test rejects the 0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.9.0, 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.12.3, 0.12.4, 0.12.5, 0.12.6, 0.13.0 and 0.14.0 package ids.
 [A14_EMITTER_ID_UNIQUENESS.md](A14_EMITTER_ID_UNIQUENESS.md) gives the deployment, the scan, and the integrator cutover.
 The procedure below applies only to a non-breaking version: a valid SCU upgrade of the previous release.
 
@@ -2128,10 +2136,12 @@ Recover the old-core messages:
 18. On the participant of step 3, run `guardiand admin canton-list-publishes`.
     Set `--fromOffset` to the offset of step 3. Set `--executingPackageID` to
     the 0.9.0 package id. Keep the output lines.
-19. Read the last output line. This line is the summary.
+19. Read the last output line. This line is the summary. If the last line is
+    not a summary, discard the output lines of this run. Then do step 18 again
+    with the same `--fromOffset`.
 20. If `isComplete` in the summary is `false`, do step 18 again. Set
     `--fromOffset` to `listedThroughOffset` of the summary. Set `--toOffset`
-    to `listingEndOffset` of the first run.
+    to `listingEndOffset` of the first run that wrote a summary.
 21. Continue only when a summary has `isComplete` equal to `true`.
 22. For each record line of all runs, find the VAA by emitter chain, emitter
     address, and sequence.
@@ -2173,8 +2183,9 @@ Close the window:
 > **NOTE:** `canton-list-publishes` uses the registrar pin of the watcher. It
 > does not write a publish whose `registrar` is not the read-as party, because
 > no guardian signs that publish. The summary line gives the number of these
-> publishes in `skippedForeignRegistrarCount`. `--cantonReadAsParty` must be a `guardianGovernance` party ID
-> in the watcher form. The command has no unsafe dev mode.
+> publishes in `skippedForeignRegistrarCount`. `--cantonReadAsParty` must be a
+> `guardianGovernance` party ID in the watcher form. The command has no unsafe
+> dev mode.
 
 > **NOTE:** `canton-list-publishes` accepts `--executingPackageID` with no
 > deadline. Thus it also lists 0.9.0 publishes with a record time at or after

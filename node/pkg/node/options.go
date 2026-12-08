@@ -518,7 +518,6 @@ func GuardianOptionWatchers(watcherConfigs []watchers.WatcherConfig, ibcWatcherC
 					evmWc.DgConfigC = g.dgConfigC.writeC
 				}
 
-				// The Canton watcher streams only after the processor has a guardian set.
 				if cantonWc, ok := wc.(*canton.WatcherConfig); ok {
 					cantonWc.ProcessorGuardianSet = g.gst
 				}

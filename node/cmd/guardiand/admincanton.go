@@ -92,27 +92,40 @@ type cantonPublishListingSummaryLine struct {
 	Summary cantonPublishListingSummary `json:"summary"`
 }
 
-// cantonListingEndOffset is the inclusive end of a listing: an explicit --toOffset, or the ledger end at the start.
-type cantonListingEndOffset struct {
-	toOffset      int64
-	toOffsetIsSet bool
+// cantonListingEndOffset is the inclusive end of a listing.
+type cantonListingEndOffset interface {
+	// resolveAgainstLedgerEnd returns the inclusive end offset, at most ledgerEnd.
+	resolveAgainstLedgerEnd(ledgerEnd int64) (int64, error)
 }
 
-func parseCantonListingEndOffset(toOffsetIsSet bool, toOffset int64) (cantonListingEndOffset, error) {
-	if !toOffsetIsSet {
-		return cantonListingEndOffset{}, nil
+// cantonListingEndAtLedgerEnd lists to the ledger end read at the start.
+type cantonListingEndAtLedgerEnd struct{}
+
+// cantonListingEndAtToOffset lists to the --toOffset value.
+type cantonListingEndAtToOffset struct {
+	toOffset int64
+}
+
+var (
+	_ cantonListingEndOffset = cantonListingEndAtLedgerEnd{}
+	_ cantonListingEndOffset = cantonListingEndAtToOffset{}
+)
+
+func parseCantonListingEndOffset(isToOffsetFlagSet bool, toOffset int64) (cantonListingEndOffset, error) {
+	if !isToOffsetFlagSet {
+		return cantonListingEndAtLedgerEnd{}, nil
 	}
 	if toOffset < 0 {
-		return cantonListingEndOffset{}, fmt.Errorf("--toOffset %d is negative", toOffset)
+		return nil, fmt.Errorf("--toOffset %d is negative", toOffset)
 	}
-	return cantonListingEndOffset{toOffset: toOffset, toOffsetIsSet: true}, nil
+	return cantonListingEndAtToOffset{toOffset: toOffset}, nil
 }
 
-// resolveAgainstLedgerEnd returns the inclusive end offset, at most ledgerEnd.
-func (listingEnd cantonListingEndOffset) resolveAgainstLedgerEnd(ledgerEnd int64) (int64, error) {
-	if !listingEnd.toOffsetIsSet {
-		return ledgerEnd, nil
-	}
+func (cantonListingEndAtLedgerEnd) resolveAgainstLedgerEnd(ledgerEnd int64) (int64, error) {
+	return ledgerEnd, nil
+}
+
+func (listingEnd cantonListingEndAtToOffset) resolveAgainstLedgerEnd(ledgerEnd int64) (int64, error) {
 	if listingEnd.toOffset > ledgerEnd {
 		return 0, fmt.Errorf("--toOffset %d is after the ledger end %d", listingEnd.toOffset, ledgerEnd)
 	}
@@ -131,6 +144,9 @@ func parseListPublishesReadScope(readAsParty string) (cantonclient.ReadScope, er
 func listCantonPublishes(ctx context.Context, client cantonclient.CantonPublishRangeReader, readScope cantonclient.ReadScope, fromOffset int64, listingEnd cantonListingEndOffset, executingPackageIDHex string, output io.Writer) error {
 	if err := readScope.CheckWasConstructed(); err != nil {
 		return err
+	}
+	if listingEnd == nil {
+		return errors.New("the listing end is not set")
 	}
 	if fromOffset < 0 {
 		return fmt.Errorf("--fromOffset %d is negative", fromOffset)

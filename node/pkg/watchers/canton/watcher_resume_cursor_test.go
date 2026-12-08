@@ -186,7 +186,7 @@ func TestRunAdvancesCursorOnOffsetOnlyEvents(t *testing.T) {
 	}{
 		{name: "transaction without a message", offsetOnlyPositions: []cantonclient.UpdateStreamPosition{cantonclient.TransactionWithoutMessages{ParticipantOffset: 120}}, wantResumeOffset: 120},
 		{name: "offset checkpoint", offsetOnlyPositions: []cantonclient.UpdateStreamPosition{cantonclient.OffsetCheckpoint{ParticipantOffset: 130}}, wantResumeOffset: 130},
-		{name: "checkpoint repeats the committed offset", offsetOnlyPositions: []cantonclient.UpdateStreamPosition{cantonclient.OffsetCheckpoint{ParticipantOffset: 130}, cantonclient.OffsetCheckpoint{ParticipantOffset: 130}}, wantResumeOffset: 130},
+		{name: "transaction without a message, then a checkpoint above it", offsetOnlyPositions: []cantonclient.UpdateStreamPosition{cantonclient.TransactionWithoutMessages{ParticipantOffset: 120}, cantonclient.OffsetCheckpoint{ParticipantOffset: 130}}, wantResumeOffset: 130},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -219,6 +219,8 @@ func TestPublishStreamTransactionRejectsOutOfOrderEvents(t *testing.T) {
 		{name: "checkpoint below the committed offset", committedOffset: 100, position: cantonclient.OffsetCheckpoint{ParticipantOffset: 99}, wantErr: "precedes"},
 		{name: "transaction without a message below the committed offset", committedOffset: 100, position: cantonclient.TransactionWithoutMessages{ParticipantOffset: 99}, wantErr: "precedes"},
 		{name: "transaction repeats the committed offset", committedOffset: 100, position: sampleTransaction(100, 5), wantErr: "repeats"},
+		{name: "checkpoint repeats the committed offset", committedOffset: 100, position: cantonclient.OffsetCheckpoint{ParticipantOffset: 100}, wantErr: "repeats"},
+		{name: "transaction without a message repeats the committed offset", committedOffset: 100, position: cantonclient.TransactionWithoutMessages{ParticipantOffset: 100}, wantErr: "repeats"},
 		{name: "zero offset", committedOffset: 0, position: cantonclient.OffsetCheckpoint{ParticipantOffset: 0}, wantErr: "not positive"},
 		{name: "transaction without a message", committedOffset: 100, position: cantonclient.CantonTransaction{ParticipantOffset: 101, UpdateID: mustParseUpdateID(sampleUpdateIDHex)}, wantErr: "has no message"},
 	}
@@ -248,17 +250,21 @@ func TestRunResumesPrunedCursorAtParticipantPrunedOffset(t *testing.T) {
 		wantBeginExclusive         int64
 		wantSkipIncrease           float64
 		wantSkippedOffsetsIncrease float64
+		wantNotAboveCursorIncrease float64
+		wantReadFailedIncrease     float64
 	}{
 		{name: "pruned resume offset", streamErr: prunedStreamErr, prunedUpToInclusive: 300, wantBeginExclusive: 300, wantSkipIncrease: 1, wantSkippedOffsetsIncrease: 200},
-		{name: "pruned offset at the cursor keeps the cursor", streamErr: prunedStreamErr, prunedUpToInclusive: 100, wantBeginExclusive: 100},
-		{name: "pruned offset below the cursor keeps the cursor", streamErr: prunedStreamErr, prunedUpToInclusive: 80, wantBeginExclusive: 100},
-		{name: "pruned offset read error keeps the cursor", streamErr: prunedStreamErr, prunedUpToInclusiveErr: errors.New("unavailable"), wantBeginExclusive: 100},
+		{name: "pruned offset at the cursor keeps the cursor", streamErr: prunedStreamErr, prunedUpToInclusive: 100, wantBeginExclusive: 100, wantNotAboveCursorIncrease: 1},
+		{name: "pruned offset below the cursor keeps the cursor", streamErr: prunedStreamErr, prunedUpToInclusive: 80, wantBeginExclusive: 100, wantNotAboveCursorIncrease: 1},
+		{name: "pruned offset read error keeps the cursor", streamErr: prunedStreamErr, prunedUpToInclusiveErr: errors.New("unavailable"), wantBeginExclusive: 100, wantReadFailedIncrease: 1},
 		{name: "other stream error keeps the cursor", streamErr: status.Error(codes.Unavailable, "connection reset"), prunedUpToInclusive: 300, wantBeginExclusive: 100},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			skipsBefore := testutil.ToFloat64(cantonPrunedResumeOffsetSkips)
 			skippedOffsetsBefore := testutil.ToFloat64(cantonPrunedResumeSkippedOffsets)
+			notAboveCursorBefore := testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonNotAboveCursor))
+			readFailedBefore := testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonReadFailed))
 			fake := newFakeClient()
 			fake.ledgerEnd = 50
 			fake.participantPrunedUpToInclusive = tc.prunedUpToInclusive
@@ -275,6 +281,8 @@ func TestRunResumesPrunedCursorAtParticipantPrunedOffset(t *testing.T) {
 			requireResubscribedAt(t, fake, tc.wantBeginExclusive)
 			assert.Equal(t, tc.wantSkipIncrease, testutil.ToFloat64(cantonPrunedResumeOffsetSkips)-skipsBefore)
 			assert.Equal(t, tc.wantSkippedOffsetsIncrease, testutil.ToFloat64(cantonPrunedResumeSkippedOffsets)-skippedOffsetsBefore)
+			assert.Equal(t, tc.wantNotAboveCursorIncrease, testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonNotAboveCursor))-notAboveCursorBefore)
+			assert.Equal(t, tc.wantReadFailedIncrease, testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(prunedResumeOffsetKeptReasonReadFailed))-readFailedBefore)
 		})
 	}
 }
@@ -298,6 +306,57 @@ func TestPrunedResumeCursorSkipLogsTheSkippedRangeAtErrorLevel(t *testing.T) {
 	assert.Equal(t, int64(100), fields["skippedAfterOffset"])
 	assert.Equal(t, int64(300), fields["skippedThroughOffset"])
 	assert.Equal(t, int64(200), fields["skippedOffsetCount"])
+}
+
+// The participant reports the resume offset pruned, but the cursor stays: its pruned-up-to offset is not above the
+// cursor, or its read fails. Each run can restart at the same cursor. The metric and the error log show this loop.
+func TestPrunedResumeOffsetKeptLogsAndCounts(t *testing.T) {
+	testCases := []struct {
+		name                   string
+		prunedUpToInclusive    int64
+		prunedUpToInclusiveErr error
+		wantReason             string
+		wantLogMessage         string
+	}{
+		{name: "pruned offset at the cursor", prunedUpToInclusive: 100, wantReason: prunedResumeOffsetKeptReasonNotAboveCursor, wantLogMessage: prunedOffsetNotAboveResumeCursorMessage},
+		{name: "pruned offset below the cursor", prunedUpToInclusive: 80, wantReason: prunedResumeOffsetKeptReasonNotAboveCursor, wantLogMessage: prunedOffsetNotAboveResumeCursorMessage},
+		{name: "pruned offset read fails", prunedUpToInclusiveErr: errors.New("unavailable"), wantReason: prunedResumeOffsetKeptReasonReadFailed, wantLogMessage: prunedOffsetReadFailedMessage},
+		{name: "pruned offset above the cursor", prunedUpToInclusive: 101},
+	}
+	reasons := []string{prunedResumeOffsetKeptReasonNotAboveCursor, prunedResumeOffsetKeptReasonReadFailed}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			w := newCursorTestWatcher(t, make(chan *common.MessagePublication, 1), nil)
+			fake := newFakeClient()
+			fake.participantPrunedUpToInclusive = testCase.prunedUpToInclusive
+			fake.participantPrunedUpToInclusiveErr = testCase.prunedUpToInclusiveErr
+			runID, _, _ := w.resumeCursor.claimForRun(100)
+			observedCore, observedLogs := observer.New(zapcore.ErrorLevel)
+			countsBefore := map[string]float64{}
+			for _, reason := range reasons {
+				countsBefore[reason] = testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(reason))
+			}
+
+			w.moveResumeCursorPastPrunedRange(context.Background(), zap.New(observedCore), fake, runID,
+				status.Error(codes.FailedPrecondition, testPrunedStreamErrorMessage))
+
+			for _, reason := range reasons {
+				wantIncrease := 0.0
+				if reason == testCase.wantReason {
+					wantIncrease = 1
+				}
+				assert.Equal(t, wantIncrease, testutil.ToFloat64(cantonPrunedResumeOffsetKept.WithLabelValues(reason))-countsBefore[reason], reason)
+			}
+			if testCase.wantLogMessage == "" {
+				assert.Zero(t, observedLogs.FilterMessage(prunedOffsetNotAboveResumeCursorMessage).Len())
+				assert.Zero(t, observedLogs.FilterMessage(prunedOffsetReadFailedMessage).Len())
+				return
+			}
+			entries := observedLogs.FilterMessage(testCase.wantLogMessage).All()
+			require.Len(t, entries, 1)
+			assert.Equal(t, int64(100), entries[0].ContextMap()["resumeOffset"])
+		})
+	}
 }
 
 // The pump checks ctx after the last send: a cancel that races the send leaves the cursor before the transaction.
