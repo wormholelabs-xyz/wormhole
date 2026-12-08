@@ -134,7 +134,27 @@ Each case compares the encoded hex, the `Show` text, the error message and the D
 | `Refinement.generatedSignatureCheck_agrees` | The same property for `verifyGuardianSignature`. | Proven. |
 | `Refinement.checkIsStrictlyAscending_refines` | The generated check is equal to the hand model check. | Proven. |
 | `Refinement.isActiveAt_eq`, `truncateToWholeSecond_eq`, `quorum_eq` | The generated time and quorum functions are equal to the hand model functions. | Proven. |
-| Replay trie consume | The generated `consumeDigestIntoTrieNode` against `ReplayRegistry.consumeDigestIntoTrieNode`. | Open. |
+| `Refinement.consumeDigestIntoTrieNode_refines` | The generated `consumeDigestIntoTrieNode` gives the outcome of `ReplayRegistry.consumeDigestIntoTrieNode` under the abstraction `hexOf`. Refer to the list after this table. | Proven. |
+| `Refinement.generatedConsume_rejects_malformed_digest_text` | A digest text that is not 64 lowercase hex characters gets the malformed-digest `Left`. | Proven. |
+| `Refinement.exists_digest_of_wellFormed_digest_text` | Each digest text of 64 lowercase hex characters is `hexOf` of a 64-nibble list. | Proven. |
+| `Refinement.generated_split_has_16_children_and_cover` | A generated split gives 16 children. One child has the covering prefix. | Proven. |
+
+The abstraction of `consumeDigestIntoTrieNode_refines` is as follows:
+
+- `hexOf` changes a nibble list to lowercase hex `Text`, one character for each nibble.
+- `suffixSetOf` changes a nibble-list suffix list to a `DA.Set` value with the same order.
+- A grown node agrees when the generated set has the same members as the hand list.
+- A split agrees when each of the 16 generated children agrees with the hand child at the same position.
+- An `assertMsg` failure agrees when the generated `Left` has the Daml message.
+- A `parseHexTextOrAbort` failure agrees with a thrown `GeneralError`.
+
+The hypotheses of `consumeDigestIntoTrieNode_refines` are:
+
+- `checkTrieNodeShapeIsWellFormed`: the template `ensure` of the node is true.
+- `SuffixesAreSorted`: the suffix list is in ascending `Text` order. Each `DA.Set` value has this order.
+- The digest has at most 2^63 - 1 nibbles. `T.length` gives an `Int64`, and Daml also fails on longer text.
+- The node has at most 999999 suffixes. `Set.toList` uses `zip`, and the translator fuel is 1000000.
+  A node that the trie can reach holds at most 128 suffixes, but no theorem proves this bound.
 
 The hypotheses of `verifyVAA_refines` are:
 
@@ -174,9 +194,10 @@ They do not prove them.
 
 ## Remaining gaps
 
-1. Replay trie consume has no refinement theorem.
-   The generated code uses Text prefix operations, `DA.Set` over `GenMap` and a 16-way split.
-   A proof needs an abstraction from hex Text to nibble lists and lemmas for the `DA.Set` operations.
+1. The replay trie consume choices have no refinement theorem for the ledger part.
+   `consumeDigestIntoTrieNode` has a refinement theorem.
+   The two pure checks of `createTrieConsumeResult` have a proof.
+   The `create` and `archive` steps of the choice bodies have no proof.
 2. Governance application (`applyGovernance`, `governanceOutcomeFor`) has no refinement theorem.
 3. The ledger model in `Ledger.lean` does not model hosting, disclosure or party replication.
 4. NTT has no refinement theorem.
