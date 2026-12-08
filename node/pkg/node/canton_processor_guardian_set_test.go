@@ -70,7 +70,7 @@ func (ledger *fakeLedgerAPI) recordedCalls() (ledgerEndCallCount int, updatesBeg
 
 func startFakeLedgerAPI(t *testing.T) (*fakeLedgerAPI, string) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	ledger := &fakeLedgerAPI{}
 	server := grpc.NewServer()
@@ -81,12 +81,12 @@ func startFakeLedgerAPI(t *testing.T) (*fakeLedgerAPI, string) {
 	return ledger, listener.Addr().String()
 }
 
-func cantonPublicationWithSequence(sequence uint64) *common.MessagePublication {
+func cantonPublicationWithSequence(sequence uint8) *common.MessagePublication {
 	return &common.MessagePublication{
-		TxID:             []byte{0x01, byte(sequence)},
+		TxID:             []byte{0x01, sequence},
 		Timestamp:        time.Unix(1_700_000_000, 0),
 		Nonce:            42,
-		Sequence:         sequence,
+		Sequence:         uint64(sequence),
 		ConsistencyLevel: 1,
 		EmitterChain:     vaa.ChainIDCanton,
 		EmitterAddress:   vaa.Address{0x0a},
@@ -142,7 +142,7 @@ func TestCantonWatcherReadsTheLedgerOnlyAfterTheProcessorAcceptsObservations(t *
 	})
 
 	watcherConfigs := []watchers.WatcherConfig{
-		&canton.WatcherConfig{NetworkID: "canton", ChainID: vaa.ChainIDCanton, Rpc: ledgerAddress},
+		&canton.WatcherConfig{NetworkID: "canton", ChainID: vaa.ChainIDCanton, RPC: ledgerAddress},
 		&mock.WatcherConfig{NetworkID: "mock-canton", ChainID: vaa.ChainIDCanton, MockObservationC: mockObservationC, MockSetC: mockSetC},
 	}
 	guardianOptions := []*GuardianOption{
@@ -187,8 +187,8 @@ func TestCantonWatcherReadsTheLedgerOnlyAfterTheProcessorAcceptsObservations(t *
 	mockSetC <- guardianSet
 
 	require.Eventually(t, func() bool {
-		_, updatesBeginExclusiveLog := ledger.recordedCalls()
-		return len(updatesBeginExclusiveLog) >= 1
+		_, streamedBeginExclusiveLog := ledger.recordedCalls()
+		return len(streamedBeginExclusiveLog) >= 1
 	}, waitTimeout, time.Millisecond, "the Canton watcher must stream after the processor guardian set")
 	ledgerEndCallCount, updatesBeginExclusiveLog = ledger.recordedCalls()
 	assert.GreaterOrEqual(t, ledgerEndCallCount, 1)

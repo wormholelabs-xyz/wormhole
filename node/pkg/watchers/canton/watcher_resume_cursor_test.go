@@ -432,7 +432,6 @@ func TestRunReobservationLeavesResumeCursor(t *testing.T) {
 	fake.ledgerEnd = 50
 	reobsUpdateID := mustParseUpdateID(reobsUpdateIDHex)
 	reobservedTransaction := sampleTransaction(555, 9)
-	reobservedTransaction.UpdateID = reobsUpdateID
 	fake.byUpdateID[reobsUpdateID] = cantonclient.CantonTransaction{
 		ParticipantOffset: reobservedTransaction.ParticipantOffset,
 		UpdateID:          reobsUpdateID,

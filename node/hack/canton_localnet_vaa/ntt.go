@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"unicode/utf8"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 )
@@ -17,7 +18,7 @@ var (
 )
 
 // nttGovernanceModule is ASCII "Ntt" left-padded to 32 bytes (Wormhole.Ntt.Payload.nttGovernanceModule).
-var nttGovernanceModule = [32]byte{29: 0x4e, 30: 0x74, 31: 0x74}
+var nttGovernanceModule = [32]byte{29: 'N', 30: 't', 31: 't'}
 
 const (
 	nttGovernanceAcceptAdminAction = 1
@@ -45,7 +46,7 @@ func parseGovernancePartyID(partyText string) (governancePartyID, error) {
 		return governancePartyID{}, fmt.Errorf("party id length %d is outside %d to %d", len(partyText), minGovernancePartyIDBytes, maxGovernancePartyIDBytes)
 	}
 	for byteOffset := 0; byteOffset < len(partyText); byteOffset++ {
-		if partyText[byteOffset] >= 0x80 {
+		if partyText[byteOffset] >= utf8.RuneSelf {
 			return governancePartyID{}, fmt.Errorf("byte %d of the party id is not ASCII", byteOffset)
 		}
 	}

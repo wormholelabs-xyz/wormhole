@@ -54,6 +54,9 @@ const (
 	unpinnedPublishMetricName = "wormhole_canton_unpinned_publish_messages_total"
 )
 
+// localNetMaxReobservationRequestFileBytes allows one 68-character update id and a line end per request.
+const localNetMaxReobservationRequestFileBytes = localNetMaxReobservations * 70
+
 // localNetBearerToken sends a static LocalNet JWT on every RPC. LocalNet serves plaintext gRPC.
 type localNetBearerToken struct{ jwt string }
 
@@ -116,7 +119,7 @@ func TestCantonWatcherLocalNet(t *testing.T) {
 	watcherConfig := WatcherConfig{
 		NetworkID:            "canton",
 		ChainID:              vaa.ChainIDCanton,
-		Rpc:                  rpcAddress,
+		RPC:                  rpcAddress,
 		PackageID:            corePackageID,
 		PackageVersion:       corePackageVersion,
 		ReadAsParty:          readAsParty,

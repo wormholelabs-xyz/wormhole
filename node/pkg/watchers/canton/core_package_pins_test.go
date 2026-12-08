@@ -2,8 +2,6 @@ package canton
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -60,8 +58,8 @@ func checkCorePackagePinsMatchBuiltCore(builtCorePackageIDHex, coreDamlYAML stri
 	if err != nil {
 		return fmt.Errorf("approved_core_packages.json: %w", err)
 	}
-	if err := approved.CheckCorePackageApproved(builtCorePackageID, coreVersion); err != nil {
-		return fmt.Errorf("approved_core_packages.json does not approve the built core %s %s: %w", coreVersionText, builtCorePackageIDHex, err)
+	if approvalErr := approved.CheckCorePackageApproved(builtCorePackageID, coreVersion); approvalErr != nil {
+		return fmt.Errorf("approved_core_packages.json does not approve the built core %s %s: %w", coreVersionText, builtCorePackageIDHex, approvalErr)
 	}
 	nttLibCorePackageIDHex, err := onlyRegexpSubmatch(nttLibCorePackageIDPattern, nttLib, "ntt_lib.sh WORMHOLE_CORE_PACKAGE_ID")
 	if err != nil {
@@ -118,16 +116,4 @@ func TestCheckCorePackagePinsMatchBuiltCore(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
-}
-
-// checkRepositoryCorePackagePins reads the pins of the repository and checks them against builtCorePackageIDHex.
-func checkRepositoryCorePackagePins(t *testing.T, cantonDir, builtCorePackageIDHex string) error {
-	t.Helper()
-	coreDamlYAML, err := os.ReadFile(filepath.Join(cantonDir, "core", "daml.yaml"))
-	require.NoError(t, err)
-	approvedJSON, err := os.ReadFile(filepath.Join(cantonDir, "..", "node", "pkg", "cantonclient", "approved_core_packages.json"))
-	require.NoError(t, err)
-	nttLib, err := os.ReadFile(filepath.Join(cantonDir, "localnet", "ntt_lib.sh"))
-	require.NoError(t, err)
-	return checkCorePackagePinsMatchBuiltCore(builtCorePackageIDHex, string(coreDamlYAML), approvedJSON, string(nttLib))
 }
