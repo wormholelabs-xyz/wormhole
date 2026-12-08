@@ -61,9 +61,11 @@ Solana: **W** marks a writable account, **S** marks a required signer.
 ### 0. `submit_observations`
 
 Guardians gossip observations of one message before a VAA exists. Each
-observation adds one signature to a pending PDA keyed on `(chain, emitter,
-sequence, guardian_set_index, digest)`. The observation that reaches quorum
-commits the transfer, marks NoReplay, and closes the pending PDA.
+observation adds one signature to a pending PDA. The key of the pending PDA is
+`(chain, emitter, sequence, guardian_set_index, content_digest, tx_id)`. Thus
+each guardian set, each content digest and each source transaction id has its
+own pending PDA. The observation that reaches quorum commits the transfer,
+marks NoReplay, and closes the pending PDA.
 `submit_vaas` shares this NoReplay state: each `(chain, emitter, sequence)`
 commits once through either path.
 The instruction runs only as the first top-level instruction of a transaction.
@@ -73,10 +75,18 @@ Put ComputeBudget instructions after it. A CPI call fails with
 the transaction.
 
 The observation is a fixed 252-byte struct. The source transaction id is 32
-or 64 bytes; a Solana-family id is the 64-byte transaction signature. The
-guardian resolves the transceiver and copies the raw trimmed amount; the
-program normalizes the amount to eight decimals at quorum. The signing prefix is
-`ntt_acct_sub_obsfig_00000000000000|`.
+or 64 bytes; a Solana-family id is the 64-byte transaction signature. The id is
+part of the signing digest and of the pending PDA key. It is not part of the
+content digest. The guardian resolves the transceiver and copies the raw
+trimmed amount; the program normalizes the amount to eight decimals at quorum.
+The signing prefix is `ntt_acct_sub_obsfig_00000000000000|`.
+
+The pending PDA has nine seeds, in this order: `b"pending"`, the chain (2 bytes,
+big-endian), the emitter (32 bytes), the sequence (8 bytes, big-endian), the
+guardian set index (4 bytes, big-endian), the content digest (32 bytes), the
+length of the transaction id (1 byte, 32 or 64), bytes 0 to 31 of the
+transaction id, and bytes 32 to 63 of the transaction id. The program adds zero
+bytes to a 32-byte id to make 64 bytes.
 
 The program checks two NTT rules before it recovers the signature. The
 `sender` field differs from the emitter only when the emitter is the

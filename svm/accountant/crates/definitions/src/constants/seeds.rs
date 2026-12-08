@@ -1,9 +1,9 @@
 //! PDA seed prefixes for every account type.
 
-/// Seed prefix for [`crate::PendingObservationsLayout`]:
-/// `(b"pending", chain_be, emitter, sequence_be, guardian_set_index_be, digest)`. The
-/// index seed keeps each guardian set's signatures in their own record, as wormchain does;
-/// the digest seed does the same for fork observations.
+/// Seed prefix for [`crate::PendingObservationsLayout`]. Seed list:
+/// [`crate::PendingObservationsKey`]. The index seed keeps each guardian set's signatures in
+/// their own record, as wormchain does; the content-digest seed does the same for fork
+/// observations, and the tx-id seeds for each source transaction.
 pub const PENDING_OBSERVATIONS_SEED_PREFIX: &[u8] = b"pending";
 
 /// Seed prefix for [`crate::BalanceAccountLayout`]:

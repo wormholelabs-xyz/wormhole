@@ -389,9 +389,12 @@ guardians therefore run the Solana NTT accountant as the mirror ledger during th
 migration. A guardian keeps each released transfer pending for the mirror for
 24 hours. While the backfill image occupies the program account, mirror
 submissions fail, and the audit sends them again. After the upgrade, the
-operational program applies each transfer that the snapshot does not hold. A
-transfer that the snapshot holds returns `AlreadyAccounted`, and the guardian
-marks it as done.
+operational program applies each transfer that the snapshot does not hold. For
+a transfer that the snapshot holds, the NoReplay bit is already set. The
+guardian audit does not send that transfer again. The audit finds the
+`BackfillNoReplay` transaction in the history of the NoReplay bucket and reads
+the commit log of the transfer. That commit log settles the mirror. A
+submission that returns `AlreadyAccounted` does not settle the mirror.
 
 CAUTION: Complete steps 3 to 21 in less than 24 hours. A transfer that wormchain
 commits after the snapshot, and that the mirror does not apply in 24 hours, is
