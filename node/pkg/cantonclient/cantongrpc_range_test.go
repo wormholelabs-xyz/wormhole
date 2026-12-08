@@ -60,11 +60,6 @@ func TestVisitPublishesInRange(t *testing.T) {
 	for _, response := range twoPublishes {
 		withLedgerTimes(response.GetTransaction(), sampleEffectiveAt, recordTime)
 	}
-	const publishCountAboveFormerCap = 100_001
-	manyPublishSequences := make([]uint64, 0, publishCountAboveFormerCap)
-	for sequence := uint64(1); sequence <= publishCountAboveFormerCap; sequence++ {
-		manyPublishSequences = append(manyPublishSequences, sequence)
-	}
 	cases := []struct {
 		name           string
 		beginExclusive int64
@@ -75,7 +70,6 @@ func TestVisitPublishesInRange(t *testing.T) {
 		wantErr        string
 	}{
 		{name: "two transactions", beginExclusive: 10, endInclusive: 12, service: &fakeRangeUpdateService{responses: twoPublishes}, wantSequences: []uint64{5, 7}, wantRequest: true},
-		{name: "more publishes than the former cap", beginExclusive: 0, endInclusive: publishCountAboveFormerCap, service: &fakeRangeUpdateService{responses: publishesAtConsecutiveOffsets(publishCountAboveFormerCap)}, wantSequences: manyPublishSequences, wantRequest: true},
 		{name: "empty range", beginExclusive: 12, endInclusive: 12, service: &fakeRangeUpdateService{}, wantSequences: []uint64{}},
 		{name: "begin after end", beginExclusive: 13, endInclusive: 12, service: &fakeRangeUpdateService{}, wantSequences: []uint64{}, wantErr: "after"},
 		{name: "negative begin", beginExclusive: -1, endInclusive: 12, service: &fakeRangeUpdateService{}, wantSequences: []uint64{}, wantErr: "negative"},

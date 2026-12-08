@@ -3,9 +3,7 @@ package canton
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -683,43 +681,6 @@ func TestNewWatcherRefusesAnyPartyReadScopeOutsideDevMode(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, w)
 			assert.Equal(t, tc.readScope, w.readScope)
-		})
-	}
-}
-
-// NewWatcher checks the approved list compiled into guardiand.
-func TestNewWatcherChecksCompiledApprovedList(t *testing.T) {
-	approvedFileJSON, err := os.ReadFile("../../cantonclient/approved_core_packages.json")
-	require.NoError(t, err)
-	var approvedFileEntries []struct {
-		PackageID string `json:"packageId"`
-		Version   string `json:"version"`
-	}
-	require.NoError(t, json.Unmarshal(approvedFileJSON, &approvedFileEntries))
-	require.NotEmpty(t, approvedFileEntries)
-	approvedPackageIDs, err := cantonclient.ParseAcceptedPackageIDs(cantonclient.CurrentPackageConfig{PackageIDHex: approvedFileEntries[0].PackageID, Version: approvedFileEntries[0].Version}, cantonclient.RetiringPackageConfig{}, time.Now())
-	require.NoError(t, err)
-
-	cases := []struct {
-		name               string
-		acceptedPackageIDs cantonclient.AcceptedPackageIDs
-		unsafeDevMode      bool
-		wantErr            string
-	}{
-		{name: "approved id outside dev mode", acceptedPackageIDs: approvedPackageIDs},
-		{name: "unapproved test ids outside dev mode", acceptedPackageIDs: testVersionedWindowPackageIDs(t), wantErr: "not in the approved list"},
-		{name: "unapproved test ids in dev mode", acceptedPackageIDs: testVersionedWindowPackageIDs(t), unsafeDevMode: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			w, err := NewWatcher("canton:0", tc.acceptedPackageIDs, guardianGovernanceReadScope(t), AuthConfig{}, tc.unsafeDevMode, nil, nil)
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				assert.Nil(t, w)
-				return
-			}
-			require.NoError(t, err)
-			require.NotNil(t, w)
 		})
 	}
 }

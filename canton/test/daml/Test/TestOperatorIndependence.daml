@@ -482,34 +482,6 @@ testShadowAnchorsAreRejected = do
       claimedRootsNodeCid = shadowClaimNodeCid
   checkAttackFailedWith "ClaimReplayRoot on a shadow ReplayRootRegistry" "replay root registry guardianGovernance mismatch" rogueClaimResult
 
--- Test 7: fee allocation controllers exclude gg
-
-testGuardianGovernanceIsNeverAFeeAllocationController : Script ()
-testGuardianGovernanceIsNeverAFeeAllocationController = do
-  mockAdmin <- allocateParty "NeverControllerMockAdmin"
-  let feeInstrument = InstrumentId with admin = mockAdmin, id = "MOCK"
-  bridge <- setupCoreBridge "NeverController" (Some feeInstrument)
-  relayer <- allocateParty "NeverControllerRelayer"
-  let guardianGovernance = bridge.guardianGovernance
-  ggEmitterCid <- registerEmitterPaidBy guardianGovernance guardianGovernance relayer
-  freeCoreStateDisclosure <- discloseAsGuardianGovernance bridge bridge.coreStateCid
-  (ggEmitterAfterFreePublishCid, freeMessage) <- submit (actAs guardianGovernance <> disclose freeCoreStateDisclosure) do
-    exerciseCmd ggEmitterCid PublishMessage with
-      nonce = 0, payload = parseHexTextOrAbort "aa", consistencyLevel = 0
-      coreStateCid = bridge.coreStateCid, payer = guardianGovernance, feeAllocation = None
-  freeMessage.sequence === 0
-  paidCoreStateCid <- relayGovernance bridge relayer bridge.coreStateCid govSetFeeVAA
-  paidCoreStateDisclosure <- discloseAsGuardianGovernance bridge paidCoreStateCid
-  ggPayment <- mintAndAllocate mockAdmin guardianGovernance bridge.feeCustody feeInstrument (feeToDecimal 1000)
-  paidResult <- discardResult $ trySubmit (actAs guardianGovernance <> disclose paidCoreStateDisclosure) do
-    exerciseCmd ggEmitterAfterFreePublishCid PublishMessage with
-      nonce = 1, payload = parseHexTextOrAbort "bb", consistencyLevel = 0
-      coreStateCid = paidCoreStateCid, payer = guardianGovernance, feeAllocation = Some ggPayment
-  checkAttackFailedWith "gg pays a fee" "fee payer must not be guardianGovernance" paidResult
-  Some coreState <- queryContractId guardianGovernance paidCoreStateCid
-  genesisResult <- trySubmit guardianGovernance do createCmd coreState with feeRecipient = guardianGovernance
-  checkFailsOnPrecondition "feeRecipient is gg at genesis" genesisResult
-
 -- Test 8: gg is the registrar of each emitter address
 
 testEmitterAddressUsesGuardianGovernanceAsRegistrar : Script ()

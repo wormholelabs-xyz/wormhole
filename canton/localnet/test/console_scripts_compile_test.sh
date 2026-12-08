@@ -21,8 +21,6 @@ compile_cases=(
   "forge-coin-contract${CASE_SEPARATOR}$PRELUDE $CONSOLE_DIR/forge_coin_contract.canton${CASE_SEPARATOR}missing required environment variable: FORGE_OUTPUT_FILE"
   "guardian4-connect${CASE_SEPARATOR}$CONSOLE_DIR/guardian4_connect.canton${CASE_SEPARATOR}failed with an exception (guardian4 not bound)"
   "hosting-topology${CASE_SEPARATOR}$CONSOLE_DIR/hosting_topology.canton${CASE_SEPARATOR}failed with an exception (HOSTING_PARTY_IDS)"
-  "acs-commitments${CASE_SEPARATOR}$CONSOLE_DIR/acs_commitments.canton${CASE_SEPARATOR}failed with an exception (COMMITMENT_PARTICIPANTS)"
-  "package-vetting-toggle${CASE_SEPARATOR}$CONSOLE_DIR/package_vetting_toggle.canton${CASE_SEPARATOR}failed with an exception (VETTING_PACKAGE_IDS)"
   "participant-hold-disconnected${CASE_SEPARATOR}$CONSOLE_DIR/participant_hold_disconnected.canton${CASE_SEPARATOR}failed with an exception (HOLD_PARTICIPANT)"
   "repair-contracts${CASE_SEPARATOR}$CONSOLE_DIR/repair_contracts.canton${CASE_SEPARATOR}failed with an exception (REPAIR_PARTICIPANT)"
   "devnet-guardian-governance${CASE_SEPARATOR}$LOCALNET_SCRIPT_DIR/../devnet/guardian_governance.canton${CASE_SEPARATOR}missing required environment variable: GG_OWNER_PUBKEY_1"

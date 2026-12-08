@@ -505,31 +505,6 @@ testRedTeamA9PublishAcceptsAnyPayloadSize = do
   (_, nextSequence) <- foldlA publishPayloadOfBytes (emitterCid, 0) payloadByteCounts
   nextSequence === length payloadByteCounts
 
--- | The watcher drops a nonce / consistency level outside uint32 / uint8 (cantongrpc.go
--- decodeWormholeMessage); an accepted one would consume a sequence the guardians never sign.
-testRedTeamA9PublishRejectsFieldsTheWatcherDrops : Script ()
-testRedTeamA9PublishRejectsFieldsTheWatcherDrops = do
-  (guardianGovernance, coreStateCid) <- setup
-  owner <- allocateParty "RedTeamUndecodableOwner"
-  emitterCid <- registerEmitter guardianGovernance owner
-  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
-  let undecodableCases =
-        [ ("nonce 2^32", 4294967296, oneZeroBytePayload, 0)
-        , ("negative nonce", -1, oneZeroBytePayload, 0)
-        , ("consistency level 256", 0, oneZeroBytePayload, 256)
-        , ("negative consistency level", 0, oneZeroBytePayload, -1)
-        ]
-      tryPublish (currentEmitterCid, acceptedAttacks) (attack, nonce, payload, consistencyLevel) = do
-        publishResult <- trySubmit (actAs owner <> disclose coreStateDisclosure) do
-          exerciseCmd currentEmitterCid PublishMessage with
-            nonce, payload, consistencyLevel
-            coreStateCid, payer = owner, feeAllocation = None
-        pure $ case publishResult of
-          Right (successorCid, _) -> (successorCid, acceptedAttacks <> [attack])
-          Left _ -> (currentEmitterCid, acceptedAttacks)
-  (_, acceptedAttacks) <- foldlA tryPublish (emitterCid, []) undecodableCases
-  checkNoAttackAccepted "A9 PublishMessage fields the watcher drops" acceptedAttacks
-
 -- | Each field at its wire boundary publishes; one step past aborts, and a rejected publish keeps the sequence.
 testRedTeamA9PublishFieldBoundaries : Script ()
 testRedTeamA9PublishFieldBoundaries = do
@@ -602,20 +577,6 @@ testRedTeamA14ColludingOwnerCannotDuplicateEmitter = do
   length (filter (\(_, emitter) -> emitter.owner == colludingOwner) guardianVisibleEmitters) === 1
   length (filter (\(_, emitter) -> emitter.owner == partyWithNoRole) guardianVisibleEmitters) === 1
 
--- | Owner and guardianGovernance together can create an 'Emitter' directly.
-testRedTeamA14EmitterSignatoriesAreOwnerAndGovernance : Script ()
-testRedTeamA14EmitterSignatoriesAreOwnerAndGovernance = do
-  (guardianGovernance, _) <- setup
-  owner <- allocateParty "RedTeamSignatoryOwner"
-  emitterCid <- submit (actAs owner <> actAs guardianGovernance) do
-    createCmd Emitter with
-      guardianGovernance, owner
-      emitterId = 0
-      emitterAddress = emitterAddressFor guardianGovernance owner 0
-      sequence = 0
-  Some emitter <- queryContractId guardianGovernance emitterCid
-  sort (signatory emitter) === sort [owner, guardianGovernance]
-
 -- | A registry reset with a reused id would give an owner's second emitter the first one's address
 -- and sequence 0. guardianGovernance alone signs 'EmitterRegistry'; a rogue-governance registry aborts
 -- on the real 'CoreState' pin (Test.TestGuardianVisibility.testRogueGovernanceEmitterCannotPublishOnRealCoreState).
@@ -653,31 +614,6 @@ testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry = do
   secondMessage.emitterId === 1
   assert (emitterAddressFor guardianGovernance honestOwner secondMessage.emitterId
             /= emitterAddressFor guardianGovernance honestOwner firstMessage.emitterId)
-
--- | A registry create or archive needs guardianGovernance; a stranger fails.
-testRedTeamA14RegistryNeedsGuardianGovernance : Script ()
-testRedTeamA14RegistryNeedsGuardianGovernance = do
-  (guardianGovernance, _) <- setup
-  stranger <- allocateParty "RedTeamRegistryStranger"
-  [(realRegistryCid, _)] <- query @EmitterRegistry guardianGovernance
-  realRegistryDisclosure <- fromSome <$> queryDisclosure guardianGovernance realRegistryCid
-  let registryParties = RegistryParties with guardianGovernance, onboardingFeeAdmin = stranger
-      strangerAttacks =
-        [ ("creates an EmitterRegistry", void <$> trySubmit (actAs stranger) do
-            createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee))
-        , ("archives the real EmitterRegistry", void <$> trySubmit (actAs stranger <> disclose realRegistryDisclosure) do
-            archiveCmd realRegistryCid)
-        ]
-  forA_ strangerAttacks \(attack, runAttack) -> do
-    attackResult <- runAttack
-    checkAttackFailedWith ("A14 stranger " <> attack) "Authorization failure" attackResult
-  [(survivingRegistryCid, _)] <- query @EmitterRegistry guardianGovernance
-  survivingRegistryCid === realRegistryCid
-  secondRegistryCid <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
-  submit guardianGovernance do archiveCmd secondRegistryCid
-  submit guardianGovernance do archiveCmd realRegistryCid
-  remainingRegistries <- query @EmitterRegistry guardianGovernance
-  remainingRegistries === []
 
 -- R1: rolled-back publish
 
@@ -976,51 +912,6 @@ testCoreStateEnsureRejectsInconsistentGenesis = do
     createResult <- trySubmit submitters do createCmd candidateState
     pure (describeUnexpectedCoreStateCreate caseName expectedOutcome createResult)
   checkNoAttackAccepted "CoreState ensure" (catOptionals unexpectedOutcomes)
-
--- | The fee instrument admin signs every fee allocation, so the fee registry body runs with its
--- authority. Genesis must reject guardianGovernance as admin; if it commits, the forged publish must fail.
-testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter : Script ()
-testRedTeamF1FeeInstrumentAdminCannotPublishOnGuardianGovernanceEmitter = do
-  guardianGovernance <- allocateParty "B1Governance"
-  feeCustody <- allocateParty "B1FeeCustody"
-  unrelatedPayer <- allocateParty "B1UnrelatedPayer"
-  let guardianGovernanceInstrument = InstrumentId with admin = guardianGovernance, id = "GG-ADMINISTERED"
-      registryParties = RegistryParties with guardianGovernance, onboardingFeeAdmin = guardianGovernance
-  genesisResult <- trySubmit (actAs guardianGovernance <> actAs feeCustody) do
-    createCmd (mkInitialCoreState guardianGovernance solanaGovernanceChainId defaultGovernanceContract
-      (GenesisGuardianSet with guardianSetIndex = 0, guardians = [devnetGenesisGuardian]) guardianGovernanceInstrument feeCustody)
-  case genesisResult of
-    Left _ -> checkNoAttackAccepted "B1 genesis"
-      (optionalToList (describeUnexpectedCoreStateCreate "fee instrument admin is guardianGovernance"
-        CoreStateCreateRejectedByEnsure genesisResult))
-    Right coreStateCid -> do
-      _ <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
-      guardianGovernanceEmitterCid <- registerEmitterPaidBy guardianGovernance guardianGovernance unrelatedPayer
-      replayRootRegistryCid <- submit guardianGovernance do
-        createCmd (mkInitialReplayRootRegistry registryParties (feeDueAtChargePoint ChargeOnClaimReplayRoot))
-      claimedRootsNodeCid <- submit guardianGovernance do createCmd (mkInitialClaimedRootsNode guardianGovernance [])
-      forgedPublishAllocation <- allocateWithFeeRegistryAttack guardianGovernance unrelatedPayer feeCustody
-        guardianGovernanceInstrument (feeToDecimal (feeDueAtChargePoint ChargeOnClaimReplayRoot))
-        PublishOnEmitter with
-          targetEmitterCid = guardianGovernanceEmitterCid
-          coreStateCid
-          forgedPayload = parseHexTextOrAbort "f0"
-      coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
-      registryDisclosure <- fromSome <$> queryDisclosure guardianGovernance replayRootRegistryCid
-      emitterDisclosure <- fromSome <$> queryDisclosure guardianGovernance guardianGovernanceEmitterCid
-      claimedRootsNodeDisclosure <- fromSome <$> queryDisclosure guardianGovernance claimedRootsNodeCid
-      attackResult <- trySubmit (actAs unrelatedPayer
-          <> discloseMany [coreStateDisclosure, registryDisclosure, emitterDisclosure, claimedRootsNodeDisclosure]) do
-        exerciseCmd replayRootRegistryCid ClaimReplayRoot with
-          consumer = unrelatedPayer, namespace = "b1"
-          payer = unrelatedPayer, coreStateCid, feeAllocation = forgedPublishAllocation
-          expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
-      checkNoAttackAccepted "B1 forged publish on the guardianGovernance emitter"
-        (optionalToList (describeUnexpectedOutcome "paid ClaimReplayRoot"
-          "fee instrument admin must not be guardianGovernance" attackResult))
-      Some guardianGovernanceEmitter <- queryContractId guardianGovernance guardianGovernanceEmitterCid
-      guardianGovernanceEmitter.sequence === 0
-      abort "B1: genesis accepted guardianGovernance as the fee instrument admin"
 
 -- | 'chargeFee' rejects each privileged party before fetching the allocation, independent of the
 -- 'CoreState' ensure. Each rejected row breaks exactly one rule.

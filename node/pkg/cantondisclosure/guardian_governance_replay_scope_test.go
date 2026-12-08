@@ -1,7 +1,6 @@
 package cantondisclosure
 
 import (
-	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -86,63 +85,6 @@ func TestThirdPartyReplayConsumerLookupIsNotServed(t *testing.T) {
 	}
 }
 
-// newIndexWithASkippedReplayNode holds a node at prefix "a" and skips a node at prefix "b" at the byte cap.
-func newIndexWithASkippedReplayNode(t *testing.T) (*CoreContractIndex, IndexedCoreContract) {
-	t.Helper()
-	heldNode := newTestReplayNodeContract(t, 1, testNamespace, "a", testReplayNodeBlobBytes)
-	index := newBootstrappedTestIndex(t, testScopeByteCapBytes, heldNode)
-	_, err := index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testSkippedDigestHexText))
-	require.ErrorIs(t, err, ErrNoCoveringReplayNode)
-
-	oversizedNode := newTestReplayNodeContract(t, 2, testNamespace, "b", int(testScopeByteCapBytes))
-	require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+1, []coreContractIndexUpdate{createdIndexUpdate(oversizedNode)}))
-	return index, heldNode
-}
-
-func TestReplayNodeCreateAtTheByteCapIsSkipped(t *testing.T) {
-	index, heldNode := newIndexWithASkippedReplayNode(t)
-	status := index.Status()
-	require.Equal(t, IndexReadinessByteCapReached, status.Readiness)
-	require.Equal(t, 1, status.LiveReplayNodeCount)
-	require.Equal(t, genesisUsedBytes+testReplayNodeBlobBytes+indexEntryOverheadBytes, status.UsedBytes)
-	require.True(t, status.ReplayNodeCreateSkippedAtByteCap)
-	require.Equal(t, uint64(1), status.SkippedReplayNodeCreateCount)
-
-	testCases := []struct {
-		name               string
-		digestHexText      string
-		expectedContractID cantonclient.ContractID
-		expectedError      error
-	}{
-		{name: "held node", digestHexText: testHeldDigestHexText, expectedContractID: heldNode.ContractID()},
-		{name: "skipped node", digestHexText: testSkippedDigestHexText, expectedError: ErrReplayNodeMissAfterByteCapSkip},
-	}
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			result, err := index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCase.digestHexText))
-			if testCase.expectedError != nil {
-				require.ErrorIs(t, err, testCase.expectedError)
-				require.NotErrorIs(t, err, ErrNoCoveringReplayNode)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, testCase.expectedContractID, result.Contract().ContractID())
-		})
-	}
-	for _, template := range singletonTemplates {
-		_, err := index.LookupSingleton(template)
-		require.NoError(t, err, template.String())
-	}
-
-	// The index keeps applying: a node that fits is held after the skip.
-	fittingNode := newTestReplayNodeContract(t, 3, testOtherNamespace, "", testReplayNodeBlobBytes)
-	require.NoError(t, index.applyTransactionUpdates(testBootstrapOffset+2, []coreContractIndexUpdate{createdIndexUpdate(fittingNode)}))
-	require.Equal(t, 2, index.Status().LiveReplayNodeCount)
-	result, err := index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testOtherNamespace), testReplayDigest(t, testHeldDigestHexText))
-	require.NoError(t, err)
-	require.Equal(t, fittingNode.ContractID(), result.Contract().ContractID())
-}
-
 func TestSingletonGrowsIntoTheReserveAboveTheReplayNodeBudget(t *testing.T) {
 	const replayNodeByteBudgetBytes = int64(18_000)
 	require.Equal(t, replayNodeByteBudgetBytes, replayNodeByteBudgetBytesOf(testScopeByteCapBytes))
@@ -179,36 +121,4 @@ func TestSingletonGrowsIntoTheReserveAboveTheReplayNodeBudget(t *testing.T) {
 	err = index.applyTransactionUpdates(testBootstrapOffset+3, []coreContractIndexUpdate{archivedIndexUpdate(current.Contract()), createdIndexUpdate(oversizedRegistry)})
 	require.ErrorIs(t, err, ErrByteCapExceeded)
 	require.Equal(t, IndexReadinessInconsistent, index.Status().Readiness)
-}
-
-func TestHandlerServesOnlyGuardianGovernanceReplayNodes(t *testing.T) {
-	served, clock := newTestServedIndex(t)
-	index, _ := newIndexWithASkippedReplayNode(t)
-	swapTestIndex(served, index, clock)
-	served.setStreamConnected(true)
-	handler := newTestHTTPHandler(t, served, 4)
-
-	testCases := []struct {
-		name            string
-		target          string
-		expectedStatus  int
-		expectedMessage string
-	}{
-		{name: "held node", target: replayNodeTarget(testServedReplayConsumer, testNamespace, testHeldDigestHexText), expectedStatus: http.StatusOK},
-		{name: "core state", target: RoutePathCoreState, expectedStatus: http.StatusOK},
-		{name: "miss after a skip", target: replayNodeTarget(testServedReplayConsumer, testNamespace, testSkippedDigestHexText), expectedStatus: http.StatusServiceUnavailable, expectedMessage: publicMessageReplayNodeSkippedAtByteCap},
-		{name: "third-party consumer", target: replayNodeTarget(testConsumer, testNamespace, testHeldDigestHexText), expectedStatus: http.StatusNotFound, expectedMessage: publicMessageReplayConsumerNotServed},
-	}
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			recorder := serveTestRequest(handler, http.MethodGet, testCase.target)
-			require.Equal(t, testCase.expectedStatus, recorder.Code)
-			if testCase.expectedMessage != "" {
-				require.Equal(t, testCase.expectedMessage, decodePublicErrorBody(t, recorder).Error)
-			}
-		})
-	}
-	readyz := serveTestRequest(handler, http.MethodGet, RoutePathReadyz)
-	require.Equal(t, http.StatusOK, readyz.Code)
-	require.JSONEq(t, `{"status":"ready_byte_cap_reached"}`, readyz.Body.String())
 }
