@@ -47,6 +47,7 @@ type fakeCoreContractLedgerReader struct {
 	snapshotResponses        []fakeSnapshotResponse
 	subscriptionScripts      []fakeSubscriptionScript
 	snapshotOffsets          []int64
+	snapshotReadContexts     []context.Context
 	snapshotReplayNodeLimits []cantonclient.ReplayNodeSnapshotLimit
 	subscribeBeginOffsets    []int64
 	ledgerEndReadCount       int
@@ -119,6 +120,7 @@ func (reader *fakeCoreContractLedgerReader) ReadActiveCoreContracts(ctx context.
 	reader.mutex.Lock()
 	readIndex := len(reader.snapshotOffsets)
 	reader.snapshotOffsets = append(reader.snapshotOffsets, activeAtOffset)
+	reader.snapshotReadContexts = append(reader.snapshotReadContexts, ctx)
 	reader.runningSnapshotReads++
 	reader.maxRunningSnapshotReads = max(reader.maxRunningSnapshotReads, reader.runningSnapshotReads)
 	defer func() {
@@ -153,6 +155,12 @@ func (reader *fakeCoreContractLedgerReader) ReadActiveCoreContracts(ctx context.
 		return cantonclient.CollectActiveCoreContractsWithEarlyFullReadEndForTest(response.contracts, guardianGovernance, replayNodeLimit, response.fullReadEntryCount, response.fullReadEnd)
 	}
 	return cantonclient.CollectActiveCoreContractsForTest(response.contracts, guardianGovernance, replayNodeLimit)
+}
+
+func (reader *fakeCoreContractLedgerReader) snapshotReadContextAt(readIndex int) context.Context {
+	reader.mutex.Lock()
+	defer reader.mutex.Unlock()
+	return reader.snapshotReadContexts[readIndex]
 }
 
 func (reader *fakeCoreContractLedgerReader) waitForSnapshotReadGate(ctx context.Context, gate chan struct{}) error {

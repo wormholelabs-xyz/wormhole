@@ -374,7 +374,9 @@ func (session *ledgerFollowSession) stopResnapshotComparison() {
 	session.finishResnapshotComparison()
 }
 
+// finishResnapshotComparison releases the comparison context and clears the handle. Call it after done closed.
 func (session *ledgerFollowSession) finishResnapshotComparison() {
+	session.comparison.cancel()
 	resnapshotComparisonDurationHistogram.Observe(time.Since(session.comparison.startedAt).Seconds())
 	resnapshotComparisonRunningGauge.Set(0)
 	session.comparison = nil
