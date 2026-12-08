@@ -11,6 +11,7 @@ import (
 // indexEntryOverheadBytes is the fixed byte count charged per entry in
 // addition to its blob, for the contract id, key texts, map and struct overhead.
 // A typical entry uses about 600 bytes; the 255-byte party and 512-byte namespace maximum uses about 1.3 KiB.
+// The rest covers the replayNodeEvictionOrder ids: up to 64 bytes per claimed-roots or NTT manager node.
 const indexEntryOverheadBytes = 1536
 
 // replayNodeLocation is the trie node that a GuardianGovernanceReplayNode covers: Daml fields namespace and prefix.

@@ -72,6 +72,7 @@ var (
 	indexIgnoredUnknownArchivesDesc          = newGaugeDesc("wormhole_canton_disclosure_index_ignored_unknown_archives", "Archives of unknown singleton contract ids that the served index ignored since its bootstrap")
 	indexIgnoredUnheldReplayNodeArchivesDesc = newGaugeDesc("wormhole_canton_disclosure_index_ignored_unheld_replay_node_archives", "Archives of GuardianGovernanceReplayNodes that the served index skipped, since its bootstrap")
 	indexSkippedReplayNodeCreatesDesc        = newGaugeDesc("wormhole_canton_disclosure_index_skipped_replay_node_creates", "guardianGovernance ReplayNode creates that the served index skipped at the replay node byte budget since its bootstrap")
+	indexEvictedReplayNodesDesc              = newGaugeDesc("wormhole_canton_disclosure_index_evicted_replay_nodes", "guardianGovernance ReplayNodes that the served index evicted for a node of a higher keep priority since its bootstrap")
 	indexSingletonsAboveReserveDesc          = newGaugeDesc("wormhole_canton_disclosure_index_singletons_above_reserve", "1 while the singletons of the served index use more than their reserved share of the byte cap")
 	indexReadinessDesc                       = newGaugeDesc("wormhole_canton_disclosure_index_readiness", "1 for the readiness of the served core disclosure index, 0 for each other readiness", "readiness")
 	serviceReadinessDesc                     = newGaugeDesc("wormhole_canton_disclosure_service_readiness", "1 for the /v1/readyz status of the disclosure service, 0 for each other status", "status")
@@ -90,7 +91,7 @@ func (collector servedIndexMetricsCollector) Describe(descs chan<- *prometheus.D
 	for _, desc := range []*prometheus.Desc{
 		indexUsedBytesDesc, indexByteCapBytesDesc, indexOffsetDesc, indexLiveContractsDesc, indexIgnoredUnknownArchivesDesc,
 		indexIgnoredUnheldReplayNodeArchivesDesc,
-		indexSkippedReplayNodeCreatesDesc, indexSingletonsAboveReserveDesc, indexReadinessDesc, serviceReadinessDesc, ledgerLagSecondsDesc, streamConnectedDesc,
+		indexSkippedReplayNodeCreatesDesc, indexEvictedReplayNodesDesc, indexSingletonsAboveReserveDesc, indexReadinessDesc, serviceReadinessDesc, ledgerLagSecondsDesc, streamConnectedDesc,
 		ledgerLagOffsetsDesc, readPartyHostedDesc,
 	} {
 		descs <- desc
@@ -110,6 +111,7 @@ func (collector servedIndexMetricsCollector) Collect(metrics chan<- prometheus.M
 	gauge(indexIgnoredUnknownArchivesDesc, float64(snapshot.indexStatus.IgnoredUnknownArchiveCount))
 	gauge(indexIgnoredUnheldReplayNodeArchivesDesc, float64(snapshot.indexStatus.IgnoredUnheldReplayNodeArchiveCount))
 	gauge(indexSkippedReplayNodeCreatesDesc, float64(snapshot.indexStatus.SkippedReplayNodeCreateCount))
+	gauge(indexEvictedReplayNodesDesc, float64(snapshot.indexStatus.EvictedReplayNodeCount))
 	gauge(indexSingletonsAboveReserveDesc, gaugeValueOf(snapshot.indexStatus.SingletonsExceedReserve()))
 	for _, indexReadiness := range allIndexReadinessValues {
 		gauge(indexReadinessDesc, gaugeValueOf(snapshot.readiness.IndexReadiness == indexReadiness), indexReadiness.String())

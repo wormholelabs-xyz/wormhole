@@ -63,6 +63,7 @@ func TestClaimedRootsAndNttGovernanceNodesAreEachAdmittedBeforeNttManagerNodes(t
 				status := index.Status()
 				require.Equal(t, 2, status.LiveReplayNodeCount)
 				require.Equal(t, uint64(1), status.SkippedReplayNodeCreateCount)
+				require.Equal(t, uint64(0), status.EvictedReplayNodeCount, "a lower-priority create of the same transaction is skipped, not evicted")
 				require.True(t, indexHoldsContract(index, filler.ContractID()))
 				require.True(t, indexHoldsContract(index, priorityNode.ContractID()), "the priority node takes the last room")
 				require.False(t, indexHoldsContract(index, managerNode.ContractID()), "the manager node is skipped")

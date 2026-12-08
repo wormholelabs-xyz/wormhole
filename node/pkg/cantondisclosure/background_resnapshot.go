@@ -195,7 +195,7 @@ func (session *ledgerFollowSession) handleResnapshotTick(ctx context.Context) {
 	}
 	// The skip flag can turn on after the freeze of a running comparison.
 	indexStatus := session.followed.index.Status()
-	if indexStatus.ReplayNodeCreateSkippedAtByteCap && !indexStatus.BootstrapFullReadEndedEarly {
+	if indexStatus.ReplayNodesLeftOutAtByteBudget && !indexStatus.BootstrapFullReadEndedEarly {
 		session.writer.logger.Warn("building a replacement core disclosure index", zap.String("reason", string(IndexRebuildReasonByteCapRetry)))
 		session.startReplacementBuild(ctx, IndexRebuildReasonByteCapRetry)
 		return

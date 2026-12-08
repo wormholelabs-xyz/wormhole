@@ -58,13 +58,19 @@ type CoreContractIndex struct {
 	liveReplayNodeCount                 int
 	ignoredUnknownArchiveCount          uint64
 	ignoredUnheldReplayNodeArchiveCount uint64
-	// replayNodeCreateSkippedAtByteCap: a ReplayNode create did not fit the replay node byte budget. Held
-	// ReplayNodes keep serving; a covering lookup miss is ErrReplayNodeMissAfterByteCapSkip until a rebuild.
-	replayNodeCreateSkippedAtByteCap bool
+	// replayNodesLeftOutAtByteBudget: the index lacks a ReplayNode of the ledger: a create did not fit the replay node
+	// byte budget, or an eviction made room for a node of a higher keep priority. Held ReplayNodes keep serving; a
+	// covering lookup miss is ErrReplayNodeMissAfterByteCapSkip until a rebuild.
+	replayNodesLeftOutAtByteBudget bool
 	// bootstrapFullReadEndedEarly: the bootstrap snapshot lacks the ReplayNodes after its full read ended at the entry
 	// ceiling or deadline. Held ReplayNodes keep serving; a covering lookup miss is ErrReplayNodeMissAfterEarlyFullReadEnd.
 	bootstrapFullReadEndedEarly  bool
 	skippedReplayNodeCreateCount uint64
+	evictedReplayNodeCount       uint64
+	// SECURITY: a live create evicts held nodes of a lower keep priority, as the snapshot reader does, so that
+	// permissionless growth cannot keep a fitting NTT governance or claimed-roots node out of the index.
+	claimedRootsEvictionOrder replayNodeEvictionOrder
+	nttManagerEvictionOrder   replayNodeEvictionOrder
 	// lookupsSuspended: a resnapshot found a stale or missing contract. The index keeps applying updates.
 	lookupsSuspended bool
 }
@@ -81,9 +87,11 @@ type IndexStatus struct {
 	IgnoredUnknownArchiveCount uint64
 	// IgnoredUnheldReplayNodeArchiveCount counts archives of GuardianGovernanceReplayNodes that the index skipped.
 	IgnoredUnheldReplayNodeArchiveCount uint64
-	ReplayNodeCreateSkippedAtByteCap    bool
+	ReplayNodesLeftOutAtByteBudget      bool
 	// SkippedReplayNodeCreateCount counts the GuardianGovernanceReplayNode creates skipped at the byte budget.
 	SkippedReplayNodeCreateCount uint64
+	// EvictedReplayNodeCount counts the held GuardianGovernanceReplayNodes evicted for a node of a higher keep priority.
+	EvictedReplayNodeCount uint64
 	// BootstrapFullReadEndedEarly: the bootstrap snapshot came from a full read that ended at its entry ceiling or deadline.
 	BootstrapFullReadEndedEarly bool
 	// SingletonUsedBytes is the share of UsedBytes that the singletons use.
@@ -176,8 +184,8 @@ func (index *CoreContractIndex) applyCreatedBootstrapSnapshot(offset int64, snap
 // SECURITY: a duplicate create, a create of a contract that the same transaction
 // archives, an archive whose template differs from the live entry, or a singleton
 // above the byte cap makes the index terminal (inconsistent), and every lookup then
-// fails. A ReplayNode create above the replay node byte budget is skipped; the held
-// contracts keep serving.
+// fails. A ReplayNode create above its byte budget evicts held nodes of a lower keep
+// priority when that makes room, and is skipped otherwise; the held contracts keep serving.
 func (index *CoreContractIndex) ApplyTransaction(offset int64, updates []cantonclient.CoreContractUpdate) error {
 	if len(updates) < 1 || len(updates) > maxCoreContractUpdatesPerTransaction {
 		return fmt.Errorf("%w: %d updates at offset %d, expected [1, %d]", ErrTransactionUpdateCount, len(updates), offset, maxCoreContractUpdatesPerTransaction)
@@ -272,7 +280,7 @@ func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts [
 	if len(contracts) > cantonclient.MaxActiveCoreContractsPerSnapshot {
 		return fmt.Errorf("cantondisclosure: bootstrap snapshot of %d contracts exceeds %d", len(contracts), cantonclient.MaxActiveCoreContractsPerSnapshot)
 	}
-	index.replayNodeCreateSkippedAtByteCap = replayNodeTruncation == cantonclient.ReplayNodeTruncationReplayNodeLimit
+	index.replayNodesLeftOutAtByteBudget = replayNodeTruncation == cantonclient.ReplayNodeTruncationReplayNodeLimit
 	index.bootstrapFullReadEndedEarly = replayNodeTruncation.EndsTheFullReadEarly()
 	// Singletons, then the GuardianGovernanceReplayNodes in GuardianGovernanceKeepPriority order: a node earlier in the
 	// snapshot must not take the bytes of a contract of a higher priority.
@@ -288,6 +296,9 @@ func (index *CoreContractIndex) applyBootstrapSnapshot(offset int64, contracts [
 	}
 	index.offset = offset
 	index.lifecycle = indexLifecycleLive
+	if index.evictedReplayNodeCount != 0 {
+		panic("cantondisclosure: bootstrap admission order evicted a replay node")
+	}
 	if uint64(len(index.contractsByID))+index.skippedReplayNodeCreateCount != uint64(len(contracts)) {
 		panic("cantondisclosure: bootstrap live and skipped contract counts differ from the snapshot")
 	}
@@ -414,10 +425,10 @@ func (index *CoreContractIndex) checkAcceptsTransactionsLocked() error {
 	}
 }
 
-// insertContractLocked refuses a live contract id and makes the index terminal. It skips a
-// GuardianGovernanceReplayNode above its byte budget and keeps the held contracts: the byte cap for
-// a core governance trie node, the replay node byte budget for another node. A singleton above the byte cap
-// makes the index terminal.
+// insertContractLocked refuses a live contract id and makes the index terminal. A GuardianGovernanceReplayNode above
+// its byte budget evicts held nodes of a lower keep priority when that makes room, and is skipped otherwise: the
+// budget is the byte cap for a core governance trie node, the replay node byte budget for another node. A singleton
+// above the byte cap makes the index terminal.
 func (index *CoreContractIndex) insertContractLocked(contract IndexedCoreContract) error {
 	if _, isLive := index.contractsByID[contract.contractID]; isLive {
 		index.lifecycle = indexLifecycleInconsistent
@@ -426,8 +437,12 @@ func (index *CoreContractIndex) insertContractLocked(contract IndexedCoreContrac
 	entryBytes := contract.indexEntryByteCount()
 	location, isReplayNode := contract.replayNodeLocationOf()
 	if isReplayNode {
-		if entryBytes > index.replayNodeByteBudgetBytesOf(location)-index.usedBytes {
-			index.replayNodeCreateSkippedAtByteCap = true
+		budgetBytes := index.replayNodeByteBudgetBytesOf(location)
+		if entryBytes > budgetBytes-index.usedBytes {
+			index.evictLowerPriorityReplayNodesToFitLocked(entryBytes, budgetBytes, location.namespace.GuardianGovernanceKeepPriority())
+		}
+		if entryBytes > budgetBytes-index.usedBytes {
+			index.replayNodesLeftOutAtByteBudget = true
 			index.skippedReplayNodeCreateCount++
 			return nil
 		}
@@ -440,6 +455,9 @@ func (index *CoreContractIndex) insertContractLocked(contract IndexedCoreContrac
 	if isReplayNode {
 		index.replayNodeContractIDsByLocation[location] = append(index.replayNodeContractIDsByLocation[location], contract.contractID)
 		index.liveReplayNodeCount++
+		if evictionOrder := index.evictionOrderOf(location.namespace.GuardianGovernanceKeepPriority()); evictionOrder != nil {
+			evictionOrder.recordHeldNode(contract.contractID, entryBytes)
+		}
 	} else {
 		index.singletonContractIDsByTemplate[contract.template][contract.contractID] = struct{}{}
 	}
@@ -465,18 +483,84 @@ func (index *CoreContractIndex) removeArchivedContractLocked(archived archivedCo
 		index.lifecycle = indexLifecycleInconsistent
 		return fmt.Errorf("%w: archive of %s names template %s, live entry is %s", ErrIndexInconsistent, archived.contractID, archived.template, contract.template)
 	}
+	index.removeHeldContractLocked(contract)
+	return nil
+}
+
+// removeHeldContractLocked removes a live contract from every index structure.
+func (index *CoreContractIndex) removeHeldContractLocked(contract IndexedCoreContract) {
+	if _, isLive := index.contractsByID[contract.contractID]; !isLive {
+		panic(fmt.Sprintf("cantondisclosure: remove %s, which is not live", contract.contractID))
+	}
 	delete(index.contractsByID, contract.contractID)
 	index.usedBytes -= contract.indexEntryByteCount()
 	if location, isReplayNode := contract.replayNodeLocationOf(); isReplayNode {
 		index.removeReplayNodeLocationLocked(location, contract.contractID)
 		index.liveReplayNodeCount--
+		if evictionOrder := index.evictionOrderOf(location.namespace.GuardianGovernanceKeepPriority()); evictionOrder != nil {
+			evictionOrder.recordRemovedNode(contract.indexEntryByteCount(), index.contractsByID)
+		}
 	} else {
 		delete(index.singletonContractIDsByTemplate[contract.template], contract.contractID)
 	}
 	if index.usedBytes < 0 {
-		panic("cantondisclosure: used bytes are negative after an archive")
+		panic("cantondisclosure: used bytes are negative after a removal")
 	}
-	return nil
+}
+
+// evictionOrderOf is the eviction order of the held nodes of keepPriority; nil for the two governance families.
+func (index *CoreContractIndex) evictionOrderOf(keepPriority cantonclient.GuardianGovernanceKeepPriority) *replayNodeEvictionOrder {
+	switch keepPriority {
+	case cantonclient.KeepPriorityClaimedRootsTree:
+		return &index.claimedRootsEvictionOrder
+	case cantonclient.KeepPriorityNttManagerTries:
+		return &index.nttManagerEvictionOrder
+	case cantonclient.KeepPriorityCoreGovernanceTrie, cantonclient.KeepPriorityNttGovernanceTries:
+		return nil
+	default:
+		panic(fmt.Sprintf("cantondisclosure: unknown keep priority %s", keepPriority))
+	}
+}
+
+// evictionOrdersBelow is the eviction orders that a node of keepPriority evicts from, the lowest family first. It
+// matches the tiers of the snapshot reader. A core governance trie node has the byte cap as its budget.
+func (index *CoreContractIndex) evictionOrdersBelow(keepPriority cantonclient.GuardianGovernanceKeepPriority) []*replayNodeEvictionOrder {
+	switch keepPriority {
+	case cantonclient.KeepPriorityNttGovernanceTries:
+		return []*replayNodeEvictionOrder{&index.nttManagerEvictionOrder, &index.claimedRootsEvictionOrder}
+	case cantonclient.KeepPriorityClaimedRootsTree:
+		return []*replayNodeEvictionOrder{&index.nttManagerEvictionOrder}
+	case cantonclient.KeepPriorityCoreGovernanceTrie, cantonclient.KeepPriorityNttManagerTries:
+		return nil
+	default:
+		panic(fmt.Sprintf("cantondisclosure: unknown keep priority %s", keepPriority))
+	}
+}
+
+// evictLowerPriorityReplayNodesToFitLocked evicts the latest held nodes of the families below keepPriority, the lowest
+// family first, until entryBytes fit below budgetBytes. It evicts only when evicting all of them makes room.
+// Each eviction leaves the index without a ledger node, so it sets replayNodesLeftOutAtByteBudget.
+func (index *CoreContractIndex) evictLowerPriorityReplayNodesToFitLocked(entryBytes int64, budgetBytes int64, keepPriority cantonclient.GuardianGovernanceKeepPriority) {
+	evictionOrders := index.evictionOrdersBelow(keepPriority)
+	evictableBytes := int64(0)
+	for _, evictionOrder := range evictionOrders {
+		evictableBytes += evictionOrder.heldBytes
+	}
+	if entryBytes > budgetBytes-index.usedBytes+evictableBytes {
+		return
+	}
+	for _, evictionOrder := range evictionOrders {
+		// Bounded by the held nodes of the family.
+		for evictionOrder.heldNodeCount > 0 && entryBytes > budgetBytes-index.usedBytes {
+			latestContractID := evictionOrder.latestHeldNode(index.contractsByID)
+			index.removeHeldContractLocked(index.contractsByID[latestContractID])
+			index.evictedReplayNodeCount++
+			index.replayNodesLeftOutAtByteBudget = true
+		}
+	}
+	if entryBytes > budgetBytes-index.usedBytes {
+		panic("cantondisclosure: planned replay node evictions left no room")
+	}
 }
 
 func (index *CoreContractIndex) removeReplayNodeLocationLocked(location replayNodeLocation, contractID cantonclient.ContractID) {
@@ -511,19 +595,44 @@ func (index *CoreContractIndex) checkInvariantsLocked() {
 	if len(index.singletonContractIDsByTemplate) != len(singletonTemplates) {
 		panic("cantondisclosure: singleton template set changed")
 	}
-	if index.skippedReplayNodeCreateCount > 0 && !index.replayNodeCreateSkippedAtByteCap {
-		panic("cantondisclosure: the index skipped a replay node create without the skip flag")
+	if index.skippedReplayNodeCreateCount > 0 && !index.replayNodesLeftOutAtByteBudget {
+		panic("cantondisclosure: the index skipped a replay node create without the left-out flag")
+	}
+	if index.evictedReplayNodeCount > 0 && !index.replayNodesLeftOutAtByteBudget {
+		panic("cantondisclosure: the index evicted a replay node without the left-out flag")
+	}
+	if index.claimedRootsEvictionOrder.heldNodeCount+index.nttManagerEvictionOrder.heldNodeCount > index.liveReplayNodeCount {
+		panic("cantondisclosure: eviction orders hold more nodes than the index")
+	}
+	if index.claimedRootsEvictionOrder.heldBytes+index.nttManagerEvictionOrder.heldBytes > index.usedBytes {
+		panic("cantondisclosure: eviction orders hold more bytes than the index uses")
 	}
 }
 
-// checkUsedBytesMatchLiveContractsLocked recomputes the used bytes from every live entry.
+// checkUsedBytesMatchLiveContractsLocked recomputes the used bytes and the eviction order counts from every live entry.
 func (index *CoreContractIndex) checkUsedBytesMatchLiveContractsLocked() {
 	recomputedUsedBytes := int64(0)
+	recomputedEvictionOrders := map[*replayNodeEvictionOrder]replayNodeEvictionOrder{}
 	for _, contract := range index.contractsByID {
 		recomputedUsedBytes += contract.indexEntryByteCount()
+		if location, isReplayNode := contract.replayNodeLocationOf(); isReplayNode {
+			if evictionOrder := index.evictionOrderOf(location.namespace.GuardianGovernanceKeepPriority()); evictionOrder != nil {
+				recomputed := recomputedEvictionOrders[evictionOrder]
+				recomputed.heldNodeCount++
+				recomputed.heldBytes += contract.indexEntryByteCount()
+				recomputedEvictionOrders[evictionOrder] = recomputed
+			}
+		}
 	}
 	if recomputedUsedBytes != index.usedBytes {
 		panic(fmt.Sprintf("cantondisclosure: used bytes %d, but the live entries sum to %d", index.usedBytes, recomputedUsedBytes))
+	}
+	for _, evictionOrder := range [...]*replayNodeEvictionOrder{&index.claimedRootsEvictionOrder, &index.nttManagerEvictionOrder} {
+		recomputed := recomputedEvictionOrders[evictionOrder]
+		if recomputed.heldNodeCount != evictionOrder.heldNodeCount || recomputed.heldBytes != evictionOrder.heldBytes {
+			panic(fmt.Sprintf("cantondisclosure: eviction order holds %d nodes of %d bytes, but the live entries are %d nodes of %d bytes",
+				evictionOrder.heldNodeCount, evictionOrder.heldBytes, recomputed.heldNodeCount, recomputed.heldBytes))
+		}
 	}
 }
 
@@ -556,7 +665,7 @@ func (index *CoreContractIndex) readinessLocked() IndexReadiness {
 	if index.bootstrapFullReadEndedEarly {
 		return IndexReadinessFullReadEndedEarly
 	}
-	if index.replayNodeCreateSkippedAtByteCap {
+	if index.replayNodesLeftOutAtByteBudget {
 		return IndexReadinessByteCapReached
 	}
 	if index.usedBytes*100 >= index.byteCapBytes*byteCapWarningPercent {
@@ -600,8 +709,9 @@ func (index *CoreContractIndex) Status() IndexStatus {
 		LiveReplayNodeCount:                 index.liveReplayNodeCount,
 		IgnoredUnknownArchiveCount:          index.ignoredUnknownArchiveCount,
 		IgnoredUnheldReplayNodeArchiveCount: index.ignoredUnheldReplayNodeArchiveCount,
-		ReplayNodeCreateSkippedAtByteCap:    index.replayNodeCreateSkippedAtByteCap,
+		ReplayNodesLeftOutAtByteBudget:      index.replayNodesLeftOutAtByteBudget,
 		SkippedReplayNodeCreateCount:        index.skippedReplayNodeCreateCount,
+		EvictedReplayNodeCount:              index.evictedReplayNodeCount,
 		BootstrapFullReadEndedEarly:         index.bootstrapFullReadEndedEarly,
 		SingletonUsedBytes:                  index.singletonUsedBytesLocked(),
 		SingletonReserveBytes:               index.byteCapBytes - index.replayNodeByteBudgetBytes,
@@ -699,7 +809,7 @@ func (index *CoreContractIndex) lookupCoveringReplayNodeLocked(namespace cantonc
 		if index.bootstrapFullReadEndedEarly {
 			return CoreContractLookupResult{}, ErrReplayNodeMissAfterEarlyFullReadEnd
 		}
-		if index.replayNodeCreateSkippedAtByteCap {
+		if index.replayNodesLeftOutAtByteBudget {
 			return CoreContractLookupResult{}, ErrReplayNodeMissAfterByteCapSkip
 		}
 		return CoreContractLookupResult{}, ErrNoCoveringReplayNode
@@ -771,7 +881,7 @@ func (index *CoreContractIndex) freezeForResnapshot() frozenResnapshotState {
 			liveSingletonsByID: liveSingletonsByID,
 		}
 	}
-	if index.replayNodeCreateSkippedAtByteCap {
+	if index.replayNodesLeftOutAtByteBudget {
 		panic("cantondisclosure: freeze an index that skipped a replay node create; retry the byte cap first")
 	}
 	index.checkUsedBytesMatchLiveContractsLocked()
@@ -815,8 +925,8 @@ func (index *CoreContractIndex) compareWithIndexedSnapshot(snapshotOffset int64,
 	if index.bootstrapFullReadEndedEarly {
 		return SnapshotComparison{}, ErrBootstrapFullReadEndedEarly
 	}
-	if index.replayNodeCreateSkippedAtByteCap {
-		return SnapshotComparison{}, ErrReplayNodeCreateSkippedAtByteCap
+	if index.replayNodesLeftOutAtByteBudget {
+		return SnapshotComparison{}, ErrReplayNodesLeftOutAtByteBudget
 	}
 	if snapshotOffset != index.offset {
 		return SnapshotComparison{}, fmt.Errorf("%w: snapshot offset %d, index offset %d", ErrSnapshotOffsetMismatch, snapshotOffset, index.offset)

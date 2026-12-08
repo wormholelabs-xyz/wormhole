@@ -82,7 +82,7 @@ var (
 	ErrReservedReplayNamespace             = errors.New("cantondisclosure: replay namespace is reserved for the core")
 	ErrSnapshotOffsetMismatch              = errors.New("cantondisclosure: snapshot offset is not the index offset")
 	ErrSnapshotRepeatsContractID           = errors.New("cantondisclosure: snapshot repeats a contract id")
-	ErrReplayNodeCreateSkippedAtByteCap    = errors.New("cantondisclosure: index skipped a replay node create at the byte cap")
+	ErrReplayNodesLeftOutAtByteBudget      = errors.New("cantondisclosure: index left out a replay node at the replay node byte budget")
 	ErrReplayConsumerNotServed             = errors.New("cantondisclosure: the index holds only the replay nodes of guardianGovernance")
 	ErrReplayNodeMissAfterByteCapSkip      = errors.New("cantondisclosure: no held replay node covers the digest, and the index skipped a replay node at the byte cap")
 	ErrBootstrapFullReadEndedEarly         = errors.New("cantondisclosure: the bootstrap full read of the index ended at its entry ceiling or deadline")
