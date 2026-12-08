@@ -356,6 +356,10 @@ func TestGetTransaction(t *testing.T) {
 		{name: "failed", meta: map[string]any{"err": "AlreadyProcessed", "logMessages": []any{}}, wantFailed: true},
 		{name: "no metadata", meta: nil, wantErr: true},
 		{name: "too many log lines", meta: map[string]any{"err": nil, "logMessages": overLogLimit()}, wantErr: true},
+		{name: "succeeded with null logs", meta: map[string]any{"err": nil, "logMessages": nil}, wantErr: true},
+		{name: "succeeded with no logs field", meta: map[string]any{"err": nil}, wantErr: true},
+		{name: "succeeded with empty logs", meta: map[string]any{"err": nil, "logMessages": []any{}}},
+		{name: "failed with null logs", meta: map[string]any{"err": "AlreadyProcessed", "logMessages": nil}, wantFailed: true},
 	}
 
 	for _, tt := range tests {
@@ -379,7 +383,11 @@ func TestGetTransaction(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantFailed, res.Failed)
-			assert.Equal(t, tt.meta.(map[string]any)["logMessages"], anySlice(res.LogMessages))
+			wantLogs, _ := tt.meta.(map[string]any)["logMessages"].([]any)
+			assert.Equal(t, len(wantLogs), len(res.LogMessages))
+			if wantLogs != nil {
+				assert.Equal(t, wantLogs, anySlice(res.LogMessages))
+			}
 		})
 	}
 }

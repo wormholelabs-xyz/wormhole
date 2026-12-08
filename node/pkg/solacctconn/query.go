@@ -198,15 +198,25 @@ func (c *ClientConn) GetTransaction(ctx context.Context, sig solana.Signature) (
 	if res == nil || res.Transaction == nil {
 		return nil, fmt.Errorf("getTransaction %s: empty response", sig)
 	}
-	if res.Meta == nil {
-		return nil, fmt.Errorf("getTransaction %s: response carries no metadata", sig)
+	result, err := newTransactionResult(res.Meta)
+	if err != nil {
+		return nil, fmt.Errorf("getTransaction %s: %w", sig, err)
 	}
-	if len(res.Meta.LogMessages) > MaxLogLinesPerTx {
-		return nil, fmt.Errorf("getTransaction %s: %d log lines is past the %d line limit", sig, len(res.Meta.LogMessages), MaxLogLinesPerTx)
-	}
+	return result, nil
+}
 
-	return &TransactionResult{
-		LogMessages: res.Meta.LogMessages,
-		Failed:      res.Meta.Err != nil,
-	}, nil
+// JSON null and a missing logMessages field both decode to a nil slice; an empty array
+// decodes to an empty slice.
+func newTransactionResult(meta *rpc.TransactionMeta) (*TransactionResult, error) {
+	if meta == nil {
+		return nil, errors.New("response carries no metadata")
+	}
+	failed := meta.Err != nil
+	if !failed && meta.LogMessages == nil {
+		return nil, errors.New("a successful transaction carries no log messages")
+	}
+	if len(meta.LogMessages) > MaxLogLinesPerTx {
+		return nil, fmt.Errorf("%d log lines is past the %d line limit", len(meta.LogMessages), MaxLogLinesPerTx)
+	}
+	return &TransactionResult{LogMessages: meta.LogMessages, Failed: failed}, nil
 }
