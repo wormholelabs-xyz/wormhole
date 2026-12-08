@@ -1,0 +1,22 @@
+# NTT payload and amount cases for the Daml-LF to Lean differential run.
+# The runner copies this package next to a build of the NTT package; the paths below are relative to that copy.
+sdk-version: 3.7.3
+name: ntt-translator-differential
+version: 0.1.0
+source: daml
+dependencies:
+  - daml-prim
+  - daml-stdlib
+  - daml-script
+build-options:
+  - --target=2.3
+data-dependencies:
+  - ../ntt/.daml/dist/ntt-0.13.0.dar
+  - ../dars/wormhole-core-0.15.0.dar
+  - ../dars/token-cip0056-0.2.0.dar
+  - ../dars/splice-api-token-metadata-v1-1.0.0.dar
+  - ../dars/splice-api-token-holding-v1-1.0.0.dar
+  - ../dars/splice-api-token-allocation-v1-1.0.0.dar
+  - ../dars/splice-api-token-allocation-instruction-v1-1.0.0.dar
+  - ../dars/splice-api-token-transfer-instruction-v1-1.0.0.dar
+  - ../dars/splice-api-token-burn-mint-v1-1.0.0.dar
