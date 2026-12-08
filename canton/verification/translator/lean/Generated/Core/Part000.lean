@@ -5,7 +5,7 @@ set_option linter.unusedVariables false
 set_option maxHeartbeats 4000000
 set_option maxRecDepth 100000
 
-noncomputable section
+section
 
 namespace DamlLF.LFStruct
 end DamlLF.LFStruct
@@ -2679,11 +2679,11 @@ abbrev LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Exception.HasToAnyException (e 
   (DamlLF.LFStruct.S10 (Unit → DamlLF.M (e → DamlLF.M DamlLF.AnyException)))
 
 /-- Daml-LF synonym DA.Internal.Interface:HasInterfaceView -/
-abbrev LF_daml_stdlib_3_3_0_20250502_13767_0_9d1a644e.DA.Internal.Interface.HasInterfaceView (i : Type) (v : Type) :=
+abbrev LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Interface.HasInterfaceView (i : Type) (v : Type) :=
   (DamlLF.LFStruct.S594 (Unit → DamlLF.M (i → DamlLF.M v)))
 
 /-- Daml-LF synonym DA.Internal.Interface:HasInterfaceView -/
-abbrev LF_daml_stdlib_3_7_3_dcdd7130.DA.Internal.Interface.HasInterfaceView (i : Type) (v : Type) :=
+abbrev LF_daml_stdlib_3_3_0_20250502_13767_0_9d1a644e.DA.Internal.Interface.HasInterfaceView (i : Type) (v : Type) :=
   (DamlLF.LFStruct.S594 (Unit → DamlLF.M (i → DamlLF.M v)))
 
 /-- Daml-LF synonym DA.Internal.Interface:HasToInterface -/
@@ -2839,11 +2839,11 @@ inductive LF_daml_prim_GHC_Prim_1_0_0_fcee8dfc.GHC.Prim.«Void$u0023» : Type wh
 
 
 /-- Daml-LF synonym GHC.Show:Show -/
-abbrev LF_daml_prim_0_0_0_54f85ebf.GHC.Show.Show (a : Type) :=
+abbrev LF_daml_prim_0_0_0_c83d3218.GHC.Show.Show (a : Type) :=
   (DamlLF.LFStruct.S13 (Unit → DamlLF.M (a → DamlLF.M String)) (Unit → DamlLF.M ((List a) → DamlLF.M (String → DamlLF.M String))) (Unit → DamlLF.M (Int → DamlLF.M (a → DamlLF.M (String → DamlLF.M String)))))
 
 /-- Daml-LF synonym GHC.Show:Show -/
-abbrev LF_daml_prim_0_0_0_c83d3218.GHC.Show.Show (a : Type) :=
+abbrev LF_daml_prim_0_0_0_54f85ebf.GHC.Show.Show (a : Type) :=
   (DamlLF.LFStruct.S13 (Unit → DamlLF.M (a → DamlLF.M String)) (Unit → DamlLF.M ((List a) → DamlLF.M (String → DamlLF.M String))) (Unit → DamlLF.M (Int → DamlLF.M (a → DamlLF.M (String → DamlLF.M String)))))
 
 /-- Daml-LF record GHC.Stack.Types:SrcLoc -/

@@ -1,4 +1,5 @@
 import DamlLF.Values
+import DamlLF.CryptoRuntime
 
 /-!
 Semantics of the Daml-LF builtin functions that the core and NTT packages reach.
@@ -294,12 +295,14 @@ def genMapValues {κ α : Type} (genMap : GenMap κ α) : M (List α) := pure (g
 
 def genMapSize {κ α : Type} (genMap : GenMap κ α) : M Int := pure genMap.entries.length
 
-/-! ### Crypto: uninterpreted. Theorems hold for every implementation. -/
+/-! ### Crypto: uninterpreted in proofs, so theorems hold for every implementation. `implemented_by` supplies the executable version. -/
 
 /-- `KECCAK256_TEXT`: hex text in, hex digest out. -/
+@[implemented_by DamlLF.CryptoRuntime.keccak256Text]
 opaque keccak256Text : String → M String
 
 /-- `SECP256K1_WITH_ECDSA_BOOL signature message publicKey`, all hex. -/
+@[implemented_by DamlLF.CryptoRuntime.secp256k1WithEcdsaBool]
 opaque secp256k1WithEcdsaBool : String → String → String → M Bool
 
 end DamlLF.Builtin

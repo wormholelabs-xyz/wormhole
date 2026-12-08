@@ -5,7 +5,7 @@ set_option linter.unusedVariables false
 set_option maxHeartbeats 4000000
 set_option maxRecDepth 100000
 
-noncomputable section
+section
 
 /-- Daml-LF exercise of Wormhole.Core.State:ReplayRootRegistry.ClaimGuardianGovernanceReplayRoot -/
 def LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.State.ReplayRootRegistry.«$choice_ClaimGuardianGovernanceReplayRoot».exercise : (DamlLF.ContractId LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.State.ReplayRootRegistry → LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.State.ClaimGuardianGovernanceReplayRoot → DamlLF.Update (DamlLF.ContractId LF_wormhole_core_0_15_0_1c9e2ffa.Wormhole.Core.Replay.GuardianGovernanceReplayNode)) :=

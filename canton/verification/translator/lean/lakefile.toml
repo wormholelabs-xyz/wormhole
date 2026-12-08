@@ -6,3 +6,6 @@ name = "DamlLF"
 
 [[lean_lib]]
 name = "Generated"
+
+[[lean_lib]]
+name = "Differential"

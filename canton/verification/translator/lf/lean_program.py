@@ -617,7 +617,7 @@ class LeanProgram:
             module_name = f"{module_prefix}.Part{index:03d}"
             previous = f"import {module_prefix}.Part{index - 1:03d}" if index else "import DamlLF"
             header = [previous, "", "set_option autoImplicit false", "set_option linter.unusedVariables false", "set_option maxHeartbeats 4000000",
-                      "set_option maxRecDepth 100000", "", "noncomputable section", ""]
+                      "set_option maxRecDepth 100000", "", "section", ""]
             (output_dir / f"Part{index:03d}.lean").write_text("\n".join(header + lines + ["end", ""]))
             module_names.append(module_name)
         return module_names

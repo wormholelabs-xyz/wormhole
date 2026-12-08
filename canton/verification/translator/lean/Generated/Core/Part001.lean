@@ -5,7 +5,7 @@ set_option linter.unusedVariables false
 set_option maxHeartbeats 4000000
 set_option maxRecDepth 100000
 
-noncomputable section
+section
 
 mutual
 /-- Daml-LF value GHC.Classes:$$fEqInt -/
