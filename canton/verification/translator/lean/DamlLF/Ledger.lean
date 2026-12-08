@@ -266,6 +266,14 @@ def tryCatch {ρ : Type} (body : Update ρ) (handler : AnyException → M (Optio
     | .error (.arithmetic message) => recover ⟨arithmeticErrorTypeId, message⟩ (.arithmetic message)
     | .error failure => .error failure
 
+/-- A top-level submission: `update` runs with the `actAs` parties as authorizers. Failure leaves `state` unchanged. -/
+def runSubmission {α : Type} (actAs : List Party) (foreign : ForeignTable) (update : Update α) (state : LedgerState) :
+    M (α × LedgerState) :=
+  update ⟨actAs, foreign⟩ state
+
+/-- The foreign table with no instances: every interface value comes from a generated template. -/
+def noForeignInstances : ForeignTable := fun _ _ => none
+
 end Ledger
 
 end DamlLF
