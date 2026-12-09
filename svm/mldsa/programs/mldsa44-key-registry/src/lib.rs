@@ -178,7 +178,9 @@ fn prepare_published_key(
     let prepared_key = PreparedVerifyingKey::<false>::mut_from_bytes(prepared_bytes)
         .map_err(|_| KeyRegistryError::PreparedKeyStorageMisaligned)?;
     public_key.prepare_into(prepared_key);
-    PreparedKeyHeader::from_account_data_mut(header_bytes)?.set_state(PreparedKeyState::Ready);
+    header
+        .with_state(PreparedKeyState::Ready)
+        .write_to_account_data(header_bytes)?;
     Ok(())
 }
 
@@ -244,5 +246,5 @@ fn read_prepared_key_header(
     prepared_key_account: &AccountInfo,
 ) -> Result<PreparedKeyHeader, ProgramError> {
     let account_data = prepared_key_account.try_borrow_data()?;
-    Ok(*PreparedKeyHeader::from_account_data(&account_data)?)
+    Ok(PreparedKeyHeader::from_account_data(&account_data)?)
 }
