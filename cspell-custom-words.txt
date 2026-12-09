@@ -222,6 +222,7 @@ rustup
 sarif
 satoshi
 satoshis
+SBPF
 SECG
 secp
 SECQ
