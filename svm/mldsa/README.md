@@ -70,9 +70,9 @@ These numbers come from Mollusk with platform-tools v1.56 and SBPF v3.
 
 | Operation | Compute units | v1 transaction |
 |---|---:|---:|
-| Publish a key (`Allocate`, `Allocate`, `Prepare`) | 1,101,162 | 1,648 bytes |
-| Check one signature | 263,095 to 263,709 | 2,708 bytes |
-| Check 13 signatures, one in each transaction | 3,424,866 in total | 13 transactions |
+| Publish a key (`Allocate`, `Allocate`, `Prepare`) | 1,101,222 | 1,648 bytes |
+| Check one signature | 263,104 to 263,718 | 2,708 bytes |
+| Check 13 signatures, one in each transaction | 3,424,983 in total | 13 transactions |
 
 The cost of a signature check changes with the signature. Rent for one prepared-key account is about 0.1442 SOL. The program has no instruction that closes an account. If you allocate an account for an incorrect commitment, you cannot get its rent back.
 
