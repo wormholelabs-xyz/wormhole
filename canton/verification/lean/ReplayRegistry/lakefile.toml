@@ -1,0 +1,5 @@
+name = "ReplayRegistry"
+defaultTargets = ["ReplayRegistry"]
+
+[[lean_lib]]
+name = "ReplayRegistry"

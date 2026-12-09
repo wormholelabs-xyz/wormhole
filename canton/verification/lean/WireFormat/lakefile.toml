@@ -1,0 +1,5 @@
+name = "WireFormat"
+defaultTargets = ["WireFormat"]
+
+[[lean_lib]]
+name = "WireFormat"

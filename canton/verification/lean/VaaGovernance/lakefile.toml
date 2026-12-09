@@ -1,0 +1,10 @@
+name = "VaaGovernance"
+defaultTargets = ["VaaGovernance"]
+
+# Local sibling package: the Daml-transliterated parsers `parseVAA` and `parseGovernance` (P3, P4).
+[[require]]
+name = "WireFormat"
+path = "../WireFormat"
+
+[[lean_lib]]
+name = "VaaGovernance"
