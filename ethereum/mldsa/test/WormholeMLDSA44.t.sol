@@ -2,26 +2,9 @@
 pragma solidity ^0.8.25;
 
 import {Test, console} from "forge-std/Test.sol";
-import {WormholeMLDSA44Verifier} from "../src/WormholeMLDSA44Verifier.sol";
+import {MLDSA44Verifier} from "../vendor/fireblocks/src/MLDSA44Verifier.sol";
 import {MLDSA44KeyRegistry} from "../src/MLDSA44KeyRegistry.sol";
-
-/// Exposes the verifier's internal _verify() with any context, so the NIST and
-/// Wycheproof vectors can be checked. It is not deployed in production: the
-/// verifier has no room under EIP-170 for a second entry point.
-contract WormholeMLDSA44VerifierHarness is WormholeMLDSA44Verifier {
-    constructor(address f1600Helper) WormholeMLDSA44Verifier(f1600Helper) {}
-
-    /// FIPS 204 pure ML-DSA-44 with M' = 0x00 || len(context) || context || message.
-    function verifyWithContext(address pkBlob, bytes calldata context, bytes calldata message, bytes calldata signature)
-        external
-        view
-        returns (bool)
-    {
-        if (context.length > 255) return false;
-        // forge-lint: disable-next-line(unsafe-typecast,encode-packed-collision)
-        return _verify(pkBlob, abi.encodePacked(uint8(0), uint8(context.length), context, message), signature);
-    }
-}
+import {ISchemeVerifier} from "wormhole-core/interfaces/ISchemeVerifier.sol";
 
 contract WormholeMLDSA44Test is Test {
     // Fields in alphabetical order, as vm.parseJsonTypeArray requires.
@@ -33,6 +16,8 @@ contract WormholeMLDSA44Test is Test {
 
     struct Vector {
         bytes ctx;
+        // For Wormhole vectors, the VAA digest that msg was derived from; else empty
+        bytes digest;
         uint256 key;
         bytes msg;
         bytes sig;
@@ -41,20 +26,19 @@ contract WormholeMLDSA44Test is Test {
     }
 
     string constant KEY_TYPE = "Key(bytes32 blobSha256,bytes pk,bool publishable)";
-    string constant VECTOR_TYPE = "Vector(bytes ctx,uint256 key,bytes msg,bytes sig,string source,bool valid)";
+    string constant VECTOR_TYPE =
+        "Vector(bytes ctx,bytes digest,uint256 key,bytes msg,bytes sig,string source,bool valid)";
 
     uint256 constant EIP170_LIMIT = 24576;
     uint256 constant TX_GAS_CAP = 1 << 24; // EIP-7825
 
     address helper;
-    WormholeMLDSA44Verifier verifier;
-    WormholeMLDSA44VerifierHarness harness;
+    MLDSA44Verifier verifier;
     MLDSA44KeyRegistry registry;
 
     function setUp() public {
         helper = _deployRaw(vm.parseBytes(string.concat("0x", vm.readFile("vendor/fireblocks/helpers/f1600_170.hex"))));
-        verifier = new WormholeMLDSA44Verifier(helper);
-        harness = new WormholeMLDSA44VerifierHarness(helper);
+        verifier = new MLDSA44Verifier(helper);
         registry = new MLDSA44KeyRegistry(verifier, helper);
     }
 
@@ -86,14 +70,20 @@ contract WormholeMLDSA44Test is Test {
             assertEq(commitment, keccak256(keys[i].pk), "commitment");
             assertEq(sha256(blob.code), keys[i].blobSha256, "prepared key differs from prepare.py");
             assertEq(registry.preparedKey(commitment), blob, "lookup");
+            assertEq(registry.publicKey(commitment), keys[i].pk, "public key");
             blobs[i] = blob;
         }
     }
 
-    /// Reverting counts as not valid, as for the upstream verifier.
-    function _verifyWithContext(address blob, Vector memory v) internal view returns (bool) {
+    /// A valid Wormhole vector: a SchemeMLDSA44 signature of a VAA digest.
+    function _isWormholeVaa(Vector memory v) internal pure returns (bool) {
+        return v.valid && v.digest.length == 32;
+    }
+
+    /// Reverting counts as not valid, as the vendored interface specifies.
+    function _verify(address blob, Vector memory v) internal view returns (bool) {
         if (blob == address(0)) return false;
-        try harness.verifyWithContext(blob, v.ctx, v.msg, v.sig) returns (bool ok) {
+        try verifier.verify(blob, v.msg, v.sig) returns (bool ok) {
             return ok;
         } catch {
             return false;
@@ -105,33 +95,46 @@ contract WormholeMLDSA44Test is Test {
         _publishAll(keys);
     }
 
-    /// NIST ACVP, Wycheproof and Wormhole vectors, with their own contexts.
+    /// NIST ACVP, Wycheproof and Wormhole vectors with the empty context,
+    /// which is the only context the vendored verifier supports. Vectors with
+    /// other contexts still contribute their keys to the prepared-key checks.
     function test_vectors() public {
         (Key[] memory keys, Vector[] memory vectors) = _load();
         address[] memory blobs = _publishAll(keys);
+        uint256 checked;
         uint256 valid;
         for (uint256 i = 0; i < vectors.length; ++i) {
             Vector memory v = vectors[i];
-            assertEq(_verifyWithContext(blobs[v.key], v), v.valid, v.source);
+            if (v.ctx.length != 0) continue;
+            assertEq(_verify(blobs[v.key], v), v.valid, v.source);
+            ++checked;
             if (v.valid) ++valid;
         }
-        console.log("vectors checked:", vectors.length, "valid:", valid);
+        console.log("vectors checked:", checked, "valid:", valid);
+        console.log("skipped, non-empty context:", vectors.length - checked);
     }
 
-    /// The SchemeMLDSA44 entry points: registry.verify and verifier.verify.
+    /// The SchemeMLDSA44 entry point, through Core's verifier interface: the
+    /// registry checks a signature of keccak256(prefix || digest).
     function test_wormholeVectors() public {
         (Key[] memory keys, Vector[] memory vectors) = _load();
-        address[] memory blobs = _publishAll(keys);
+        _publishAll(keys);
         uint256 checked;
         for (uint256 i = 0; i < vectors.length; ++i) {
             Vector memory v = vectors[i];
-            if (keccak256(v.ctx) != keccak256("wormhole_vaa") || v.msg.length != 32) continue;
-            bytes32 digest = bytes32(v.msg);
-            assertEq(registry.verify(keccak256(keys[v.key].pk), digest, v.sig), v.valid, v.source);
-            assertEq(verifier.verify(blobs[v.key], digest, v.sig), v.valid, v.source);
+            if (v.digest.length != 32) continue;
+            assertEq(keccak256(abi.encodePacked(registry.VAA_DIGEST_PREFIX(), v.digest)), bytes32(v.msg), "message");
+            bytes32 commitment = keccak256(keys[v.key].pk);
+            assertEq(ISchemeVerifier(address(registry)).verify(commitment, bytes32(v.digest), v.sig), v.valid, v.source);
             ++checked;
         }
         assertGt(checked, 0);
+    }
+
+    function test_vaaDigestPrefix() public view {
+        // The same length as the other Guardian Signer prefixes (whitepaper 0009)
+        assertEq(registry.VAA_DIGEST_PREFIX(), bytes("vaa_digest_00000000000000000000000|"));
+        assertEq(registry.VAA_DIGEST_PREFIX().length, bytes("query_response_0000000000000000000|").length);
     }
 
     function test_publishIsIdempotent() public {
@@ -149,29 +152,49 @@ contract WormholeMLDSA44Test is Test {
         (Key[] memory keys, Vector[] memory vectors) = _load();
         for (uint256 i = 0; i < vectors.length; ++i) {
             Vector memory v = vectors[i];
-            if (!v.valid || keccak256(v.ctx) != keccak256("wormhole_vaa") || v.msg.length != 32) continue;
+            if (!_isWormholeVaa(v)) continue;
             bytes32 commitment = keccak256(keys[v.key].pk);
             assertEq(registry.preparedKey(commitment), address(0));
-            assertFalse(registry.verify(commitment, bytes32(v.msg), v.sig));
+            assertEq(registry.publicKey(commitment).length, 0);
+            assertFalse(registry.verify(commitment, bytes32(v.digest), v.sig));
             return;
         }
         revert("no valid wormhole vector");
+    }
+
+    function test_changedPublicKeyIsNotReturned() public {
+        (Key[] memory keys,) = _load();
+        bytes memory pk = keys[0].pk;
+        (bytes32 commitment,) = registry.publish(pk);
+        assertEq(registry.publicKey(commitment), pk);
+
+        // The CREATE2 address of the data contract holding 0x00 || pk
+        bytes memory initCode = abi.encodePacked(hex"61052180600c6000396000f3", uint8(0), pk);
+        address blob = address(
+            uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(registry), commitment, keccak256(initCode)))))
+        );
+        assertEq(blob.code, abi.encodePacked(uint8(0), pk));
+
+        bytes memory code = blob.code;
+        code[code.length - 1] ^= 0x01;
+        vm.etch(blob, code);
+        assertEq(registry.publicKey(commitment).length, 0);
     }
 
     function test_changedPreparedKeyIsNotUsed() public {
         (Key[] memory keys, Vector[] memory vectors) = _load();
         for (uint256 i = 0; i < vectors.length; ++i) {
             Vector memory v = vectors[i];
-            if (!v.valid || keccak256(v.ctx) != keccak256("wormhole_vaa") || v.msg.length != 32) continue;
+            if (!_isWormholeVaa(v)) continue;
             (bytes32 commitment, address blob) = registry.publish(keys[v.key].pk);
-            assertTrue(registry.verify(commitment, bytes32(v.msg), v.sig));
+            assertTrue(registry.verify(commitment, bytes32(v.digest), v.sig));
 
             // Replace the code at the prepared key's address with different code.
             bytes memory code = blob.code;
             code[code.length - 1] ^= 0x01;
             vm.etch(blob, code);
             assertEq(registry.preparedKey(commitment), address(0));
-            assertFalse(registry.verify(commitment, bytes32(v.msg), v.sig));
+            assertFalse(registry.verify(commitment, bytes32(v.digest), v.sig));
             return;
         }
         revert("no valid wormhole vector");
@@ -179,22 +202,15 @@ contract WormholeMLDSA44Test is Test {
 
     function test_rejectsWrongHelper() public {
         address wrong = _deployRaw(hex"00");
-        vm.expectRevert(WormholeMLDSA44Verifier.BadHelper.selector);
-        new WormholeMLDSA44Verifier(wrong);
+        vm.expectRevert(MLDSA44Verifier.BadHelper.selector);
+        new MLDSA44Verifier(wrong);
         vm.expectRevert(MLDSA44KeyRegistry.BadHelper.selector);
         new MLDSA44KeyRegistry(verifier, wrong);
-    }
-
-    function test_contextLongerThan255IsNotValid() public view {
-        (, Vector[] memory vectors) = _load();
-        Vector memory v = vectors[0];
-        assertFalse(harness.verifyWithContext(address(registry), new bytes(256), v.msg, v.sig));
     }
 
     function test_codeSizes() public view {
         console.log("verifier runtime bytes:", address(verifier).code.length);
         console.log("registry runtime bytes:", address(registry).code.length);
-        console.log("test harness runtime bytes:", address(harness).code.length);
         assertLe(address(verifier).code.length, EIP170_LIMIT, "verifier exceeds EIP-170");
         assertLe(address(registry).code.length, EIP170_LIMIT, "registry exceeds EIP-170");
     }
@@ -203,7 +219,7 @@ contract WormholeMLDSA44Test is Test {
         (Key[] memory keys, Vector[] memory vectors) = _load();
         for (uint256 i = 0; i < vectors.length; ++i) {
             Vector memory v = vectors[i];
-            if (!v.valid || keccak256(v.ctx) != keccak256("wormhole_vaa") || v.msg.length != 32) continue;
+            if (!_isWormholeVaa(v)) continue;
             bytes memory pk = keys[v.key].pk;
 
             uint256 g = gasleft();
@@ -211,12 +227,12 @@ contract WormholeMLDSA44Test is Test {
             uint256 publishGas = g - gasleft();
 
             g = gasleft();
-            bool ok = verifier.verify(blob, bytes32(v.msg), v.sig);
+            bool ok = verifier.verify(blob, v.msg, v.sig);
             uint256 verifyGas = g - gasleft();
             assertTrue(ok);
 
             g = gasleft();
-            ok = registry.verify(commitment, bytes32(v.msg), v.sig);
+            ok = registry.verify(commitment, bytes32(v.digest), v.sig);
             uint256 registryVerifyGas = g - gasleft();
             assertTrue(ok);
 
@@ -243,7 +259,7 @@ contract WormholeMLDSA44Test is Test {
             Vector memory v = vectors[i];
             if (!_startsWith(v.source, "wormhole: quorum:")) continue;
             (commitments[n],) = registry.publish(keys[v.key].pk);
-            digests[n] = bytes32(v.msg);
+            digests[n] = bytes32(v.digest);
             sigs[n] = v.sig;
             ++n;
         }
