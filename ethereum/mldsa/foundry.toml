@@ -6,7 +6,10 @@ test = "test"
 out = "out"
 cache_path = "cache"
 libs = ["../lib"]
-remappings = ["forge-std/=../lib/forge-std/src/"]
+# wormhole-core: the Core contracts, for the ISchemeVerifier interface the
+# registry implements.
+remappings = ["forge-std/=../lib/forge-std/src/", "wormhole-core/=../contracts/"]
+allow_paths = ["../contracts"]
 solc_version = "0.8.30"
 # Cancun is the oldest EVM version with mcopy, which the vendored code uses.
 evm_version = "cancun"

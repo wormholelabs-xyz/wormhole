@@ -53,11 +53,14 @@ def main():
             keys.append(pk)
         return key_index[pk]
 
-    def add(pk, ctx, msg, sig, valid, source):
+    # digest: for Wormhole vectors, the VAA digest that msg was derived from,
+    # to check through the registry's ISchemeVerifier interface; else empty.
+    def add(pk, ctx, msg, sig, valid, source, digest=b""):
         vectors.append(
             {
                 "key": key(pk),
                 "ctx": hx(ctx),
+                "digest": hx(digest),
                 "msg": hx(msg),
                 "sig": hx(sig),
                 "valid": valid,
@@ -92,15 +95,17 @@ def main():
                 "wycheproof tcId %d: %s" % (t["tcId"], t["comment"]),
             )
 
+    # Wormhole vectors all use the empty context.
     wh = json.load(open(args.wormhole))
     for t in wh["vectors"]:
         add(
             bytes.fromhex(wh["keys"][t["key"]][2:]),
-            bytes.fromhex(t["ctx"][2:]),
+            b"",
             bytes.fromhex(t["msg"][2:]),
             bytes.fromhex(t["sig"][2:]),
             t["valid"],
             "wormhole: " + t["comment"],
+            digest=bytes.fromhex(t["digest"][2:]),
         )
 
     out_keys = []

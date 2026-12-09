@@ -60,6 +60,41 @@ contract GovernanceStructs {
         uint16 newChainId;
     }
 
+    struct SchemeKeys {
+        uint8 schemeId;
+        // One commitment per guardian, in guardian index order
+        bytes32[] keyCommitments;
+    }
+
+    struct GuardianSetUpgradeV2 {
+        bytes32 module;
+        uint8 action;
+        uint16 chain;
+
+        uint32 newGuardianSetIndex;
+        uint8 numGuardians;
+        // In strictly ascending SchemeID order
+        SchemeKeys[] schemes;
+    }
+
+    struct SchemeVerifier {
+        uint8 schemeId;
+        bytes32 verifier;
+    }
+
+    struct SetVerificationPolicy {
+        bytes32 module;
+        uint8 action;
+        uint16 chain;
+
+        uint64 policyIndex;
+        // Bit n is SchemeID n
+        uint256 accepted;
+        uint256 required;
+        // In strictly ascending SchemeID order
+        SchemeVerifier[] verifiers;
+    }
+
     /// @dev Parse a contract upgrade (action 1) with minimal validation
     function parseContractUpgrade(bytes memory encodedUpgrade) public pure returns (ContractUpgrade memory cu) {
         uint index = 0;
@@ -179,5 +214,93 @@ contract GovernanceStructs {
         index += 2;
 
         require(encodedRecoverChainId.length == index, "invalid RecoverChainId");
+    }
+
+    /// @dev Parse a guardianSet upgrade v2 (action 6) with minimal validation
+    function parseGuardianSetUpgradeV2(bytes memory encodedUpgrade) public pure returns (GuardianSetUpgradeV2 memory gsu) {
+        uint index = 0;
+
+        gsu.module = encodedUpgrade.toBytes32(index);
+        index += 32;
+
+        gsu.action = encodedUpgrade.toUint8(index);
+        index += 1;
+
+        require(gsu.action == 6, "invalid GuardianSetUpgradeV2");
+
+        gsu.chain = encodedUpgrade.toUint16(index);
+        index += 2;
+
+        gsu.newGuardianSetIndex = encodedUpgrade.toUint32(index);
+        index += 4;
+
+        gsu.numGuardians = encodedUpgrade.toUint8(index);
+        index += 1;
+
+        gsu.schemes = new SchemeKeys[](encodedUpgrade.toUint8(index));
+        index += 1;
+
+        uint8 lastSchemeId = 0;
+        for (uint i = 0; i < gsu.schemes.length; i++) {
+            uint8 schemeId = encodedUpgrade.toUint8(index);
+            index += 1;
+
+            // Strictly ascending, which also excludes SchemeID 0
+            require(schemeId > lastSchemeId, "invalid GuardianSetUpgradeV2");
+            lastSchemeId = schemeId;
+
+            bytes32[] memory keyCommitments = new bytes32[](gsu.numGuardians);
+            for (uint j = 0; j < keyCommitments.length; j++) {
+                keyCommitments[j] = encodedUpgrade.toBytes32(index);
+                index += 32;
+            }
+
+            gsu.schemes[i] = SchemeKeys({schemeId: schemeId, keyCommitments: keyCommitments});
+        }
+
+        require(encodedUpgrade.length == index, "invalid GuardianSetUpgradeV2");
+    }
+
+    /// @dev Parse a setVerificationPolicy (action 7) with minimal validation
+    function parseSetVerificationPolicy(bytes memory encodedPolicy) public pure returns (SetVerificationPolicy memory svp) {
+        uint index = 0;
+
+        svp.module = encodedPolicy.toBytes32(index);
+        index += 32;
+
+        svp.action = encodedPolicy.toUint8(index);
+        index += 1;
+
+        require(svp.action == 7, "invalid SetVerificationPolicy");
+
+        svp.chain = encodedPolicy.toUint16(index);
+        index += 2;
+
+        svp.policyIndex = encodedPolicy.toUint64(index);
+        index += 8;
+
+        svp.accepted = encodedPolicy.toUint256(index);
+        index += 32;
+
+        svp.required = encodedPolicy.toUint256(index);
+        index += 32;
+
+        svp.verifiers = new SchemeVerifier[](encodedPolicy.toUint8(index));
+        index += 1;
+
+        uint8 lastSchemeId = 0;
+        for (uint i = 0; i < svp.verifiers.length; i++) {
+            uint8 schemeId = encodedPolicy.toUint8(index);
+            index += 1;
+
+            // Strictly ascending, which also excludes SchemeID 0
+            require(schemeId > lastSchemeId, "invalid SetVerificationPolicy");
+            lastSchemeId = schemeId;
+
+            svp.verifiers[i] = SchemeVerifier({schemeId: schemeId, verifier: encodedPolicy.toBytes32(index)});
+            index += 32;
+        }
+
+        require(encodedPolicy.length == index, "invalid SetVerificationPolicy");
     }
 }
