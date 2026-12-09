@@ -1,0 +1,44 @@
+[package]
+name = "wormhole-mldsa44-key-registry"
+description = "Prepared ML-DSA-44 keys stored by commitment, and SchemeMLDSA44 signature verification"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+no-entrypoint = []
+
+[dependencies]
+bytemuck = "=1.25.2"
+bytemuck_derive = "=1.12.0"
+solana-account-info = "=3.1.1"
+solana-address = { version = "=2.6.1", features = ["syscalls"] }
+solana-cpi = "=3.1.0"
+solana-keccak-hasher = "=3.1.0"
+solana-ml-dsa = "=0.1.0"
+solana-program-entrypoint = "=3.1.1"
+solana-program-error = "=3.0.1"
+solana-system-interface = { version = "=3.2.0", features = ["wincode"] }
+solana-sysvar = "=4.1.0"
+
+# Host builds derive PDAs and keccak256 in software; SBF uses the syscalls.
+[target.'cfg(not(target_os = "solana"))'.dependencies]
+solana-address = { version = "=2.6.1", features = ["curve25519"] }
+solana-keccak-hasher = { version = "=3.1.0", features = ["sha3"] }
+
+[dev-dependencies]
+mollusk-svm = "=0.15.1"
+serde_json = "=1.0.157"
+solana-account = "=4.3.2"
+solana-instruction = "=3.4.1"
+solana-keccak-hasher = { version = "=3.1.0", features = ["sha3"] }
+solana-message = { version = "=4.4.1", features = ["wincode"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(feature, values("custom-heap", "custom-panic"))'] }
