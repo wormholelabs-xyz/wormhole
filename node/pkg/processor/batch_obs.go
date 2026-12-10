@@ -55,6 +55,7 @@ func (p *Processor) handleBatch(ctx context.Context) error {
 }
 
 // publishBatch formats the set of observations into a gossip message, publishes it, and returns the message bytes.
+// A set larger than p2p.MaxObservationBatchBytes is split into several messages, and the last message is returned.
 func (p *Processor) publishBatch(observations []*gossipv1.Observation) []byte {
 	batchMsg := gossipv1.SignedObservationBatch{
 		Addr:         p.ourAddr.Bytes(),
@@ -62,6 +63,11 @@ func (p *Processor) publishBatch(observations []*gossipv1.Observation) []byte {
 	}
 
 	gossipMsg := gossipv1.GossipMessage{Message: &gossipv1.GossipMessage_SignedObservationBatch{SignedObservationBatch: &batchMsg}}
+	if len(observations) > 1 && proto.Size(&gossipMsg) > p2p.MaxObservationBatchBytes {
+		mid := len(observations) / 2 //nolint:mnd // Split the batch in halves.
+		_ = p.publishBatch(observations[:mid])
+		return p.publishBatch(observations[mid:])
+	}
 	msg, err := proto.Marshal(&gossipMsg)
 	if err != nil {
 		panic(err)

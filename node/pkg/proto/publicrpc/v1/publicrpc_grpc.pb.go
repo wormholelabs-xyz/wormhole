@@ -23,7 +23,11 @@ type PublicRPCServiceClient interface {
 	// The heartbeat value is null if no heartbeat has yet been received.
 	GetLastHeartbeats(ctx context.Context, in *GetLastHeartbeatsRequest, opts ...grpc.CallOption) (*GetLastHeartbeatsResponse, error)
 	GetSignedVAA(ctx context.Context, in *GetSignedVAARequest, opts ...grpc.CallOption) (*GetSignedVAAResponse, error)
+	// GetSignedVAAV2 returns the VAA v2 of a message, with the signature blocks of the requested schemes (whitepaper 0018).
+	GetSignedVAAV2(ctx context.Context, in *GetSignedVAAV2Request, opts ...grpc.CallOption) (*GetSignedVAAV2Response, error)
 	GetCurrentGuardianSet(ctx context.Context, in *GetCurrentGuardianSetRequest, opts ...grpc.CallOption) (*GetCurrentGuardianSetResponse, error)
+	// GetGuardianSet returns a guardian set known to the node by its index.
+	GetGuardianSet(ctx context.Context, in *GetGuardianSetRequest, opts ...grpc.CallOption) (*GetGuardianSetResponse, error)
 	GovernorGetAvailableNotionalByChain(ctx context.Context, in *GovernorGetAvailableNotionalByChainRequest, opts ...grpc.CallOption) (*GovernorGetAvailableNotionalByChainResponse, error)
 	GovernorGetEnqueuedVAAs(ctx context.Context, in *GovernorGetEnqueuedVAAsRequest, opts ...grpc.CallOption) (*GovernorGetEnqueuedVAAsResponse, error)
 	GovernorIsVAAEnqueued(ctx context.Context, in *GovernorIsVAAEnqueuedRequest, opts ...grpc.CallOption) (*GovernorIsVAAEnqueuedResponse, error)
@@ -60,9 +64,27 @@ func (c *publicRPCServiceClient) GetSignedVAA(ctx context.Context, in *GetSigned
 	return out, nil
 }
 
+func (c *publicRPCServiceClient) GetSignedVAAV2(ctx context.Context, in *GetSignedVAAV2Request, opts ...grpc.CallOption) (*GetSignedVAAV2Response, error) {
+	out := new(GetSignedVAAV2Response)
+	err := c.cc.Invoke(ctx, "/publicrpc.v1.PublicRPCService/GetSignedVAAV2", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *publicRPCServiceClient) GetCurrentGuardianSet(ctx context.Context, in *GetCurrentGuardianSetRequest, opts ...grpc.CallOption) (*GetCurrentGuardianSetResponse, error) {
 	out := new(GetCurrentGuardianSetResponse)
 	err := c.cc.Invoke(ctx, "/publicrpc.v1.PublicRPCService/GetCurrentGuardianSet", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *publicRPCServiceClient) GetGuardianSet(ctx context.Context, in *GetGuardianSetRequest, opts ...grpc.CallOption) (*GetGuardianSetResponse, error) {
+	out := new(GetGuardianSetResponse)
+	err := c.cc.Invoke(ctx, "/publicrpc.v1.PublicRPCService/GetGuardianSet", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +154,11 @@ type PublicRPCServiceServer interface {
 	// The heartbeat value is null if no heartbeat has yet been received.
 	GetLastHeartbeats(context.Context, *GetLastHeartbeatsRequest) (*GetLastHeartbeatsResponse, error)
 	GetSignedVAA(context.Context, *GetSignedVAARequest) (*GetSignedVAAResponse, error)
+	// GetSignedVAAV2 returns the VAA v2 of a message, with the signature blocks of the requested schemes (whitepaper 0018).
+	GetSignedVAAV2(context.Context, *GetSignedVAAV2Request) (*GetSignedVAAV2Response, error)
 	GetCurrentGuardianSet(context.Context, *GetCurrentGuardianSetRequest) (*GetCurrentGuardianSetResponse, error)
+	// GetGuardianSet returns a guardian set known to the node by its index.
+	GetGuardianSet(context.Context, *GetGuardianSetRequest) (*GetGuardianSetResponse, error)
 	GovernorGetAvailableNotionalByChain(context.Context, *GovernorGetAvailableNotionalByChainRequest) (*GovernorGetAvailableNotionalByChainResponse, error)
 	GovernorGetEnqueuedVAAs(context.Context, *GovernorGetEnqueuedVAAsRequest) (*GovernorGetEnqueuedVAAsResponse, error)
 	GovernorIsVAAEnqueued(context.Context, *GovernorIsVAAEnqueuedRequest) (*GovernorIsVAAEnqueuedResponse, error)
@@ -154,8 +180,14 @@ func (UnimplementedPublicRPCServiceServer) GetLastHeartbeats(context.Context, *G
 func (UnimplementedPublicRPCServiceServer) GetSignedVAA(context.Context, *GetSignedVAARequest) (*GetSignedVAAResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSignedVAA not implemented")
 }
+func (UnimplementedPublicRPCServiceServer) GetSignedVAAV2(context.Context, *GetSignedVAAV2Request) (*GetSignedVAAV2Response, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetSignedVAAV2 not implemented")
+}
 func (UnimplementedPublicRPCServiceServer) GetCurrentGuardianSet(context.Context, *GetCurrentGuardianSetRequest) (*GetCurrentGuardianSetResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetCurrentGuardianSet not implemented")
+}
+func (UnimplementedPublicRPCServiceServer) GetGuardianSet(context.Context, *GetGuardianSetRequest) (*GetGuardianSetResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetGuardianSet not implemented")
 }
 func (UnimplementedPublicRPCServiceServer) GovernorGetAvailableNotionalByChain(context.Context, *GovernorGetAvailableNotionalByChainRequest) (*GovernorGetAvailableNotionalByChainResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GovernorGetAvailableNotionalByChain not implemented")
@@ -224,6 +256,24 @@ func _PublicRPCService_GetSignedVAA_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PublicRPCService_GetSignedVAAV2_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSignedVAAV2Request)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PublicRPCServiceServer).GetSignedVAAV2(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/publicrpc.v1.PublicRPCService/GetSignedVAAV2",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PublicRPCServiceServer).GetSignedVAAV2(ctx, req.(*GetSignedVAAV2Request))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PublicRPCService_GetCurrentGuardianSet_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetCurrentGuardianSetRequest)
 	if err := dec(in); err != nil {
@@ -238,6 +288,24 @@ func _PublicRPCService_GetCurrentGuardianSet_Handler(srv interface{}, ctx contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PublicRPCServiceServer).GetCurrentGuardianSet(ctx, req.(*GetCurrentGuardianSetRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PublicRPCService_GetGuardianSet_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetGuardianSetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PublicRPCServiceServer).GetGuardianSet(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/publicrpc.v1.PublicRPCService/GetGuardianSet",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PublicRPCServiceServer).GetGuardianSet(ctx, req.(*GetGuardianSetRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -366,8 +434,16 @@ var PublicRPCService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _PublicRPCService_GetSignedVAA_Handler,
 		},
 		{
+			MethodName: "GetSignedVAAV2",
+			Handler:    _PublicRPCService_GetSignedVAAV2_Handler,
+		},
+		{
 			MethodName: "GetCurrentGuardianSet",
 			Handler:    _PublicRPCService_GetCurrentGuardianSet_Handler,
+		},
+		{
+			MethodName: "GetGuardianSet",
+			Handler:    _PublicRPCService_GetGuardianSet_Handler,
 		},
 		{
 			MethodName: "GovernorGetAvailableNotionalByChain",

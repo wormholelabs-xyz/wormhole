@@ -23,12 +23,16 @@ import (
 type (
 	// VAA is a verifiable action approval of the Wormhole protocol
 	VAA struct {
-		// Version of the VAA schema
+		// Version of the VAA schema: VAAVersion1 or VAAVersion2
 		Version uint8
 		// GuardianSetIndex is the index of the guardian set that signed this VAA
 		GuardianSetIndex uint32
-		// SignatureData is the signature of the guardian set
+		// Signatures are the secp256k1 signatures of a VAA v1. They are empty in a VAA v2, whose secp256k1
+		// signatures are in its SchemeSecp256k1 signature block (see Secp256k1Signatures).
 		Signatures []*Signature
+		// SignatureBlocks are the signature blocks of a VAA v2, one per scheme, in strictly ascending SchemeID
+		// order. They are empty in a VAA v1.
+		SignatureBlocks []*SignatureBlock
 
 		// Timestamp when the VAA was created
 		Timestamp time.Time
@@ -533,7 +537,7 @@ func Unmarshal(data []byte) (*VAA, error) {
 	v := &VAA{}
 
 	v.Version = data[0]
-	if v.Version != SupportedVAAVersion {
+	if v.Version != VAAVersion1 && v.Version != VAAVersion2 {
 		return nil, fmt.Errorf("unsupported VAA version: %d", v.Version)
 	}
 
@@ -541,6 +545,18 @@ func Unmarshal(data []byte) (*VAA, error) {
 
 	if err := binary.Read(reader, binary.BigEndian, &v.GuardianSetIndex); err != nil {
 		return nil, fmt.Errorf("failed to read guardian set index: %w", err)
+	}
+
+	if v.Version == VAAVersion2 {
+		blocks, err := readSignatureBlocks(reader)
+		if err != nil {
+			return nil, err
+		}
+		v.SignatureBlocks = blocks
+		if reader.Len() < minVAALength-6 {
+			return nil, fmt.Errorf("VAA is too short")
+		}
+		return UnmarshalBody(data, reader, v)
 	}
 
 	lenSignatures, er := reader.ReadByte()
@@ -693,8 +709,14 @@ func VerifyMessageSignature(prefix []byte, messageBody []byte, signatures *Signa
 //
 // WARNING: This function is not sufficient for validating a VAA as it does not consider
 // signature quorum. [VAA.Verify] should be used instead.
+//
+// For a VAA v2, only the SchemeSecp256k1 block is verified; blocks of other schemes are ignored.
 func (v *VAA) VerifySignatures(addresses []common.Address) bool {
-	return verifySignatures(v.SigningDigest().Bytes(), v.Signatures, addresses)
+	sigs, err := v.Secp256k1Signatures()
+	if err != nil {
+		return false
+	}
+	return verifySignatures(v.SigningDigest().Bytes(), sigs, addresses)
 }
 
 // Verify is a function on the VAA that takes a complete set of guardian keys as input and attempts certain checks with respect to this guardian.
@@ -704,19 +726,26 @@ func (v *VAA) VerifySignatures(addresses []common.Address) bool {
 // - If the guardian does not have or know its own guardian set keys, then the VAA cannot be verified.
 // - Quorum is calculated on the guardian set passed in and checks if the VAA has enough signatures.
 // - The signatures in the VAA is verified against the guardian set keys.
+//
+// For a VAA v2, only the SchemeSecp256k1 block is verified; blocks of other schemes are ignored and may be invalid.
 func (v *VAA) Verify(addresses []common.Address) error {
 	if addresses == nil {
 		return errors.New("no addresses were provided")
 	}
 
+	sigs, err := v.Secp256k1Signatures()
+	if err != nil {
+		return err
+	}
+
 	// Check if VAA doesn't have any signatures
-	if len(v.Signatures) == 0 {
+	if len(sigs) == 0 {
 		return errors.New("VAA was not signed")
 	}
 
 	// Verify VAA has enough signatures for quorum
 	quorum := CalculateQuorum(len(addresses))
-	if len(v.Signatures) < quorum {
+	if len(sigs) < quorum {
 		return errors.New("VAA did not have a quorum")
 	}
 
@@ -733,6 +762,20 @@ func (v *VAA) Marshal() ([]byte, error) {
 	buf := new(bytes.Buffer)
 	MustWrite(buf, binary.BigEndian, v.Version)
 	MustWrite(buf, binary.BigEndian, v.GuardianSetIndex)
+
+	if v.Version == VAAVersion2 {
+		if len(v.Signatures) != 0 {
+			return nil, errors.New("a VAA v2 carries its secp256k1 signatures in a signature block")
+		}
+		if err := writeSignatureBlocks(buf, v.SignatureBlocks); err != nil {
+			return nil, err
+		}
+		buf.Write(v.serializeBody())
+		return buf.Bytes(), nil
+	}
+	if len(v.SignatureBlocks) != 0 {
+		return nil, errors.New("only a VAA v2 carries signature blocks")
+	}
 
 	// Write signatures
 	MustWrite(buf, binary.BigEndian, uint8(len(v.Signatures))) // #nosec G115 -- There will never be 256 guardians

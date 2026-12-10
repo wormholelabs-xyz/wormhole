@@ -1,6 +1,6 @@
 module github.com/wormhole-foundation/wormhole/linters
 
-go 1.26.10
+go 1.27.5
 
 require (
 	github.com/wormhole-foundation/wormhole/linters/rules/channelcheck v0.0.0

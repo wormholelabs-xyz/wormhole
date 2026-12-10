@@ -128,8 +128,18 @@ service PublicRPCService {
     option (google.api.http) = {get: "/v1/signed_vaa/{message_id.emitter_chain}/{message_id.emitter_address}/{message_id.sequence}"};
   }
 
+  // GetSignedVAAV2 returns the VAA v2 of a message, with the signature blocks of the requested schemes (whitepaper 0018).
+  rpc GetSignedVAAV2(GetSignedVAAV2Request) returns (GetSignedVAAV2Response) {
+    option (google.api.http) = {get: "/v2/signed_vaa/{message_id.emitter_chain}/{message_id.emitter_address}/{message_id.sequence}"};
+  }
+
   rpc GetCurrentGuardianSet(GetCurrentGuardianSetRequest) returns (GetCurrentGuardianSetResponse) {
     option (google.api.http) = {get: "/v1/guardianset/current"};
+  }
+
+  // GetGuardianSet returns a guardian set known to the node by its index.
+  rpc GetGuardianSet(GetGuardianSetRequest) returns (GetGuardianSetResponse) {
+    option (google.api.http) = {get: "/v1/guardianset/index/{index}"};
   }
 
   rpc GovernorGetAvailableNotionalByChain(GovernorGetAvailableNotionalByChainRequest) returns (GovernorGetAvailableNotionalByChainResponse) {
@@ -167,6 +177,18 @@ message GetSignedVAAResponse {
   bytes vaa_bytes = 1;
 }
 
+message GetSignedVAAV2Request {
+  MessageID message_id = 1;
+  // Optional comma-separated decimal SchemeIDs, e.g. "1,2". The VAA contains only these schemes' blocks, in ascending
+  // order. If empty, the VAA contains every scheme that has reached quorum.
+  string schemes = 2;
+}
+
+message GetSignedVAAV2Response {
+  // The VAA v2.
+  bytes vaa_bytes = 1;
+}
+
 message GetLastHeartbeatsRequest {}
 
 message GetLastHeartbeatsResponse {
@@ -188,9 +210,23 @@ message GetLastHeartbeatsResponse {
   repeated Entry entries = 1;
 }
 
-message GetCurrentGuardianSetRequest {}
+message GetCurrentGuardianSetRequest {
+  // Optional comma-separated decimal SchemeIDs, e.g. "1,2", to limit the schemes returned. If empty, all are returned.
+  string schemes = 1;
+}
+
+message GetGuardianSetRequest {
+  // Guardian set index.
+  uint32 index = 1;
+  // Optional comma-separated decimal SchemeIDs, e.g. "1,2", to limit the schemes returned. If empty, all are returned.
+  string schemes = 2;
+}
 
 message GetCurrentGuardianSetResponse {
+  GuardianSet guardian_set = 1;
+}
+
+message GetGuardianSetResponse {
   GuardianSet guardian_set = 1;
 }
 
@@ -199,6 +235,19 @@ message GuardianSet {
   uint32 index = 1;
   // List of guardian addresses as human-readable hex-encoded (leading 0x) addresses.
   repeated string addresses = 2;
+  // Key commitments and public keys for each scheme of a set from a GuardianSetUpgradeV2, in ascending SchemeID order
+  // (whitepaper 0018). Empty for sets from the original guardian set upgrade.
+  repeated GuardianSetScheme schemes = 3;
+}
+
+message GuardianSetScheme {
+  // SchemeID, e.g. 1 for secp256k1 or 2 for ML-DSA-44.
+  uint32 scheme_id = 1;
+  // Hex-encoded (leading 0x) key commitments, in guardian index order.
+  repeated string commitments = 2;
+  // Hex-encoded (leading 0x) public keys, in guardian index order, each checked against its commitment. Empty
+  // strings for keys the node does not know.
+  repeated string public_keys = 3;
 }
 
 message GovernorGetAvailableNotionalByChainRequest {}

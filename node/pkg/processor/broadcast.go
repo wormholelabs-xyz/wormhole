@@ -38,14 +38,16 @@ func (p *Processor) broadcastSignature(
 	k *common.MessagePublication,
 	digest ethCommon.Hash,
 	signature []byte,
+	schemeSigs []*gossipv1.SchemeSignature,
 	shouldPublishImmediately bool,
 ) (ourObs *gossipv1.Observation, msg []byte) {
 	// Create the observation to either be submitted to the batch processor or published immediately.
 	ourObs = &gossipv1.Observation{
-		Hash:      digest.Bytes(),
-		Signature: signature,
-		TxHash:    k.TxID,
-		MessageId: messageID,
+		Hash:             digest.Bytes(),
+		Signature:        signature,
+		TxHash:           k.TxID,
+		MessageId:        messageID,
+		SchemeSignatures: schemeSigs,
 	}
 
 	if shouldPublishImmediately {
@@ -63,7 +65,8 @@ func (p *Processor) broadcastSignature(
 	return ourObs, msg
 }
 
-// broadcastSignedVAA broadcasts a VAA to the gossip network.
+// broadcastSignedVAA broadcasts a VAA to the gossip network. A VAA v2 is only broadcast once it has a post-quantum
+// block: its secp256k1 block is already broadcast as the VAA v1.
 func (p *Processor) broadcastSignedVAA(v *vaa.VAA) {
 	b, err := v.Marshal()
 	if err != nil {
@@ -87,7 +90,8 @@ func (p *Processor) broadcastSignedVAA(v *vaa.VAA) {
 		vaaPublishChannelOverflow.Inc()
 	}
 
-	if p.gatewayRelayer != nil {
+	// The gateway relayer submits VAA v1 to Wormchain.
+	if p.gatewayRelayer != nil && v.Version == vaa.VAAVersion1 {
 		p.gatewayRelayer.SubmitVAA(v)
 	}
 }
