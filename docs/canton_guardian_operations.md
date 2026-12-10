@@ -1,7 +1,7 @@
 # Canton Guardian Operations
 
 This document gives the operation responsibilities of a Wormhole guardian on the Canton Network.
-It is a draft. Items with the label **Open item**, or with an ID U1 to U5, need a decision before MainNet.
+It is a draft. Items with the label **Open item**, or with an open decision ID in Section 10.2, need a decision before MainNet.
 
 For the design of the Canton core bridge and watcher, refer to [`canton/README.md`](../canton/README.md).
 For the LocalNet rehearsal of each ceremony, refer to [`canton/localnet/README.md`](../canton/localnet/README.md).
@@ -36,7 +36,7 @@ For general guardian operation, refer to [`operations.md`](operations.md).
 
 Two guardian parties exist from genesis: `guardianGovernance` (`gg`) and `feeCustody`.
 Each guardian participant hosts the two parties. `feeCustody` is in the `gg` namespace.
-The proposed NTT custody deployment (decision U1) adds the party `nttCustody` in the `gg` namespace.
+The NTT custody deployment (decision U1, Section 10.1) adds the party `nttCustody` in the `gg` namespace.
 Each custody party copies the hosts, the confirmation threshold and the owner keys of `gg` (Section 7.4).
 This rule applies at all times, also after a hosting change or a key change (decision U6).
 `feeCustody` signs `CoreState`. Thus its hosts confirm each `PublishMessage`, each VAA check and each governance transaction.
@@ -468,7 +468,7 @@ To unvet a package is to remove the vetting of that package from your participan
 | Wormhole | `wormhole-core`, `ntt`, `token-cip0056` | Check the reproducible build. Then vet the exact package ID. |
 | Splice | Amulet and other Splice DARs | Follow the DSO schedule. The super validators set the minimum DAR versions. |
 | Splice token-standard interfaces | `splice-api-token-*` | Interface packages only. Vet the IDs that the Wormhole packages depend on. |
-| Third-party token registry | The registry of a lock/unlock deployment that `gg` takes custody for | Blocked by decision U1 (Section 10). |
+| Third-party token registry | The registry of a lock/unlock deployment that the guardian quorum takes custody for. `nttCustody` owns the reserve. | Each guardian examines the registry code first. Its code runs with the authority of `nttCustody` (decision U1, Section 10.1). |
 
 Splice Amulet code runs with the authority of `feeCustody`.
 The core bridge charges message fees in Amulet, and `feeCustody` receives the fees.
@@ -1221,7 +1221,7 @@ Monitor the holdings of `feeCustody` for other instruments.
 
 **Operator compromise.** The operator is a signatory of no contract after genesis.
 A compromised onboarding fee admin can set the registration fee and the replay root claim fee.
-Each fee stays in the range 0 to `maxOnboardingFee`.
+Each fee stays in the range 1 to `maxOnboardingFee`.
 It cannot change the message fee, a guardian set, an `Emitter`, a replay node or a governance result.
 Replace the admin with the emergency ceremony (Section 7.9).
 
@@ -1787,20 +1787,20 @@ The Canton core has no payload limit, as on the other core bridges.
 
 ### 10.1 Decisions
 
-**U1: `gg` custody of third-party token registries.**
+**U1: custody of third-party token registries. Decided: the dedicated party `nttCustody`.**
 NTT lets the guardian quorum accept custody of a lock/unlock deployment.
-After that, `gg` is the sender in transfers on the third-party registry.
-Thus the registry code runs with the authority of `gg`.
-The NTT red-team finding F1 shows that such a registry can mint other `gg` tokens.
-It can also move other holdings that `gg` owns.
+The NTT red-team finding F1 showed the risk of `gg` custody.
+With `gg` as the sender on a third-party registry, the registry code ran with the authority of `gg`.
+Such a registry could mint other `gg` tokens and move other holdings that `gg` owns.
 Message fees are not `gg` holdings: `feeCustody` holds them (decision U5).
-The proposed fixes are:
 
-- A dedicated custody party, separate from the `gg` mint authority.
-- A separate mint authority party, or a `CoinFactory` that a second party also signs.
-- An allowlist of registry templates for quorum custody.
+The decision is a dedicated custody party.
+`nttCustody` owns each quorum-held reserve, and `gg` never owns a reserve.
+NTT implements this decision (`NttManager.reserveCustodian`).
+The owner accepts the residual risk: a vetted registry can move each holding of `nttCustody`.
+This includes the reserves of other quorum-held deployments (NTT `REDTEAM.md`, F1).
 
-Until a decision, do not vet a third-party registry package for `gg` custody.
+Each guardian examines a third-party registry package before its participant vets it for quorum custody.
 
 The LocalNet rehearsal of the dedicated custody party:
 
@@ -1881,7 +1881,6 @@ Until a decision, use the one-id procedure in Section 6.7, and do not set the re
 | Persistent offset for the watcher | 8.4 |
 | Check of the inbound rate limits of each peer chain | 9.1 |
 | F4: expiry of idle Canton Coin custody pots | 9.2 |
-| U1: `gg` custody of third-party token registries | 10.1 |
 | U4: owner key threshold of `nttCustody` and `feeCustody` | 10.1 |
 | U5: fee payer of NTT paths where `gg` pays, before any fee above 0 | 7.8, 10.1 |
 | Owner key rotation of a party that holds reserves | 7.4 |
@@ -1899,6 +1898,7 @@ Until a decision, use the one-id procedure in Section 6.7, and do not set the re
 | Guardian set rotation to three guardians | Passed on LocalNet, with the below-quorum rejection (Section 7.3). |
 | Guardian set expiry boundary | The check compares whole seconds, `now <= expiry`, as on EVM (Section 7.3). |
 | `TxID` on different participants | The `TxID` is the update ID, the same on each participant (Section 8.1). |
+| U1: custody of third-party token registries | NTT uses the dedicated party `nttCustody`. `gg` never owns a reserve. The owner accepts the residual risk of a shared custody pool (Section 10.1). |
 | U2: emitter address uniqueness against a compromised operator | `gg` is the only signatory of `EmitterRegistry` and a signatory of each `Emitter` (Section 7.2). |
 | Operator dependency | Each Wormhole function runs with the operator participant disconnected. LocalNet, `gg_operator_independence.sh` (Section 7.10). |
 | Confirmation threshold of a multi-host `gg` | The devnet setup script requires a majority of the hosts (Section 4.1). |

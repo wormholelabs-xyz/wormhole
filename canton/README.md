@@ -207,8 +207,10 @@ Daml package name: `wormhole-core` (the `core` package). Module layout under
 | `Wormhole.Core.Bytes`       | byte/hex helpers, big-endian integer (de)serialization      |
 | `Wormhole.Core.VAA`         | VAA struct, parser, digest, signature/quorum verification   |
 | `Wormhole.Core.GuardianSet` | guardian-set representation and expiry                      |
-| `Wormhole.Core.State`       | the `CoreState` singleton + `EmitterRegistry` and `Emitter` |
-| `Wormhole.Core.Governance`  | governance packet parsing and the governance choices        |
+| `Wormhole.Core.State`       | `CoreState` (VAA checks and the governance choices), `EmitterRegistry`, `ReplayRootRegistry`, `Emitter`, `FeeWithdrawalAuthorization` |
+| `Wormhole.Core.Governance`  | governance packet parsing                                   |
+| `Wormhole.Core.Fees`        | CIP-0056 fee charging and `FeeChargeAuthorityScope`         |
+| `Wormhole.Core.Replay`      | replay tries: `ReplayNode` and `GuardianGovernanceReplayNode` |
 | `Wormhole.Core.Setup`       | initialization (`setup`)                                    |
 
 ### 4.1 `CoreState` — the singleton
@@ -229,11 +231,19 @@ template CoreState
     genesisGuardianSetIndex : Int       -- guardian set index of the first genesis; genesis-fixed
   where
     signatory guardianGovernance, feeRecipient
-    ensure feeRecipient /= guardianGovernance
-      && checkGuardianSetsAreConsistent guardianSetIndex guardianSets
-      && Map.size guardianSets <= maxStoredGuardianSets
-      && guardianSetIndex >= genesisGuardianSetIndex
-      && checkGenesisStateHasEveryGuardianKey genesisGuardianSetIndex guardianSetIndex guardianSets
+    ensure and
+      [ feeRecipient /= guardianGovernance
+      , feeInstrument.admin /= guardianGovernance
+      , feeInstrument.admin /= feeRecipient
+      , messageFee >= 0
+      , all checkTimestampFitsUint32 (optionalToList messageFeeGovernanceTimestampSeconds)
+      , checkGuardianSetsAreConsistent guardianSetIndex guardianSets
+      , checkHexValueIsWellFormed governanceContract
+      , Map.size guardianSets <= maxStoredGuardianSets
+      , checkGuardianSetIndexFitsUint32 genesisGuardianSetIndex
+      , guardianSetIndex >= genesisGuardianSetIndex
+      , checkGenesisStateHasEveryGuardianKey genesisGuardianSetIndex guardianSetIndex guardianSets
+      ]
 ```
 
 **Genesis guardian set index.** Genesis installs the guardian set at the live
