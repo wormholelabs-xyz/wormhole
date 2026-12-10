@@ -95,6 +95,9 @@ var (
 	ActionCoreSetMessageFee  GovernanceAction = 3
 	ActionCoreTransferFees   GovernanceAction = 4
 	ActionCoreRecoverChainId GovernanceAction = 5
+	// See whitepaper 0018 (Post-Quantum Cryptography)
+	ActionGuardianSetUpgradeV2      GovernanceAction = 6
+	ActionCoreSetVerificationPolicy GovernanceAction = 7
 
 	// Wormchain cosmwasm/middleware governance actions
 	ActionStoreCode                      GovernanceAction = 1

@@ -54,6 +54,11 @@ type GuardianSet struct {
 	// On-chain set index
 	Index uint32
 
+	// Schemes are the set's key commitments, and full public keys where known, for each scheme of a set from a
+	// GuardianSetUpgradeV2 (see whitepaper 0018). It is empty for sets from the original Guardian Set upgrade, which
+	// only have Keys. Every set has secp256k1 Keys: the node identifies Guardians by their address.
+	Schemes map[vaa.SchemeID]*SchemeKeys
+
 	// quorum value for this set of keys
 	quorum int
 
@@ -74,11 +79,27 @@ func NewGuardianSet(keys []common.Address, index uint32) *GuardianSet {
 		keyMap[key] = idx
 	}
 	return &GuardianSet{
-		Keys:   keys,
-		Index:  index,
-		quorum: vaa.CalculateQuorum(len(keys)),
-		keyMap: keyMap,
+		Keys:    keys,
+		Index:   index,
+		Schemes: map[vaa.SchemeID]*SchemeKeys{},
+		quorum:  vaa.CalculateQuorum(len(keys)),
+		keyMap:  keyMap,
 	}
+}
+
+// NewGuardianSetWithSchemes returns a Guardian Set from a GuardianSetUpgradeV2. Every scheme must have one commitment
+// per Guardian in keys.
+func NewGuardianSetWithSchemes(keys []common.Address, index uint32, schemes map[vaa.SchemeID]*SchemeKeys) (*GuardianSet, error) {
+	for s, k := range schemes {
+		if k == nil || len(k.Commitments) != len(keys) {
+			return nil, fmt.Errorf("%s keys do not match the guardian set size %d", s, len(keys))
+		}
+	}
+	gs := NewGuardianSet(keys, index)
+	for s, k := range schemes {
+		gs.Schemes[s] = k
+	}
+	return gs, nil
 }
 
 func (g *GuardianSet) KeysAsHexStrings() []string {
@@ -113,6 +134,9 @@ type GuardianSetState struct {
 	mu      sync.Mutex
 	current *GuardianSet
 
+	// byIndex holds the latest version of every guardian set seen since startup, by index.
+	byIndex map[uint32]*GuardianSet
+
 	// Last heartbeat message received per guardian per p2p node. Maintained
 	// across guardian set updates - these values don't change.
 	lastHeartbeats map[common.Address]map[peer.ID]*gossipv1.Heartbeat
@@ -137,6 +161,10 @@ func (st *GuardianSetState) Set(set *GuardianSet) {
 	defer st.mu.Unlock()
 
 	st.current = set
+	if st.byIndex == nil {
+		st.byIndex = map[uint32]*GuardianSet{}
+	}
+	st.byIndex[set.Index] = set
 }
 
 func (st *GuardianSetState) Get() *GuardianSet {
@@ -144,6 +172,14 @@ func (st *GuardianSetState) Get() *GuardianSet {
 	defer st.mu.Unlock()
 
 	return st.current
+}
+
+// GetByIndex returns the guardian set with the given index if it has been seen since startup, or nil.
+func (st *GuardianSetState) GetByIndex(index uint32) *GuardianSet {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	return st.byIndex[index]
 }
 
 // LastHeartbeat returns the most recent heartbeat message received for

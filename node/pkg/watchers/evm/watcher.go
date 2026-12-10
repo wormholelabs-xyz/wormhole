@@ -130,6 +130,12 @@ type (
 
 		// 0 is a valid guardian set, so we need a nil value here
 		currentGuardianSet *uint32
+		// currentSchemesComplete is whether every post-quantum key of the current guardian set is known.
+		currentSchemesComplete bool
+		// currentSchemesState is the schemesState of the last guardian set sent on setC.
+		currentSchemesState string
+		// mldsa44Registry is the MLDSA44KeyRegistry that ML-DSA-44 public keys are read from, if set.
+		mldsa44Registry *eth_common.Address
 
 		// Interface to the chain specific ethereum library.
 		ethConn connectors.Connector
@@ -582,21 +588,54 @@ func (w *Watcher) fetchAndUpdateGuardianSet(
 
 	queryLatency.WithLabelValues(w.networkName, "get_guardian_set").Observe(time.Since(msm).Seconds())
 
-	if w.currentGuardianSet != nil && *(w.currentGuardianSet) == idx {
+	// A known set is fetched again until the keys of its post-quantum schemes are complete, since ML-DSA-44 public keys
+	// are published to the registry after the set is upgraded.
+	if w.currentGuardianSet != nil && *(w.currentGuardianSet) == idx && (w.currentSchemesComplete || w.setC == nil) {
 		return nil
 	}
 
-	w.logger.Info("updated guardian set found", zap.Any("value", gs), zap.Uint32("index", idx))
+	newSet := common.NewGuardianSet(gs.Keys, idx)
+	schemesComplete := true
+	if w.setC != nil {
+		schemes, err := fetchGuardianSetSchemes(timeout, ethConn, w.contract, w.mldsa44Registry, idx, gs.Keys)
+		if err != nil {
+			// The guardian set is still used for secp256k1. Its schemes are fetched again on the next poll.
+			w.logger.Error("failed to fetch guardian set schemes", zap.Uint32("index", idx), zap.Error(err))
+			schemesComplete = false
+		} else if len(schemes) > 0 {
+			schemesComplete = schemesCompleteFor(schemes)
+			withSchemes, err := common.NewGuardianSetWithSchemes(gs.Keys, idx, schemes)
+			if err != nil {
+				w.logger.Error("invalid guardian set schemes", zap.Uint32("index", idx), zap.Error(err))
+				schemesComplete = false
+			} else {
+				newSet = withSchemes
+			}
+		}
+		if w.currentGuardianSet != nil && *(w.currentGuardianSet) == idx && schemesState(newSet) == w.currentSchemesState {
+			// Nothing new for this set yet.
+			return nil
+		}
+	}
+
+	w.logger.Info("updated guardian set found",
+		zap.Any("value", gs),
+		zap.Uint32("index", idx),
+		zap.Int("schemes", len(newSet.Schemes)),
+		zap.Bool("schemesComplete", schemesComplete),
+	)
 
 	if w.setC != nil {
 		select {
-		case w.setC <- common.NewGuardianSet(gs.Keys, idx): //nolint:channelcheck // Shutdown is safe. Should block until consumable or context is closed.
+		case w.setC <- newSet: //nolint:channelcheck // Shutdown is safe. Should block until consumable or context is closed.
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
 
 	w.currentGuardianSet = &idx
+	w.currentSchemesComplete = schemesComplete
+	w.currentSchemesState = schemesState(newSet)
 
 	return nil
 }

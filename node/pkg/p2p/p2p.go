@@ -52,6 +52,11 @@ const TESTNET_BOOTSTRAP_DHI = 350
 // MaxObservationBatchSize is the maximum number of observations that will fit in a single `SignedObservationBatch` message.
 const MaxObservationBatchSize = 4000
 
+// MaxObservationBatchBytes is the maximum marshaled size of a `SignedObservationBatch` that a node sends, below libp2p's
+// default maximum message size of 1 MiB. Observations with post-quantum signatures are over 2.4 KB each, so far fewer
+// than MaxObservationBatchSize fit.
+const MaxObservationBatchBytes = 900 * 1024
+
 // MaxObservationBatchDelay is the longest we will wait before publishing any queued up observations.
 const MaxObservationBatchDelay = time.Second
 
@@ -731,11 +736,16 @@ func Run(params *RunParams) func(ctx context.Context) error {
 					if err != nil {
 						panic(err)
 					}
+					schemeSigs, err := guardiansigner.SignWithSchemes(ctx, params.guardianSigner, digest.Bytes())
+					if err != nil {
+						panic(err)
+					}
 
 					sObsv := &gossipv1.SignedDelegateObservation{
 						DelegateObservation: msg,
 						Signature:           sig,
 						GuardianAddr:        ethcrypto.PubkeyToAddress(params.guardianSigner.PublicKey(ctx)).Bytes(),
+						SchemeSignatures:    schemeSigs,
 					}
 
 					envelope := &gossipv1.GossipMessage{
@@ -765,11 +775,16 @@ func Run(params *RunParams) func(ctx context.Context) error {
 					if err != nil {
 						panic(err)
 					}
+					schemeSigs, err := guardiansigner.SignWithSchemes(ctx, params.guardianSigner, digest.Bytes())
+					if err != nil {
+						panic(err)
+					}
 
 					sBroadcast := &gossipv1.SignedDelegateSignaturesBroadcast{
-						Broadcast:    msg,
-						Signature:    sig,
-						GuardianAddr: ethcrypto.PubkeyToAddress(params.guardianSigner.PublicKey(ctx)).Bytes(),
+						Broadcast:        msg,
+						Signature:        sig,
+						GuardianAddr:     ethcrypto.PubkeyToAddress(params.guardianSigner.PublicKey(ctx)).Bytes(),
+						SchemeSignatures: schemeSigs,
 					}
 
 					envelope := &gossipv1.GossipMessage{
@@ -880,11 +895,16 @@ func Run(params *RunParams) func(ctx context.Context) error {
 					if err != nil {
 						panic(err)
 					}
+					schemeSigs, err := guardiansigner.SignWithSchemes(ctx, params.guardianSigner, digest.Bytes())
+					if err != nil {
+						panic(err)
+					}
 
 					sReq := &gossipv1.SignedObservationRequest{
 						ObservationRequest: b,
 						Signature:          sig,
 						GuardianAddr:       ethcrypto.PubkeyToAddress(params.guardianSigner.PublicKey(ctx)).Bytes(),
+						SchemeSignatures:   schemeSigs,
 					}
 
 					envelope := &gossipv1.GossipMessage{
@@ -1465,11 +1485,16 @@ func createSignedHeartbeat(ctx context.Context, guardianSigner guardiansigner.Gu
 	if err != nil {
 		panic(err)
 	}
+	schemeSigs, err := guardiansigner.SignWithSchemes(ctx, guardianSigner, digest.Bytes())
+	if err != nil {
+		panic(err)
+	}
 
 	return &gossipv1.SignedHeartbeat{
-		Heartbeat:    b,
-		Signature:    sig,
-		GuardianAddr: ourAddr.Bytes(),
+		Heartbeat:        b,
+		Signature:        sig,
+		GuardianAddr:     ourAddr.Bytes(),
+		SchemeSignatures: schemeSigs,
 	}
 }
 
@@ -1500,6 +1525,12 @@ func processSignedHeartbeat(from peer.ID, s *gossipv1.SignedHeartbeat, gs *commo
 	signerAddr := eth_common.BytesToAddress(ethcrypto.Keccak256(pubKey[1:])[12:])
 	if pk != signerAddr && !disableVerify {
 		return nil, fmt.Errorf("invalid signer: %v", signerAddr)
+	}
+
+	if ok && !disableVerify {
+		if err = gs.VerifyGossipSchemeSignatures(idx, digest.Bytes(), s.SchemeSignatures); err != nil {
+			return nil, fmt.Errorf("invalid heartbeat: %w", err)
+		}
 	}
 
 	var h gossipv1.Heartbeat
@@ -1610,6 +1641,10 @@ func processSignedObservationRequest(s *gossipv1.SignedObservationRequest, gs *c
 		return nil, fmt.Errorf("invalid signer: %v", signerAddr)
 	}
 
+	if err = gs.VerifyGossipSchemeSignatures(idx, digest.Bytes(), s.SchemeSignatures); err != nil {
+		return nil, fmt.Errorf("invalid observation request: %w", err)
+	}
+
 	var h gossipv1.ObservationRequest
 	err = proto.Unmarshal(s.ObservationRequest, &h)
 	if err != nil {
@@ -1649,6 +1684,10 @@ func processSignedDelegateObservation(d *gossipv1.SignedDelegateObservation, gs 
 	signerAddr := eth_common.BytesToAddress(ethcrypto.Keccak256(pubKey[1:])[12:])
 	if pk != signerAddr {
 		return nil, fmt.Errorf("invalid signer: %v", signerAddr)
+	}
+
+	if err = gs.VerifyGossipSchemeSignatures(idx, digest.Bytes(), d.SchemeSignatures); err != nil {
+		return nil, fmt.Errorf("invalid delegate observation: %w", err)
 	}
 
 	var h gossipv1.DelegateObservation
@@ -1700,12 +1739,15 @@ func expandBroadcastToSignedDelegateObservations(broadcast *gossipv1.DelegateSig
 		// Verify the delegate signature over the reconstructed bytes.
 		claimedAddr := eth_common.BytesToAddress(sig.GuardianAddr)
 
+		claimedIndex := -1
 		if gs != nil {
-			if _, ok := gs.KeyIndex(claimedAddr); !ok {
+			idx, ok := gs.KeyIndex(claimedAddr)
+			if !ok {
 				logger.Warn("broadcast delegate signature from address not in guardian set",
 					zap.String("addr", claimedAddr.Hex()))
 				continue
 			}
+			claimedIndex = idx
 		}
 
 		digest := signedDelegateObservationDigest(b)
@@ -1722,11 +1764,19 @@ func expandBroadcastToSignedDelegateObservations(broadcast *gossipv1.DelegateSig
 				zap.String("recovered", signerAddr.Hex()))
 			continue
 		}
+		if gs != nil {
+			if err := gs.VerifyGossipSchemeSignatures(claimedIndex, digest.Bytes(), sig.SchemeSignatures); err != nil {
+				logger.Warn("broadcast delegate signature failed post-quantum verification",
+					zap.String("addr", claimedAddr.Hex()), zap.Error(err))
+				continue
+			}
+		}
 
 		result = append(result, &gossipv1.SignedDelegateObservation{
 			DelegateObservation: b,
 			Signature:           sig.Signature,
 			GuardianAddr:        sig.GuardianAddr,
+			SchemeSignatures:    sig.SchemeSignatures,
 		})
 	}
 	return result
@@ -1755,6 +1805,10 @@ func processSignedDelegateSignaturesBroadcast(s *gossipv1.SignedDelegateSignatur
 	signerAddr := eth_common.BytesToAddress(ethcrypto.Keccak256(pubKey[1:])[12:])
 	if pk != signerAddr {
 		return nil, fmt.Errorf("invalid signer: %v", signerAddr)
+	}
+
+	if err = gs.VerifyGossipSchemeSignatures(idx, digest.Bytes(), s.SchemeSignatures); err != nil {
+		return nil, fmt.Errorf("invalid delegate signatures broadcast: %w", err)
 	}
 
 	var h gossipv1.DelegateSignaturesBroadcast

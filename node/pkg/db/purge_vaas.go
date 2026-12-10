@@ -38,8 +38,11 @@ func (d *Database) PurgeVaas(prefix VAAID, oldestTime time.Time, logOnly bool) (
 					numDeleted++
 					if !logOnly {
 						if err := d.db.Update(func(txn *badger.Txn) error {
-							err := txn.Delete(key)
-							return err
+							if err := txn.Delete(key); err != nil {
+								return err
+							}
+							// Also delete the message's VAA v2, if any.
+							return txn.Delete(VaaIDFromVAA(v).V2Bytes())
 						}); err != nil {
 							return fmt.Errorf("failed to delete vaa for key [%v]: %w", key, err)
 						}

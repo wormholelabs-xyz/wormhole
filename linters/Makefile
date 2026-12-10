@@ -1,7 +1,7 @@
 # Pin by commit hash rather than tag, so a re-pointed/malleable tag can't change
 # what we build. Keep the trailing comment's tag in sync with the hash and with
 # the `version:` field in .custom-gcl.yml.
-GOLANGCI_LINT_HASH ?= c0d3ddc9cf3faa61a4e378e879ece580256d76e5 # v2.12.2
+GOLANGCI_LINT_HASH ?= 4142a21e995c290ebc506d2009f7d12be660f01d # v2.16.0
 
 BIN_DIR := bin
 

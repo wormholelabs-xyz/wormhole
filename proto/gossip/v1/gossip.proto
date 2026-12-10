@@ -32,6 +32,20 @@ message SignedHeartbeat {
   // This is already contained in Heartbeat, however, we want to verify
   // the payload before we deserialize it.
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
+}
+
+// SchemeSignature is a guardian's signature with one signature scheme other
+// than secp256k1, whose signature is carried in the message's `signature`
+// field (see whitepaper 0018). It signs the same keccak256(prefix || data)
+// digest as the secp256k1 signature, or, in an Observation, the scheme's
+// signing digest of the VAA digest.
+message SchemeSignature {
+  // SchemeID of the signature, e.g. 2 for ML-DSA-44.
+  uint32 scheme_id = 1;
+  bytes signature = 2;
 }
 
 // P2P gossip heartbeats for network introspection purposes.
@@ -97,6 +111,9 @@ message SignedObservationRequest {
   // Signature
   bytes signature = 2;
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 message ObservationRequest {
@@ -115,6 +132,9 @@ message SignedChainGovernorConfig {
 
   // Guardian address that signed this payload (truncated Eth address).
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 message ChainGovernorConfig {
@@ -148,6 +168,9 @@ message SignedChainGovernorStatus {
 
   // Guardian address that signed this payload (truncated Eth address).
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 message ChainGovernorStatus {
@@ -201,6 +224,7 @@ message SignedObservationBatch {
   bytes addr = 1;
   // The set of observations in this batch. Note that the default max message size in libp2p before fragmentation is 1MB.
   // If we limit this array to 4000 entries, that gives us a marshaled message size of 800K, which is safely below that limit.
+  // Observations with post-quantum signatures are much larger, so senders also limit a batch's marshaled size.
   repeated Observation observations = 2;
 }
 
@@ -216,6 +240,9 @@ message Observation {
   // Message ID (chain/emitter/seq) for this observation.
   // Optional, included for observability.
   string message_id = 4;
+  // Signatures with the guardian's other schemes, each of the scheme's signing
+  // digest of the hash (see whitepaper 0018).
+  repeated SchemeSignature scheme_signatures = 5;
 }
 
 message SignedDelegateObservation {
@@ -227,6 +254,9 @@ message SignedDelegateObservation {
 
   // Guardian pubkey as truncated eth address.
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 // DelegateObservation contains all the fields necessary for a Guardian in the current Guardian Set to reconstruct the VAA body.
@@ -332,6 +362,9 @@ message DelegateSignature {
   // DelegateObservation from the common fields in DelegateSignaturesBroadcast plus the
   // per-signature guardian_addr and sent_timestamp.
   bytes signature = 3;
+
+  // Original signatures from the delegated guardian with its other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 // SignedDelegateSignaturesBroadcast wraps a DelegateSignaturesBroadcast with a Guardian's signature.
@@ -345,6 +378,9 @@ message SignedDelegateSignaturesBroadcast {
 
   // Guardian pubkey as truncated eth address.
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 // A SignedManagerTransaction wraps a ManagerTransaction with guardian authentication.

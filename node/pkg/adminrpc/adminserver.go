@@ -962,6 +962,10 @@ func GovMsgToVaa(message *nodev1.GovernanceMessage, currentSetIndex uint32, time
 	switch payload := message.Payload.(type) {
 	case *nodev1.GovernanceMessage_GuardianSet:
 		v, err = adminGuardianSetUpdateToVAA(payload.GuardianSet, timestamp, currentSetIndex, message.Nonce, message.Sequence)
+	case *nodev1.GovernanceMessage_GuardianSetV2:
+		v, err = adminGuardianSetUpgradeV2ToVAA(payload.GuardianSetV2, timestamp, currentSetIndex, message.Nonce, message.Sequence)
+	case *nodev1.GovernanceMessage_CoreBridgeSetVerificationPolicy:
+		v, err = adminCoreBridgeSetVerificationPolicyToVAA(payload.CoreBridgeSetVerificationPolicy, timestamp, currentSetIndex, message.Nonce, message.Sequence)
 	case *nodev1.GovernanceMessage_ContractUpgrade:
 		v, err = adminContractUpgradeToVAA(payload.ContractUpgrade, timestamp, currentSetIndex, message.Nonce, message.Sequence)
 	case *nodev1.GovernanceMessage_BridgeRegisterChain:

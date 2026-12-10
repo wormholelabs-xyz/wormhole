@@ -173,6 +173,10 @@ message GovernanceMessage {
 
     // Set the pauser, freezer, and unpauser addresses on a token bridge (whitepaper 0003).
     BridgeSetPauserAddresses bridge_set_pauser_addresses = 35;
+
+    // Post-quantum cryptography (whitepaper 0018)
+    GuardianSetUpgradeV2 guardian_set_v2 = 36;
+    CoreBridgeSetVerificationPolicy core_bridge_set_verification_policy = 37;
   }
 }
 
@@ -194,6 +198,45 @@ message GuardianSetUpdate {
     string name = 2;
   };
   repeated Guardian guardians = 3;
+}
+
+// GuardianSetUpgradeV2 is a new guardian set with a key for each guardian in each signature scheme (whitepaper 0018).
+// The node computes each key commitment from the full public key. The new set's index is the current index plus one.
+message GuardianSetUpgradeV2 {
+  message Key {
+    // SchemeID of the key, e.g. 1 for secp256k1 or 2 for ML-DSA-44.
+    uint32 scheme_id = 1;
+    // Hex-encoded (with leading 0x) public key: the 65-byte uncompressed point (0x04 || X || Y) for secp256k1, or the
+    // 1,312-byte public key for ML-DSA-44.
+    string public_key = 2;
+  }
+  message Guardian {
+    // One key per scheme. Every guardian must have keys for the same schemes, which must include secp256k1.
+    repeated Key keys = 1;
+    // Optional descriptive name. Not stored on any chain, purely informational.
+    string name = 2;
+  }
+  repeated Guardian guardians = 1;
+}
+
+// CoreBridgeSetVerificationPolicy sets one chain's complete signature verification policy (whitepaper 0018).
+message CoreBridgeSetVerificationPolicy {
+  message Verifier {
+    // SchemeID verified by this verifier.
+    uint32 scheme_id = 1;
+    // Hex-encoded address of the verifier on the target chain, left-padded to 32 bytes.
+    string address = 2;
+  }
+  // ID of the target chain (uint16). Must not be 0.
+  uint32 chain_id = 1;
+  // Must be greater than the index of the last policy applied on the target chain.
+  uint64 policy_index = 2;
+  // SchemeIDs of the accepted schemes. Must not be empty.
+  repeated uint32 accepted_schemes = 3;
+  // SchemeIDs of the required schemes, which must be accepted.
+  repeated uint32 required_schemes = 4;
+  // One verifier for each accepted scheme that the target chain does not verify natively, in ascending SchemeID order.
+  repeated Verifier verifiers = 5;
 }
 
 // GuardianKey specifies the on-disk format for a node's guardian key.
