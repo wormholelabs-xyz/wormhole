@@ -57,7 +57,8 @@ fi
 
 first_signature="$(node "$KEY_TOOL" sign "$work_dir/owner.key" "$HASH_HEX")" || fail "sign exited non-zero"
 second_signature="$(node "$KEY_TOOL" sign "$work_dir/owner.key" "$HASH_HEX")" || fail "second sign exited non-zero"
-if [[ "$first_signature" =~ ^[0-9a-f]{$ML_DSA_65_SIGNATURE_HEX_CHARACTERS}$ ]]; then
+# POSIX regular expressions allow at most 255 repetitions: check the length and the characters apart.
+if [[ "${#first_signature}" -eq "$ML_DSA_65_SIGNATURE_HEX_CHARACTERS" && "$first_signature" =~ ^[0-9a-f]+$ ]]; then
   pass "sign prints exactly $ML_DSA_65_SIGNATURE_HEX_CHARACTERS lowercase hex characters"
 else
   fail "sign printed ${#first_signature} characters, expected $ML_DSA_65_SIGNATURE_HEX_CHARACTERS lowercase hex"

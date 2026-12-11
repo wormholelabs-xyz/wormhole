@@ -8,7 +8,7 @@
 // Usage: interactive_submit.js <json-api-url> <token-file> <submission-spec.json>
 // Spec: { commandId, actAs: [party], commands: [Command], disclosedContracts?: [DisclosedContract],
 //         synchronizerId?, packageIdSelectionPreference?: [packageId],
-//         signers: { <party>: [ { keyFile: <PKCS8 DER Ed25519 key>, fingerprint } ] },
+//         signers: { <party>: [ { keyFile: <PKCS8 DER ML-DSA-65 owner key or Ed25519 NTT admin key>, fingerprint } ] },
 //         awaitCompletion?: true }
 // Prints the committed transaction as JSON. On failure prints the API error and exits 1.
 // With awaitCompletion, executes asynchronously and prints the command completion instead,
@@ -21,9 +21,24 @@ const REQUEST_TIMEOUT_MS = 300000;
 const COMPLETION_POLL_MAX_ATTEMPTS = 180;
 const COMPLETION_STREAM_IDLE_TIMEOUT_MS = 5000;
 
-function signHashEd25519(keyFile, hashBytes) {
+// Owner keys of the guardian namespace are ML-DSA-65. The NTT admin parties are 1-of-1 Ed25519.
+const SIGNING_ALGORITHM_SPEC_BY_KEY_TYPE = {
+  ed25519: 'SIGNING_ALGORITHM_SPEC_ED25519',
+  'ml-dsa-65': 'SIGNING_ALGORITHM_SPEC_ML_DSA_65',
+};
+
+function signingAlgorithmSpecForKey(keyObject) {
+  const signingAlgorithmSpec = SIGNING_ALGORITHM_SPEC_BY_KEY_TYPE[keyObject.asymmetricKeyType];
+  if (signingAlgorithmSpec === undefined) {
+    throw new Error(`no Ledger API signing algorithm for key type ${keyObject.asymmetricKeyType}`);
+  }
+  return signingAlgorithmSpec;
+}
+
+// signHash: the signature of the hash and its Ledger API signing algorithm.
+function signHash(keyFile, hashBytes) {
   const privateKey = crypto.createPrivateKey({ key: fs.readFileSync(keyFile), format: 'der', type: 'pkcs8' });
-  return crypto.sign(null, hashBytes, privateKey);
+  return { signature: crypto.sign(null, hashBytes, privateKey), signingAlgorithmSpec: signingAlgorithmSpecForKey(privateKey) };
 }
 
 // LEDGER_EFFECTS keeps exercised events, so callers can read choice results such as the WormholeMessage.
@@ -106,12 +121,10 @@ async function main() {
 
   const partySignatures = Object.entries(spec.signers || {}).map(([party, partySigners]) => ({
     party,
-    signatures: partySigners.map((signer) => ({
-      format: 'SIGNATURE_FORMAT_CONCAT',
-      signature: signHashEd25519(signer.keyFile, hashBytes).toString('base64'),
-      signedBy: signer.fingerprint,
-      signingAlgorithmSpec: 'SIGNING_ALGORITHM_SPEC_ED25519',
-    })),
+    signatures: partySigners.map((signer) => {
+      const { signature, signingAlgorithmSpec } = signHash(signer.keyFile, hashBytes);
+      return { format: 'SIGNATURE_FORMAT_CONCAT', signature: signature.toString('base64'), signedBy: signer.fingerprint, signingAlgorithmSpec };
+    }),
   }));
 
   const submissionId = `${spec.commandId}-${crypto.randomUUID()}`;
@@ -140,7 +153,11 @@ async function main() {
   process.stdout.write(JSON.stringify(executed.transaction) + '\n');
 }
 
-main().catch((error) => {
-  process.stderr.write(`${error.stack || error}\n`);
-  process.exit(1);
-});
+module.exports = { signingAlgorithmSpecForKey };
+
+if (require.main === module) {
+  main().catch((error) => {
+    process.stderr.write(`${error.stack || error}\n`);
+    process.exit(1);
+  });
+}

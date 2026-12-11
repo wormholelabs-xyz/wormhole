@@ -82,10 +82,8 @@ preparedStep match {
       case Some(signatures) => signatures.getOrElse(calculatedHashHex, stop(s"the owner signatures file has no signature of $calculatedHashHex"))
       case None => runOwnerSigner(calculatedHashHex)
     }
-    check(signatureHex.matches(s"^[0-9a-f]{${ed25519SignatureLengthBytes * 2}}$$"),
-      s"the signature has ${signatureHex.length} characters, expected ${ed25519SignatureLengthBytes * 2} lowercase hex")
-    check(ownerSignatureIsValid(ownerKeyDer, calculatedHashBytes, hexToBytes(signatureHex, "signature")),
-      s"the signature is not a valid Ed25519 signature of $calculatedHashHex by your owner key ${ownerKey.fingerprint.toProtoPrimitive}")
+    check(ownerSignatureIsValid(ownerKeyDer, calculatedHashBytes, parseMlDsa65SignatureHex(signatureHex, "your owner key")),
+      s"the signature is not a valid ML-DSA-65 signature of $calculatedHashHex by your owner key ${ownerKey.fingerprint.toProtoPrimitive}")
     say(s"signed $calculatedHashHex with the owner key ${ownerKey.fingerprint.toProtoPrimitive}")
     writeNewTextFile(requiredEnvironmentVariable("RESPONSE_FILE"), Json.obj(
       "version" -> Json.fromInt(1),

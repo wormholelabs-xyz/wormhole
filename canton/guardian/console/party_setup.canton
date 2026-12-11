@@ -36,6 +36,7 @@ def checkedRequest(): (CeremonyRequest, PlanGuardian, Seq[(CeremonyTransaction, 
   val request = parseRequest(readJsonFile(requiredEnvironmentVariable("REQUEST_FILE"), "request"))
   checkPlanPolicy(request.plan)
   checkSynchronizerOfPlan(request.plan)
+  checkConnectedSynchronizerSupportsMlDsa65()
   val ownEntry = thisGuardian(request.plan)
   val transactions = checkRequestFollowsPlan(request)
   describePlan(request.plan)
@@ -49,6 +50,7 @@ def stepInfo(): Unit = {
   val (ownerKey, ownerKeyDer) = loadOwnerPublicKeyFile(requiredEnvironmentVariable("OWNER_PUBLIC_KEY_FILE"))
   check(participant.health.initialized(), "your participant is not initialized")
   val synchronizerText = logicalSynchronizerIdText
+  checkConnectedSynchronizerSupportsMlDsa65()
   check(ownerKey.fingerprint != participant.id.uid.namespace.fingerprint, "your owner key is the namespace key of your participant")
   say(s"participant ${participant.id.toProtoPrimitive}")
   say(s"owner key fingerprint ${ownerKey.fingerprint.toProtoPrimitive}")
@@ -166,6 +168,7 @@ def stepLoad(): Unit = {
   val request = parseRequest(readJsonFile(requiredEnvironmentVariable("REQUEST_FILE"), "request"))
   checkPlanPolicy(request.plan)
   checkSynchronizerOfPlan(request.plan)
+  checkConnectedSynchronizerSupportsMlDsa65()
   val transactions = checkRequestFollowsPlan(request)
   val responseFiles = requiredEnvironmentVariable("RESPONSE_FILES").split(",").toSeq.map(_.trim).filter(_.nonEmpty)
   // signaturesById: for each transaction id, the signatures of every response.

@@ -129,19 +129,20 @@ case "$step" in
     [[ ! -e "$result_file" ]] || die "$result_file exists: this genesis was executed"
     request_hash_hex="$(base64_to_hex "$(jq -r .preparedTransactionHash "$request_file")")"
     namespace_threshold="$(jq -er '.namespaceThreshold' "$PARTIES_FILE")"
-    signatures="[]"
+    # The signature list is about 60 KB at 13 signatures. It goes through files: Linux limits one argument to 128 KiB.
+    signatures_file="$SESSION_DIR/genesis-signatures.json"
+    printf '[]\n' > "$signatures_file"
     for response_file in "$@"; do
-      jq -e --arg hash "$request_hash_hex" --slurpfile parties "$PARTIES_FILE" 'keys == ["guardian", "hash", "ownerFingerprint", "signature", "version"]
-        and .version == 1 and .hash == $hash and (.signature | test("^[0-9a-f]{128}$"))
-        and (.ownerFingerprint as $fingerprint | $parties[0].ownerFingerprints | index($fingerprint) != null)' "$response_file" > /dev/null ||
-        die "$response_file is not a response for this request by an owner key of the namespace"
-      signatures="$(jq -c --arg signature "$(hex_to_base64 "$(jq -r .signature "$response_file")")" \
-        --arg signedBy "$(jq -r .ownerFingerprint "$response_file")" '. + [{format: "SIGNATURE_FORMAT_CONCAT", signature: $signature,
-          signedBy: $signedBy, signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519"}]' <<<"$signatures")"
+      check_genesis_response_shape "$response_file" "$request_hash_hex" "$PARTIES_FILE"
+      jq -c --slurpfile response "$response_file" --rawfile signature <(hex_to_base64 "$(jq -r .signature "$response_file")") \
+        '. + [{format: "SIGNATURE_FORMAT_CONCAT", signature: $signature, signedBy: $response[0].ownerFingerprint,
+          signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ML_DSA_65"}]' "$signatures_file" > "$signatures_file.next"
+      mv -f "$signatures_file.next" "$signatures_file"
     done
-    jq -e 'length == ([.[].signedBy] | unique | length)' <<<"$signatures" > /dev/null || die "two responses are of the same owner key"
-    [[ "$(jq length <<<"$signatures")" -ge "$namespace_threshold" ]] ||
-      die "$(jq length <<<"$signatures") responses, the namespace threshold is $namespace_threshold"
+    signatures="$(jq -c '{count: length, signers: [.[].signedBy]}' "$signatures_file")"
+    jq -e '.signers | length == (unique | length)' <<<"$signatures" > /dev/null || die "two responses are of the same owner key"
+    [[ "$(jq .count <<<"$signatures")" -ge "$namespace_threshold" ]] ||
+      die "$(jq .count <<<"$signatures") responses, the namespace threshold is $namespace_threshold"
     execute_at_epoch="$(jq -er '.executeAt | fromdateiso8601' "$request_file")" || die "the request has no valid executeAt"
     wait_seconds=$(( execute_at_epoch + EXECUTE_AFTER_SECONDS - $(date -u +%s) ))
     (( wait_seconds <= MAX_PREPARE_AHEAD_MINUTES * 60 )) || die "the execution time is more than $MAX_PREPARE_AHEAD_MINUTES minutes away"
@@ -160,12 +161,12 @@ case "$step" in
     fi
     # The three parties have the same owner keys, so each owner signature counts for each party.
     executed="$(api admin POST /v2/interactive-submission/executeAndWaitForTransaction "$(jq -n \
-      --arg prepared "$(jq -r .preparedTransaction "$request_file")" --arg hashingSchemeVersion "$(jq -r .hashingSchemeVersion "$request_file")" \
-      --arg submissionId "$(jq -r .commandId "$request_file")-execute" --arg user "$user_id" --argjson signatures "$signatures" \
+      --slurpfile request "$request_file" --arg hashingSchemeVersion "$(jq -r .hashingSchemeVersion "$request_file")" \
+      --arg submissionId "$(jq -r .commandId "$request_file")-execute" --arg user "$user_id" --slurpfile signatures "$signatures_file" \
       --arg gg "$GG_PARTY" --arg fee "$FEE_CUSTODY_PARTY" --arg ntt "$NTT_CUSTODY_PARTY" '{
-        preparedTransaction: $prepared, hashingSchemeVersion: $hashingSchemeVersion, submissionId: $submissionId, userId: $user,
+        preparedTransaction: $request[0].preparedTransaction, hashingSchemeVersion: $hashingSchemeVersion, submissionId: $submissionId, userId: $user,
         deduplicationPeriod: {Empty: {}},
-        partySignatures: {signatures: [$gg, $fee, $ntt | {party: ., signatures: $signatures}]},
+        partySignatures: {signatures: [$gg, $fee, $ntt | {party: ., signatures: $signatures[0]}]},
         transactionFormat: {transactionShape: "TRANSACTION_SHAPE_LEDGER_EFFECTS", eventFormat: {verbose: false, filtersByParty:
           {($gg): {cumulative: [{identifierFilter: {WildcardFilter: {value: {includeCreatedEventBlob: false}}}}]}}}}}')")" ||
       die "AcceptGenesis was rejected. The offer stays active: prepare and sign again."

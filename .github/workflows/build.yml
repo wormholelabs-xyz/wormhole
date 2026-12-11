@@ -281,6 +281,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # ML-DSA-65 owner keys: Node 24.7 or later has ML-DSA in its crypto module.
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: "24.22.1"
+
       - name: Run the emitter id scan table test
         run: bash canton/tools/emitter_id_scan_test.sh
 
@@ -320,8 +325,17 @@ jobs:
       - name: Run the T1 gateway core disclosure URL table test
         run: bash canton/localnet/test/gateway_t1_offline_lib_test.sh
 
-      - name: Run the guardian genesis parameter fee table test
+      - name: Run the guardian genesis parameter and response table test
         run: bash canton/guardian/test/genesis_lib_test.sh
+
+      - name: Run the guardian API request body table test
+        run: bash canton/guardian/test/api_request_body_test.sh
+
+      - name: Run the guardian key tool table test
+        run: bash canton/devnet/test/guardian_key_tool_test.sh
+
+      - name: Run the interactive submission signing algorithm table test
+        run: bash canton/localnet/test/interactive_submit_spec_test.sh
 
       # The canton image is pinned by digest in images.lock; the script checks the SHA-256 of the copied jar.
       - name: Copy the Canton console jar from the pinned canton image
@@ -329,7 +343,7 @@ jobs:
           CANTON_VENDOR_DIR: ${{ runner.temp }}/canton-vendor
         run: bash canton/localnet/console_jar_from_image.sh
 
-      # Java 21 of the runner image. Digital Asset tests Canton 3.7.3 on Java 21.
+      # Java 21 of the runner image. Digital Asset tests Canton 3.7.7 on Java 21.
       - name: Run the console script compile test
         env:
           CANTON_VENDOR_DIR: ${{ runner.temp }}/canton-vendor

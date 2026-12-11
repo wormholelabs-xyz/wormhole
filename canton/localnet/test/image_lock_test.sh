@@ -38,9 +38,9 @@ write_fixture() {
 readonly IMAGE_LOCK_CASES=(
   "all locked|unchanged|current|0|-"
   "tag only, no digest|postgres-tag-only|current|1|postgres:17 has no sha256 digest"
-  "digest not in images.lock|postgres-other-digest|current|1|postgres:18.6-trixie@$OTHER_DIGEST is not in images.lock"
+  "digest not in images.lock|postgres-other-digest|current|1|postgres:18.7-trixie@$OTHER_DIGEST is not in images.lock"
   "lock line not used|without-postgres|current|1|images.lock lists 8 images, compose resolves 7"
-  "bad digest length|postgres-short-digest|current|1|postgres:18.6-trixie@sha256:abc is not <repository>:<tag>@sha256:<64 hex>"
+  "bad digest length|postgres-short-digest|current|1|postgres:18.7-trixie@sha256:abc is not <repository>:<tag>@sha256:<64 hex>"
   "empty resolved list|empty|current|1|compose resolves no images"
   "malformed images.lock line|unchanged|two-columns|1|malformed images.lock line"
 )

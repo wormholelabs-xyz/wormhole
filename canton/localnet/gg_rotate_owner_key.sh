@@ -85,19 +85,6 @@ else
   fi
   node "$KEY_TOOL" generate "$GG_KEY_DIR/$new_owner" >/dev/null
 fi
-# Canton key fingerprint: multihash prefix 1220 + SHA-256 of 0x0000000C (hash purpose 12) + the raw
-# 32-byte Ed25519 key (the last 32 bytes of the DER SPKI).
-new_owner_fingerprint="1220$( (printf '\x00\x00\x00\x0c'; tail -c 32 "$GG_KEY_DIR/$new_owner.pub") | openssl dgst -sha256 -r | cut -d' ' -f1)"
-if [[ -f "$EXTRA_FINGERPRINTS" ]]; then
-  updated_fingerprints="$(jq -e --arg file "$GG_KEY_DIR/$new_owner.pub" --arg fp "$new_owner_fingerprint" \
-    'if type == "object" then .[$file] = $fp else error("not a JSON object") end' "$EXTRA_FINGERPRINTS")" \
-    || { echo "FAIL: $EXTRA_FINGERPRINTS is damaged. Fix or remove it, then rerun with --resume." >&2; exit 1; }
-else
-  updated_fingerprints="$(jq -n --arg file "$GG_KEY_DIR/$new_owner.pub" --arg fp "$new_owner_fingerprint" '{($file): $fp}')"
-fi
-fingerprints_temporary_file="$(mktemp "$EXTRA_FINGERPRINTS.XXXXXX")"
-printf '%s\n' "$updated_fingerprints" > "$fingerprints_temporary_file"
-mv -f "$fingerprints_temporary_file" "$EXTRA_FINGERPRINTS"
 
 # Load order: the custody parties (hold the reserves and the fees) first, guardianGovernance last.
 rotation_party_ids=()
@@ -117,8 +104,10 @@ owner_signer_argv() {
     jq -cn --arg tool "$KEY_TOOL" --arg key "$GG_KEY_DIR/$1.key" '["node", $tool, "sign", $key]'
   fi
 }
+added_owner_fingerprint_file="$gg_work_dir/added-owner-fingerprint.txt"
+rm -f "$added_owner_fingerprint_file"
 rotation_console_status=0
-GG_PARTY_ID="$GG_PARTY" GG_ROTATION_PARTY_IDS="$(IFS=,; echo "${rotation_party_ids[*]}")" \
+GG_ADDED_OWNER_FINGERPRINT_FILE="$added_owner_fingerprint_file" GG_PARTY_ID="$GG_PARTY" GG_ROTATION_PARTY_IDS="$(IFS=,; echo "${rotation_party_ids[*]}")" \
 GG_ROTATION_MODE="$rotation_mode" GG_ROTATION_SIGNED_TRANSACTIONS_FILE="$SIGNED_ROTATION_TRANSACTIONS" \
 GG_KEPT_OWNER_PUBKEY_1="$GG_KEY_DIR/$kept_owner_1.pub" GG_KEPT_OWNER_SIGN_ARGV_1="$(owner_signer_argv "$kept_owner_1")" \
 GG_KEPT_OWNER_PUBKEY_2="$GG_KEY_DIR/$kept_owner_2.pub" GG_KEPT_OWNER_SIGN_ARGV_2="$(owner_signer_argv "$kept_owner_2")" \
@@ -129,6 +118,23 @@ CANTON_CONSOLE_TIMEOUT_SECONDS="$ROTATION_CONSOLE_TIMEOUT_SECONDS" \
   "$LOCALNET_SCRIPT_DIR/console/gg_rotate_owner_key.canton" \
   > "$gg_work_dir/rotation.log" 2>&1 || rotation_console_status=$?
 grep -E '^ROTATION' "$gg_work_dir/rotation.log" || true
+# The console computes the fingerprint of the new owner key before the sign phase, so every later outcome has it.
+new_owner_fingerprint="$(cat "$added_owner_fingerprint_file" 2>/dev/null || true)"
+if [[ ! "$new_owner_fingerprint" =~ ^1220[0-9a-f]{64}$ ]]; then
+  echo "FAIL: the console did not write the fingerprint of $new_owner (status $rotation_console_status)" >&2
+  grep -E 'ERROR|error|Exception' "$gg_work_dir/rotation.log" | head -n 20 >&2
+  exit 1
+fi
+if [[ -f "$EXTRA_FINGERPRINTS" ]]; then
+  updated_fingerprints="$(jq -e --arg file "$GG_KEY_DIR/$new_owner.pub" --arg fp "$new_owner_fingerprint" \
+    'if type == "object" then .[$file] = $fp else error("not a JSON object") end' "$EXTRA_FINGERPRINTS")" \
+    || { echo "FAIL: $EXTRA_FINGERPRINTS is damaged. Fix or remove it, then rerun with --resume." >&2; exit 1; }
+else
+  updated_fingerprints="$(jq -n --arg file "$GG_KEY_DIR/$new_owner.pub" --arg fp "$new_owner_fingerprint" '{($file): $fp}')"
+fi
+fingerprints_temporary_file="$(mktemp "$EXTRA_FINGERPRINTS.XXXXXX")"
+printf '%s\n' "$updated_fingerprints" > "$fingerprints_temporary_file"
+mv -f "$fingerprints_temporary_file" "$EXTRA_FINGERPRINTS"
 recovery_command="$0 --resume $removed_owner $kept_owner_1 $kept_owner_2 $new_owner"
 if grep -q 'SAFETY STOP:' "$gg_work_dir/rotation.log" && ! grep -qxF 'ROTATION safety stop passed' "$gg_work_dir/rotation.log"; then
   echo "FAIL: safety stop before any change. $(grep -oE 'SAFETY STOP:.*' "$gg_work_dir/rotation.log" | head -n 1)" >&2

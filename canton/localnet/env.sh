@@ -5,9 +5,9 @@ LOCALNET_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$LOCALNET_SCRIPT_DIR/../.." && pwd)"
 
 # Splice release that DevNet and MainNet run (Canton 3.7.x).
-SPLICE_VERSION="0.10.2"
+SPLICE_VERSION="0.10.6"
 SPLICE_GIT_URL="https://github.com/hyperledger-labs/splice"
-SPLICE_GIT_COMMIT="e214318836feb7cee420dee33e85c7a6abbc7c04"
+SPLICE_GIT_COMMIT="ee9fc67451d55fef0eb2672d2b95ae1e0cd9f001"
 # Third-party checkout lives outside every repo.
 VENDOR_DIR="${CANTON_VENDOR_DIR:-$(cd "$REPO_ROOT/.." && pwd)/vendor}"
 SPLICE_CHECKOUT="$VENDOR_DIR/splice-$SPLICE_VERSION"
@@ -23,6 +23,9 @@ export HOST_BIND_IP="127.0.0.1"
 # http-list-max-elements-limit of each participant (compose.participant-list-limit.yaml) and --participant-list-limit
 # of the NTT flow service. The flow service requires 100000 or more.
 export PARTICIPANT_LIST_LIMIT=100000
+# Host port of the sequencer public API (compose.sequencer-public-api.yaml).
+export LOCALNET_SEQUENCER_PUBLIC_API_PORT=5008
+LOCALNET_SEQUENCER_PUBLIC_API_URL="http://127.0.0.1:$LOCALNET_SEQUENCER_PUBLIC_API_PORT"
 
 COMPOSE_PROJECT="canton-localnet"
 
@@ -37,6 +40,7 @@ LOCALNET_COMPOSE=(
   -f "$LOCALNET_DIR/resource-constraints.yaml"
   -f "$LOCALNET_SCRIPT_DIR/compose.digests.yaml"
   -f "$LOCALNET_SCRIPT_DIR/compose.participant-list-limit.yaml"
+  -f "$LOCALNET_SCRIPT_DIR/compose.sequencer-public-api.yaml"
   --profile sv
   --profile app-provider
   --profile app-user
@@ -89,8 +93,8 @@ write_auth_header_file() {
 LOCALNET_STATE_DIR="${LOCALNET_STATE_DIR:-$(cd "$REPO_ROOT/.." && pwd)/localnet-state}"
 
 # Canton console of the same release as the LocalNet `canton` image (copied out of the container).
-CANTON_RELEASE="3.7.3"
+CANTON_RELEASE="3.7.7"
 CANTON_CONSOLE_JAR="$VENDOR_DIR/canton-$CANTON_RELEASE/canton-open-source-$CANTON_RELEASE.jar"
-# SHA-256 of /app/lib/canton-open-source-3.7.3.jar in the canton image of images.lock.
-CANTON_CONSOLE_JAR_SHA256="3824a19207b7be4aed3120006e0d48bbd5452196ef1d8b77b2d5ec2f086a9528"
+# SHA-256 of /app/lib/canton-open-source-3.7.7.jar in the canton image of images.lock.
+CANTON_CONSOLE_JAR_SHA256="50d9a51ec57d6a357b057fe8be0e78516cfc6b9f8d2d64c189d23da69b69a5ab"
 CANTON_CONSOLE_CONFIG="${CANTON_CONSOLE_CONFIG:-$LOCALNET_SCRIPT_DIR/console/remote-participants.conf}"

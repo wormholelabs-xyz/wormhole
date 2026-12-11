@@ -96,14 +96,15 @@ namespace_party_signer_count() {
 namespace_party_signer_count guardianGovernance >/dev/null || exit 2
 
 # call_json_ledger_api <GET|POST> <path> [json-body]: one bounded JSON Ledger API call; fails on an HTTP error.
+# The body goes through stdin: Linux limits one argument to 128 KiB.
 call_json_ledger_api() {
   local method="$1" path="$2"
   if [ "${method}" = GET ]; then
     curl -sS --fail-with-body --max-time "${CURL_MAX_TIME_SECONDS}" --connect-timeout "${CURL_CONNECT_TIMEOUT_SECONDS}" \
       "${BASE_URL}${path}"
   else
-    curl -sS --fail-with-body --max-time "${CURL_MAX_TIME_SECONDS}" --connect-timeout "${CURL_CONNECT_TIMEOUT_SECONDS}" \
-      -X POST "${BASE_URL}${path}" -H 'Content-Type: application/json' -d "$3"
+    printf '%s' "$3" | curl -sS --fail-with-body --max-time "${CURL_MAX_TIME_SECONDS}" --connect-timeout "${CURL_CONNECT_TIMEOUT_SECONDS}" \
+      -X POST "${BASE_URL}${path}" -H 'Content-Type: application/json' --data-binary @-
   fi
 }
 
@@ -171,19 +172,20 @@ b64_to_hex() {
   python3 -c 'import sys, base64; sys.stdout.write(base64.b64decode(sys.argv[1]).hex())' "$1"
 }
 
-# namespace_party_signatures_json <hash-hex> <signer-count>: signatures of the first owner keys of the guardian
-# namespace. The three parties of the namespace have the same signing keys.
-namespace_party_signatures_json() {
-  local hash_hex="$1" signer_count="$2" signatures="[]" owner_position fingerprint public_key_file signature_hex
+# write_namespace_party_signatures <hash-hex> <signer-count> <output-file>: signatures of the first owner keys of the
+# guardian namespace, as a JSON array. The three parties of the namespace have the same signing keys.
+write_namespace_party_signatures() {
+  local hash_hex="$1" signer_count="$2" output_file="$3" owner_position fingerprint public_key_file signature_hex
+  printf '[]\n' > "${output_file}"
   for ((owner_position = 0; owner_position < signer_count; owner_position++)); do
     fingerprint="$(jq -er ".owners[${owner_position}].namespace" "${GG_ARTIFACTS_FILE}")"
     public_key_file="$(jq -er ".owners[${owner_position}].publicKeyFile" "${GG_ARTIFACTS_FILE}")"
     signature_hex="$(sign_hash "${public_key_file%.pub}.key" "${hash_hex}")"
-    signatures="$(jq --arg sig "$(hex_to_b64 "${signature_hex}")" --arg fp "${fingerprint}" \
-      '. + [{format: "SIGNATURE_FORMAT_CONCAT", signature: $sig, signedBy: $fp, signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519"}]' \
-      <<<"${signatures}")"
+    jq --arg sig "$(hex_to_b64 "${signature_hex}")" --arg fp "${fingerprint}" \
+      '. + [{format: "SIGNATURE_FORMAT_CONCAT", signature: $sig, signedBy: $fp, signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ML_DSA_65"}]' \
+      "${output_file}" > "${output_file}.next"
+    mv -f "${output_file}.next" "${output_file}"
   done
-  printf '%s' "${signatures}"
 }
 
 command_id="guardian-governance-genesis-accept-${MODE}-$$"
@@ -203,22 +205,26 @@ if [ "${#hash_hex}" -ne 64 ]; then
   echo "[genesis:${MODE}] prepared hash has ${#hash_hex} hex characters, expected 64" >&2
   exit 1
 fi
-party_signatures="$(jq -n \
-  --arg gg "${GG_PARTY}" --argjson ggSig "$(namespace_party_signatures_json "${hash_hex}" "$(namespace_party_signer_count guardianGovernance)")" \
-  --arg fee "${FEE_CUSTODY_PARTY}" --argjson feeSig "$(namespace_party_signatures_json "${hash_hex}" "$(namespace_party_signer_count feeCustody)")" \
-  --arg ntt "${NTT_CUSTODY_PARTY}" --argjson nttSig "$(namespace_party_signatures_json "${hash_hex}" "$(namespace_party_signer_count nttCustody)")" \
-  '{signatures: ([{party: $gg, signatures: $ggSig}, {party: $fee, signatures: $feeSig}, {party: $ntt, signatures: $nttSig}]
-     | map(select(.signatures | length > 0)))}')"
+signatures_dir="$(mktemp -d)"
+trap 'rm -rf "${signatures_dir}"' EXIT
+write_namespace_party_signatures "${hash_hex}" "$(namespace_party_signer_count guardianGovernance)" "${signatures_dir}/gg.json"
+write_namespace_party_signatures "${hash_hex}" "$(namespace_party_signer_count feeCustody)" "${signatures_dir}/fee.json"
+write_namespace_party_signatures "${hash_hex}" "$(namespace_party_signer_count nttCustody)" "${signatures_dir}/ntt.json"
+printf '%s' "${prepare_response}" > "${signatures_dir}/prepared.json"
+jq -n --arg gg "${GG_PARTY}" --slurpfile ggSig "${signatures_dir}/gg.json" \
+  --arg fee "${FEE_CUSTODY_PARTY}" --slurpfile feeSig "${signatures_dir}/fee.json" \
+  --arg ntt "${NTT_CUSTODY_PARTY}" --slurpfile nttSig "${signatures_dir}/ntt.json" \
+  --slurpfile prepared "${signatures_dir}/prepared.json" --arg submissionId "${command_id}-exec" --arg user "${USER_ID}" \
+  '{preparedTransaction: $prepared[0].preparedTransaction,
+    partySignatures: {signatures: ([{party: $gg, signatures: $ggSig[0]}, {party: $fee, signatures: $feeSig[0]},
+      {party: $ntt, signatures: $nttSig[0]}] | map(select(.signatures | length > 0)))},
+    submissionId: $submissionId, userId: $user, hashingSchemeVersion: $prepared[0].hashingSchemeVersion,
+    deduplicationPeriod: {Empty: {}}}' > "${signatures_dir}/execute-request.json"
 echo "[genesis:${MODE}] executing AcceptGenesis with $(namespace_party_signer_count guardianGovernance)/$(namespace_party_signer_count feeCustody)/$(namespace_party_signer_count nttCustody)-of-${GG_OWNER_COUNT} guardianGovernance/feeCustody/nttCustody signatures (threshold ${GG_THRESHOLD_VALUE})..." >&2
-execute_response_file="$(mktemp)"
-trap 'rm -f "${execute_response_file}"' EXIT
+execute_response_file="${signatures_dir}/execute-response.json"
 http_code="$(curl -s --max-time "${CURL_MAX_TIME_SECONDS}" --connect-timeout "${CURL_CONNECT_TIMEOUT_SECONDS}" \
   -o "${execute_response_file}" -w '%{http_code}' -X POST "${BASE_URL}/v2/interactive-submission/executeAndWait" \
-  -H 'Content-Type: application/json' -d "$(jq -n --arg prepared "$(jq -er .preparedTransaction <<<"${prepare_response}")" \
-    --argjson partySignatures "${party_signatures}" --arg submissionId "${command_id}-exec" --arg user "${USER_ID}" \
-    --arg hashingSchemeVersion "$(jq -er .hashingSchemeVersion <<<"${prepare_response}")" \
-    '{preparedTransaction: $prepared, partySignatures: $partySignatures, submissionId: $submissionId, userId: $user,
-      hashingSchemeVersion: $hashingSchemeVersion, deduplicationPeriod: {Empty: {}}}')")" || http_code="curl-failed"
+  -H 'Content-Type: application/json' --data-binary "@${signatures_dir}/execute-request.json")" || http_code="curl-failed"
 echo "[genesis:${MODE}] AcceptGenesis: HTTP ${http_code}" >&2
 cat "${execute_response_file}" >&2
 echo >&2
