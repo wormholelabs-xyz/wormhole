@@ -101,11 +101,12 @@ func TestCoreBridgeSetVerificationPolicyToVAA(t *testing.T) {
 	}
 
 	v, err := GovMsgToVaa(msg(&nodev1.CoreBridgeSetVerificationPolicy{
-		ChainId:         uint32(vaa.ChainIDSolana),
-		PolicyIndex:     2,
-		AcceptedSchemes: []uint32{1, 2},
-		RequiredSchemes: []uint32{2},
-		Verifiers:       []*nodev1.CoreBridgeSetVerificationPolicy_Verifier{{SchemeId: 2, Address: verifier}},
+		ChainId:                   uint32(vaa.ChainIDSolana),
+		PolicyIndex:               2,
+		AcceptedSchemes:           []uint32{1, 2},
+		RequiredSchemes:           []uint32{2},
+		GovernanceRequiredSchemes: []uint32{1},
+		Verifiers:                 []*nodev1.CoreBridgeSetVerificationPolicy_Verifier{{SchemeId: 2, Address: verifier}},
 	}), 4, time.Unix(1700000000, 0))
 	require.NoError(t, err)
 	body, err := vaa.DeserializeCoreSetVerificationPolicy(v.Payload)
@@ -114,16 +115,19 @@ func TestCoreBridgeSetVerificationPolicyToVAA(t *testing.T) {
 	require.Equal(t, uint64(2), body.PolicyIndex)
 	require.Equal(t, []vaa.SchemeID{vaa.SchemeSecp256k1, vaa.SchemeMLDSA44}, vaa.SchemesFromBitmap(body.Accepted))
 	require.Equal(t, []vaa.SchemeID{vaa.SchemeMLDSA44}, vaa.SchemesFromBitmap(body.Required))
+	require.Equal(t, []vaa.SchemeID{vaa.SchemeSecp256k1}, vaa.SchemesFromBitmap(body.GovernanceRequired))
 	require.Len(t, body.Verifiers, 1)
 	require.Equal(t, byte(0xab), body.Verifiers[0].Verifier[31])
 
 	for name, p := range map[string]*nodev1.CoreBridgeSetVerificationPolicy{
-		"no chain":            {AcceptedSchemes: []uint32{1}},
-		"chain too large":     {ChainId: 1 << 16, AcceptedSchemes: []uint32{1}},
-		"nothing accepted":    {ChainId: 1},
-		"required unaccepted": {ChainId: 1, AcceptedSchemes: []uint32{1}, RequiredSchemes: []uint32{2}},
-		"invalid scheme":      {ChainId: 1, AcceptedSchemes: []uint32{0}},
-		"bad verifier":        {ChainId: 1, AcceptedSchemes: []uint32{2}, Verifiers: []*nodev1.CoreBridgeSetVerificationPolicy_Verifier{{SchemeId: 2, Address: "zz"}}},
+		"no chain":                       {AcceptedSchemes: []uint32{1}},
+		"chain too large":                {ChainId: 1 << 16, AcceptedSchemes: []uint32{1}},
+		"nothing accepted":               {ChainId: 1},
+		"required unaccepted":            {ChainId: 1, AcceptedSchemes: []uint32{1}, RequiredSchemes: []uint32{2}},
+		"governance-required unaccepted": {ChainId: 1, AcceptedSchemes: []uint32{1}, GovernanceRequiredSchemes: []uint32{2}},
+		"invalid governance-required":    {ChainId: 1, AcceptedSchemes: []uint32{1}, GovernanceRequiredSchemes: []uint32{256}},
+		"invalid scheme":                 {ChainId: 1, AcceptedSchemes: []uint32{0}},
+		"bad verifier":                   {ChainId: 1, AcceptedSchemes: []uint32{2}, Verifiers: []*nodev1.CoreBridgeSetVerificationPolicy_Verifier{{SchemeId: 2, Address: "zz"}}},
 		"duplicate verifier": {ChainId: 1, AcceptedSchemes: []uint32{2}, Verifiers: []*nodev1.CoreBridgeSetVerificationPolicy_Verifier{
 			{SchemeId: 2, Address: verifier}, {SchemeId: 2, Address: verifier},
 		}},

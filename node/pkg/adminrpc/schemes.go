@@ -123,6 +123,10 @@ func adminCoreBridgeSetVerificationPolicyToVAA(req *nodev1.CoreBridgeSetVerifica
 	if err != nil {
 		return nil, fmt.Errorf("required schemes: %w", err)
 	}
+	governanceRequired, err := schemesFromUint32s(req.GovernanceRequiredSchemes)
+	if err != nil {
+		return nil, fmt.Errorf("governance-required schemes: %w", err)
+	}
 
 	verifiers := make([]vaa.SchemeVerifier, 0, len(req.Verifiers))
 	for _, v := range req.Verifiers {
@@ -141,9 +145,10 @@ func adminCoreBridgeSetVerificationPolicyToVAA(req *nodev1.CoreBridgeSetVerifica
 	body, err := vaa.BodyCoreSetVerificationPolicy{
 		ChainID:     vaa.ChainID(req.ChainId), // #nosec G115 -- checked above
 		PolicyIndex: req.PolicyIndex,
-		Accepted:    vaa.SchemeBitmap(accepted...),
-		Required:    vaa.SchemeBitmap(required...),
-		Verifiers:   verifiers,
+		Accepted:           vaa.SchemeBitmap(accepted...),
+		Required:           vaa.SchemeBitmap(required...),
+		GovernanceRequired: vaa.SchemeBitmap(governanceRequired...),
+		Verifiers:          verifiers,
 	}.Serialize()
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize governance body: %w", err)
