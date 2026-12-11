@@ -1,0 +1,161 @@
+-- | 'RetireEmitter': the owner archives its 'Emitter'. 'EmitterRegistry.nextId' only increases, so each
+-- later registration gets a new address and starts a new sequence.
+module Test.TestRetireEmitter where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Either (isRight)
+import DA.Foldable (forA_)
+import DA.List (unique)
+import DA.Optional (fromSome, isNone, isSome)
+import Wormhole.Core.Bytes
+import Wormhole.Core.State
+import Test.TestCore (publishVia, registerEmitter, setupWithPartyLabel)
+import Test.TestRedTeamCore (checkAttackFailedWith)
+
+-- | Message id of a 'WormholeMessage': (emitter address, sequence).
+messageIdOf : WormholeMessage -> (EmitterAddress, Int)
+messageIdOf message = (emitterAddressFor message.registrar message.owner message.emitterId, message.sequence)
+
+retireEmitterAs : Party -> ContractId Emitter -> EmitterAddress -> Script ()
+retireEmitterAs owner emitterCid emitterAddressToRetire = submit owner do
+  exerciseCmd emitterCid RetireEmitter with emitterAddressToRetire
+
+tryRetireEmitterAs : Party -> Disclosure -> ContractId Emitter -> EmitterAddress -> Script (Either SubmitError ())
+tryRetireEmitterAs submitter emitterDisclosure emitterCid emitterAddressToRetire =
+  trySubmit (actAs submitter <> disclose emitterDisclosure) do
+    exerciseCmd emitterCid RetireEmitter with emitterAddressToRetire
+
+-- | The owner retires its emitter; the 'Emitter' is archived and the registry is unchanged.
+testOwnerRetiresEmitter : Script ()
+testOwnerRetiresEmitter = do
+  (guardianGovernance, _) <- setupWithPartyLabel "-retire" None
+  owner <- allocateParty "RetiringOwner"
+  emitterCid <- registerEmitter guardianGovernance owner
+  Some emitter <- queryContractId owner emitterCid
+  [(_, registryBeforeRetire)] <- query @EmitterRegistry guardianGovernance
+
+  retireEmitterAs owner emitterCid emitter.emitterAddress
+
+  retiredEmitter <- queryContractId owner emitterCid
+  assertMsg "retired Emitter is still active for the owner" (isNone retiredEmitter)
+  retiredEmitterSeenByGuardianGovernance <- queryContractId guardianGovernance emitterCid
+  assertMsg "retired Emitter is still active for guardianGovernance" (isNone retiredEmitterSeenByGuardianGovernance)
+  [(_, registryAfterRetire)] <- query @EmitterRegistry guardianGovernance
+  registryAfterRetire.nextId === registryBeforeRetire.nextId
+  ownerEmitters <- query @Emitter owner
+  ownerEmitters === []
+
+-- | After retirement a new registration gets the next id and another address, and a direct create
+-- without guardianGovernance fails.
+testRetiredEmitterAddressIsNeverRegisteredAgain : Script ()
+testRetiredEmitterAddressIsNeverRegisteredAgain = do
+  (guardianGovernance, _) <- setupWithPartyLabel "-reregister" None
+  owner <- allocateParty "ReRegisteringOwner"
+  [(registryCidBeforeRegistration, _)] <- query @EmitterRegistry guardianGovernance
+  retiredEmitterCid <- registerEmitter guardianGovernance owner
+  Some retiredEmitter <- queryContractId owner retiredEmitterCid
+  retireEmitterAs owner retiredEmitterCid retiredEmitter.emitterAddress
+
+  reregisteredEmitterCid <- registerEmitter guardianGovernance owner
+  Some reregisteredEmitter <- queryContractId owner reregisteredEmitterCid
+  reregisteredEmitter.owner === owner
+  reregisteredEmitter.emitterId === retiredEmitter.emitterId + 1
+  assertMsg "re-registration gave the retired address" (reregisteredEmitter.emitterAddress /= retiredEmitter.emitterAddress)
+  reregisteredEmitter.sequence === 0
+
+  -- The registry that issued the retired id is archived; it cannot issue that id again.
+  staleRegistry <- queryContractId guardianGovernance registryCidBeforeRegistration
+  assertMsg "the registry that issued the retired id is still active" (isNone staleRegistry)
+
+  directCreateResult <- trySubmit owner do
+    createCmd retiredEmitter
+  checkAttackFailedWith "owner recreates the retired Emitter without guardianGovernance" "requires authorizers" directCreateResult
+
+-- | Only the owner retires. A retirement by guardianGovernance, the other signatory, fails, as does
+-- one by a party that holds the disclosure.
+testRetireEmitterNeedsTheOwner : Script ()
+testRetireEmitterNeedsTheOwner = do
+  (guardianGovernance, _) <- setupWithPartyLabel "-retire-owner" None
+  owner <- allocateParty "RetireOwner"
+  stranger <- allocateParty "RetireStranger"
+  emitterCid <- registerEmitter guardianGovernance owner
+  Some emitter <- queryContractId owner emitterCid
+  emitterDisclosure <- fromSome <$> queryDisclosure owner emitterCid
+  let nonOwners =
+        [ ("guardianGovernance", guardianGovernance)
+        , ("a stranger with the disclosure", stranger)
+        ]
+  forA_ nonOwners \(nonOwnerName, nonOwner) -> do
+    retireResult <- tryRetireEmitterAs nonOwner emitterDisclosure emitterCid emitter.emitterAddress
+    checkAttackFailedWith (nonOwnerName <> " retires the Emitter") "requires authorizers" retireResult
+    emitterAfterAttempt <- queryContractId owner emitterCid
+    assertMsg (nonOwnerName <> ": the Emitter is not active after a refused retirement") (isSome emitterAfterAttempt)
+
+  ownerRetireResult <- tryRetireEmitterAs owner emitterDisclosure emitterCid emitter.emitterAddress
+  assertMsg ("the owner retirement failed: " <> show ownerRetireResult) (isRight ownerRetireResult)
+
+-- | The owner names the address it retires; a cid of another address is refused and stays active.
+testRetireEmitterRejectsAnotherAddress : Script ()
+testRetireEmitterRejectsAnotherAddress = do
+  (guardianGovernance, _) <- setupWithPartyLabel "-retire-address" None
+  owner <- allocateParty "RetireAddressOwner"
+  keptEmitterCid <- registerEmitter guardianGovernance owner
+  otherEmitterCid <- registerEmitter guardianGovernance owner
+  Some keptEmitter <- queryContractId owner keptEmitterCid
+  Some otherEmitter <- queryContractId owner otherEmitterCid
+  keptEmitterDisclosure <- fromSome <$> queryDisclosure owner keptEmitterCid
+
+  wrongAddressResult <- tryRetireEmitterAs owner keptEmitterDisclosure keptEmitterCid otherEmitter.emitterAddress
+  checkAttackFailedWith "retire with the address of another emitter" "RetireEmitter address mismatch" wrongAddressResult
+  keptEmitterAfterAttempt <- queryContractId owner keptEmitterCid
+  assertMsg "the Emitter is not active after a refused retirement" (isSome keptEmitterAfterAttempt)
+
+  retireEmitterAs owner keptEmitterCid keptEmitter.emitterAddress
+  secondRetireResult <- tryRetireEmitterAs owner keptEmitterDisclosure keptEmitterCid keptEmitter.emitterAddress
+  checkAttackFailedWith "retire a retired Emitter" "NotActive" secondRetireResult
+
+-- | A publish on the retired cid, or on any earlier cid of the emitter, fails.
+testPublishAfterRetireFails : Script ()
+testPublishAfterRetireFails = do
+  (guardianGovernance, coreStateCid) <- setupWithPartyLabel "-retire-publish" None
+  owner <- allocateParty "RetirePublishOwner"
+  firstEmitterCid <- registerEmitter guardianGovernance owner
+  (liveEmitterCid, _) <- publishVia guardianGovernance coreStateCid owner firstEmitterCid 1 (parseHexTextOrAbort "aa") 0
+  Some liveEmitter <- queryContractId owner liveEmitterCid
+  retireEmitterAs owner liveEmitterCid liveEmitter.emitterAddress
+
+  forA_ [("the retired cid", liveEmitterCid), ("the predecessor cid", firstEmitterCid)] \(cidName, emitterCid) -> do
+    publishResult <- trySubmit owner do
+      exerciseCmd emitterCid PublishMessage with
+        nonce = 2
+        payload = parseHexTextOrAbort "bb"
+        consistencyLevel = 0
+        coreStateCid
+        payer = owner
+        feeAllocation = None
+    checkAttackFailedWith ("publish on " <> cidName) "NotActive" publishResult
+
+-- | Across a retirement and a re-registration, every message id (address, sequence) is new.
+testRetiredEmitterSequenceNeverRepeats : Script ()
+testRetiredEmitterSequenceNeverRepeats = do
+  (guardianGovernance, coreStateCid) <- setupWithPartyLabel "-retire-sequence" None
+  owner <- allocateParty "RetireSequenceOwner"
+  let payload = parseHexTextOrAbort "cc"
+  retiredEmitterCid <- registerEmitter guardianGovernance owner
+  (retiredEmitterSuccessorCid, firstMessage) <- publishVia guardianGovernance coreStateCid owner retiredEmitterCid 1 payload 0
+  (retiredEmitterLastCid, secondMessage) <- publishVia guardianGovernance coreStateCid owner retiredEmitterSuccessorCid 2 payload 0
+  Some retiredEmitter <- queryContractId owner retiredEmitterLastCid
+  retiredEmitter.sequence === 2
+  retireEmitterAs owner retiredEmitterLastCid retiredEmitter.emitterAddress
+
+  reregisteredEmitterCid <- registerEmitter guardianGovernance owner
+  (reregisteredEmitterSuccessorCid, thirdMessage) <- publishVia guardianGovernance coreStateCid owner reregisteredEmitterCid 3 payload 0
+  (_, fourthMessage) <- publishVia guardianGovernance coreStateCid owner reregisteredEmitterSuccessorCid 4 payload 0
+  thirdMessage.sequence === 0
+  fourthMessage.sequence === 1
+
+  let messageIds = map messageIdOf [firstMessage, secondMessage, thirdMessage, fourthMessage]
+  assertMsg ("a message id repeats: " <> show messageIds) (unique messageIds)
+  assertMsg "the re-registered emitter reuses the retired address"
+    (fst (messageIdOf thirdMessage) /= retiredEmitter.emitterAddress)

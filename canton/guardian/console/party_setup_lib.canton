@@ -1,0 +1,205 @@
+// The party setup ceremony: the plan, and the topology transactions that follow from the plan.
+// Each guardian builds the mappings from the plan in its own console and compares them with the request.
+// Needs prelude.canton.
+
+final case class PlanGuardian(name: String, participantId: ParticipantId, ownerKey: SigningPublicKey, ownerKeyDer: Array[Byte]) {
+  val ownerNamespace: Namespace = Namespace(ownerKey.fingerprint)
+  val ownerFingerprintText: String = ownerKey.fingerprint.toProtoPrimitive
+}
+final case class CeremonyPlan(
+    synchronizerId: String,
+    namespaceThreshold: PositiveInt,
+    confirmationThreshold: PositiveInt,
+    partyNames: Seq[String],
+    guardians: Seq[PlanGuardian],
+)
+// One transaction of the ceremony. requiredOwners and requiredHosts sign it.
+final case class CeremonyTransaction(id: String, description: String, mapping: TopologyMapping,
+    requiredOwners: Seq[PlanGuardian], requiredHosts: Seq[PlanGuardian])
+
+// The three parties of the Wormhole deployment. A plan with other names stops unless PARTY_SETUP_PARTY_NAMES names them.
+val standardPartyNames = Seq("guardianGovernance", "feeCustody", "nttCustody")
+val guardianNamePattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$".r
+val partyNamePattern = "^[A-Za-z][A-Za-z0-9_-]{0,63}$".r
+val maxGuardians = 32
+
+def positiveIntField(json: Json, fieldName: String, description: String): PositiveInt =
+  PositiveInt.create(jsonField[Int](json, fieldName, description)).getOrElse(stop(s"$description: $fieldName is not a positive integer"))
+
+def parsePlan(planJson: Json): CeremonyPlan = {
+  checkJsonKeys(planJson, Set("synchronizerId", "namespaceThreshold", "confirmationThreshold", "parties", "guardians"), "plan")
+  val guardians = jsonField[Vector[Json]](planJson, "guardians", "plan").map { guardianJson =>
+    checkJsonKeys(guardianJson, Set("name", "participantId", "ownerPublicKey"), "plan guardian")
+    val name = jsonField[String](guardianJson, "name", "plan guardian")
+    check(guardianNamePattern.matches(name), s"guardian name '$name' has characters outside [A-Za-z0-9._-] or is longer than 64")
+    val participantIdText = jsonField[String](guardianJson, "participantId", s"plan guardian $name")
+    val participantId = ParticipantId.fromProtoPrimitive(participantIdText, "participantId")
+      .getOrElse(stop(s"plan guardian $name: '$participantIdText' is not a participant id (PAR::<name>::<fingerprint>)"))
+    val ownerKeyDer = hexToBytes(jsonField[String](guardianJson, "ownerPublicKey", s"plan guardian $name"), s"owner public key of $name")
+    PlanGuardian(name, participantId, parseOwnerPublicKey(ownerKeyDer, s"owner public key of $name"), ownerKeyDer)
+  }
+  CeremonyPlan(
+    jsonField[String](planJson, "synchronizerId", "plan"),
+    positiveIntField(planJson, "namespaceThreshold", "plan"),
+    positiveIntField(planJson, "confirmationThreshold", "plan"),
+    jsonField[Vector[String]](planJson, "parties", "plan"),
+    guardians,
+  )
+}
+
+def planToJson(plan: CeremonyPlan): Json = Json.obj(
+  "synchronizerId" -> Json.fromString(plan.synchronizerId),
+  "namespaceThreshold" -> Json.fromInt(plan.namespaceThreshold.value),
+  "confirmationThreshold" -> Json.fromInt(plan.confirmationThreshold.value),
+  "parties" -> Json.fromValues(plan.partyNames.map(Json.fromString)),
+  "guardians" -> Json.fromValues(plan.guardians.map(guardian => Json.obj(
+    "name" -> Json.fromString(guardian.name),
+    "participantId" -> Json.fromString(guardian.participantId.toProtoPrimitive),
+    "ownerPublicKey" -> Json.fromString(bytesToHex(guardian.ownerKeyDer)),
+  ))),
+)
+
+// SECURITY: these are the rules that each guardian checks before it signs. A plan that breaks one stops the script.
+def checkPlanPolicy(plan: CeremonyPlan): Unit = {
+  val guardianCount = plan.guardians.size
+  check(guardianCount >= 1 && guardianCount <= maxGuardians, s"the plan has $guardianCount guardians, expected 1 to $maxGuardians")
+  check(plan.guardians.map(_.name).distinct.size == guardianCount, "the plan names a guardian twice")
+  check(plan.guardians.map(_.participantId).distinct.size == guardianCount, "the plan names a participant twice")
+  check(plan.guardians.map(_.ownerFingerprintText).distinct.size == guardianCount, "the plan names an owner key twice")
+  // A participant namespace key must not be an owner key: the participant node holds that key.
+  val participantNamespaces = plan.guardians.map(_.participantId.uid.namespace).toSet
+  plan.guardians.foreach(guardian => check(!participantNamespaces.contains(guardian.ownerNamespace),
+    s"the owner key of ${guardian.name} is the namespace key of a participant"))
+  val expectedPartyNames = optionalEnvironmentVariable("PARTY_SETUP_PARTY_NAMES").map(_.split(",").toSeq.map(_.trim)).getOrElse(standardPartyNames)
+  check(plan.partyNames == expectedPartyNames, s"the plan has the parties ${plan.partyNames.mkString(",")}, expected ${expectedPartyNames.mkString(",")}")
+  plan.partyNames.foreach(name => check(partyNamePattern.matches(name), s"party name '$name' is not valid"))
+  check(plan.partyNames.distinct.size == plan.partyNames.size, "the plan names a party twice")
+  def checkThreshold(threshold: PositiveInt, thresholdName: String): Unit = {
+    check(threshold.value <= guardianCount, s"$thresholdName ${threshold.value} exceeds the $guardianCount guardians")
+    check(threshold.value * 2 > guardianCount, s"$thresholdName ${threshold.value} is not a majority of the $guardianCount guardians")
+    check(guardianCount == 1 || threshold.value > 1, s"$thresholdName is 1 with $guardianCount guardians")
+  }
+  checkThreshold(plan.namespaceThreshold, "namespace threshold")
+  checkThreshold(plan.confirmationThreshold, "confirmation threshold")
+}
+
+// Owners and hosts go into each mapping in a fixed order, so that each console builds the same mapping.
+def guardiansByOwnerKey(plan: CeremonyPlan): Seq[PlanGuardian] = plan.guardians.sortBy(_.ownerFingerprintText)
+def guardiansByParticipant(plan: CeremonyPlan): Seq[PlanGuardian] = plan.guardians.sortBy(_.participantId.toProtoPrimitive)
+
+def planNamespace(plan: CeremonyPlan): Namespace =
+  DecentralizedNamespaceDefinition.computeNamespace(plan.guardians.map(_.ownerNamespace).toSet)
+def planPartyId(plan: CeremonyPlan, partyName: String): PartyId = PartyId.tryCreate(partyName, planNamespace(plan))
+
+def rootDelegationMapping(guardian: PlanGuardian): NamespaceDelegation =
+  NamespaceDelegation.create(guardian.ownerNamespace, guardian.ownerKey, DelegationRestriction.CanSignAllMappings)
+    .getOrElse(stop(s"cannot build the namespace delegation of ${guardian.name}"))
+def namespaceDefinitionMapping(plan: CeremonyPlan): DecentralizedNamespaceDefinition = {
+  val owners = guardiansByOwnerKey(plan).map(_.ownerNamespace)
+  DecentralizedNamespaceDefinition.tryCreate(planNamespace(plan), plan.namespaceThreshold, NonEmpty.mk(Set, owners.head, owners.tail: _*))
+}
+def partyHostingMapping(plan: CeremonyPlan, partyName: String): PartyToParticipant = {
+  val ownerKeys = guardiansByOwnerKey(plan).map(_.ownerKey)
+  PartyToParticipant.create(
+    planPartyId(plan, partyName),
+    plan.confirmationThreshold,
+    // SECURITY: Confirmation only. A host with Submission could submit for the party without owner signatures.
+    guardiansByParticipant(plan).map(guardian => HostingParticipant(guardian.participantId, ParticipantPermission.Confirmation)),
+    Some(SigningKeysWithThreshold(NonEmpty.mk(Set, ownerKeys.head, ownerKeys.tail: _*), plan.namespaceThreshold)),
+  ).getOrElse(stop(s"cannot build the hosting mapping of $partyName"))
+}
+
+def delegationTransactionId(guardian: PlanGuardian): String = s"delegation:${guardian.ownerFingerprintText}"
+val namespaceTransactionId = "namespace"
+def partyTransactionId(partyName: String): String = s"party:$partyName"
+
+// ceremonyTransactions: every transaction of the ceremony, in load order.
+def ceremonyTransactions(plan: CeremonyPlan): Seq[CeremonyTransaction] =
+  guardiansByOwnerKey(plan).map(guardian =>
+    CeremonyTransaction(delegationTransactionId(guardian), s"namespace delegation of the owner key of ${guardian.name}",
+      rootDelegationMapping(guardian), Seq(guardian), Seq.empty)) ++
+    Seq(CeremonyTransaction(namespaceTransactionId,
+      s"decentralized namespace, threshold ${plan.namespaceThreshold.value} of ${plan.guardians.size} owner keys",
+      namespaceDefinitionMapping(plan), plan.guardians, Seq.empty)) ++
+    plan.partyNames.map(partyName =>
+      CeremonyTransaction(partyTransactionId(partyName),
+        s"hosting of $partyName on ${plan.guardians.size} participants, confirmation threshold ${plan.confirmationThreshold.value}",
+        partyHostingMapping(plan, partyName), plan.guardians, plan.guardians))
+
+// The first transaction of each mapping has serial 1 and the operation Replace.
+def buildUnsigned(mapping: TopologyMapping): TopologyTransaction[TopologyChangeOp, TopologyMapping] =
+  TopologyTransaction.create[TopologyChangeOp, TopologyMapping](TopologyChangeOp.Replace, PositiveInt.one, mapping, protocolVersion)
+    .fold(error => stop(s"cannot build the topology transaction: $error"), identity)
+
+final case class RequestedTransaction(id: String, transaction: TopologyTransaction[TopologyChangeOp, TopologyMapping], statedHashHex: String)
+final case class CeremonyRequest(plan: CeremonyPlan, transactions: Seq[RequestedTransaction])
+
+def parseRequest(requestJson: Json): CeremonyRequest = {
+  checkJsonKeys(requestJson, Set("version", "plan", "transactions"), "request")
+  check(jsonField[Int](requestJson, "version", "request") == 1, "the request version is not 1")
+  val plan = parsePlan(jsonField[Json](requestJson, "plan", "request"))
+  val transactions = jsonField[Vector[Json]](requestJson, "transactions", "request").map { transactionJson =>
+    checkJsonKeys(transactionJson, Set("id", "description", "hash", "transaction"), "request transaction")
+    val id = jsonField[String](transactionJson, "id", "request transaction")
+    val transactionBytes = base64ToBytes(jsonField[String](transactionJson, "transaction", s"request transaction $id"), s"request transaction $id")
+    val transaction = decodeTopologyTransaction(transactionBytes, s"request transaction $id")
+    RequestedTransaction(id, transaction, jsonField[String](transactionJson, "hash", s"request transaction $id"))
+  }
+  CeremonyRequest(plan, transactions)
+}
+
+// checkRequestFollowsPlan: the request has exactly the transactions of the plan. The mapping of each one is equal to
+// the mapping that this console builds from the plan. The stated hash is the hash that this console calculates.
+// Returns the plan transactions with the requested transaction of each.
+def checkRequestFollowsPlan(request: CeremonyRequest): Seq[(CeremonyTransaction, RequestedTransaction)] = {
+  val expected = ceremonyTransactions(request.plan)
+  check(request.transactions.map(_.id) == expected.map(_.id),
+    s"the request has the transactions ${request.transactions.map(_.id).mkString(",")}, expected ${expected.map(_.id).mkString(",")}")
+  expected.zip(request.transactions).map { case (expectedTransaction, requested) =>
+    val id = expectedTransaction.id
+    check(requested.transaction.operation == TopologyChangeOp.Replace, s"$id has the operation ${requested.transaction.operation}, expected Replace")
+    check(requested.transaction.serial == PositiveInt.one, s"$id has serial ${requested.transaction.serial.value}, expected 1")
+    check(requested.transaction.mapping == expectedTransaction.mapping,
+      s"$id differs from the plan. Request: ${requested.transaction.mapping}. Plan: ${expectedTransaction.mapping}")
+    check(hashToSignHex(requested.transaction.hash.hash) == requested.statedHashHex,
+      s"$id: the request states the hash ${requested.statedHashHex}, this console calculates ${hashToSignHex(requested.transaction.hash.hash)}")
+    (expectedTransaction, requested)
+  }
+}
+
+def describePlan(plan: CeremonyPlan): Unit = {
+  say(s"synchronizer ${plan.synchronizerId}")
+  say(s"namespace ${planNamespace(plan).fingerprint.toProtoPrimitive}, threshold ${plan.namespaceThreshold.value} of ${plan.guardians.size} owner keys")
+  say(s"confirmation threshold ${plan.confirmationThreshold.value} of ${plan.guardians.size} participants, each at Confirmation")
+  plan.partyNames.foreach(partyName => say(s"party ${planPartyId(plan, partyName).toProtoPrimitive}"))
+  plan.guardians.foreach(guardian =>
+    say(s"guardian ${guardian.name}: owner key ${guardian.ownerFingerprintText}, participant ${guardian.participantId.toProtoPrimitive}"))
+}
+
+// planDigest: SHA-256 of the canonical plan JSON. Guardians compare it out of band.
+def planDigest(plan: CeremonyPlan): String =
+  bytesToHex(java.security.MessageDigest.getInstance("SHA-256").digest(planToJson(plan).noSpacesSortKeys.getBytes("UTF-8")))
+
+// The plan names the logical synchronizer id, so a synchronizer upgrade between two steps does not stop the ceremony.
+def checkSynchronizerOfPlan(plan: CeremonyPlan): Unit =
+  check(plan.synchronizerId == logicalSynchronizerIdText,
+    s"the plan is for the synchronizer ${plan.synchronizerId}; your participant is connected to $logicalSynchronizerIdText")
+
+// --- State on the synchronizer, as your participant shows it ---
+def effectiveNamespaceDelegationExists(guardian: PlanGuardian): Boolean =
+  participant.topology.namespace_delegations.list(synchronizerTopologyStore, filterNamespace = guardian.ownerFingerprintText)
+    .exists(result => result.item.namespace == guardian.ownerNamespace && result.item.target.fingerprint == guardian.ownerKey.fingerprint)
+def effectiveNamespaceDefinition(plan: CeremonyPlan): Option[DecentralizedNamespaceDefinition] =
+  participant.topology.decentralized_namespaces.list(synchronizerTopologyStore, filterNamespace = planNamespace(plan).fingerprint.toProtoPrimitive)
+    .map(_.item).find(_.namespace == planNamespace(plan))
+def effectivePartyHosting(plan: CeremonyPlan, partyName: String): Option[PartyToParticipant] =
+  participant.topology.party_to_participant_mappings.list(synchronizerTopologyStore, filterParty = planPartyId(plan, partyName).filterString)
+    .map(_.item).find(_.partyId == planPartyId(plan, partyName))
+def transactionIsEffective(plan: CeremonyPlan, transaction: CeremonyTransaction): Boolean = transaction.mapping match {
+  case delegation: NamespaceDelegation =>
+    plan.guardians.find(_.ownerNamespace == delegation.namespace).exists(effectiveNamespaceDelegationExists)
+  case definition: DecentralizedNamespaceDefinition => effectiveNamespaceDefinition(plan).contains(definition)
+  case hosting: PartyToParticipant =>
+    effectivePartyHosting(plan, hosting.partyId.uid.identifier.unwrap).contains(hosting)
+  case other => stop(s"unexpected mapping ${other.code}")
+}

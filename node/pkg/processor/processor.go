@@ -369,12 +369,14 @@ func (p *Processor) Run(ctx context.Context) error {
 				p.acct.Close()
 			}
 			return ctx.Err()
-		case p.gs = <-p.setC:
-			if p.gs == nil {
+		case gs := <-p.setC:
+			// SECURITY: keep the previous set on nil. The Canton watcher gate requires p.gs to stay set.
+			if gs == nil {
 				p.logger.Error("received nil GuardianSet from setC channel")
 				channelNilReceive.WithLabelValues("setC").Inc()
 				continue
 			}
+			p.gs = gs
 
 			oldSize := 0
 			oldGs := p.gst.Get()

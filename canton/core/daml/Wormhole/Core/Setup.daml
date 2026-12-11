@@ -1,0 +1,125 @@
+-- | Genesis helpers for the core bridge, after @ethereum/contracts/Setup.sol@.
+-- Genesis takes the guardian set index, as Sui @setup.move@ does.
+module Wormhole.Core.Setup where
+
+import DA.Map qualified as Map
+import DA.Set qualified as Set
+import Splice.Api.Token.HoldingV1 (InstrumentId)
+import Wormhole.Core.Bytes
+import Wormhole.Core.GuardianSet
+import Wormhole.Core.Replay
+import Wormhole.Core.State
+
+-- | Wormhole ChainID assigned to Canton.
+cantonChainId : Int
+cantonChainId = 75
+
+-- | The standard governance emitter: Solana (chain 1), address 0x00..04.
+solanaGovernanceChainId : Int
+solanaGovernanceChainId = 1
+
+defaultGovernanceContract : EmitterAddress
+defaultGovernanceContract = parseHexTextOrAbort "0000000000000000000000000000000000000000000000000000000000000004"
+
+-- | The genesis guardian set: the live global index and its members with public keys.
+-- A different index fails every VAA lookup and the next upgrade.
+data GenesisGuardianSet = GenesisGuardianSet with
+    guardianSetIndex : Int
+    guardians        : [GenesisGuardian]
+  deriving (Eq, Show)
+
+-- | A genesis guardian: address and public key, both required; 'CoreState' ensure checks the key derives the address.
+data GenesisGuardian = GenesisGuardian with
+    address   : GuardianAddress
+    publicKey : GuardianPublicKey
+  deriving (Eq, Show)
+
+guardianSetMemberOfGenesisGuardian : GenesisGuardian -> GuardianSetMember
+guardianSetMemberOfGenesisGuardian genesisGuardian =
+  GuardianSetMember with address = genesisGuardian.address, publicKey = Some genesisGuardian.publicKey
+
+-- | The initial 'CoreState' with a never-expiring genesis guardian set. Creating
+-- it needs the @guardianGovernance@ and @feeRecipient@ signatures.
+-- @feeInstrument@ (Canton Coin) and @feeRecipient@ (feeCustody, a quorum party in the
+-- guardian namespace) are genesis-fixed; the 'CoreState' ensure rejects guardianGovernance as recipient.
+mkInitialCoreState :
+  Party           -- ^ guardianGovernance (threshold party; anchors the guardian set)
+  -> Int          -- ^ governance chain id
+  -> EmitterAddress -- ^ governance contract
+  -> GenesisGuardianSet
+  -> InstrumentId -- ^ fee instrument (CC on mainnet)
+  -> Party        -- ^ fee recipient (feeCustody)
+  -> CoreState
+mkInitialCoreState guardianGovernance governanceChainId governanceContract genesisSet feeInstrument feeRecipient =
+  CoreState with
+    guardianGovernance
+    chainId = cantonChainId
+    governanceChainId
+    governanceContract
+    guardianSetIndex = genesisSet.guardianSetIndex
+    guardianSets = Map.fromList
+      [ ( genesisSet.guardianSetIndex
+        , GuardianSet with
+            members = map guardianSetMemberOfGenesisGuardian genesisSet.guardians
+            expirationTime = None ) ]
+    messageFee = 0
+    messageFeeGovernanceTimestampSeconds = None
+    feeInstrument
+    feeRecipient
+    genesisGuardianSetIndex = genesisSet.guardianSetIndex
+
+-- | The parties of a genesis registry; a record so the 'Party' values cannot be swapped.
+data RegistryParties = RegistryParties with
+    guardianGovernance : Party
+    onboardingFeeAdmin : Party
+  deriving (Eq, Show)
+
+-- | The emitter-id registry created with the 'CoreState' at genesis (ids from 0).
+-- Needs the @guardianGovernance@ signature; pass the 'CoreState' guardianGovernance.
+mkInitialEmitterRegistry : RegistryParties -> Int -> EmitterRegistry
+mkInitialEmitterRegistry parties registrationFee =
+  EmitterRegistry with
+    guardianGovernance = parties.guardianGovernance
+    onboardingFeeAdmin = parties.onboardingFeeAdmin
+    registrationFee
+    nextId = 0
+
+-- | The replay-root registry created with the 'CoreState' at genesis.
+-- Needs the @guardianGovernance@ signature; pass the 'CoreState' guardianGovernance.
+mkInitialReplayRootRegistry : RegistryParties -> Int -> ReplayRootRegistry
+mkInitialReplayRootRegistry parties claimFee =
+  ReplayRootRegistry with
+    guardianGovernance = parties.guardianGovernance
+    onboardingFeeAdmin = parties.onboardingFeeAdmin
+    claimFee
+
+-- | Root of the claimed-roots tree. First genesis of a guardianGovernance only; a
+-- re-genesis keeps the existing tree. Needs the @guardianGovernance@ signature.
+--
+-- SECURITY: the (guardianGovernance, namespace) claim of 'coreGovernanceReplayNamespace'
+-- and of each of @governanceNamespaces@ starts consumed, so no claim creates a second
+-- root of a governance trie.
+mkInitialClaimedRootsNode : Party -> [Text] -> GuardianGovernanceReplayNode
+mkInitialClaimedRootsNode guardianGovernance governanceNamespaces =
+  GuardianGovernanceReplayNode with
+    guardianGovernance
+    namespace = claimedRootsNamespace
+    prefix = parseHexTextOrAbort ""
+    consumed = Set.fromList
+      [ parseHexTextOrAbort (hexTextOf (claimedRootDigest guardianGovernance governanceNamespace))
+      | governanceNamespace <- coreGovernanceReplayNamespace :: governanceNamespaces ]
+
+-- | Root of the governance trie @namespace@ of @guardianGovernance@.
+-- First genesis only; a re-genesis keeps the existing trie. Needs the @guardianGovernance@ signature.
+mkInitialGovernanceReplayNode : Party -> Text -> GuardianGovernanceReplayNode
+mkInitialGovernanceReplayNode guardianGovernance namespace =
+  GuardianGovernanceReplayNode with
+    guardianGovernance
+    namespace
+    prefix = parseHexTextOrAbort ""
+    consumed = Set.empty
+
+-- | Root of the core governance trie ('SubmitGovernanceVAA').
+mkInitialCoreGovernanceReplayNode : Party -> GuardianGovernanceReplayNode
+mkInitialCoreGovernanceReplayNode guardianGovernance =
+  mkInitialGovernanceReplayNode guardianGovernance coreGovernanceReplayNamespace

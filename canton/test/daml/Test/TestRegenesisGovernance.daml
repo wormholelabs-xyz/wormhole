@@ -1,0 +1,105 @@
+-- | Re-genesis helpers of 'Wormhole.Core.State': the guardian sets and the genesis
+-- guardian set index of a 'CoreState' that replaces earlier roots, and the
+-- governance replay trie that a re-genesis keeps.
+module Test.TestRegenesisGovernance where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Either (isLeft)
+import DA.Foldable (forA_)
+import DA.Map qualified as Map
+import DA.Text qualified as T
+import DA.Time (addRelTime, hours)
+import Wormhole.Core.GuardianSet
+import Wormhole.Core.State
+import Test.TestCore
+  ( devnetGuardianMember, devnetGuardianSet1Key, devnetGuardianSet1PubKey, govGuardianSetUpgradeVAA, govSetFeeVAA
+  , govTransferFeesVAA, unkeyedMembersOf )
+import Test.TestGovernanceBounds
+  ( createCoreState, genesisStateWithLabel, readCoreState, submitGovernanceVAA, trySubmitGovernanceVAA )
+import Test.TestRedTeamCore (checkAttackFailedWith)
+
+-- | Each rule of 'tryGuardianSetsForRegenesis'.
+testGuardianSetsForRegenesis : Script ()
+testGuardianSetsForRegenesis = do
+  now <- getTime
+  root <- genesisStateWithLabel "RegenesisSets" 7
+  let keyedSet1Member = GuardianSetMember with address = devnetGuardianSet1Key, publicKey = Some devnetGuardianSet1PubKey
+      set7 = GuardianSet with members = [devnetGuardianMember], expirationTime = None
+      set7Expiring = set7 with expirationTime = Some (addRelTime now (hours 24))
+      set8 = GuardianSet with members = [keyedSet1Member], expirationTime = None
+      unkeyedSet8 = set8 with members = [keyedSet1Member with publicKey = None]
+      atSeven = root
+      atEight = root with guardianSetIndex = 8, guardianSets = Map.fromList [(7, set7Expiring), (8, set8)]
+      atEightUnkeyed = root with guardianSetIndex = 8, guardianSets = Map.fromList [(7, set7Expiring), (8, unkeyedSet8)]
+      atEightOnlyKeyed = root with guardianSetIndex = 8, guardianSets = Map.fromList [(8, set8)]
+      conflictingAtEight = atEight with
+        guardianSets = Map.fromList [(7, set7Expiring with members = unkeyedMembersOf [devnetGuardianSet1Key]), (8, set8)]
+      cases =
+        [ ("single root copy", [atEight], Right (8, atEight.guardianSets))
+        , ("highest index wins", [atSeven, atEight], Right (8, atEight.guardianSets))
+        , ("highest index wins in any order", [atEight, atSeven], Right (8, atEight.guardianSets))
+        , ("unkeyed root takes the key another root attached", [atEightUnkeyed, atEightOnlyKeyed], Right (8, atEight.guardianSets))
+        , ("unkeyed root alone stays unkeyed", [atEightUnkeyed], Right (8, atEightUnkeyed.guardianSets))
+        , ("different addresses at one index", [conflictingAtEight, atSeven], Left "regenesis: earlier roots disagree on the guardian set addresses at index 7")
+        , ("no earlier root", [], Left "regenesis: no earlier CoreState")
+        ]
+  forA_ cases \(caseName, earlierRoots, expected) ->
+    case (expected, tryGuardianSetsForRegenesis earlierRoots) of
+      (Right (expectedIndex, expectedSets), Right regenesisSets) -> do
+        assertMsg (caseName <> ": index") (regenesisSets.guardianSetIndex == expectedIndex)
+        assertMsg (caseName <> ": sets") (regenesisSets.guardianSets == expectedSets)
+      (Left expectedText, Left message) -> assertMsg (caseName <> ": error " <> message) (expectedText `T.isInfixOf` message)
+      (_, outcome) -> abort (caseName <> ": unexpected outcome " <> show outcome)
+
+-- | Each rule of 'tryGenesisGuardianSetIndexForRegenesis'.
+testGenesisGuardianSetIndexForRegenesis : Script ()
+testGenesisGuardianSetIndexForRegenesis = do
+  root <- genesisStateWithLabel "RegenesisGenesisIndex" 7
+  let upgradedRoot = root with genesisGuardianSetIndex = 7, guardianSetIndex = 8
+      otherGenesisRoot = root with genesisGuardianSetIndex = 6
+      cases =
+        [ ("single root copy", [root], Right 7)
+        , ("upgraded root keeps the genesis index", [root, upgradedRoot], Right 7)
+        , ("roots disagree", [root, otherGenesisRoot], Left "regenesis: earlier roots disagree on the genesis guardian set index")
+        , ("no earlier root", [], Left "regenesis: no earlier CoreState")
+        ]
+  forA_ cases \(caseName, earlierRoots, expected) ->
+    case (expected, tryGenesisGuardianSetIndexForRegenesis earlierRoots) of
+      (Right expectedIndex, Right carriedIndex) -> assertMsg (caseName <> ": index " <> show carriedIndex) (carriedIndex == expectedIndex)
+      (Left expectedText, Left message) -> assertMsg (caseName <> ": error " <> message) (expectedText `T.isInfixOf` message)
+      (_, outcome) -> abort (caseName <> ": unexpected outcome " <> show outcome)
+
+-- | The aborting helpers equal the Either helpers on valid input and abort on invalid input.
+testRegenesisHelpersAbortOnInvalidRoots : Script ()
+testRegenesisHelpersAbortOnInvalidRoots = do
+  root <- genesisStateWithLabel "RegenesisAbort" 0
+  genesisGuardianSetIndexForRegenesis [root] === 0
+  (guardianSetsForRegenesis [root]).guardianSetIndex === 0
+  assertMsg "empty genesis index roots" (isLeft (tryGenesisGuardianSetIndexForRegenesis []))
+  assertMsg "empty set roots" (isLeft (tryGuardianSetsForRegenesis []))
+
+-- | A re-genesis 'CoreState' under the same guardianGovernance keeps the core governance
+-- trie: each governance VAA consumed before it fails as consumed, and an earlier
+-- GuardianSetUpgrade fails on the carried index.
+testRegenesisCoreStateKeepsGovernanceHistory : Script ()
+testRegenesisCoreStateKeepsGovernanceHistory = do
+  firstRoot <- genesisStateWithLabel "RegenesisLedger" 0
+  let guardianGovernance = firstRoot.guardianGovernance
+  firstRootCid <- createCoreState firstRoot
+  transferCid <- submitGovernanceVAA guardianGovernance firstRootCid govTransferFeesVAA
+  feeCid <- submitGovernanceVAA guardianGovernance transferCid govSetFeeVAA
+  upgradedCid <- submitGovernanceVAA guardianGovernance feeCid govGuardianSetUpgradeVAA
+  upgradedRoot <- readCoreState guardianGovernance upgradedCid
+  submit (actAs guardianGovernance <> actAs firstRoot.feeRecipient) do archiveCmd upgradedCid
+  let regenesisSets = guardianSetsForRegenesis [upgradedRoot]
+  regenesisCid <- createCoreState firstRoot with
+    guardianSetIndex = regenesisSets.guardianSetIndex
+    guardianSets = regenesisSets.guardianSets
+    genesisGuardianSetIndex = genesisGuardianSetIndexForRegenesis [upgradedRoot]
+  regenesisAtSetZeroCid <- createCoreState firstRoot
+  forA_ [("transfer fees", govTransferFeesVAA), ("message fee", govSetFeeVAA)] \(caseName, earlierVAA) -> do
+    replayResult <- trySubmitGovernanceVAA guardianGovernance regenesisAtSetZeroCid earlierVAA
+    checkAttackFailedWith ("earlier " <> caseName) "governance: action already consumed" replayResult
+  upgradeReplay <- trySubmitGovernanceVAA guardianGovernance regenesisCid govGuardianSetUpgradeVAA
+  checkAttackFailedWith "earlier GuardianSetUpgrade" "governance: not signed by current guardian set" upgradeReplay

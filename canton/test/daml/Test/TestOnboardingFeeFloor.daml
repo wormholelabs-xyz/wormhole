@@ -1,0 +1,123 @@
+-- | Fee floor of permissionless state: each emitter registration and each replay root claim
+-- pays at least 'minimumRegistrationFee' or 'minimumClaimFee'.
+module Test.TestOnboardingFeeFloor where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Either (isRight)
+import DA.Foldable (forA_)
+import DA.Optional (fromSome)
+import Wormhole.Core.Fees (feeToDecimal)
+import Wormhole.Core.Replay (ReplayNode)
+import Wormhole.Core.Setup
+import Wormhole.Core.State
+import Test.MockToken (mintAndAllocate, mockBalance)
+import Test.TestCore (claimedRootsNodeCovering, setupWithPartyLabel)
+import Test.TestRedTeamCore (checkAttackFailedWith)
+
+data RegistryFeeCase = RegistryFeeCase with
+    caseName   : Text
+    fee        : Int
+    isAccepted : Bool
+
+registryFeeCases : Int -> [RegistryFeeCase]
+registryFeeCases minimumFee =
+  [ RegistryFeeCase "negative" (-1) False
+  , RegistryFeeCase "zero" 0 False
+  , RegistryFeeCase "one below the floor" (minimumFee - 1) False
+  , RegistryFeeCase "at the floor" minimumFee True
+  , RegistryFeeCase "maxOnboardingFee" maxOnboardingFee True
+  , RegistryFeeCase "above maxOnboardingFee" (maxOnboardingFee + 1) False
+  ]
+
+-- | Both floors are above 0 and at most maxOnboardingFee.
+testOnboardingFeeFloorsAreAboveZero : Script ()
+testOnboardingFeeFloorsAreAboveZero = do
+  assertMsg "minimumRegistrationFee is not above 0" (minimumRegistrationFee > 0)
+  assertMsg "minimumClaimFee is not above 0" (minimumClaimFee > 0)
+  assertMsg "minimumRegistrationFee exceeds maxOnboardingFee" (minimumRegistrationFee <= maxOnboardingFee)
+  assertMsg "minimumClaimFee exceeds maxOnboardingFee" (minimumClaimFee <= maxOnboardingFee)
+
+-- | A genesis registry with a fee below the floor or above 'maxOnboardingFee' fails its precondition.
+testGenesisRegistryFeeBounds : Script ()
+testGenesisRegistryFeeBounds = do
+  guardianGovernance <- allocateParty "FloorGenesisGovernance"
+  onboardingFeeAdmin <- allocateParty "FloorGenesisFeeAdmin"
+  let registryParties = RegistryParties with guardianGovernance, onboardingFeeAdmin
+  forA_ (registryFeeCases minimumRegistrationFee) \feeCase -> do
+    createResult <- trySubmit guardianGovernance do
+      createCmd (mkInitialEmitterRegistry registryParties feeCase.fee)
+    assertMsg ("EmitterRegistry " <> feeCase.caseName) (isRight createResult == feeCase.isAccepted)
+  forA_ (registryFeeCases minimumClaimFee) \feeCase -> do
+    createResult <- trySubmit guardianGovernance do
+      createCmd (mkInitialReplayRootRegistry registryParties feeCase.fee)
+    assertMsg ("ReplayRootRegistry " <> feeCase.caseName) (isRight createResult == feeCase.isAccepted)
+
+-- | Each fee setter rejects a fee below the floor and accepts the floor.
+testFeeSettersRejectFeesBelowTheFloor : Script ()
+testFeeSettersRejectFeesBelowTheFloor = do
+  (guardianGovernance, _) <- setupWithPartyLabel "-FloorSetters" None
+  [(emitterRegistryCid, emitterRegistry)] <- query @EmitterRegistry guardianGovernance
+  [(replayRootRegistryCid, _)] <- query @ReplayRootRegistry guardianGovernance
+  let feeAdmin = emitterRegistry.onboardingFeeAdmin
+  emitterRegistryDisclosure <- fromSome <$> queryDisclosure guardianGovernance emitterRegistryCid
+  replayRootRegistryDisclosure <- fromSome <$> queryDisclosure guardianGovernance replayRootRegistryCid
+  forA_ [0, minimumRegistrationFee - 1, -1] \belowFloorFee -> do
+    setResult <- trySubmit (actAs feeAdmin <> disclose emitterRegistryDisclosure) do
+      exerciseCmd emitterRegistryCid SetRegistrationFee with newRegistrationFee = belowFloorFee
+    checkAttackFailedWith ("SetRegistrationFee " <> show belowFloorFee) "registration fee below minimumRegistrationFee" setResult
+  forA_ [0, minimumClaimFee - 1, -1] \belowFloorFee -> do
+    setResult <- trySubmit (actAs feeAdmin <> disclose replayRootRegistryDisclosure) do
+      exerciseCmd replayRootRegistryCid SetClaimFee with newClaimFee = belowFloorFee
+    checkAttackFailedWith ("SetClaimFee " <> show belowFloorFee) "claim fee below minimumClaimFee" setResult
+  floorEmitterRegistryCid <- submit (actAs feeAdmin <> disclose emitterRegistryDisclosure) do
+    exerciseCmd emitterRegistryCid SetRegistrationFee with newRegistrationFee = minimumRegistrationFee
+  Some floorEmitterRegistry <- queryContractId guardianGovernance floorEmitterRegistryCid
+  floorEmitterRegistry.registrationFee === minimumRegistrationFee
+  floorReplayRootRegistryCid <- submit (actAs feeAdmin <> disclose replayRootRegistryDisclosure) do
+    exerciseCmd replayRootRegistryCid SetClaimFee with newClaimFee = minimumClaimFee
+  Some floorReplayRootRegistry <- queryContractId guardianGovernance floorReplayRootRegistryCid
+  floorReplayRootRegistry.claimFee === minimumClaimFee
+
+-- | A registration and a claim at the floor pay the floor to feeCustody; an allocation below it fails.
+testRegistrationAndClaimPayTheFloor : Script ()
+testRegistrationAndClaimPayTheFloor = do
+  (guardianGovernance, coreStateCid) <- setupWithPartyLabel "-FloorPaid" None
+  Some coreState <- queryContractId guardianGovernance coreStateCid
+  [(emitterRegistryCid, emitterRegistry)] <- query @EmitterRegistry guardianGovernance
+  [(replayRootRegistryCid, replayRootRegistry)] <- query @ReplayRootRegistry guardianGovernance
+  emitterRegistry.registrationFee === minimumRegistrationFee
+  replayRootRegistry.claimFee === minimumClaimFee
+  registrant <- allocateParty "FloorRegistrant"
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  emitterRegistryDisclosure <- fromSome <$> queryDisclosure guardianGovernance emitterRegistryCid
+  replayRootRegistryDisclosure <- fromSome <$> queryDisclosure guardianGovernance replayRootRegistryCid
+  let feeInstrument = coreState.feeInstrument
+      allocateFee fee = mintAndAllocate feeInstrument.admin registrant coreState.feeRecipient feeInstrument (feeToDecimal fee)
+      registerWith feeAllocation = trySubmit (actAs registrant <> disclose emitterRegistryDisclosure <> disclose coreStateDisclosure) do
+        exerciseCmd emitterRegistryCid RegisterEmitter with
+          requester = registrant, payer = registrant, coreStateCid, feeAllocation
+          expectedGuardianGovernance = guardianGovernance
+      claimWith feeAllocation = do
+        (claimedRootsNodeCid, claimedRootsNodeDisclosure) <- claimedRootsNodeCovering guardianGovernance registrant "floor"
+        trySubmit (actAs registrant <> disclose replayRootRegistryDisclosure <> disclose claimedRootsNodeDisclosure
+                     <> disclose coreStateDisclosure) do
+          exerciseCmd replayRootRegistryCid ClaimReplayRoot with
+            consumer = registrant, namespace = "floor", payer = registrant, coreStateCid, feeAllocation
+            expectedGuardianGovernance = guardianGovernance, claimedRootsNodeCid
+
+  underpaidRegistration <- allocateFee (minimumRegistrationFee - 1) >>= registerWith
+  checkAttackFailedWith "registration below the floor" "fee allocation amount below the fee" underpaidRegistration
+  underpaidClaim <- allocateFee (minimumClaimFee - 1) >>= claimWith
+  checkAttackFailedWith "claim below the floor" "fee allocation amount below the fee" underpaidClaim
+
+  registration <- allocateFee minimumRegistrationFee >>= registerWith
+  (_, emitterCid) <- either (\submitError -> abort ("registration at the floor failed: " <> show submitError)) pure registration
+  Some emitter <- queryContractId registrant emitterCid
+  emitter.owner === registrant
+  claim <- allocateFee minimumClaimFee >>= claimWith
+  rootCid <- either (\submitError -> abort ("claim at the floor failed: " <> show submitError)) pure claim
+  Some root <- queryContractId @ReplayNode registrant rootCid
+  root.namespace === "floor"
+  feeCustodyBalance <- mockBalance feeInstrument.admin coreState.feeRecipient feeInstrument
+  feeCustodyBalance === feeToDecimal (minimumRegistrationFee + minimumClaimFee)

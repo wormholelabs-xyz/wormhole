@@ -1,0 +1,292 @@
+-- | guardianGovernance tries live in 'GuardianGovernanceReplayNode', integrator tries in 'ReplayNode'
+-- Both templates apply 'consumeDigestIntoTrieNode'.
+module Test.TestGuardianGovernanceReplayNode where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Foldable (forA_)
+import DA.List (sort)
+import DA.Optional (fromSome)
+import DA.Set qualified as Set
+import DA.Text qualified as T
+import Wormhole.Core.Bytes
+import Wormhole.Core.Replay
+import Wormhole.Core.Setup
+import Wormhole.Core.State
+import Wormhole.Core.VAA (parseVAA)
+import Test.TestCore (govSetFeeVAA, govTransferFeesVAA, numberCases, setup, setupWithPartyLabel)
+import Test.TestRedTeamCore (checkAttackFailedWith)
+import Test.TestReplay
+  ( consume, consumeIntoGuardianGovernanceTrie, coveringNode, nibblePrefix, nibbleSuffix, pad64
+  , registerReplayRoot, spreadDigestsUnder )
+
+-- | A namespace of 64 copies of @nibble@ after @namespacePrefix@.
+prefixedHashNamespace : Text -> Text -> Text
+prefixedHashNamespace namespacePrefix nibble = namespacePrefix <> mconcat (replicate 64 nibble)
+
+nttManagerNamespaceA : Text
+nttManagerNamespaceA = prefixedHashNamespace nttManagerReplayNamespacePrefix "a"
+
+nttManagerNamespaceB : Text
+nttManagerNamespaceB = prefixedHashNamespace nttManagerReplayNamespacePrefix "b"
+
+nttGovernanceNamespace : Text
+nttGovernanceNamespace = prefixedHashNamespace nttGovernanceReplayNamespacePrefix "c"
+
+createGuardianGovernanceRoot : Party -> Text -> Script (ContractId GuardianGovernanceReplayNode)
+createGuardianGovernanceRoot guardianGovernance namespace =
+  submit guardianGovernance do createCmd (mkInitialGovernanceReplayNode guardianGovernance namespace)
+
+-- | The (prefix, consumed) pairs of the active nodes of a trie, sorted by prefix.
+type TrieShape = [(Text, Set.Set DigestNibbleSuffix)]
+
+integratorTrieShape : Party -> Text -> Script TrieShape
+integratorTrieShape consumer namespace = do
+  nodes <- query @ReplayNode consumer
+  pure (sort [ (hexTextOf node.prefix, node.consumed) | (_, node) <- nodes, node.consumer == consumer, node.namespace == namespace ])
+
+guardianGovernanceTrieShape : Party -> Text -> Script TrieShape
+guardianGovernanceTrieShape guardianGovernance namespace = do
+  nodes <- query @GuardianGovernanceReplayNode guardianGovernance
+  pure (sort [ (hexTextOf node.prefix, node.consumed) | (_, node) <- nodes, node.namespace == namespace ])
+
+-- 1. One consume and split rule
+
+-- | One digest sequence into an integrator trie and into a guardianGovernance trie gives the same nodes after
+-- each consume: root growth, the root split, growth of the over-full 'f' child and its split.
+testBothTrieTemplatesConsumeAndSplitAlike : Script ()
+testBothTrieTemplatesConsumeAndSplitAlike = do
+  (guardianGovernance, _) <- setup
+  integrator <- allocateParty "ParityIntegrator"
+  -- the root starts one below the split threshold, every suffix in the 'f' bucket
+  let rootSuffixes = Set.fromList (map (nibbleSuffix . hexTextOf) (spreadDigestsUnder "f9" (replayNodeSplitThreshold - 1)))
+      [childFillingDigest, childSplittingDigest] = spreadDigestsUnder "f8" 2
+      digests = [pad64 "11", pad64 "a1", childFillingDigest, childSplittingDigest, pad64 "a2"]
+  _ <- submit (actAs integrator <> actAs guardianGovernance) do
+    createCmd ReplayNode with
+      consumer = integrator, guardianGovernance, namespace = nttManagerNamespaceA, prefix = nibblePrefix ""
+      consumed = rootSuffixes
+  _ <- submit guardianGovernance do
+    createCmd (mkInitialGovernanceReplayNode guardianGovernance nttManagerNamespaceA) with consumed = rootSuffixes
+  forA_ digests \digest -> do
+    integratorNodeCid <- consume integrator nttManagerNamespaceA digest
+    guardianGovernanceNodeCid <- consumeIntoGuardianGovernanceTrie guardianGovernance nttManagerNamespaceA digest
+    Some integratorNode <- queryContractId integrator integratorNodeCid
+    Some guardianGovernanceNode <- queryContractId guardianGovernance guardianGovernanceNodeCid
+    guardianGovernanceNode.prefix === integratorNode.prefix
+    guardianGovernanceNode.consumed === integratorNode.consumed
+    integratorShape <- integratorTrieShape integrator nttManagerNamespaceA
+    guardianGovernanceShape <- guardianGovernanceTrieShape guardianGovernance nttManagerNamespaceA
+    guardianGovernanceShape === integratorShape
+  finalShape <- guardianGovernanceTrieShape guardianGovernance nttManagerNamespaceA
+  length finalShape === 31  -- 15 depth-1 siblings + 16 depth-2 children of "f"
+  forA_ (digests <> spreadDigestsUnder "f9" 1) \digest -> do
+    integratorReplay <- trySubmitConsumeIntoIntegratorTrie guardianGovernance integrator nttManagerNamespaceA digest
+    checkAttackFailedWith "integrator trie replay" "digest already consumed" integratorReplay
+    guardianGovernanceReplay <- trySubmitConsumeIntoGuardianGovernanceTrie guardianGovernance nttManagerNamespaceA digest
+    checkAttackFailedWith "guardianGovernance trie replay" "digest already consumed" guardianGovernanceReplay
+
+trySubmitConsumeIntoIntegratorTrie : Party -> Party -> Text -> VaaDigest -> Script (Either SubmitError (ContractId ReplayNode))
+trySubmitConsumeIntoIntegratorTrie guardianGovernance consumer namespace digest = do
+  (coveringNodeCid, _) <- coveringNode consumer namespace digest
+  trySubmit (actAs consumer <> actAs guardianGovernance) do exerciseCmd coveringNodeCid ConsumeDigest with digest
+
+trySubmitConsumeIntoGuardianGovernanceTrie : Party -> Text -> VaaDigest -> Script (Either SubmitError (ContractId GuardianGovernanceReplayNode))
+trySubmitConsumeIntoGuardianGovernanceTrie guardianGovernance namespace digest = do
+  nodes <- query @GuardianGovernanceReplayNode guardianGovernance
+  case filter (\(_, node) -> node.namespace == namespace && hexTextOf node.prefix `T.isPrefixOf` hexTextOf digest) nodes of
+    [(coveringNodeCid, _)] -> trySubmit guardianGovernance do exerciseCmd coveringNodeCid ConsumeGuardianGovernanceDigest with digest
+    covering -> abort ("expected one covering node, found " <> show (length covering))
+
+data TrieConsumeCase = TrieConsumeCase with
+    caseName       : Text
+    prefixHex      : Text
+    consumedHex    : [Text]
+    digest         : VaaDigest
+    expectedResult : Either Text TrieConsumeResult
+
+-- | 'consumeDigestIntoTrieNode' on single nodes: grow, replay, cover, split and the depth-63 node.
+testConsumeDigestIntoTrieNodeRule : Script ()
+testConsumeDigestIntoTrieNodeRule = do
+  let fullRootSuffixesHex = map hexTextOf (spreadDigestsUnder "" replayNodeSplitThreshold)
+      splittingDigest = pad64 "e5"
+      fullRootSuffixes = Set.fromList (map nibbleSuffix fullRootSuffixesHex)
+      childOfNibble nibble = TrieNodeContent with
+        prefix = nibblePrefix nibble
+        consumed = Set.fromList
+          [ nibbleSuffix (T.drop 1 suffixHex)
+          | suffixHex <- hexTextOf splittingDigest :: fullRootSuffixesHex, T.take 1 suffixHex == nibble ]
+      deepPrefixHex = mconcat (replicate 63 "f")
+      deepSuffixesHex = T.explode "0123456789abcde"
+      cases =
+        [ TrieConsumeCase "empty root grows" "" [] (pad64 "a1")
+            (Right (TrieNodeGrows (TrieNodeContent (nibblePrefix "") (Set.singleton (nibbleSuffix (hexTextOf (pad64 "a1")))))))
+        , TrieConsumeCase "replay in the root" "" [hexTextOf (pad64 "a1")] (pad64 "a1") (Left "digest already consumed")
+        , TrieConsumeCase "node does not cover the digest" "a" [] (pad64 "b1") (Left "replay node does not cover digest")
+        , TrieConsumeCase "child grows below its prefix" "a" [] (pad64 "a1")
+            (Right (TrieNodeGrows (TrieNodeContent (nibblePrefix "a") (Set.singleton (nibbleSuffix (T.drop 1 (hexTextOf (pad64 "a1"))))))))
+        , TrieConsumeCase "full root splits into 16 children" "" fullRootSuffixesHex splittingDigest
+            (Right TrieNodeSplits with
+              childNodes = map childOfNibble (T.explode "0123456789abcdef")
+              coveringChildPrefix = nibblePrefix "e")
+        , TrieConsumeCase "depth-63 node with 15 suffixes grows" deepPrefixHex deepSuffixesHex
+            (parseHexTextOrAbort (deepPrefixHex <> "f"))
+            (Right (TrieNodeGrows (TrieNodeContent (nibblePrefix deepPrefixHex) (Set.fromList (map nibbleSuffix (T.explode "0123456789abcdef"))))))
+        ]
+  Set.size fullRootSuffixes === replayNodeSplitThreshold
+  forA_ cases \trieCase -> do
+    let result = consumeDigestIntoTrieNode (nibblePrefix trieCase.prefixHex)
+          (Set.fromList (map nibbleSuffix trieCase.consumedHex)) trieCase.digest
+    assertMsg (trieCase.caseName <> ": got " <> show result) (result == trieCase.expectedResult)
+
+-- 2. Template invariants
+
+-- | A 'ReplayNode' with consumer guardianGovernance is unconstructible; one of another consumer is valid.
+testReplayNodeRejectsGuardianGovernanceConsumer : Script ()
+testReplayNodeRejectsGuardianGovernanceConsumer = do
+  (guardianGovernance, _) <- setup
+  integrator <- allocateParty "EnsureIntegrator"
+  let rootOf consumer = ReplayNode with
+        consumer, guardianGovernance, namespace = nttManagerNamespaceA, prefix = nibblePrefix "", consumed = Set.empty
+  guardianGovernanceConsumerResult <- trySubmit guardianGovernance do createCmd (rootOf guardianGovernance)
+  checkAttackFailedWith "ReplayNode with consumer guardianGovernance" "precondition" guardianGovernanceConsumerResult
+  integratorNodeCid <- submit (actAs integrator <> actAs guardianGovernance) do createCmd (rootOf integrator)
+  Some integratorNode <- queryContractId integrator integratorNodeCid
+  integratorNode.consumer === integrator
+
+-- | 'GuardianGovernanceReplayNode' accepts exactly the closed namespace set.
+testGuardianGovernanceReplayNodeNamespaceSet : Script ()
+testGuardianGovernanceReplayNodeNamespaceSet = do
+  (guardianGovernance, _) <- setup
+  let namespaceCases =
+        [ (claimedRootsNamespace, True)
+        , (coreGovernanceReplayNamespace, True)
+        , (nttManagerNamespaceA, True)
+        , (nttGovernanceNamespace, True)
+        , ("app", False)
+        , ("", False)
+        , ("wormhole-core:other", False)
+        , (nttManagerReplayNamespacePrefix, False)
+        , (nttManagerReplayNamespacePrefix <> mconcat (replicate 63 "a"), False)
+        , (nttManagerReplayNamespacePrefix <> mconcat (replicate 65 "a"), False)
+        , (prefixedHashNamespace nttManagerReplayNamespacePrefix "A", False)
+        , (prefixedHashNamespace nttGovernanceReplayNamespacePrefix "g", False)
+        , (nttGovernanceReplayNamespacePrefix <> mconcat (replicate 63 "c"), False)
+        , ("ntt-other:" <> mconcat (replicate 64 "a"), False)
+        , (" " <> nttManagerNamespaceA, False)
+        ]
+  forA_ namespaceCases \(namespace, isAccepted) -> do
+    createResult <- trySubmit guardianGovernance do createCmd (mkInitialGovernanceReplayNode guardianGovernance namespace)
+    case (isAccepted, createResult) of
+      (True, Right _) -> pure ()
+      (True, Left submitError) -> abort ("namespace " <> show namespace <> " refused: " <> show submitError)
+      (False, _) -> checkAttackFailedWith ("namespace " <> show namespace) "precondition" createResult
+
+-- | Only guardianGovernance exercises 'ConsumeGuardianGovernanceDigest'; an integrator with a disclosure cannot.
+testGuardianGovernanceDigestConsumeNeedsGuardianGovernance : Script ()
+testGuardianGovernanceDigestConsumeNeedsGuardianGovernance = do
+  (guardianGovernance, _) <- setup
+  integrator <- allocateParty "ConsumeAuthorityIntegrator"
+  rootCid <- createGuardianGovernanceRoot guardianGovernance nttManagerNamespaceA
+  rootDisclosure <- fromSome <$> queryDisclosure guardianGovernance rootCid
+  integratorResult <- trySubmit (actAs integrator <> disclose rootDisclosure) do
+    exerciseCmd rootCid ConsumeGuardianGovernanceDigest with digest = pad64 "a1"
+  case integratorResult of
+    Left _ -> pure ()
+    Right _ -> abort "an integrator consumed into a guardianGovernance trie"
+  successorCid <- submit guardianGovernance do exerciseCmd rootCid ConsumeGuardianGovernanceDigest with digest = pad64 "a1"
+  Some successor <- queryContractId guardianGovernance successorCid
+  checkGuardianGovernanceReplayNodeRecordsDigest successor (pad64 "a1") === True
+
+-- 3. Core choices
+
+-- | 'VerifyAndConsumeVAA' refuses consumer guardianGovernance; an integrator consumes.
+testVerifyAndConsumeVAARejectsGuardianGovernanceConsumer : Script ()
+testVerifyAndConsumeVAARejectsGuardianGovernanceConsumer = do
+  (guardianGovernance, coreStateCid) <- setup
+  integrator <- allocateParty "VerifyIntegrator"
+  integratorRootCid <- registerReplayRoot guardianGovernance integrator "app"
+  integratorRootDisclosure <- fromSome <$> queryDisclosure integrator integratorRootCid
+  guardianGovernanceResult <- trySubmit (actAs guardianGovernance <> disclose integratorRootDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = govSetFeeVAA, consumer = guardianGovernance, namespace = "app", replayNodeCid = integratorRootCid
+  checkAttackFailedWith "VerifyAndConsumeVAA with consumer guardianGovernance" "replay consumer is guardianGovernance"
+    guardianGovernanceResult
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  (vaa, recordingNodeCid) <- submit (actAs integrator <> disclose coreStateDisclosure) do
+    exerciseCmd coreStateCid VerifyAndConsumeVAA with
+      encodedVAA = govSetFeeVAA, consumer = integrator, namespace = "app", replayNodeCid = integratorRootCid
+  Some recordingNode <- queryContractId integrator recordingNodeCid
+  checkReplayNodeRecordsDigest recordingNode vaa.hash === True
+
+data GuardianGovernanceConsumeFixture = GuardianGovernanceConsumeFixture with
+    guardianGovernance : Party
+    rogueGovernance    : Party
+    integrator         : Party
+
+data GuardianGovernanceConsumeCase = GuardianGovernanceConsumeCase with
+    caseName        : Text
+    submitAsGuardianGovernance : Bool
+    namespace       : Text
+    nodeNamespace   : Text
+    useRogueNode    : Bool
+    encodedVAA      : EncodedVaa
+    expectedFailure : Optional Text  -- None: commits; Some "": any failure (an unauthorized fetch or exercise)
+
+-- | Rows run in order on one bridge.
+guardianGovernanceConsumeCases : [GuardianGovernanceConsumeCase]
+guardianGovernanceConsumeCases =
+  [ GuardianGovernanceConsumeCase "NTT manager trie" True nttManagerNamespaceA nttManagerNamespaceA False govSetFeeVAA None
+  , GuardianGovernanceConsumeCase "replay in the NTT manager trie" True nttManagerNamespaceA nttManagerNamespaceA False govSetFeeVAA
+      (Some "digest already consumed")
+  , GuardianGovernanceConsumeCase "same VAA, NTT governance trie" True nttGovernanceNamespace nttGovernanceNamespace False govSetFeeVAA None
+  , GuardianGovernanceConsumeCase "node of another NTT manager trie" True nttManagerNamespaceA nttManagerNamespaceB False
+      govTransferFeesVAA (Some "replay node namespace mismatch")
+  , GuardianGovernanceConsumeCase "core governance namespace" True coreGovernanceReplayNamespace coreGovernanceReplayNamespace
+      False govTransferFeesVAA (Some "replay namespace is not an NTT guardianGovernance trie")
+  , GuardianGovernanceConsumeCase "claimed-roots namespace" True claimedRootsNamespace claimedRootsNamespace False
+      govTransferFeesVAA (Some "replay namespace is not an NTT guardianGovernance trie")
+  , GuardianGovernanceConsumeCase "integrator namespace" True "app" nttManagerNamespaceA False govTransferFeesVAA
+      (Some "replay namespace is not an NTT guardianGovernance trie")
+  , GuardianGovernanceConsumeCase "node of a rogue guardianGovernance" True nttManagerNamespaceA nttManagerNamespaceA True
+      govTransferFeesVAA (Some "")
+  , GuardianGovernanceConsumeCase "submitted by an integrator" False nttManagerNamespaceA nttManagerNamespaceA False
+      govTransferFeesVAA (Some "")
+  , GuardianGovernanceConsumeCase "VAA of the failed rows commits" True nttManagerNamespaceA nttManagerNamespaceA False
+      govTransferFeesVAA None
+  ]
+
+-- | 'VerifyAndConsumeGuardianGovernanceVAA' consumes a verified VAA only into an NTT trie of the 'CoreState'
+-- guardianGovernance, and only with guardianGovernance authority.
+testVerifyAndConsumeGuardianGovernanceVAA : Script ()
+testVerifyAndConsumeGuardianGovernanceVAA = do
+  (guardianGovernance, coreStateCid) <- setupWithPartyLabel "GuardianGovernanceConsume" None
+  rogueGovernance <- allocateParty "GuardianGovernanceConsumeRogue"
+  integrator <- allocateParty "GuardianGovernanceConsumeIntegrator"
+  forA_ [nttManagerNamespaceA, nttManagerNamespaceB, nttGovernanceNamespace] (createGuardianGovernanceRoot guardianGovernance)
+  _ <- submit rogueGovernance do createCmd (mkInitialGovernanceReplayNode rogueGovernance nttManagerNamespaceA)
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  let fixture = GuardianGovernanceConsumeFixture with guardianGovernance, rogueGovernance, integrator
+  forA_ (numberCases guardianGovernanceConsumeCases) \(_, consumeCase) -> do
+    let nodeReader = if consumeCase.useRogueNode then fixture.rogueGovernance else fixture.guardianGovernance
+        digest = (parseVAA consumeCase.encodedVAA).hash
+    nodes <- query @GuardianGovernanceReplayNode nodeReader
+    nodeCid <- case filter (\(_, node) -> node.guardianGovernance == nodeReader && node.namespace == consumeCase.nodeNamespace
+                                 && hexTextOf node.prefix `T.isPrefixOf` hexTextOf digest) nodes of
+      [(coveringNodeCid, _)] -> pure coveringNodeCid
+      covering -> abort (consumeCase.caseName <> ": expected one covering node, found " <> show (length covering))
+    nodeDisclosure <- fromSome <$> queryDisclosure nodeReader nodeCid
+    let submitter = if consumeCase.submitAsGuardianGovernance then fixture.guardianGovernance else fixture.integrator
+    consumeResult <- trySubmit (actAs submitter <> disclose coreStateDisclosure <> disclose nodeDisclosure) do
+      exerciseCmd coreStateCid VerifyAndConsumeGuardianGovernanceVAA with
+        encodedVAA = consumeCase.encodedVAA, namespace = consumeCase.namespace, replayNodeCid = nodeCid
+    case (consumeCase.expectedFailure, consumeResult) of
+      (None, Left submitError) -> abort (consumeCase.caseName <> ": failed: " <> show submitError)
+      (None, Right (vaa, recordingNodeCid)) -> do
+        vaa.hash === digest
+        Some recordingNode <- queryContractId guardianGovernance recordingNodeCid
+        recordingNode.namespace === consumeCase.namespace
+        checkGuardianGovernanceReplayNodeRecordsDigest recordingNode digest === True
+      (Some "", Left _) -> pure ()
+      (Some "", Right _) -> abort (consumeCase.caseName <> ": accepted")
+      (Some failureText, _) -> checkAttackFailedWith consumeCase.caseName failureText consumeResult
