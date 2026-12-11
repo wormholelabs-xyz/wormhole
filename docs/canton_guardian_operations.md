@@ -1454,7 +1454,30 @@ The service writes at most one warning log each second for each cause of a 503. 
 The log field `suppressedUnavailableLogs` gives the number of skipped logs.
 After one second without a 503 of that cause, the next request writes the last skipped count. At shutdown, the service writes all skipped counts.
 
-#### 7.12.4 Monitoring
+#### 7.12.4 Replay node budget and NTT managers
+
+The replay node budget is 90 % of `--indexByteCapBytes`. When the budget is full, an active NTT manager can lose its covering node.
+
+- An NTT manager node create evicts no node. If the create does not fit the budget, the index skips it.
+- A consume archives the covering node and creates a successor with one more digest. The index skips the successor if the archive frees too few bytes.
+- A split archives 1 node and creates 16 nodes. The index skips each new node that does not fit.
+- A claimed-roots or NTT governance node create evicts NTT manager nodes, the newest node first.
+
+The byte cap retry builds a new index from a snapshot. The new index admits the nodes in the same priority order.
+Thus a full budget leaves out the same nodes again.
+
+A covering lookup for the missing node gives 503. Thus the inbound `Mint` and `Release` flows of that NTT manager stop.
+The VAA stays valid, and the funds stay safe. The transfer completes when a source serves the node.
+
+To make the index hold all nodes again:
+
+1. Monitor `wormhole_canton_disclosure_index_skipped_replay_node_creates` and `wormhole_canton_disclosure_index_evicted_replay_nodes` (Section 7.12.5).
+2. Calculate the necessary cap from the sizing data in [Section 7.12.3](#7123-readiness-and-memory).
+3. Make sure that the container has the peak memory for the new cap (Section 7.12.3).
+4. Increase `--indexByteCapBytes`.
+5. Restart the service.
+
+#### 7.12.5 Monitoring
 
 | Metric | Alert condition |
 | - | - |
