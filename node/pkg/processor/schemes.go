@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -52,29 +53,65 @@ func (p *Processor) guardianSetFor(s *state) *node_common.GuardianSet {
 	return s.gs
 }
 
-// addObservationSchemeSignatures verifies the post-quantum signatures of an observation from the guardian at index,
-// whose secp256k1 signature has been verified, and records the valid ones. Only schemes for which the guardian set's
-// keys are all known are verified; signatures of other schemes are ignored.
-func (p *Processor) addObservationSchemeSignatures(m *gossipv1.Observation, s *state, gs *node_common.GuardianSet, addr ethcommon.Address, index int, hash string) {
-	if len(m.SchemeSignatures) == 0 {
+// handleSchemeObservationBatch handles a batch of scheme observations from the post-quantum topic. p2p has checked
+// that it comes from a peer of the guardian with address m.Msg.Addr, but its signatures are unverified.
+func (p *Processor) handleSchemeObservationBatch(m *node_common.MsgWithTimeStamp[gossipv1.SignedSchemeObservationBatch]) {
+	if m == nil || m.Msg == nil {
+		p.logger.Warn("nil scheme observation batch")
+		return
+	}
+	addr := ethcommon.BytesToAddress(m.Msg.Addr)
+	for _, obs := range m.Msg.Observations {
+		p.handleSchemeObservation(addr, obs)
+	}
+}
+
+// handleSchemeObservation verifies the post-quantum signatures of an observation by the guardian with address addr,
+// records the valid ones and checks for scheme quorums. Each signature is verified against the guardian's key for its
+// scheme, independently of its secp256k1 signature, which is sent in a separate observation. Only schemes for which
+// the guardian set's keys are all known are verified; signatures of other schemes are ignored.
+func (p *Processor) handleSchemeObservation(addr ethcommon.Address, m *gossipv1.SchemeObservation) {
+	// SECURITY: at this point, scheme observations received from the p2p network are fully untrusted (all fields!)
+	if m == nil || len(m.SchemeSignatures) == 0 {
+		return
+	}
+	if len(m.Hash) != ethcommon.HashLength {
+		schemeObservationsFailedTotal.WithLabelValues("", "invalid_hash").Inc()
+		return
+	}
+	hash := hex.EncodeToString(m.Hash)
+	s := p.state.signatures[hash]
+
+	// As for observations, use the guardian set we observed the message with, or the latest set if we haven't.
+	gs := p.guardianSetFor(s)
+	if gs == nil {
+		schemeObservationsFailedTotal.WithLabelValues("", "uninitialized_guardian_set").Inc()
+		return
+	}
+	if s != nil && s.done(gs) {
 		return
 	}
 	verified := gs.VerifiedPostQuantumSchemes()
 	if len(verified) == 0 {
 		return
 	}
+	index, ok := gs.KeyIndex(addr)
+	if !ok {
+		schemeObservationsFailedTotal.WithLabelValues("", "unknown_guardian").Inc()
+		return
+	}
+
 	digest := ethcommon.BytesToHash(m.Hash)
-	seen := map[vaa.SchemeID]bool{}
+	valid := map[vaa.SchemeID][]byte{}
 	for _, sig := range m.SchemeSignatures {
 		if sig.SchemeId > math.MaxUint8 {
 			continue
 		}
 		scheme := vaa.SchemeID(sig.SchemeId)
-		if seen[scheme] || !containsScheme(verified, scheme) {
+		if _, seen := valid[scheme]; seen || !containsScheme(verified, scheme) {
 			continue
 		}
-		seen[scheme] = true
-		if s.schemeSubmitted(scheme) {
+		if s != nil && s.schemeSubmitted(scheme) {
 			continue
 		}
 		if !gs.VerifySchemeSignature(scheme, index, vaa.SchemeSigningDigest(scheme, digest).Bytes(), sig.Signature) {
@@ -88,7 +125,41 @@ func (p *Processor) addObservationSchemeSignatures(m *gossipv1.Observation, s *s
 			continue
 		}
 		schemeObservationsTotal.WithLabelValues(scheme.String()).Inc()
-		s.addSchemeSignature(gs.Index, scheme, addr, sig.Signature)
+		valid[scheme] = sig.Signature
+	}
+	if len(valid) == 0 {
+		return
+	}
+
+	if s == nil {
+		// We haven't yet seen this message ourselves, nor the guardian's secp256k1 signature of it. As in
+		// handleSingleObservation, start aggregating signatures for it.
+		s = &state{
+			firstObserved:           time.Now(),
+			nextRetry:               time.Now().Add(nextRetryDuration(0)),
+			retryCtr:                0,
+			ourObservation:          nil,
+			signatures:              map[ethcommon.Address][]byte{},
+			schemeSignatures:        nil,
+			schemeSignaturesGsIndex: 0,
+			submitted:               false,
+			schemesSubmitted:        nil,
+			settled:                 false,
+			source:                  "unknown",
+			ourObs:                  nil,
+			ourSchemeObs:            nil,
+			ourMsg:                  nil,
+			txHash:                  nil,
+			gs:                      nil,
+		}
+		p.state.signatures[hash] = s
+	}
+	for scheme, sig := range valid {
+		s.addSchemeSignature(gs.Index, scheme, addr, sig)
+	}
+
+	if s.ourObservation != nil {
+		p.checkForSchemeQuorums(s, gs, hash)
 	}
 }
 

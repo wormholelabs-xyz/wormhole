@@ -40,6 +40,14 @@ const (
 	// gossipManagerSendBufferSize configures the size of the manager gossip network send buffer
 	gossipManagerSendBufferSize = 100
 
+	// gossipPostQuantumSendBufferSize configures the size of the post-quantum gossip network send buffer
+	gossipPostQuantumSendBufferSize = 5000
+
+	// inboundSchemeObservationBatchBufferSize configures the size of the schemeObsvBatchC channel that contains batches
+	// of scheme observations from other Guardians. Like inboundBatchObservationBufferSize, but scheme observation
+	// batches are not published immediately.
+	inboundSchemeObservationBatchBufferSize = 1000
+
 	// inboundManagerTxBufferSize configures the size of the managerTxRecvC channel that contains verified manager transactions from other managers.
 	inboundManagerTxBufferSize = 500
 
@@ -130,8 +138,12 @@ type G struct {
 	delegateSigBroadcastSendC       chan []byte
 	gossipVaaSendC                  chan []byte
 	managerTxSendC                  chan *gossipv1.ManagerTransaction
+	// Outbound post-quantum gossip, nil unless enabled with GuardianOptionPostQuantumGossip.
+	gossipPostQuantumSendC chan []byte
 	// Inbound observation batches.
 	batchObsvC channelPair[*common.MsgWithTimeStamp[gossipv1.SignedObservationBatch]]
+	// Inbound scheme observation batches, unused unless post-quantum gossip is enabled.
+	schemeObsvBatchC channelPair[*common.MsgWithTimeStamp[gossipv1.SignedSchemeObservationBatch]]
 	// Inbound delegate observations from the p2p service
 	delegateObsvC channelPair[*gossipv1.SignedDelegateObservation]
 	// Finalized guardian observations aggregated across all chains

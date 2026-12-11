@@ -83,6 +83,8 @@ type (
 		source string
 		// Our observation in case we need to resubmit it to the batch publisher.
 		ourObs *gossipv1.Observation
+		// Our post-quantum signatures of the observation in case we need to resubmit them to the scheme batch publisher.
+		ourSchemeObs *gossipv1.SchemeObservation
 		// Copy of the bytes we submitted (ourObservation, but signed and serialized). Used for retransmissions.
 		ourMsg []byte
 		// The hash of the transaction in which the observation was made.  Used for re-observation requests.
@@ -254,6 +256,16 @@ type Processor struct {
 	// batchObsvPubC is the internal channel used to publish observations to the batch processor for publishing.
 	batchObsvPubC chan *gossipv1.Observation
 
+	// Post-quantum gossip (whitepaper 0018), set with EnablePostQuantumGossip. If gossipPostQuantumSendC is nil, we
+	// neither sign observations with our post-quantum schemes nor broadcast VAA v2.
+	//
+	// gossipPostQuantumSendC is a channel of outbound scheme observation batches and VAA v2 to broadcast on p2p.
+	gossipPostQuantumSendC chan<- []byte
+	// schemeObsvBatchC is a channel of inbound batches of scheme observations from p2p.
+	schemeObsvBatchC <-chan *common.MsgWithTimeStamp[gossipv1.SignedSchemeObservationBatch]
+	// schemeObsvPubC is the internal channel used to publish scheme observations to the batch processor.
+	schemeObsvPubC chan *gossipv1.SchemeObservation
+
 	// delegatedGuardiansEnabled gates the delegated guardians protocol. When false, the processor
 	// always uses canonical guardian behavior and ignores incoming delegate observations.
 	delegatedGuardiansEnabled bool
@@ -399,6 +411,24 @@ func NewProcessor(
 	}
 }
 
+// EnablePostQuantumGossip enables post-quantum gossip: signing observations with our post-quantum schemes, aggregating
+// those of other guardians and broadcasting VAA v2 (whitepaper 0018). Outbound messages are sent to
+// gossipPostQuantumSendC, and inbound scheme observation batches are read from schemeObsvBatchC. It must be called
+// before Run.
+func (p *Processor) EnablePostQuantumGossip(
+	gossipPostQuantumSendC chan<- []byte,
+	schemeObsvBatchC <-chan *common.MsgWithTimeStamp[gossipv1.SignedSchemeObservationBatch],
+) {
+	p.gossipPostQuantumSendC = gossipPostQuantumSendC
+	p.schemeObsvBatchC = schemeObsvBatchC
+	p.schemeObsvPubC = make(chan *gossipv1.SchemeObservation, batchObsvPubChanSize)
+}
+
+// postQuantumGossipEnabled reports whether EnablePostQuantumGossip has been called.
+func (p *Processor) postQuantumGossipEnabled() bool {
+	return p.gossipPostQuantumSendC != nil
+}
+
 func (p *Processor) Run(ctx context.Context) error {
 	if err := supervisor.Run(ctx, "vaaWriter", common.WrapWithScissors(p.vaaWriter, "vaaWriter")); err != nil {
 		return fmt.Errorf("failed to start vaa writer: %w", err)
@@ -406,6 +436,12 @@ func (p *Processor) Run(ctx context.Context) error {
 
 	if err := supervisor.Run(ctx, "batchProcessor", common.WrapWithScissors(p.batchProcessor, "batchProcessor")); err != nil {
 		return fmt.Errorf("failed to start batch processor: %w", err)
+	}
+
+	if p.postQuantumGossipEnabled() {
+		if err := supervisor.Run(ctx, "schemeBatchProcessor", common.WrapWithScissors(p.schemeBatchProcessor, "schemeBatchProcessor")); err != nil {
+			return fmt.Errorf("failed to start scheme batch processor: %w", err)
+		}
 	}
 
 	cleanup := time.NewTicker(CleanupInterval)
@@ -650,6 +686,13 @@ func (p *Processor) Run(ctx context.Context) error {
 			}
 			batchObservationChanDelay.Observe(float64(time.Since(m.Timestamp).Microseconds()))
 			p.handleBatchObservation(m)
+		case m := <-p.schemeObsvBatchC:
+			if m == nil {
+				p.logger.Error("received nil MsgWithTimeStamp[SignedSchemeObservationBatch] from schemeObsvBatchC channel")
+				channelNilReceive.WithLabelValues("schemeObsvBatchC").Inc()
+				continue
+			}
+			p.handleSchemeObservationBatch(m)
 		case m := <-p.delegateObsvC:
 			if m == nil {
 				p.logger.Error("received nil SignedDelegateObservation from delegateObsvC channel")

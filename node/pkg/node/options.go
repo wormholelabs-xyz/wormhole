@@ -61,7 +61,7 @@ func GuardianOptionP2P(
 ) *GuardianOption {
 	return &GuardianOption{
 		name:         "p2p",
-		dependencies: []string{"accountant", "alternate-publisher", "gateway-relayer", "governor", "query"},
+		dependencies: []string{"accountant", "alternate-publisher", "gateway-relayer", "governor", "post-quantum-gossip", "query"},
 		f: func(ctx context.Context, logger *zap.Logger, g *G) error {
 			components := p2p.DefaultComponents()
 			components.Port = port
@@ -123,6 +123,9 @@ func GuardianOptionP2P(
 			}
 			if g.managerService != nil {
 				opts = append(opts, p2p.WithManagerOptions(g.managerTxSendC, g.managerTxC.writeC))
+			}
+			if g.gossipPostQuantumSendC != nil {
+				opts = append(opts, p2p.WithPostQuantumGossipOptions(g.gossipPostQuantumSendC, g.schemeObsvBatchC.writeC))
 			}
 
 			params, err := p2p.NewRunParams(
@@ -290,6 +293,25 @@ func GuardianOptionNotary(notaryEnabled bool) *GuardianOption {
 				}
 			} else {
 				logger.Info("notary is disabled")
+			}
+			return nil
+		}}
+}
+
+// GuardianOptionPostQuantumGossip enables or disables post-quantum gossip (whitepaper 0018): the p2p topic for
+// observation signatures with post-quantum schemes and VAA v2. When it is disabled, the node neither joins the topic,
+// signs observations with its post-quantum schemes nor produces VAA v2. Post-quantum signatures on other gossip
+// messages, such as heartbeats, are unaffected.
+// Dependencies: none
+func GuardianOptionPostQuantumGossip(enabled bool) *GuardianOption {
+	return &GuardianOption{
+		name: "post-quantum-gossip",
+		f: func(ctx context.Context, logger *zap.Logger, g *G) error {
+			if enabled {
+				g.gossipPostQuantumSendC = make(chan []byte, gossipPostQuantumSendBufferSize)
+				g.schemeObsvBatchC = makeChannelPair[*common.MsgWithTimeStamp[gossipv1.SignedSchemeObservationBatch]](inboundSchemeObservationBatchBufferSize)
+			} else {
+				logger.Info("post-quantum gossip is disabled")
 			}
 			return nil
 		}}
@@ -688,7 +710,7 @@ func GuardianOptionProcessor(networkId string, delegatedGuardiansEnabled bool) *
 	return &GuardianOption{
 		name: "processor",
 		// governor, accountant, notary, and manager may be set to nil, but that choice needs to be made before the processor is configured
-		dependencies: []string{"accountant", "alternate-publisher", "manager", "db", "gateway-relayer", "governor", "notary"},
+		dependencies: []string{"accountant", "alternate-publisher", "manager", "db", "gateway-relayer", "governor", "notary", "post-quantum-gossip"},
 
 		f: func(ctx context.Context, logger *zap.Logger, g *G) error {
 			// Only pass the manager channel if the manager service is enabled
@@ -697,7 +719,7 @@ func GuardianOptionProcessor(networkId string, delegatedGuardiansEnabled bool) *
 				managerC = g.managerC.writeC
 			}
 
-			g.runnables["processor"] = processor.NewProcessor(ctx,
+			p := processor.NewProcessor(ctx,
 				g.db,
 				g.msgC.readC,
 				g.setC.readC,
@@ -721,7 +743,11 @@ func GuardianOptionProcessor(networkId string, delegatedGuardiansEnabled bool) *
 				g.alternatePublisher,
 				delegatedGuardiansEnabled,
 				managerC,
-			).Run
+			)
+			if g.gossipPostQuantumSendC != nil {
+				p.EnablePostQuantumGossip(g.gossipPostQuantumSendC, g.schemeObsvBatchC.readC)
+			}
+			g.runnables["processor"] = p.Run
 
 			return nil
 		}}
@@ -758,6 +784,10 @@ func getStaticFeatureFlags(g *G, featureFlags []string) []string {
 		if flag := g.managerService.GetFeatureString(); flag != "" {
 			featureFlags = append(featureFlags, flag)
 		}
+	}
+
+	if g.gossipPostQuantumSendC != nil {
+		featureFlags = append(featureFlags, "pq")
 	}
 
 	return featureFlags

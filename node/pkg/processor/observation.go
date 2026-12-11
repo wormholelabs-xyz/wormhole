@@ -311,8 +311,8 @@ func (p *Processor) handleSingleObservation(addr []byte, m *gossipv1.Observation
 	their_addr := common.BytesToAddress(addr)
 	hash := hex.EncodeToString(m.Hash)
 	s := p.state.signatures[hash]
-	if s != nil && s.done(p.guardianSetFor(s)) {
-		// already submitted for every scheme; ignoring additional signatures for it.
+	if s != nil && s.submitted {
+		// already submitted; ignoring additional signatures for it.
 		timeToHandleObservation.Observe(float64(time.Since(start).Microseconds()))
 		return
 	}
@@ -344,7 +344,12 @@ func (p *Processor) handleSingleObservation(addr []byte, m *gossipv1.Observation
 	//
 	// During an update, vaaState.signatures can contain signatures from *both* guardian sets.
 	//
-	gs := p.guardianSetFor(s)
+	var gs *node_common.GuardianSet
+	if s != nil && s.gs != nil {
+		gs = s.gs
+	} else {
+		gs = p.gs
+	}
 
 	// We haven't yet observed the trusted guardian set on Ethereum, and therefore, it's impossible to verify it.
 	// May as well not have received it/been offline - drop it and wait for the guardian set.
@@ -360,7 +365,7 @@ func (p *Processor) handleSingleObservation(addr []byte, m *gossipv1.Observation
 
 	// Verify that addr is included in the guardian set. If it's not, drop the message. In case it's us
 	// who have the outdated guardian set, we'll just wait for the message to be retransmitted eventually.
-	their_index, ok := gs.KeyIndex(their_addr)
+	_, ok := gs.KeyIndex(their_addr)
 	if !ok {
 		if p.logger.Level().Enabled(zapcore.DebugLevel) {
 			p.logger.Debug("received observation by unknown guardian - is our guardian set outdated?",
@@ -442,15 +447,8 @@ func (p *Processor) handleSingleObservation(addr []byte, m *gossipv1.Observation
 
 	s.signatures[their_addr] = m.Signature
 
-	// Verify and record the observation's post-quantum signatures. An invalid one is dropped without affecting the
-	// secp256k1 signature, which has already been verified.
-	p.addObservationSchemeSignatures(m, s, gs, their_addr, their_index, hash)
-
 	if s.ourObservation != nil {
-		if !s.submitted {
-			p.checkForQuorum(m, s, gs, hash)
-		}
-		p.checkForSchemeQuorums(s, gs, hash)
+		p.checkForQuorum(m, s, gs, hash)
 	} else {
 		if p.logger.Level().Enabled(zapcore.DebugLevel) {
 			p.logger.Debug("we have not yet seen this observation yet",

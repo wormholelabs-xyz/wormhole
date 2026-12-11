@@ -52,10 +52,14 @@ const TESTNET_BOOTSTRAP_DHI = 350
 // MaxObservationBatchSize is the maximum number of observations that will fit in a single `SignedObservationBatch` message.
 const MaxObservationBatchSize = 4000
 
-// MaxObservationBatchBytes is the maximum marshaled size of a `SignedObservationBatch` that a node sends, below libp2p's
-// default maximum message size of 1 MiB. Observations with post-quantum signatures are over 2.4 KB each, so far fewer
-// than MaxObservationBatchSize fit.
-const MaxObservationBatchBytes = 900 * 1024
+// MaxSchemeObservationBatchBytes is the maximum marshaled size of a `SignedSchemeObservationBatch` that a node sends,
+// below libp2p's default maximum message size of 1 MiB. Post-quantum signatures are over 2.4 KB each, so far fewer
+// than MaxObservationBatchSize scheme observations fit.
+const MaxSchemeObservationBatchBytes = 900 * 1024
+
+// PostQuantumTopicName is the name of the topic for post-quantum gossip (whitepaper 0018): observation signatures with
+// schemes other than secp256k1, and VAA v2. It is joined as "<networkID>/<PostQuantumTopicName>".
+const PostQuantumTopicName = "post_quantum"
 
 // MaxObservationBatchDelay is the longest we will wait before publishing any queued up observations.
 const MaxObservationBatchDelay = time.Second
@@ -427,8 +431,8 @@ func Run(params *RunParams) func(ctx context.Context) error {
 		}
 
 		// These will only be non-nil if the application plans to listen for or publish to that topic.
-		var controlPubsubTopic, attestationPubsubTopic, delegatedAttestationPubsubTopic, vaaPubsubTopic, managerPubsubTopic *pubsub.Topic
-		var controlSubscription, attestationSubscription, delegatedAttestationSubscription, vaaSubscription, managerSubscription *pubsub.Subscription
+		var controlPubsubTopic, attestationPubsubTopic, delegatedAttestationPubsubTopic, vaaPubsubTopic, managerPubsubTopic, postQuantumPubsubTopic *pubsub.Topic
+		var controlSubscription, attestationSubscription, delegatedAttestationSubscription, vaaSubscription, managerSubscription, postQuantumSubscription *pubsub.Subscription
 
 		// Set up the control channel. ////////////////////////////////////////////////////////////////////
 		if params.nodeName != "" || params.gossipControlSendC != nil || params.obsvReqSendC != nil || params.obsvReqRecvC != nil || params.signedGovCfgRecvC != nil || params.signedGovStatusRecvC != nil || params.gst.IsSubscribedToHeartbeats() {
@@ -527,6 +531,31 @@ func Run(params *RunParams) func(ctx context.Context) error {
 					return fmt.Errorf("failed to subscribe to the vaa topic: %w", err)
 				}
 				defer vaaSubscription.Cancel()
+			}
+		}
+
+		// Set up the post-quantum channel. ////////////////////////////////////////////////////////////////////
+		if params.postQuantumGossip && (params.gossipPostQuantumSendC != nil || params.schemeObsvBatchRecvC != nil || params.signedIncomingVaaRecvC != nil) {
+			postQuantumTopic := fmt.Sprintf("%s/%s", params.networkID, PostQuantumTopicName)
+			logger.Info("joining the post-quantum topic", zap.String("topic", postQuantumTopic))
+			postQuantumPubsubTopic, err = ps.Join(postQuantumTopic)
+			if err != nil {
+				return fmt.Errorf("failed to join the post-quantum topic: %w", err)
+			}
+
+			defer func() {
+				if closeErr := postQuantumPubsubTopic.Close(); closeErr != nil && !errors.Is(closeErr, context.Canceled) {
+					logger.Error("Error closing the post-quantum topic", zap.Error(closeErr))
+				}
+			}()
+
+			if params.schemeObsvBatchRecvC != nil || params.signedIncomingVaaRecvC != nil {
+				logger.Info("subscribing to the post-quantum topic", zap.String("topic", postQuantumTopic))
+				postQuantumSubscription, err = postQuantumPubsubTopic.Subscribe(pubsub.WithBufferSize(P2P_SUBSCRIPTION_BUFFER_SIZE))
+				if err != nil {
+					return fmt.Errorf("failed to subscribe to the post-quantum topic: %w", err)
+				}
+				defer postQuantumSubscription.Cancel()
 			}
 		}
 
@@ -837,6 +866,15 @@ func Run(params *RunParams) func(ctx context.Context) error {
 					p2pMessagesSent.WithLabelValues("vaa").Inc()
 					if err != nil {
 						logger.Error("failed to publish message from vaa queue", zap.Error(err))
+					}
+				case msg := <-params.gossipPostQuantumSendC:
+					if postQuantumPubsubTopic == nil {
+						panic("postQuantumPubsubTopic should not be nil when gossipPostQuantumSendC is set")
+					}
+					err := postQuantumPubsubTopic.Publish(ctx, msg)
+					p2pMessagesSent.WithLabelValues("post_quantum").Inc()
+					if err != nil {
+						logger.Error("failed to publish message from post-quantum queue", zap.Error(err))
 					}
 				case msg := <-params.managerTxSendC:
 					if managerPubsubTopic == nil {
@@ -1360,24 +1398,102 @@ func Run(params *RunParams) func(ctx context.Context) error {
 
 					switch m := msg.Message.(type) {
 					case *gossipv1.GossipMessage_SignedVaaWithQuorum:
-						if params.signedIncomingVaaRecvC != nil {
-							select {
-							case params.signedIncomingVaaRecvC <- m.SignedVaaWithQuorum:
-								p2pMessagesReceived.WithLabelValues("signed_vaa_with_quorum").Inc()
-							default:
-								if params.components.WarnChannelOverflow {
-									var hexStr string
-									if signedVAA, err := vaa.Unmarshal(m.SignedVaaWithQuorum.Vaa); err == nil {
-										hexStr = signedVAA.HexDigest()
-									}
-									logger.Warn("Ignoring SignedVaaWithQuorum because signedIncomingVaaRecvC full", zap.String("hash", hexStr))
-								}
-								p2pReceiveChannelOverflow.WithLabelValues("signed_vaa_with_quorum").Inc()
-							}
+						// VAA v2 is only accepted on the post-quantum topic.
+						if isVAAv2(m.SignedVaaWithQuorum) {
+							p2pMessagesReceived.WithLabelValues("vaa_v2_on_vaa_topic").Inc()
+							continue
 						}
+						forwardSignedVAA(logger, params, m.SignedVaaWithQuorum)
 					default:
 						p2pMessagesReceived.WithLabelValues("unknown").Inc()
 						logger.Warn("received unknown message type on vaa topic (running outdated software?)",
+							zap.Any("payload", msg.Message),
+							zap.Binary("raw", envelope.Data),
+							zap.String("from", envelope.GetFrom().String()))
+					}
+				}
+			}()
+		}
+
+		// This routine processes post-quantum messages received from gossip. //////////////////////////////////////////////
+		if postQuantumSubscription != nil {
+			go func() {
+				for {
+					envelope, err := postQuantumSubscription.Next(ctx) // Note: sub.Next(ctx) will return an error once ctx is canceled
+					if err != nil {
+						common.WriteToChannelWithoutBlocking(errC, fmt.Errorf("failed to receive pubsub message on post-quantum topic: %w", err), "p2p_post_quantum")
+						return
+					}
+
+					var msg gossipv1.GossipMessage
+					err = proto.Unmarshal(envelope.Data, &msg)
+					if err != nil {
+						logger.Info("received invalid message on post-quantum topic",
+							zap.Binary("data", envelope.Data),
+							zap.String("from", envelope.GetFrom().String()))
+						p2pMessagesReceived.WithLabelValues("invalid").Inc()
+						continue
+					}
+
+					if envelope.GetFrom() == h.ID() {
+						if logger.Level().Enabled(zapcore.DebugLevel) {
+							logger.Debug("received message from ourselves on post-quantum topic, ignoring", zap.Any("payload", msg.Message))
+						}
+						p2pMessagesReceived.WithLabelValues("loopback").Inc()
+						continue
+					}
+
+					if logger.Level().Enabled(zapcore.DebugLevel) {
+						logger.Debug("received message on post-quantum topic",
+							zap.Any("payload", msg.Message),
+							zap.Binary("raw", envelope.Data),
+							zap.String("from", envelope.GetFrom().String()))
+					}
+
+					switch m := msg.Message.(type) {
+					case *gossipv1.GossipMessage_SignedSchemeObservationBatch:
+						if params.schemeObsvBatchRecvC == nil {
+							continue
+						}
+						batch := m.SignedSchemeObservationBatch
+						gs := params.gst.Get()
+						if gs == nil {
+							p2pMessagesReceived.WithLabelValues("no_guardian_set").Inc()
+							continue
+						}
+
+						// Each signature is verified by the processor against the guardian's key for its scheme. This only
+						// checks that the batch comes from a guardian's peer, like an observation batch.
+						if err := validateObservationBatchSender(envelope.GetFrom(), batch.Addr, len(batch.Observations), gs, params.gst); err != nil {
+							logger.Warn("rejected invalid scheme observation batch",
+								zap.Error(err),
+								zap.String("guardian_addr", hex.EncodeToString(batch.Addr)),
+								zap.String("from_peer", envelope.GetFrom().String()),
+								zap.Int("observations", len(batch.Observations)))
+							p2pMessagesReceived.WithLabelValues("invalid_scheme_batch").Inc()
+							continue
+						}
+
+						if err := common.PostMsgWithTimestamp(batch, params.schemeObsvBatchRecvC); err == nil {
+							p2pMessagesReceived.WithLabelValues("scheme_observation_batch").Inc()
+						} else {
+							if params.components.WarnChannelOverflow {
+								logger.Error("Ignoring SignedSchemeObservationBatch because schemeObsvBatchRecvC is full",
+									zap.String("guardian_addr", hex.EncodeToString(batch.Addr)),
+									zap.String("from_peer", envelope.GetFrom().String()))
+							}
+							p2pReceiveChannelOverflow.WithLabelValues("scheme_observation_batch").Inc()
+						}
+					case *gossipv1.GossipMessage_SignedVaaWithQuorum:
+						// VAA v1 is only accepted on the vaa topic.
+						if !isVAAv2(m.SignedVaaWithQuorum) {
+							p2pMessagesReceived.WithLabelValues("vaa_v1_on_post_quantum_topic").Inc()
+							continue
+						}
+						forwardSignedVAA(logger, params, m.SignedVaaWithQuorum)
+					default:
+						p2pMessagesReceived.WithLabelValues("unknown").Inc()
+						logger.Warn("received unknown message type on post-quantum topic (running outdated software?)",
 							zap.Any("payload", msg.Message),
 							zap.Binary("raw", envelope.Data),
 							zap.String("from", envelope.GetFrom().String()))
@@ -1577,8 +1693,20 @@ func validateSignedObservationBatch(
 	gs *common.GuardianSet,
 	gst *common.GuardianSetState,
 ) error {
+	return validateObservationBatchSender(from, batch.Addr, len(batch.Observations), gs, gst)
+}
+
+// validateObservationBatchSender validates the sender and size of an observation batch, a SignedObservationBatch or
+// a SignedSchemeObservationBatch, from the guardian with address addr. See validateSignedObservationBatch.
+func validateObservationBatchSender(
+	from peer.ID,
+	addr []byte,
+	numObservations int,
+	gs *common.GuardianSet,
+	gst *common.GuardianSetState,
+) error {
 	// 1. Check guardian set membership
-	guardianAddr := eth_common.BytesToAddress(batch.Addr)
+	guardianAddr := eth_common.BytesToAddress(addr)
 	_, ok := gs.KeyIndex(guardianAddr)
 	if !ok {
 		p2pBatchesInvalidGuardian.Inc()
@@ -1601,17 +1729,42 @@ func validateSignedObservationBatch(
 	}
 
 	// 3. Validate batch size
-	if len(batch.Observations) > MaxObservationBatchSize {
+	if numObservations > MaxObservationBatchSize {
 		p2pBatchesOversized.Inc()
-		return fmt.Errorf("batch exceeds max size: %d > %d", len(batch.Observations), MaxObservationBatchSize)
+		return fmt.Errorf("batch exceeds max size: %d > %d", numObservations, MaxObservationBatchSize)
 	}
 
 	// 4. Validate batch not empty
-	if len(batch.Observations) == 0 {
+	if numObservations == 0 {
 		return fmt.Errorf("empty observation batch")
 	}
 
 	return nil
+}
+
+// isVAAv2 reports whether a signed VAA from gossip is a VAA v2, by its version byte. The VAA is otherwise unverified.
+func isVAAv2(m *gossipv1.SignedVAAWithQuorum) bool {
+	return len(m.Vaa) > 0 && m.Vaa[0] == vaa.VAAVersion2
+}
+
+// forwardSignedVAA posts a signed VAA from gossip to the listener, if there is one, dropping it if the channel is full.
+func forwardSignedVAA(logger *zap.Logger, params *RunParams, m *gossipv1.SignedVAAWithQuorum) {
+	if params.signedIncomingVaaRecvC == nil {
+		return
+	}
+	select {
+	case params.signedIncomingVaaRecvC <- m:
+		p2pMessagesReceived.WithLabelValues("signed_vaa_with_quorum").Inc()
+	default:
+		if params.components.WarnChannelOverflow {
+			var hexStr string
+			if signedVAA, err := vaa.Unmarshal(m.Vaa); err == nil {
+				hexStr = signedVAA.HexDigest()
+			}
+			logger.Warn("Ignoring SignedVaaWithQuorum because signedIncomingVaaRecvC full", zap.String("hash", hexStr))
+		}
+		p2pReceiveChannelOverflow.WithLabelValues("signed_vaa_with_quorum").Inc()
+	}
 }
 
 func processSignedObservationRequest(s *gossipv1.SignedObservationRequest, gs *common.GuardianSet) (*gossipv1.ObservationRequest, error) {
