@@ -44,6 +44,10 @@ contract Storage {
 
         // EIP-155 Chain ID
         uint256 evmChainId;
+
+        // Mapping of guardian_set_index => VAA digest => bitmap of guardian
+        // indices that attested the digest on this chain.
+        mapping(uint32 => mapping(bytes32 => uint256)) attestations;
     }
 }
 

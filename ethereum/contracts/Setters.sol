@@ -50,6 +50,10 @@ contract Setters is State {
         _state.sequences[emitter] = sequence;
     }
 
+    function setAttestations(uint32 guardianSetIndex, bytes32 digest, uint256 bitmap) internal {
+        _state.attestations[guardianSetIndex][digest] = bitmap;
+    }
+
     function setEvmChainId(uint256 evmChainId) internal {
         require(evmChainId == block.chainid, "invalid evmChainId");
         _state.evmChainId = evmChainId;

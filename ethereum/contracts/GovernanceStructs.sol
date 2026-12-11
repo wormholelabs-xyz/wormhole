@@ -35,6 +35,18 @@ contract GovernanceStructs {
         uint32 newGuardianSetIndex;
     }
 
+    /// @dev A chain-specific guardian set whose entries identify, in the target
+    /// runtime's 32-byte encoding, the account each guardian attests from.
+    /// On EVM, an entry is a left-padded address.
+    struct GuardianAccountSetUpgrade {
+        bytes32 module;
+        uint8 action;
+        uint16 chain;
+
+        uint32 newGuardianSetIndex;
+        bytes32[] accounts;
+    }
+
     struct SetMessageFee {
         bytes32 module;
         uint8 action;
@@ -113,6 +125,36 @@ contract GovernanceStructs {
         }
 
         require(encodedUpgrade.length == index, "invalid GuardianSetUpgrade");
+    }
+
+    /// @dev Parse a guardian account set upgrade (action 6) with minimal validation
+    function parseGuardianAccountSetUpgrade(bytes memory encodedUpgrade) public pure returns (GuardianAccountSetUpgrade memory gasu) {
+        uint index = 0;
+
+        gasu.module = encodedUpgrade.toBytes32(index);
+        index += 32;
+
+        gasu.action = encodedUpgrade.toUint8(index);
+        index += 1;
+
+        require(gasu.action == 6, "invalid GuardianAccountSetUpgrade");
+
+        gasu.chain = encodedUpgrade.toUint16(index);
+        index += 2;
+
+        gasu.newGuardianSetIndex = encodedUpgrade.toUint32(index);
+        index += 4;
+
+        uint8 guardianLength = encodedUpgrade.toUint8(index);
+        index += 1;
+
+        gasu.accounts = new bytes32[](guardianLength);
+        for(uint i = 0; i < guardianLength; i++) {
+            gasu.accounts[i] = encodedUpgrade.toBytes32(index);
+            index += 32;
+        }
+
+        require(encodedUpgrade.length == index, "invalid GuardianAccountSetUpgrade");
     }
 
     /// @dev Parse a setMessageFee (action 3) with minimal validation

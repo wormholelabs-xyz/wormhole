@@ -91,24 +91,78 @@ abstract contract Governance is GovernanceStructs, Messages, Setters, ERC1967Upg
         // Verify the VAA is for this chain
         require((upgrade.chain == chainId() && !isFork()) || upgrade.chain == 0, "invalid Chain");
 
-        // Verify the Guardian Set keys are not empty, this guards
-        // against the accidential upgrade to an empty GuardianSet
-        require(upgrade.newGuardianSet.keys.length > 0, "new guardian set is empty");
+        // Record the governance action as consumed to prevent reentry
+        setGovernanceActionConsumed(vm.hash);
 
-        // Verify that the index is incrementing via a predictable +1 pattern
-        require(upgrade.newGuardianSetIndex == getCurrentGuardianSetIndex() + 1, "index must increase in steps of 1");
+        upgradeGuardianSet(upgrade.newGuardianSet, upgrade.newGuardianSetIndex);
+    }
+
+    /**
+     * @dev Deploys a new chain-specific `guardianSet` of attesting accounts via Governance VAA/VM.
+     *
+     * Each entry is the 32-byte, left-padded address that the guardian at that index signs or attests from
+     * on this chain. An entry may be an EOA, whose signatures and attestations both count, or a contract
+     * (e.g. a multisig or a post-quantum smart account), which can only attest.
+     */
+    function submitGuardianAccountSet(bytes memory _vm) public {
+        Structs.VM memory vm = parseVM(_vm);
+
+        // Verify the VAA is valid before processing it
+        (bool isValid, string memory reason) = verifyGovernanceVM(vm);
+        require(isValid, reason);
+
+        GovernanceStructs.GuardianAccountSetUpgrade memory upgrade = parseGuardianAccountSetUpgrade(vm.payload);
+
+        // Verify the VAA is for this module
+        require(upgrade.module == module, "invalid Module");
+
+        // Verify the VAA is for this chain. Accounts are chain-specific, so chain 0 is not accepted.
+        require(upgrade.chain == chainId() && !isFork(), "invalid Chain");
+
+        uint256 guardianCount = upgrade.accounts.length;
+        Structs.GuardianSet memory newGuardianSet = Structs.GuardianSet({
+            keys : new address[](guardianCount),
+            expirationTime : 0
+        });
+
+        for (uint i = 0; i < guardianCount; i++) {
+            bytes32 account = upgrade.accounts[i];
+
+            // Verify the entry is a valid EVM address
+            require(uint256(account) >> 160 == 0, "invalid account");
+            newGuardianSet.keys[i] = address(uint160(uint256(account)));
+
+            // Verify the entry is unique, so one account cannot approve for two guardians
+            for (uint j = 0; j < i; j++) {
+                require(newGuardianSet.keys[j] != newGuardianSet.keys[i], "duplicate account");
+            }
+        }
 
         // Record the governance action as consumed to prevent reentry
         setGovernanceActionConsumed(vm.hash);
+
+        upgradeGuardianSet(newGuardianSet, upgrade.newGuardianSetIndex);
+    }
+
+    /**
+     * @dev Replaces the current guardian set with `newGuardianSet` at `newGuardianSetIndex`.
+     */
+    function upgradeGuardianSet(Structs.GuardianSet memory newGuardianSet, uint32 newGuardianSetIndex) internal {
+        // Verify the Guardian Set keys are not empty, this guards
+        // against the accidential upgrade to an empty GuardianSet
+        require(newGuardianSet.keys.length > 0, "new guardian set is empty");
+
+        // Verify that the index is incrementing via a predictable +1 pattern
+        require(newGuardianSetIndex == getCurrentGuardianSetIndex() + 1, "index must increase in steps of 1");
 
         // Trigger a time-based expiry of current guardianSet
         expireGuardianSet(getCurrentGuardianSetIndex());
 
         // Add the new guardianSet to guardianSets
-        storeGuardianSet(upgrade.newGuardianSet, upgrade.newGuardianSetIndex);
+        storeGuardianSet(newGuardianSet, newGuardianSetIndex);
 
         // Makes the new guardianSet effective
-        updateGuardianSetIndex(upgrade.newGuardianSetIndex);
+        updateGuardianSetIndex(newGuardianSetIndex);
     }
 
     /**

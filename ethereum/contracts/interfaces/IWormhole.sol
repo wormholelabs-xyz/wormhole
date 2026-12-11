@@ -49,6 +49,15 @@ interface IWormhole {
         uint32 newGuardianSetIndex;
     }
 
+    struct GuardianAccountSetUpgrade {
+        bytes32 module;
+        uint8 action;
+        uint16 chain;
+
+        uint32 newGuardianSetIndex;
+        bytes32[] accounts;
+    }
+
     struct SetMessageFee {
         bytes32 module;
         uint8 action;
@@ -77,6 +86,7 @@ interface IWormhole {
     event LogMessagePublished(address indexed sender, uint64 sequence, uint32 nonce, bytes payload, uint8 consistencyLevel);
     event ContractUpgraded(address indexed oldContract, address indexed newContract);
     event GuardianSetAdded(uint32 indexed index);
+    event Attested(uint32 indexed guardianSetIndex, uint8 indexed guardianIndex, bytes32 indexed digest);
 
     function publishMessage(
         uint32 nonce,
@@ -139,4 +149,12 @@ interface IWormhole {
     function submitTransferFees(bytes memory _vm) external;
 
     function submitRecoverChainId(bytes memory _vm) external;
+
+    function submitGuardianAccountSet(bytes memory _vm) external;
+
+    function parseGuardianAccountSetUpgrade(bytes memory encodedUpgrade) external pure returns (GuardianAccountSetUpgrade memory gasu);
+
+    function attest(uint32 guardianSetIndex, uint8 guardianIndex, bytes32[] calldata digests) external;
+
+    function getAttestations(uint32 guardianSetIndex, bytes32 digest) external view returns (uint256);
 }

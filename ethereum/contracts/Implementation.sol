@@ -10,6 +10,7 @@ import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Upgrade.sol";
 
 contract Implementation is Governance {
     event LogMessagePublished(address indexed sender, uint64 sequence, uint32 nonce, bytes payload, uint8 consistencyLevel);
+    event Attested(uint32 indexed guardianSetIndex, uint8 indexed guardianIndex, bytes32 indexed digest);
 
     // Publish a message to be attested by the Wormhole network
     function publishMessage(
@@ -23,6 +24,33 @@ contract Implementation is Governance {
         sequence = useSequence(msg.sender);
         // emit log
         emit LogMessagePublished(msg.sender, sequence, nonce, payload, consistencyLevel);
+    }
+
+    /**
+     * @dev Records that the guardian at `guardianIndex` of guardian set `guardianSetIndex` attests each of `digests`
+     * (VAA hashes, i.e. keccak256(keccak256(body))). The caller must be that guardian's account in the set, and the
+     * set must be current or not yet expired. A guardian's attestation counts toward quorum in `verifyVM` exactly
+     * as its signature would.
+     */
+    function attest(uint32 guardianSetIndex, uint8 guardianIndex, bytes32[] calldata digests) external {
+        Structs.GuardianSet storage guardianSet = _state.guardianSets[guardianSetIndex];
+
+        require(guardianIndex < guardianSet.keys.length, "guardian index out of bounds");
+        require(guardianSet.keys[guardianIndex] == msg.sender, "not the guardian's account");
+        require(
+            guardianSetIndex == getCurrentGuardianSetIndex() || guardianSet.expirationTime >= block.timestamp,
+            "guardian set has expired"
+        );
+
+        uint256 bit = uint256(1) << guardianIndex;
+        for (uint i = 0; i < digests.length; i++) {
+            bytes32 digest = digests[i];
+            uint256 bitmap = getAttestations(guardianSetIndex, digest);
+            if (bitmap & bit == 0) {
+                setAttestations(guardianSetIndex, digest, bitmap | bit);
+                emit Attested(guardianSetIndex, guardianIndex, digest);
+            }
+        }
     }
 
     function useSequence(address emitter) internal returns (uint64 sequence) {

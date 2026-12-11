@@ -53,4 +53,9 @@ contract Getters is State {
     function nextSequence(address emitter) public view returns (uint64) {
         return _state.sequences[emitter];
     }
+
+    /// @dev Bitmap of guardian indices in guardian set `guardianSetIndex` that attested `digest` on this chain.
+    function getAttestations(uint32 guardianSetIndex, bytes32 digest) public view returns (uint256) {
+        return _state.attestations[guardianSetIndex][digest];
+    }
 }

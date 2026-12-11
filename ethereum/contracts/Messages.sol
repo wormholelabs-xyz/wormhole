@@ -81,6 +81,24 @@ contract Messages is Getters {
             return (false, "guardian set has expired");
         }
 
+        /**
+         * @dev A VM without signatures is approved by attestations instead: a quorum of the guardianSet must have
+         * attested vm.hash on this chain, each from the account at its index in the guardianSet (see `attest`).
+         * Signatures and attestations are never combined: a VM with signatures is verified by its signatures alone.
+         *
+         * WARNING: This quorum check is critical to assessing whether we have enough Guardian attestations to
+         * validate a VM. If making any changes to this, obtain additional peer review. The guardianSet keys check
+         * above guarantees that quorum is at least 1.
+         */
+        if (vm.signatures.length == 0) {
+            if (popcount(getAttestations(vm.guardianSetIndex, vm.hash)) < quorum(guardianSet.keys.length)) {
+                return (false, "no quorum");
+            }
+
+            /// If we are here, we've validated that a quorum of the guardianSet attested the VM.
+            return (true, "");
+        }
+
        /**
         * @dev We're using a fixed point number transformation with 1 decimal to deal with rounding.
         *   WARNING: This quorum check is critical to assessing whether we have enough Guardian signatures to validate a VM
@@ -99,6 +117,14 @@ contract Messages is Getters {
 
         /// If we are here, we've validated the VM is a valid multi-sig that matches the guardianSet.
         return (true, "");
+    }
+
+    /// @dev Number of set bits in `x`.
+    function popcount(uint256 x) internal pure returns (uint256 count) {
+        while (x != 0) {
+            x &= x - 1;
+            count++;
+        }
     }
 
 
