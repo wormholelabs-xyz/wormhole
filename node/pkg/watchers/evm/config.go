@@ -22,6 +22,7 @@ type WatcherConfig struct {
 	CcqBackfillCache           bool
 	TxVerifierEnabled          bool
 	DgConfigC                  chan<- *processor.DelegatedGuardianConfig // Delegated guardian config channel, set by GuardianOptionWatchers
+	MLDSA44KeyRegistry         string                                    // hex representation of the MLDSA44KeyRegistry address, used with GuardianSetUpdateChain
 }
 
 func (wc *WatcherConfig) GetNetworkID() watchers.NetworkID {
@@ -74,5 +75,9 @@ func (wc *WatcherConfig) Create(
 		wc.CcqBackfillCache,
 		wc.TxVerifierEnabled,
 	)
+	if wc.GuardianSetUpdateChain && wc.MLDSA44KeyRegistry != "" {
+		addr := eth_common.HexToAddress(wc.MLDSA44KeyRegistry)
+		watcher.mldsa44Registry = &addr
+	}
 	return watcher.Run, watcher, nil
 }

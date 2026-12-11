@@ -115,24 +115,22 @@ func (s *PublicrpcServer) GetSignedVAA(_ context.Context, req *publicrpcv1.GetSi
 	}, nil
 }
 
-func (s *PublicrpcServer) GetCurrentGuardianSet(_ context.Context, _ *publicrpcv1.GetCurrentGuardianSetRequest) (*publicrpcv1.GetCurrentGuardianSetResponse, error) {
+func (s *PublicrpcServer) GetCurrentGuardianSet(_ context.Context, req *publicrpcv1.GetCurrentGuardianSetRequest) (*publicrpcv1.GetCurrentGuardianSetResponse, error) {
+	schemes, err := parseSchemes(req.GetSchemes())
+	if err != nil {
+		return nil, err
+	}
+
 	gs := s.gst.Get()
 	if gs == nil {
 		return nil, status.Error(codes.Unavailable, "guardian set not fetched from chain yet")
 	}
 
-	resp := &publicrpcv1.GetCurrentGuardianSetResponse{
-		GuardianSet: &publicrpcv1.GuardianSet{
-			Index:     gs.Index,
-			Addresses: make([]string, len(gs.Keys)),
-		},
+	set, err := guardianSetResponse(gs, schemes)
+	if err != nil {
+		return nil, err
 	}
-
-	for i, v := range gs.Keys {
-		resp.GuardianSet.Addresses[i] = v.Hex()
-	}
-
-	return resp, nil
+	return &publicrpcv1.GetCurrentGuardianSetResponse{GuardianSet: set}, nil
 }
 
 //nolint:unparam // TODO: error is always nil. This function signature can be changed.

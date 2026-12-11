@@ -51,6 +51,9 @@ type (
 		// HandleQuorum finishes processing the observation once a quorum of signatures have
 		// been received for it.
 		HandleQuorum(sigs []*vaa.Signature, hash string, p *Processor)
+		// HandleSchemeQuorum adds a post-quantum scheme's signature block to the observation's VAA v2 once a
+		// quorum of that scheme's signatures have been received for it (whitepaper 0018).
+		HandleSchemeQuorum(block *vaa.SignatureBlock, gsIndex uint32, hash string, p *Processor)
 	}
 
 	// state represents the local view of a given observation
@@ -66,14 +69,22 @@ type (
 		// Map of signatures seen by guardian. During guardian set updates, this may contain signatures belonging
 		// to either the old or new guardian set.
 		signatures map[ethcommon.Address][]byte
+		// Map of verified signatures seen by guardian for each post-quantum scheme (whitepaper 0018).
+		schemeSignatures map[vaa.SchemeID]map[ethcommon.Address][]byte
+		// Index of the guardian set that schemeSignatures were verified against.
+		schemeSignaturesGsIndex uint32
 		// Flag set after reaching quorum and submitting the VAA.
 		submitted bool
+		// Post-quantum schemes whose signature block has reached quorum and been added to the VAA v2.
+		schemesSubmitted map[vaa.SchemeID]bool
 		// Flag set by the cleanup service after the settlement timeout has expired and misses were counted.
 		settled bool
 		// Human-readable description of the VAA's source, used for metrics.
 		source string
 		// Our observation in case we need to resubmit it to the batch publisher.
 		ourObs *gossipv1.Observation
+		// Our post-quantum signatures of the observation in case we need to resubmit them to the scheme batch publisher.
+		ourSchemeObs *gossipv1.SchemeObservation
 		// Copy of the bytes we submitted (ourObservation, but signed and serialized). Used for retransmissions.
 		ourMsg []byte
 		// The hash of the transaction in which the observation was made.  Used for re-observation requests.
@@ -113,6 +124,41 @@ type (
 		observations delegateObservationMap
 	}
 )
+
+// addSchemeSignature records a post-quantum signature verified against the guardian set with index gsIndex.
+// Signatures verified against another set are discarded, since a guardian's post-quantum key may differ between sets.
+func (s *state) addSchemeSignature(gsIndex uint32, scheme vaa.SchemeID, addr ethcommon.Address, sig []byte) {
+	if s.schemeSignatures == nil || s.schemeSignaturesGsIndex != gsIndex {
+		s.schemeSignatures = map[vaa.SchemeID]map[ethcommon.Address][]byte{}
+		s.schemeSignaturesGsIndex = gsIndex
+	}
+	if s.schemeSignatures[scheme] == nil {
+		s.schemeSignatures[scheme] = map[ethcommon.Address][]byte{}
+	}
+	s.schemeSignatures[scheme][addr] = sig
+}
+
+// schemeSubmitted reports whether a post-quantum scheme's block has been added to the VAA v2.
+func (s *state) schemeSubmitted(scheme vaa.SchemeID) bool {
+	return s.schemesSubmitted[scheme]
+}
+
+// done reports whether every scheme the guardian set aggregates has reached quorum, so further signatures can be
+// ignored.
+func (s *state) done(gs *common.GuardianSet) bool {
+	if !s.submitted {
+		return false
+	}
+	if gs == nil {
+		return true
+	}
+	for _, scheme := range gs.VerifiedPostQuantumSchemes() {
+		if !s.schemeSubmitted(scheme) {
+			return false
+		}
+	}
+	return true
+}
 
 // LoggingID can be used to identify a state object in a log message. Note that it should not
 // be used to uniquely identify an observation. It is only meant for logging purposes.
@@ -164,8 +210,11 @@ type Processor struct {
 	// signedInC is a channel of inbound signed VAA observations from p2p
 	signedInC <-chan *gossipv1.SignedVAAWithQuorum
 
-	// guardianSigner is the guardian node's signer
+	// guardianSigner is the guardian node's signer, including its post-quantum scheme signers
 	guardianSigner guardiansigner.GuardianSigner
+
+	// schemeKeyMismatchOnce logs once if a scheme signer's key does not match our commitment in the guardian set.
+	schemeKeyMismatchOnce sync.Once
 
 	logger *zap.Logger
 
@@ -201,8 +250,21 @@ type Processor struct {
 	updatedVAAs    map[string]*updateVaaEntry
 	networkID      string
 
+	// updatedVAAv2s queues VAA v2s to be written to the database, like updatedVAAs.
+	updatedVAAv2s map[string]*updateVaaEntry
+
 	// batchObsvPubC is the internal channel used to publish observations to the batch processor for publishing.
 	batchObsvPubC chan *gossipv1.Observation
+
+	// Post-quantum gossip (whitepaper 0018), set with EnablePostQuantumGossip. If gossipPostQuantumSendC is nil, we
+	// neither sign observations with our post-quantum schemes nor broadcast VAA v2.
+	//
+	// gossipPostQuantumSendC is a channel of outbound scheme observation batches and VAA v2 to broadcast on p2p.
+	gossipPostQuantumSendC chan<- []byte
+	// schemeObsvBatchC is a channel of inbound batches of scheme observations from p2p.
+	schemeObsvBatchC <-chan *common.MsgWithTimeStamp[gossipv1.SignedSchemeObservationBatch]
+	// schemeObsvPubC is the internal channel used to publish scheme observations to the batch processor.
+	schemeObsvPubC chan *gossipv1.SchemeObservation
 
 	// delegatedGuardiansEnabled gates the delegated guardians protocol. When false, the processor
 	// always uses canonical guardian behavior and ignores incoming delegate observations.
@@ -341,11 +403,30 @@ func NewProcessor(
 		updateVAALock:             sync.Mutex{},
 		batchObsvPubC:             make(chan *gossipv1.Observation, batchObsvPubChanSize),
 		updatedVAAs:               make(map[string]*updateVaaEntry),
+		updatedVAAv2s:             make(map[string]*updateVaaEntry),
 		networkID:                 networkID,
 		dgc:                       dgc,
 		delegatedGuardiansEnabled: delegatedGuardiansEnabled,
 		managerC:                  managerC,
 	}
+}
+
+// EnablePostQuantumGossip enables post-quantum gossip: signing observations with our post-quantum schemes, aggregating
+// those of other guardians and broadcasting VAA v2 (whitepaper 0018). Outbound messages are sent to
+// gossipPostQuantumSendC, and inbound scheme observation batches are read from schemeObsvBatchC. It must be called
+// before Run.
+func (p *Processor) EnablePostQuantumGossip(
+	gossipPostQuantumSendC chan<- []byte,
+	schemeObsvBatchC <-chan *common.MsgWithTimeStamp[gossipv1.SignedSchemeObservationBatch],
+) {
+	p.gossipPostQuantumSendC = gossipPostQuantumSendC
+	p.schemeObsvBatchC = schemeObsvBatchC
+	p.schemeObsvPubC = make(chan *gossipv1.SchemeObservation, batchObsvPubChanSize)
+}
+
+// postQuantumGossipEnabled reports whether EnablePostQuantumGossip has been called.
+func (p *Processor) postQuantumGossipEnabled() bool {
+	return p.gossipPostQuantumSendC != nil
 }
 
 func (p *Processor) Run(ctx context.Context) error {
@@ -355,6 +436,12 @@ func (p *Processor) Run(ctx context.Context) error {
 
 	if err := supervisor.Run(ctx, "batchProcessor", common.WrapWithScissors(p.batchProcessor, "batchProcessor")); err != nil {
 		return fmt.Errorf("failed to start batch processor: %w", err)
+	}
+
+	if p.postQuantumGossipEnabled() {
+		if err := supervisor.Run(ctx, "schemeBatchProcessor", common.WrapWithScissors(p.schemeBatchProcessor, "schemeBatchProcessor")); err != nil {
+			return fmt.Errorf("failed to start scheme batch processor: %w", err)
+		}
 	}
 
 	cleanup := time.NewTicker(CleanupInterval)
@@ -599,6 +686,13 @@ func (p *Processor) Run(ctx context.Context) error {
 			}
 			batchObservationChanDelay.Observe(float64(time.Since(m.Timestamp).Microseconds()))
 			p.handleBatchObservation(m)
+		case m := <-p.schemeObsvBatchC:
+			if m == nil {
+				p.logger.Error("received nil MsgWithTimeStamp[SignedSchemeObservationBatch] from schemeObsvBatchC channel")
+				channelNilReceive.WithLabelValues("schemeObsvBatchC").Inc()
+				continue
+			}
+			p.handleSchemeObservationBatch(m)
 		case m := <-p.delegateObsvC:
 			if m == nil {
 				p.logger.Error("received nil SignedDelegateObservation from delegateObsvC channel")
@@ -770,40 +864,48 @@ func (p *Processor) vaaWriter(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			var updatedVAAs map[string]*updateVaaEntry
-			p.updateVAALock.Lock()
-			if len(p.updatedVAAs) != 0 {
-				// There's something to write. Create a local copy of the map so we can release the lock.
-				updatedVAAs = make(map[string]*updateVaaEntry)
-				for key, entry := range p.updatedVAAs {
-					updatedVAAs[key] = entry
-					entry.dirty = false
-				}
-			}
-			p.updateVAALock.Unlock()
-			if updatedVAAs != nil {
-				// If there's anything to write, do that.
-				vaaBatch := make([]*vaa.VAA, 0, len(updatedVAAs))
-				for _, entry := range updatedVAAs {
-					vaaBatch = append(vaaBatch, entry.v)
-				}
-
-				if err := p.db.StoreSignedVAABatch(vaaBatch); err != nil {
-					p.logger.Error("failed to write VAAs to database", zap.Int("numVAAs", len(vaaBatch)), zap.Error(err))
-				}
-
-				// Go through the map and delete anything we have written that hasn't been updated again.
-				// If something has been updated again, it will get written next interval.
-				p.updateVAALock.Lock()
-				for key, entry := range p.updatedVAAs {
-					if !entry.dirty {
-						delete(p.updatedVAAs, key)
-					}
-				}
-				p.updateVAALock.Unlock()
-			}
+			p.flushUpdatedVAAs(p.updatedVAAs, p.db.StoreSignedVAABatch, "VAAs")
+			p.flushUpdatedVAAs(p.updatedVAAv2s, p.db.StoreSignedVAAv2Batch, "VAA v2s")
 		}
 	}
+}
+
+// flushUpdatedVAAs writes the queued VAAs of one of the update maps to the database.
+func (p *Processor) flushUpdatedVAAs(pending map[string]*updateVaaEntry, store func([]*vaa.VAA) error, what string) {
+	var updatedVAAs map[string]*updateVaaEntry
+	p.updateVAALock.Lock()
+	if len(pending) != 0 {
+		// There's something to write. Create a local copy of the map so we can release the lock.
+		updatedVAAs = make(map[string]*updateVaaEntry)
+		for key, entry := range pending {
+			updatedVAAs[key] = entry
+			entry.dirty = false
+		}
+	}
+	p.updateVAALock.Unlock()
+	if updatedVAAs == nil {
+		return
+	}
+
+	// If there's anything to write, do that.
+	vaaBatch := make([]*vaa.VAA, 0, len(updatedVAAs))
+	for _, entry := range updatedVAAs {
+		vaaBatch = append(vaaBatch, entry.v)
+	}
+
+	if err := store(vaaBatch); err != nil {
+		p.logger.Error("failed to write "+what+" to database", zap.Int("numVAAs", len(vaaBatch)), zap.Error(err))
+	}
+
+	// Go through the map and delete anything we have written that hasn't been updated again.
+	// If something has been updated again, it will get written next interval.
+	p.updateVAALock.Lock()
+	for key, entry := range pending {
+		if !entry.dirty {
+			delete(pending, key)
+		}
+	}
+	p.updateVAALock.Unlock()
 }
 
 // trackVerificationState tracks transfer verification states for analytics and logs unusual states.

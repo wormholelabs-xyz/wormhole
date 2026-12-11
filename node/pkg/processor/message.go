@@ -3,6 +3,7 @@ package processor
 import (
 	"context"
 	"encoding/hex"
+	"fmt"
 	"time"
 
 	"github.com/mr-tron/base58"
@@ -15,7 +16,9 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"github.com/certusone/wormhole/node/pkg/common"
+	"github.com/certusone/wormhole/node/pkg/guardiansigner"
 	"github.com/certusone/wormhole/node/pkg/p2p"
+	gossipv1 "github.com/certusone/wormhole/node/pkg/proto/gossip/v1"
 	"github.com/wormhole-foundation/wormhole/sdk/vaa"
 )
 
@@ -76,6 +79,16 @@ func (p *Processor) handleMessage(ctx context.Context, k *common.MessagePublicat
 		panic(err)
 	}
 
+	// Sign the digest with each post-quantum scheme of the guardian set (whitepaper 0018), unless post-quantum gossip
+	// is disabled.
+	var schemeSigs []*gossipv1.SchemeSignature
+	if p.postQuantumGossipEnabled() {
+		schemeSigs, err = p.signWithSchemes(ctx, p.gs, digest)
+		if err != nil {
+			panic(err)
+		}
+	}
+
 	shouldPublishImmediately := p.shouldPublishImmediately(&v.VAA)
 
 	if p.logger.Core().Enabled(zapcore.DebugLevel) {
@@ -95,6 +108,7 @@ func (p *Processor) handleMessage(ctx context.Context, k *common.MessagePublicat
 
 	// Broadcast the signature.
 	ourObs, msg := p.broadcastSignature(v.MessageID(), k, digest, signature, shouldPublishImmediately)
+	ourSchemeObs := p.broadcastSchemeSignatures(v.MessageID(), digest, schemeSigs)
 
 	// Indicate that we observed this one.
 	observationsReceivedTotal.Inc()
@@ -130,15 +144,55 @@ func (p *Processor) handleMessage(ctx context.Context, k *common.MessagePublicat
 	s.source = v.GetEmitterChain().String()
 	s.gs = p.gs // guaranteed to match ourObservation - there's no concurrent access to p.gs
 	s.signatures[p.ourAddr] = signature
+	for _, sig := range schemeSigs {
+		s.addSchemeSignature(s.gs.Index, vaa.SchemeID(sig.SchemeId), p.ourAddr, sig.Signature) // #nosec G115 -- our own scheme IDs
+	}
 	s.ourObs = ourObs
+	s.ourSchemeObs = ourSchemeObs
 	s.ourMsg = msg
 
 	// Fast path for our own signature.
+	start := time.Now()
 	if !s.submitted {
-		start := time.Now()
 		p.checkForQuorum(ourObs, s, s.gs, hash)
-		timeToHandleObservation.Observe(float64(time.Since(start).Microseconds()))
 	}
+	p.checkForSchemeQuorums(s, s.gs, hash)
+	timeToHandleObservation.Observe(float64(time.Since(start).Microseconds()))
+}
+
+// signWithSchemes signs a VAA digest with each of our scheme signers whose scheme is in the guardian set and whose
+// key matches our commitment in the set. Each scheme signs its signing digest of the VAA digest.
+func (p *Processor) signWithSchemes(ctx context.Context, gs *common.GuardianSet, digest ethcommon.Hash) ([]*gossipv1.SchemeSignature, error) {
+	if gs == nil {
+		return nil, nil
+	}
+	ourIndex, ok := gs.KeyIndex(p.ourAddr)
+	if !ok {
+		return nil, nil
+	}
+	var sigs []*gossipv1.SchemeSignature
+	for _, signer := range guardiansigner.SchemeSignersOf(p.guardianSigner) {
+		scheme := signer.Scheme()
+		keys := gs.SchemeKeys(scheme)
+		if keys == nil {
+			continue
+		}
+		if keys.Commitments[ourIndex] != signer.Commitment() {
+			p.schemeKeyMismatchOnce.Do(func() {
+				p.logger.Error("our key does not match our commitment in the guardian set, not signing with it",
+					zap.Stringer("scheme", scheme),
+					zap.Uint32("guardianSetIndex", gs.Index),
+				)
+			})
+			continue
+		}
+		sig, err := signer.Sign(ctx, vaa.SchemeSigningDigest(scheme, digest).Bytes())
+		if err != nil {
+			return nil, fmt.Errorf("failed to sign with %s: %w", scheme, err)
+		}
+		sigs = append(sigs, &gossipv1.SchemeSignature{SchemeId: uint32(scheme), Signature: sig})
+	}
+	return sigs, nil
 }
 
 // pegLastObservationSignedAtTime updates the registry with the current wall clock timestamp of the last signed observation for a chain.

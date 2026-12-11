@@ -1,6 +1,6 @@
 module github.com/wormhole-foundation/wormhole/linters/rules/example_linter
 
-go 1.26.10
+go 1.27.5
 
 require (
 	github.com/golangci/plugin-module-register v0.1.1

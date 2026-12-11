@@ -1,6 +1,6 @@
 module github.com/wormhole-foundation/wormhole/linters/rules/channelcheck
 
-go 1.26.10
+go 1.27.5
 
 require golang.org/x/tools v0.30.0
 
