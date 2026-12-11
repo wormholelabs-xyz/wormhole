@@ -45,6 +45,12 @@ type (
 		// Receives verified ManagerTransaction messages (signature already validated by p2p layer).
 		managerTxRecvC chan<- *gossipv1.ManagerTransaction
 
+		// The following options are optional and can be set with `WithPostQuantumGossipOptions`. The post-quantum topic
+		// is only joined when postQuantumGossip is set.
+		postQuantumGossip      bool
+		gossipPostQuantumSendC chan []byte
+		schemeObsvBatchRecvC   chan<- *common.MsgWithTimeStamp[gossipv1.SignedSchemeObservationBatch]
+
 		// disableHeartbeatVerify is optional and can be set with `WithDisableHeartbeatVerify` or `WithGuardianOptions`.
 		disableHeartbeatVerify bool
 
@@ -245,6 +251,23 @@ func WithGuardianOptions(
 		p.ccqProtectedPeers = ccqProtectedPeers
 		p.featureFlags = featureFlags
 		p.featureFlagFuncs = featureFlagFuncs
+		return nil
+	}
+}
+
+// WithPostQuantumGossipOptions enables the post-quantum topic (whitepaper 0018), which carries observation signatures
+// with schemes other than secp256k1 and VAA v2 broadcasts, separately from the attestation and VAA topics.
+// gossipPostQuantumSendC carries outbound messages for the topic. Inbound scheme observation batches are posted to
+// schemeObsvBatchRecvC, and inbound VAA v2 to the channel set with `WithSignedVAAListener` or `WithGuardianOptions`.
+// Without this option, a node neither joins the topic nor receives VAA v2.
+func WithPostQuantumGossipOptions(
+	gossipPostQuantumSendC chan []byte,
+	schemeObsvBatchRecvC chan<- *common.MsgWithTimeStamp[gossipv1.SignedSchemeObservationBatch],
+) RunOpt {
+	return func(p *RunParams) error {
+		p.postQuantumGossip = true
+		p.gossipPostQuantumSendC = gossipPostQuantumSendC
+		p.schemeObsvBatchRecvC = schemeObsvBatchRecvC
 		return nil
 	}
 }

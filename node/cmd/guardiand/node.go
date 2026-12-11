@@ -323,6 +323,8 @@ var (
 
 	subscribeToVAAs *bool
 
+	disablePostQuantumGossip *bool
+
 	// A list of chain IDs that should enable the Transfer Verifier. If empty, Transfer Verifier will not be enabled.
 	transferVerifierEnabledChainIDs *[]uint
 	// Global variable used to store enabled Chain IDs for Transfer Verification. Contents are parsed from
@@ -595,6 +597,8 @@ func init() {
 	gatewayRelayerKeyPassPhrase = NodeCmd.Flags().String("gatewayRelayerKeyPassPhrase", "", "Pass phrase used to unarmor the gateway relayer key file")
 
 	subscribeToVAAs = NodeCmd.Flags().Bool("subscribeToVAAs", false, "Guardiand should subscribe to incoming signed VAAs, set to true if running a public RPC node")
+
+	disablePostQuantumGossip = NodeCmd.Flags().Bool("disablePostQuantumGossip", false, "Do not join the post-quantum gossip topic: do not sign observations with post-quantum schemes, aggregate them or produce VAA v2")
 
 	transferVerifierEnabledChainIDs = NodeCmd.Flags().UintSlice("transferVerifierEnabledChainIDs", make([]uint, 0), "Transfer Verifier will be enabled for these chain IDs (comma-separated)")
 
@@ -2175,6 +2179,7 @@ func runNode(cmd *cobra.Command, args []string) {
 		node.GuardianOptionAdminService(*adminSocketPath, rpcMap),
 		node.GuardianOptionStatusServer(*statusAddr),
 		node.GuardianOptionAlternatePublisher(guardianAddrAsBytes, *additionalPublishers),
+		node.GuardianOptionPostQuantumGossip(!*disablePostQuantumGossip),
 		node.GuardianOptionProcessor(*p2pNetworkID, *ethDelegatedGuardiansContract != ""),
 
 		// Keep this last so that all of its dependencies are met.

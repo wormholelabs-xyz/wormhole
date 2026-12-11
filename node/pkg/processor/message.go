@@ -79,10 +79,14 @@ func (p *Processor) handleMessage(ctx context.Context, k *common.MessagePublicat
 		panic(err)
 	}
 
-	// Sign the digest with each post-quantum scheme of the guardian set (whitepaper 0018).
-	schemeSigs, err := p.signWithSchemes(ctx, p.gs, digest)
-	if err != nil {
-		panic(err)
+	// Sign the digest with each post-quantum scheme of the guardian set (whitepaper 0018), unless post-quantum gossip
+	// is disabled.
+	var schemeSigs []*gossipv1.SchemeSignature
+	if p.postQuantumGossipEnabled() {
+		schemeSigs, err = p.signWithSchemes(ctx, p.gs, digest)
+		if err != nil {
+			panic(err)
+		}
 	}
 
 	shouldPublishImmediately := p.shouldPublishImmediately(&v.VAA)
@@ -103,7 +107,8 @@ func (p *Processor) handleMessage(ctx context.Context, k *common.MessagePublicat
 	}
 
 	// Broadcast the signature.
-	ourObs, msg := p.broadcastSignature(v.MessageID(), k, digest, signature, schemeSigs, shouldPublishImmediately)
+	ourObs, msg := p.broadcastSignature(v.MessageID(), k, digest, signature, shouldPublishImmediately)
+	ourSchemeObs := p.broadcastSchemeSignatures(v.MessageID(), digest, schemeSigs)
 
 	// Indicate that we observed this one.
 	observationsReceivedTotal.Inc()
@@ -143,6 +148,7 @@ func (p *Processor) handleMessage(ctx context.Context, k *common.MessagePublicat
 		s.addSchemeSignature(s.gs.Index, vaa.SchemeID(sig.SchemeId), p.ourAddr, sig.Signature) // #nosec G115 -- our own scheme IDs
 	}
 	s.ourObs = ourObs
+	s.ourSchemeObs = ourSchemeObs
 	s.ourMsg = msg
 
 	// Fast path for our own signature.

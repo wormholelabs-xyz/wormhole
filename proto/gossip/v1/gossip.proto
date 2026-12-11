@@ -18,6 +18,7 @@ message GossipMessage {
     SignedDelegateObservation signed_delegate_observation = 13;
     SignedManagerTransaction signed_manager_transaction = 14;
     SignedDelegateSignaturesBroadcast signed_delegate_signatures_broadcast = 15;
+    SignedSchemeObservationBatch signed_scheme_observation_batch = 16;
   }
 }
 
@@ -40,7 +41,7 @@ message SignedHeartbeat {
 // SchemeSignature is a guardian's signature with one signature scheme other
 // than secp256k1, whose signature is carried in the message's `signature`
 // field (see whitepaper 0018). It signs the same keccak256(prefix || data)
-// digest as the secp256k1 signature, or, in an Observation, the scheme's
+// digest as the secp256k1 signature, or, in a SchemeObservation, the scheme's
 // signing digest of the VAA digest.
 message SchemeSignature {
   // SchemeID of the signature, e.g. 2 for ML-DSA-44.
@@ -224,8 +225,30 @@ message SignedObservationBatch {
   bytes addr = 1;
   // The set of observations in this batch. Note that the default max message size in libp2p before fragmentation is 1MB.
   // If we limit this array to 4000 entries, that gives us a marshaled message size of 800K, which is safely below that limit.
-  // Observations with post-quantum signatures are much larger, so senders also limit a batch's marshaled size.
   repeated Observation observations = 2;
+}
+
+// SignedSchemeObservationBatch carries a guardian's observation signatures with signature schemes other than
+// secp256k1 (see whitepaper 0018). It is sent on the VAA v2 topic, separately from the guardian's
+// SignedObservationBatch, which carries its secp256k1 signatures. Each signature is verified against the guardian's
+// key for its scheme, so the batch itself is not signed.
+message SignedSchemeObservationBatch {
+  // Guardian pubkey as truncated eth address.
+  bytes addr = 1;
+  // The set of scheme observations in this batch. Post-quantum signatures are large, so senders limit a batch's
+  // marshaled size to stay below libp2p's maximum message size.
+  repeated SchemeObservation observations = 2;
+}
+
+// SchemeObservation defines a guardian's signatures of one observation with its schemes other than secp256k1.
+message SchemeObservation {
+  // The observation's deterministic, unique hash: the VAA digest.
+  bytes hash = 1;
+  // Message ID (chain/emitter/seq) for this observation.
+  // Optional, included for observability.
+  string message_id = 2;
+  // One signature per scheme, each of the scheme's signing digest of the hash.
+  repeated SchemeSignature scheme_signatures = 3;
 }
 
 // Observation defines a single observation that is contained in SignedObservationBatch
@@ -240,9 +263,6 @@ message Observation {
   // Message ID (chain/emitter/seq) for this observation.
   // Optional, included for observability.
   string message_id = 4;
-  // Signatures with the guardian's other schemes, each of the scheme's signing
-  // digest of the hash (see whitepaper 0018).
-  repeated SchemeSignature scheme_signatures = 5;
 }
 
 message SignedDelegateObservation {

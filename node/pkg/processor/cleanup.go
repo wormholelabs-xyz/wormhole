@@ -262,6 +262,9 @@ func (p *Processor) handleCleanup(ctx context.Context) {
 					} else {
 						p.postObservationToBatch(s.ourObs)
 					}
+					if s.ourSchemeObs != nil && p.postQuantumGossipEnabled() {
+						p.postSchemeObservationToBatch(s.ourSchemeObs)
+					}
 					s.retryCtr++
 					s.nextRetry = time.Now().Add(nextRetryDuration(s.retryCtr))
 					aggregationStateRetries.Inc()
