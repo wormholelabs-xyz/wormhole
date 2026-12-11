@@ -1,4 +1,4 @@
-# A14-3: Emitter Address Uniqueness
+# Emitter Address Uniqueness
 
 ## Status
 
@@ -7,11 +7,11 @@ No core template has an `operator` party.
 `guardianGovernance` is the registrar and the sole signatory of `EmitterRegistry`.
 The section [Implementation of options 1 and 5](#implementation-of-options-1-and-5) gives the change, the version decision, the deployment, and the scan.
 
-Status of each finding:
+Status of each property:
 
-- A14-1 holds: the owner signs each `Emitter`, so no other party creates an `Emitter` of that owner.
-- A14-2 holds: the owner and `guardianGovernance` sign each `Emitter`, so the owner alone cannot rewind it.
-- A14-3 holds: a registry reset needs `guardianGovernance` alone, that is the k-of-n guardian ceremony.
+- Owner binding holds: the owner signs each `Emitter`, so no other party creates an `Emitter` of that owner.
+- No owner rewind holds: the owner and `guardianGovernance` sign each `Emitter`, so the owner alone cannot rewind it.
+- No registry reset holds: a registry reset needs `guardianGovernance` alone, that is the k-of-n guardian ceremony.
 
 The sections [Problem](#problem) to [Selected options](#selected-options) give the analysis before the change.
 There, "the operator" is the former `operator` signatory.
@@ -51,7 +51,7 @@ A destination chain that accepts a transceiver peer by address alone accepts the
 The NTT manager address in the payload uses the `NttGovernance` counter.
 That counter has `guardianGovernance` as a signatory, so the operator cannot reset it.
 Thus the manager peer check on the destination still stops a forged transfer.
-The A14-3 risk for NTT is a transceiver-level collision, not a direct mint.
+The registry-reset risk for NTT is a transceiver-level collision, not a direct mint.
 
 ## Selected options
 
@@ -65,10 +65,10 @@ The operator alone cannot create a registry. A reset needs the guardian threshol
 `guardianGovernance` is a signatory of `Emitter`.
 `RegisterEmitter` and `PublishMessage` inherit the signatures.
 The watcher drops a `PublishMessage` event when its read-as party is not a stakeholder of the `Emitter`.
-The operator and the owner cannot create a second `Emitter` of an issued identity (A14-2).
+The operator and the owner cannot create a second `Emitter` of an issued identity (no owner rewind).
 The create needs the guardian threshold.
 
-**Reason.** Option 1 closes A14-3. Option 5 closes A14-2.
+**Reason.** Option 1 closes the registry reset. Option 5 closes the owner rewind.
 Both keep the address formula and the NTT code the same.
 Option 5 adds no new confirmation: each `PublishMessage` already needs the threshold of `guardianGovernance` through `CoreState`.
 The other options of the analysis need a new address tag, a large watcher change, or a shared NTT counter:
@@ -305,12 +305,12 @@ These items need no Daml change:
 
 ## Related contracts
 
-| Contract | Signatories | Same class as A14-3 | Severity | Action |
+| Contract | Signatories | Same class as the registry reset | Severity | Action |
 | - | - | - | - | - |
 | `CoreState` | `guardianGovernance`, `feeCustody` | No. | None. | None. |
 | `ReplayRootRegistry` | `guardianGovernance` | No. It has no counter. Each claim needs the consumer signature and the `expectedGuardianGovernance` pin. | None. | None. |
 | `ReplayNode` | consumer, `guardianGovernance` | No. Only the consumer claims a root for itself. | None. | None. |
-| `Emitter` | owner, `guardianGovernance` | No. A rewind needs the guardian threshold (A14-2, option 5). | None. | None. |
+| `Emitter` | owner, `guardianGovernance` | No. A rewind needs the guardian threshold (option 5). | None. | None. |
 | NTT `NttGovernance` | `guardianGovernance`, `nttCustody` (NTT repository) | No. The `nextId` counter needs the `guardianGovernance` signature. `AcceptGenesis` creates it. | None. | None. |
 | NTT `NttManager`, `LockedLedger` | include `guardianGovernance` | No. Only `RegisterManager` creates them. | None. | None. |
 

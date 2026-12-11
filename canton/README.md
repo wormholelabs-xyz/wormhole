@@ -331,7 +331,7 @@ template EmitterRegistry with
     registrationFee    : Int      -- 10^-10 feeInstrument units; at least minimumRegistrationFee
     nextId             : Int
   where
-    signatory guardianGovernance  -- only the guardian threshold resets nextId (A14-3)
+    signatory guardianGovernance  -- only the guardian threshold resets nextId
     ensure nextId >= 0 && nextId <= maxEmitterId + 1      -- maxEmitterId = 2^53 - 1
       && registrationFee >= minimumRegistrationFee && registrationFee <= maxOnboardingFee
     -- choice RegisterEmitter : (ContractId EmitterRegistry, ContractId Emitter)
@@ -358,7 +358,7 @@ template Emitter
     signatory owner, guardianGovernance
                                 -- owner co-signs: the msg.sender analog
                                 -- gg co-signs: no second Emitter of an issued
-                                -- identity outside RegisterEmitter (A14-2)
+                                -- identity outside RegisterEmitter
     ensure emitterId >= 0 && emitterId <= maxEmitterId
       && sequence >= 0 && sequence <= maxEmitterSequence
     -- choice PublishMessage : (ContractId Emitter, WormholeMessage)  -- below
@@ -397,7 +397,7 @@ choice keeps `nextId` and the admin. The template precondition bounds the fee by
 `maxOnboardingFee`. The core governance VAA set has no fee-admin action. Thus a
 `guardianGovernance` ceremony replaces the admin with
 `ReplaceEmitterRegistryFeeAdmin`. See
-[A14_EMITTER_ID_UNIQUENESS.md](A14_EMITTER_ID_UNIQUENESS.md).
+[EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md).
 
 **Emitter address derivation.** The 32-byte Wormhole emitter address is
 
@@ -427,9 +427,9 @@ invariant: "the transaction is Daml-valid under the vetted
 package". It needs no bespoke watcher logic (see [§10](#10-trust-model--deployment-topology)).
 Registry-allocated ids give per-owner uniqueness and let one party hold **many**
 emitters, matching Sui's multiple `EmitterCap`s. `guardianGovernance` signs
-the registry, so only the guardian threshold resets the id sequence (A14-3). It
+the registry, so only the guardian threshold resets the id sequence. It
 also co-signs each `Emitter`, so an owner alone cannot rewind its emitter
-(A14-2).
+([EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md)).
 
 Publishing is a choice on the **`Emitter`** (controller `owner`, `payer`). The
 owner authority is enough:
@@ -461,7 +461,7 @@ The owner names the address in `emitterAddressToRetire`. The choice aborts unles
 Retirement is permanent. Only the owner is a controller, so `guardianGovernance` cannot retire the emitter of another owner.
 `RetireEmitter` creates no record. The registry `nextId` only increases, so each later registration gets a new id and a new address.
 A direct create of an `Emitter` needs the `guardianGovernance` signature, and `PublishMessage` needs the live `Emitter`.
-Thus the retired address and its sequence stay retired. Only the guardian threshold can create that address again (A14-2, A14-3).
+Thus the retired address and its sequence stay retired. Only the guardian threshold can create that address again.
 The watcher reads only `PublishMessage` exercises, so a retirement makes no message.
 
 The choice's **exercise result** is `(ContractId Emitter, WormholeMessage)` —
@@ -553,7 +553,7 @@ with Canton Coin or any standard token, chosen at genesis
   (`RetireEmitter`). The fee registry runs with the authority of the payer. Thus a payer must trust the fee instrument
   admin with its own emitters.
   With `guardianGovernance` as `feeRecipient`, a fee registry could publish on any
-  gg-owned `Emitter` (`canton/REDTEAM.md`, F1-core).
+  gg-owned `Emitter` (`canton/REDTEAM.md`, "Fee registry authority").
 - **Custody is governance-controlled**: `feeRecipient` is the `feeCustody`
   quorum party (same hosts, confirmation threshold and owner keys as
   `guardianGovernance`). Accrued fees move only through the k-of-n guardian
@@ -1511,7 +1511,7 @@ The 0.15.0 main package id is `1c9e2ffadec1637c8f908688643948a71527a58c00a41964f
 Thus a deployment of 0.15.0 starts from a first genesis.
 `node/pkg/cantonclient/approved_core_packages.json` approves only 0.15.0.
 `approved_core_packages_test.go` rejects the package ids of the earlier versions.
-[A14_EMITTER_ID_UNIQUENESS.md](A14_EMITTER_ID_UNIQUENESS.md) gives the deployment, the scan, and the integrator cutover.
+[EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md) gives the deployment, the scan, and the integrator cutover.
 The procedures below apply only to a non-breaking version: a valid SCU upgrade of the previous release.
 
 **Event package ids.** The watcher compares the package id of each
@@ -1581,7 +1581,7 @@ before the switch.
 **Choice of procedure.** The one-id procedure is the default. The
 watcher accepts one core package id, `--cantonPackageID`. The two-id window
 is an alternative. Use the two-id window only when the guardians
-agree to it for that upgrade (decision U3).
+agree to it for that upgrade (`docs/canton_guardian_operations.md` Section 10.1).
 
 #### One-id procedure (default)
 
@@ -1651,8 +1651,8 @@ in the opposite roles. These limits apply to an upgrade that keeps the signatori
 #### Two-id window (alternative)
 
 > **NOTE:** The one-id procedure is the default. Use the two-id window only
-> when the guardians agree to it for that upgrade (decision U3 in
-> `docs/canton_guardian_operations.md` Section 10.1).
+> when the guardians agree to it for that upgrade
+> (`docs/canton_guardian_operations.md` Section 10.1).
 
 **Scope.** Use the window only for a core upgrade that keeps the signatories
 and observers of each template. `damlc` reports a signatory change only as a

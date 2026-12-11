@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Scan of the Emitter and EmitterRegistry history of one guardianGovernance party
-# (A14_EMITTER_ID_UNIQUENESS.md, "Scan").
+# (EMITTER_ADDRESS_UNIQUENESS.md, "Scan").
 # Usage: emitter_id_scan.sh <json-api-url> <token-file> <guardian-governance-party>
 #                           <begin-exclusive-offset> [<baseline-max-emitter-id>]
 # The token file holds a Ledger API JWT of a user with exactly one right: CanReadAs(<guardian-governance-party>).

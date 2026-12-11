@@ -38,8 +38,8 @@ To regenerate the fixtures, run step 3 with `CANTON_VECTORGEN=write`.
 | A9-4 | Publish a payload above 750 bytes. | Accepted by design. No core bridge caps the payload size (EVM parity). | `testRedTeamA9PublishAcceptsAnyPayloadSize`; `TestSubscribeUpdatesUpdateSizeLimit`. | None. | The watcher receive limit `maxLedgerUpdateBytes` bounds one update. |
 | A9-5 | Replay a VAA in uppercase hex. | Held. | `testRedTeamA9HexCaseReplay`. | None. | None. |
 | A14-1 | A non-owner (for example the former operator) creates an emitter for a third party. | Held. No core template has an operator. | `testRedTeamA14PartyWithNoRoleCannotForgeThirdPartyEmitter`; `testPartyWithNoRoleHasNoCorePower`. | None. | None. |
-| A14-2 | The owner, alone or with another party, rewinds the owner sequence. | Fixed: the owner and `guardianGovernance` sign each `Emitter`. | `testRedTeamA14ColludingOwnerCannotDuplicateEmitter`; `testGovernanceSignsEveryEmitter`; `testCoreTemplateSignatoriesAndObservers`. | Low. | Fresh genesis ([A14](A14_EMITTER_ID_UNIQUENESS.md)). |
-| A14-3 | A party (for example the former operator) resets the registry counter. | Fixed. A reset needs `guardianGovernance` alone (k-of-n ceremony). | `testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry`; `testPartyWithNoRoleHasNoCorePower`; `testSetRegistrationFee`; `testOnboardingFeeAdminChangesOnlyOnboardingFees`; scan test. | Medium. | Fresh genesis ([A14](A14_EMITTER_ID_UNIQUENESS.md)). |
+| A14-2 | The owner, alone or with another party, rewinds the owner sequence. | Fixed: the owner and `guardianGovernance` sign each `Emitter`. | `testRedTeamA14ColludingOwnerCannotDuplicateEmitter`; `testGovernanceSignsEveryEmitter`; `testCoreTemplateSignatoriesAndObservers`. | Low. | Fresh genesis ([EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md)). |
+| A14-3 | A party (for example the former operator) resets the registry counter. | Fixed. A reset needs `guardianGovernance` alone (k-of-n ceremony). | `testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry`; `testPartyWithNoRoleHasNoCorePower`; `testSetRegistrationFee`; `testOnboardingFeeAdminChangesOnlyOnboardingFees`; scan test. | Medium. | Fresh genesis ([EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md)). |
 | A14-4 | Publish on a rogue-`guardianGovernance` `Emitter`. The transaction is one that the real `guardianGovernance` witnesses. | Fixed. The watcher drops a publish where its read-as party is not a stakeholder. | `TestMessagesFromTxRequiresReadPartyStakeholder`; `TestCantonWatcherDropsWitnessOnlyPublish`. | Medium. | None. |
 | A14-5 | Reuse a retired emitter address: register again, recreate the `Emitter` or publish on a retired cid. Retire the emitter of another owner. | Held. `RetireEmitter` has the controller `owner` only. The registry `nextId` only increases. | `testOwnerRetiresEmitter`; `testRetiredEmitterAddressIsNeverRegisteredAgain`; `testRetireEmitterNeedsTheOwner`; `testRetireEmitterRejectsAnotherAddress`; `testPublishAfterRetireFails`; `testRetiredEmitterSequenceNeverRepeats`. | None. | None. |
 | R1 | Publish inside `try` and roll back. | Held. | `testRedTeamR1RollbackOfPublishRejected`. | None. | None. |
@@ -130,7 +130,7 @@ A registry reset then needs `guardianGovernance` alone, that is the k-of-n guard
 `SetRegistrationFee` keeps `nextId`.
 A registry under a rogue `guardianGovernance` cannot publish against the real `CoreState`.
 It can publish against a shadow `CoreState` of the same rogue party.
-[A14_EMITTER_ID_UNIQUENESS.md](A14_EMITTER_ID_UNIQUENESS.md) gives the options, the change, the deployment, and the scan.
+[EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md) gives the options, the change, the deployment, and the scan.
 
 A14-4: `guardianGovernance` witnesses each node below a node where it is an informee.
 Thus a `PublishMessage` on a rogue-`guardianGovernance` `Emitter` below such a node reaches the stream of `guardianGovernance`.
