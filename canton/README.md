@@ -37,7 +37,7 @@ the Wormhole whitepapers:
 
 ## Audit scope
 
-<!-- cspell:ignore cantondisclosure admincanton adminrpc adminserver admintemplate -->
+<!-- cspell:ignore cantondisclosure admincanton adminrpc adminserver admintemplate wormholelabs -->
 
 In scope:
 
