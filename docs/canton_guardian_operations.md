@@ -1477,6 +1477,10 @@ To make the index hold all nodes again:
 4. Increase `--indexByteCapBytes`.
 5. Restart the service.
 
+A recovery source serves the nodes that the index skips or evicts. It has no in-memory byte cap.
+Any operator with a participant that hosts `gg` can run it.
+Refer to [Canton disclosure recovery source](canton_disclosure_recovery_source.md) for the design and the runbook.
+
 #### 7.12.5 Monitoring
 
 | Metric | Alert condition |
