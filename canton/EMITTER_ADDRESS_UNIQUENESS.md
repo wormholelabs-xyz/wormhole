@@ -182,8 +182,8 @@ Thus two deployments never share an emitter address.
 2. Upload the current DAR and the dependent DARs to each guardian participant.
 3. Vet these DARs on each guardian participant.
    Do not vet another `wormhole-core` version on a guardian participant.
-4. Allocate `feeCustody` in the `guardianGovernance` namespace, with the hosts, the confirmation threshold and the
-   signing keys of `guardianGovernance`.
+4. Allocate `feeCustody` and `nttCustody` in the `guardianGovernance` namespace, each with the hosts, the
+   confirmation threshold and the signing keys of `guardianGovernance`.
 5. Select the onboarding fee admin party.
 6. Run the genesis ceremony: the operator offers genesis, and the guardians accept the offer once (`AcceptGenesis`).
    It creates `CoreState`, `EmitterRegistry` with `nextId = 0`, `ReplayRootRegistry`, `NttGovernance` and the
