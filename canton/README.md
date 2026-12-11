@@ -37,7 +37,7 @@ the Wormhole whitepapers:
 
 ## Audit scope
 
-<!-- cspell:ignore cantondisclosure admincanton adminrpc adminserver admintemplate -->
+<!-- cspell:ignore cantondisclosure admincanton adminrpc adminserver admintemplate wormholelabs -->
 
 In scope:
 
@@ -46,14 +46,14 @@ In scope:
 - `node/pkg/cantonclient/`, without `proto/`.
 - `node/pkg/cantondisclosure/`.
 - The Canton commands and flags of `guardiand` (`node/cmd/guardiand/admincanton.go`, `canton_disclosure_service.go`, `canton_flags.go`).
-- The `setC` change in `node/pkg/processor/processor.go`: the processor keeps the previous guardian set on a nil value.
+- `setC` in `node/pkg/processor/processor.go`: the processor keeps the current guardian set on a nil value.
 - Chain ID 75 in `sdk/vaa`.
 - `canton/guardian/` (guardian party setup, genesis ceremony and package vetting scripts).
 - `canton/test/` (Daml tests of `wormhole-core`) as evidence for the properties.
 
-The `TransferFees` change is the one change outside the Canton directories that applies to every chain.
+One part of the scope outside the Canton directories applies to every chain.
 `TransferFees` accepts target chain 0 and amount 0. The `chain_id` field is `optional`.
-The change is in `sdk/vaa/payloads.go`, `proto/node/v1/node.proto`, `node/pkg/adminrpc/adminserver.go` and `node/cmd/guardiand/admintemplate.go`.
+The code is in `sdk/vaa/payloads.go`, `proto/node/v1/node.proto`, `node/pkg/adminrpc/adminserver.go` and `node/cmd/guardiand/admintemplate.go`.
 
 Out of scope:
 
@@ -74,7 +74,7 @@ Reviewed in another repository:
 | - | - | - |
 | NTT (`ntt`, `wormhole-genesis`, flow service, NTT TS) | `wormholelabs-xyz/native-token-transfers` | Branch `canton/migrate-ntt-layer`, commit `80d05db2`. |
 | `token-cip0056` | `wormholelabs-xyz/CantonExamples` | Tag `token-cip0056-v0.3.0`. |
-| Canton TS SDK | `wormholelabs-xyz/wormhole-sdk-ts` | Branch `upstream-main` at `24056f58`. Review PR #13. |
+| Canton TS SDK | `wormholelabs-xyz/wormhole-sdk-ts` | Branch `upstream-main` at `24056f58`. |
 
 The LocalNet scripts and `canton/guardian/packages.localnet.json` pin the package ids of these builds.
 
@@ -207,8 +207,10 @@ Daml package name: `wormhole-core` (the `core` package). Module layout under
 | `Wormhole.Core.Bytes`       | byte/hex helpers, big-endian integer (de)serialization      |
 | `Wormhole.Core.VAA`         | VAA struct, parser, digest, signature/quorum verification   |
 | `Wormhole.Core.GuardianSet` | guardian-set representation and expiry                      |
-| `Wormhole.Core.State`       | the `CoreState` singleton + `EmitterRegistry` and `Emitter` |
-| `Wormhole.Core.Governance`  | governance packet parsing and the governance choices        |
+| `Wormhole.Core.State`       | `CoreState` (VAA checks and the governance choices), `EmitterRegistry`, `ReplayRootRegistry`, `Emitter`, `FeeWithdrawalAuthorization` |
+| `Wormhole.Core.Governance`  | governance packet parsing                                   |
+| `Wormhole.Core.Fees`        | CIP-0056 fee charging and `FeeChargeAuthorityScope`         |
+| `Wormhole.Core.Replay`      | replay tries: `ReplayNode` and `GuardianGovernanceReplayNode` |
 | `Wormhole.Core.Setup`       | initialization (`setup`)                                    |
 
 ### 4.1 `CoreState` — the singleton
@@ -229,11 +231,19 @@ template CoreState
     genesisGuardianSetIndex : Int       -- guardian set index of the first genesis; genesis-fixed
   where
     signatory guardianGovernance, feeRecipient
-    ensure feeRecipient /= guardianGovernance
-      && checkGuardianSetsAreConsistent guardianSetIndex guardianSets
-      && Map.size guardianSets <= maxStoredGuardianSets
-      && guardianSetIndex >= genesisGuardianSetIndex
-      && checkGenesisStateHasEveryGuardianKey genesisGuardianSetIndex guardianSetIndex guardianSets
+    ensure and
+      [ feeRecipient /= guardianGovernance
+      , feeInstrument.admin /= guardianGovernance
+      , feeInstrument.admin /= feeRecipient
+      , messageFee >= 0
+      , all checkTimestampFitsUint32 (optionalToList messageFeeGovernanceTimestampSeconds)
+      , checkGuardianSetsAreConsistent guardianSetIndex guardianSets
+      , checkHexValueIsWellFormed governanceContract
+      , Map.size guardianSets <= maxStoredGuardianSets
+      , checkGuardianSetIndexFitsUint32 genesisGuardianSetIndex
+      , guardianSetIndex >= genesisGuardianSetIndex
+      , checkGenesisStateHasEveryGuardianKey genesisGuardianSetIndex guardianSetIndex guardianSets
+      ]
 ```
 
 **Genesis guardian set index.** Genesis installs the guardian set at the live
@@ -321,7 +331,7 @@ template EmitterRegistry with
     registrationFee    : Int      -- 10^-10 feeInstrument units; at least minimumRegistrationFee
     nextId             : Int
   where
-    signatory guardianGovernance  -- only the guardian threshold resets nextId (A14-3)
+    signatory guardianGovernance  -- only the guardian threshold resets nextId
     ensure nextId >= 0 && nextId <= maxEmitterId + 1      -- maxEmitterId = 2^53 - 1
       && registrationFee >= minimumRegistrationFee && registrationFee <= maxOnboardingFee
     -- choice RegisterEmitter : (ContractId EmitterRegistry, ContractId Emitter)
@@ -348,7 +358,7 @@ template Emitter
     signatory owner, guardianGovernance
                                 -- owner co-signs: the msg.sender analog
                                 -- gg co-signs: no second Emitter of an issued
-                                -- identity outside RegisterEmitter (A14-2)
+                                -- identity outside RegisterEmitter
     ensure emitterId >= 0 && emitterId <= maxEmitterId
       && sequence >= 0 && sequence <= maxEmitterSequence
     -- choice PublishMessage : (ContractId Emitter, WormholeMessage)  -- below
@@ -387,7 +397,7 @@ choice keeps `nextId` and the admin. The template precondition bounds the fee by
 `maxOnboardingFee`. The core governance VAA set has no fee-admin action. Thus a
 `guardianGovernance` ceremony replaces the admin with
 `ReplaceEmitterRegistryFeeAdmin`. See
-[A14_EMITTER_ID_UNIQUENESS.md](A14_EMITTER_ID_UNIQUENESS.md).
+[EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md).
 
 **Emitter address derivation.** The 32-byte Wormhole emitter address is
 
@@ -417,9 +427,9 @@ invariant: "the transaction is Daml-valid under the vetted
 package". It needs no bespoke watcher logic (see [§10](#10-trust-model--deployment-topology)).
 Registry-allocated ids give per-owner uniqueness and let one party hold **many**
 emitters, matching Sui's multiple `EmitterCap`s. `guardianGovernance` signs
-the registry, so only the guardian threshold resets the id sequence (A14-3). It
+the registry, so only the guardian threshold resets the id sequence. It
 also co-signs each `Emitter`, so an owner alone cannot rewind its emitter
-(A14-2).
+([EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md)).
 
 Publishing is a choice on the **`Emitter`** (controller `owner`, `payer`). The
 owner authority is enough:
@@ -451,7 +461,7 @@ The owner names the address in `emitterAddressToRetire`. The choice aborts unles
 Retirement is permanent. Only the owner is a controller, so `guardianGovernance` cannot retire the emitter of another owner.
 `RetireEmitter` creates no record. The registry `nextId` only increases, so each later registration gets a new id and a new address.
 A direct create of an `Emitter` needs the `guardianGovernance` signature, and `PublishMessage` needs the live `Emitter`.
-Thus the retired address and its sequence stay retired. Only the guardian threshold can create that address again (A14-2, A14-3).
+Thus the retired address and its sequence stay retired. Only the guardian threshold can create that address again.
 The watcher reads only `PublishMessage` exercises, so a retirement makes no message.
 
 The choice's **exercise result** is `(ContractId Emitter, WormholeMessage)` —
@@ -543,7 +553,7 @@ with Canton Coin or any standard token, chosen at genesis
   (`RetireEmitter`). The fee registry runs with the authority of the payer. Thus a payer must trust the fee instrument
   admin with its own emitters.
   With `guardianGovernance` as `feeRecipient`, a fee registry could publish on any
-  gg-owned `Emitter` (`canton/REDTEAM.md`, F1-core).
+  gg-owned `Emitter` (`canton/REDTEAM.md`, "Fee registry authority").
 - **Custody is governance-controlled**: `feeRecipient` is the `feeCustody`
   quorum party (same hosts, confirmation threshold and owner keys as
   `guardianGovernance`). Accrued fees move only through the k-of-n guardian
@@ -695,7 +705,7 @@ A `SetMessageFee` VAA with a timestamp at or below it fails with `setMessageFee:
 Thus an older fee VAA cannot overwrite a newer fee.
 Two fee VAAs with the same timestamp: the first applies and the second fails. The guardians sign the second fee again with a new timestamp.
 The EVM and Solana cores have no such order check. This is a deliberate deviation.
-A re-genesis must carry the highest timestamp of the earlier roots. The `wormhole-genesis` package (NTT repository) builds the re-genesis `CoreState`. It must take the value of `tryMessageFeeGovernanceTimestampForRegenesis`. That change comes with the NTT re-vendor of this core.
+A re-genesis carries the highest timestamp of the earlier roots. The `wormhole-genesis` package (NTT repository) builds the re-genesis `CoreState`. `AcceptGenesis` takes the value of `tryMessageFeeGovernanceTimestampForRegenesis`.
 
 The VAA `sequence` is a `VaaSequence`: exactly 8 bytes, as 16 lowercase hex digits. It has no conversion to `Int`.
 A sequence of 2^63 or more is valid. About half of all governance VAAs have one.
@@ -809,14 +819,14 @@ stored. **The invariant: a scope's active nodes partition the digest space —
 every digest has exactly one covering node**, so membership in that node is
 global consumption truth.
 
-**Why this is sound where keys were not.** "Not consumed" became a positive
+**Why the trie is sound.** "Not consumed" is a positive
 statement about one _named_ contract: fetch the covering node, check absence,
 consume it. Every confirming participant validates the node's activeness — a stale cid
 conflicts and aborts; the current covering node provably contains or excludes
 the digest. Soundness is **submitter-independent**: any submitter with a
 disclosure of the current covering node gets a correct check, and a wrong or
-stale node can only fail the transaction, never replay. Where the key design
-failed _open_ (a lookup that misses waves a replay through), the trie fails
+stale node can only fail the transaction, never replay. A key lookup fails
+_open_ (a lookup that misses waves a replay through). The trie fails
 _closed_ (an archived subspace has no covering node, so no consume can succeed).
 
 `VerifyAndConsumeVAA` (nonconsuming, on `CoreState`, flexible controller
@@ -969,16 +979,14 @@ The Daml tests simulate the service with the script helper
 contract with two disclosures attached (CoreState + covering node) and nothing
 else — no read grants, no `readAs`, no relayer queue. The manager inherits its
 _authority_ for the consume from the app contract's signatory.
-It needs no _visibility_. `testIntegratorRedeem` pins the
-inversion of the key-based design's failure mode: replay attempts by arbitrary
-submitters fail on activeness (stale node) or membership (fresh node) — never
-succeed.
+It needs no _visibility_. `testIntegratorRedeem` shows that replay attempts by arbitrary
+submitters fail on activeness (stale node) or membership (fresh node).
 `testIntegratorCoreStatePin` pins the `CoreState` check: a shadow `CoreState`
 under a throwaway `guardianGovernance` fails `Redeem`.
 
 ### 4.7 Addressing without keys: the disclosure service
 
-With contract keys gone (§1), every contract reference is a **contract-id**.
+The package uses no contract keys (§1), so every contract reference is a **contract-id**.
 Two distinct needs hide behind "how do I find the contract", and they have
 different answers:
 
@@ -1493,16 +1501,15 @@ The `canton-list-publishes` admin command accepts the same `--cantonAuthAudience
 
 ### 7.5 Core package upgrades
 
-In one package line, `core/daml.yaml` sets `upgrades:` to the vendored DAR of the previous release.
+The current version is 0.15.0. Its main package id is `1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225` (Daml SDK 3.7.3).
+A deployment of 0.15.0 starts from a first genesis, so `core/daml.yaml` has no `upgrades:` entry.
+`node/pkg/cantonclient/approved_core_packages.json` approves only 0.15.0.
+[EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md) gives the deployment, the scan, and the integrator onboarding.
+
+For a non-breaking version, set `upgrades:` in `core/daml.yaml` to the vendored DAR of the deployed release.
 `damlc` then rejects a build that is not a valid smart contract upgrade (SCU) of it.
 `damlc` reports a change of signatories or observers only as a warning. Read the SCU warnings of each build.
-The 0.15.0 main package id is `1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225` (Daml SDK 3.7.3).
-0.15.0 is not an SCU upgrade of 0.14.0. No participant outside LocalNet vetted an earlier version.
-Thus a deployment of 0.15.0 starts from a first genesis.
-`node/pkg/cantonclient/approved_core_packages.json` approves only 0.15.0.
-`approved_core_packages_test.go` rejects the package ids of the earlier versions.
-[A14_EMITTER_ID_UNIQUENESS.md](A14_EMITTER_ID_UNIQUENESS.md) gives the deployment, the scan, and the integrator cutover.
-The procedures below apply only to a non-breaking version: a valid SCU upgrade of the previous release.
+The procedures below apply only to a non-breaking version: a valid SCU upgrade of the deployed release.
 
 **Event package ids.** The watcher compares the package id of each
 `PublishMessage` `ExercisedEvent` with `--cantonPackageID` (`templateMatches`
@@ -1569,9 +1576,8 @@ before the switch.
   canary shows their messages: these run under OLD.
 
 **Choice of procedure.** The one-id procedure is the default. The
-watcher accepts one core package id, `--cantonPackageID`. The two-id window
-is an alternative. Use the two-id window only when the guardians
-agree to it for that upgrade (decision U3).
+watcher accepts one core package id, `--cantonPackageID`. Use the two-id window only when all guardians
+agree to it for that upgrade (`docs/canton_guardian_operations.md` Section 10.1).
 
 #### One-id procedure (default)
 
@@ -1638,17 +1644,16 @@ in the opposite roles. These limits apply to an upgrade that keeps the signatori
 - A rollback restores the defects that the new version corrects.
 - A rollback causes the signing outage again, for the NEW messages.
 
-#### Two-id window (alternative)
+#### Two-id window
 
 > **NOTE:** The one-id procedure is the default. Use the two-id window only
-> when the guardians agree to it for that upgrade (decision U3 in
-> `docs/canton_guardian_operations.md` Section 10.1).
+> when the guardians agree to it for that upgrade
+> (`docs/canton_guardian_operations.md` Section 10.1).
 
 **Scope.** Use the window only for a core upgrade that keeps the signatories
 and observers of each template. `damlc` reports a signatory change only as a
-warning, so read the SCU warnings of each build. An example is 0.9.0 to 0.9.1.
-The window cannot apply to 0.8.x to 0.9.0, because 0.8.x contracts do not run
-under 0.9.0.
+warning, so read the SCU warnings of each build. The window cannot apply to a
+breaking version, because contracts of OLD do not run under NEW.
 
 **Roles.** The watcher accepts a maximum of two core package ids:
 
@@ -1669,7 +1674,7 @@ matches its effect.
 - The retiring id needs a current id, also in unsafe dev mode.
 - The retiring id needs a deadline. A deadline needs a retiring id.
 - The deadline has the format RFC 3339, UTC, whole seconds. An example is
-  `2026-12-01T00:00:00Z`.
+  `2027-01-01T00:00:00Z`.
 - The deadline is a maximum of 7 days after the startup of the guardian
   (`MaxRetiringPackageWindow`). A longer window stops the guardian at startup.
 - The 7-day bound applies at each startup. The guardian keeps no record of the
@@ -1758,52 +1763,52 @@ the deadline to a maximum of 24 hours after step 13. Alternatively, use the
 one-id procedure. Until the deadline or the unvet, the guardians sign
 old-core messages under the old checks.
 
-**Procedure: upgrade from 0.9.0 to 0.9.1 with a two-id window.**
+**Procedure: upgrade from OLD to NEW with a two-id window.**
 
 Prepare the guardians:
 
-1. Add the 0.9.1 package id and version to `approved_core_packages.json`.
+1. Add the NEW package id and version to `approved_core_packages.json`.
 2. Release guardiand with this change. Install it on each guardian.
 3. Record the ledger end offset and the participant id of one guardian
    participant. Write both values in the upgrade record.
 4. Select the deadline. Use a maximum of 7 days after step 6. For a security
    fix, use the rule above.
 5. On each guardian, set these flags:
-   - `--cantonPackageID` to the 0.9.1 package id.
-   - `--cantonPackageVersion=0.9.1`.
-   - `--cantonRetiringPackageID` to the 0.9.0 package id.
-   - `--cantonRetiringPackageVersion=0.9.0`.
+   - `--cantonPackageID` to the NEW package id.
+   - `--cantonPackageVersion` to the NEW version.
+   - `--cantonRetiringPackageID` to the OLD package id.
+   - `--cantonRetiringPackageVersion` to the OLD version.
    - `--cantonRetiringPackageAcceptedUntil` to the deadline.
 6. Restart the guardians one at a time. Coordination is not necessary.
 7. Make sure that each guardian exports
-   `wormhole_canton_accepted_package_ids` with the 0.9.1 id as `current` and
-   the 0.9.0 id as `retiring`.
+   `wormhole_canton_accepted_package_ids` with the NEW id as `current` and
+   the OLD id as `retiring`.
 8. Make sure that each guardian exports the deadline in
    `wormhole_canton_retiring_package_accepted_until_seconds`.
 9. Continue only when all guardians confirm steps 7 and 8.
 
 Upgrade the ledger:
 
-10. Upload the 0.9.1 core DAR and its dependent DARs to all guardian
+10. Upload the NEW core DAR and its dependent DARs to all guardian
     participants.
 11. Vet these DARs on all guardian participants.
 12. Upload and vet the same DARs on each other informee participant: the
     integrators and the users.
-13. Tell integrators to submit with the 0.9.1 package id. Tell them to use
+13. Tell integrators to submit with the NEW package id. Tell them to use
     one core version in each transaction.
-14. On each guardian participant, set the vetting of the 0.9.0 core DAR to
+14. On each guardian participant, set the vetting of the OLD core DAR to
     end at the deadline. Use `PackageManagementService.UpdateVettedPackages`
     with `new_valid_until_exclusive`.
 15. Monitor `wormhole_canton_accepted_publish_messages_total{role="retiring"}`.
 16. Continue when the counter shows no new publishes.
-17. Before the deadline, unvet the 0.9.0 core DAR and its dependent DARs on
+17. Before the deadline, unvet the OLD core DAR and its dependent DARs on
     all participants.
 
 Recover the old-core messages:
 
 18. On the participant of step 3, run `guardiand admin canton-list-publishes`.
     Set `--fromOffset` to the offset of step 3. Set `--executingPackageID` to
-    the 0.9.0 package id. Keep the output lines.
+    the OLD package id. Keep the output lines.
 19. Read the last output line. This line is the summary. If the last line is
     not a summary, discard the output lines of this run. Then do step 18 again
     with the same `--fromOffset`.
@@ -1822,16 +1827,16 @@ Close the window:
 25. At a later restart, remove the three retiring flags from each guardian.
 
 > **WARNING:** Do not do step 10 before all guardians confirm step 9. A
-> guardian without the 0.9.1 id drops each 0.9.1 message.
+> guardian without the NEW id drops each NEW message.
 
 > **WARNING:** Do not remove the retiring flags before step 24 is complete.
-> After the removal, reobservation cannot recover a 0.9.0 message.
+> After the removal, reobservation cannot recover a OLD message.
 
-> **CAUTION:** Until the deadline or the unvet, the guardians sign 0.9.0
-> messages. The 0.9.0 checks apply to these messages.
+> **CAUTION:** Until the deadline or the unvet, the guardians sign OLD
+> messages. The OLD checks apply to these messages.
 
 > **NOTE:** Step 5 comes before step 10. An id that no participant vets cannot
-> execute a choice. Thus no guardian drops a 0.9.1 message.
+> execute a choice. Thus no guardian drops a NEW message.
 
 > **NOTE:** Step 14 makes the ledger enforce the deadline too. The watcher
 > enforces it also without step 14.
@@ -1856,7 +1861,7 @@ Close the window:
 > dev mode.
 
 > **NOTE:** `canton-list-publishes` accepts `--executingPackageID` with no
-> deadline. Thus it also lists 0.9.0 publishes with a record time at or after
+> deadline. Thus it also lists OLD publishes with a record time at or after
 > the deadline. The watcher drops the reobservation of these publishes. In
 > step 23, skip each line with a `recordTime` at or after the deadline.
 
@@ -1881,14 +1886,14 @@ The two-id window removes these items of the one-id procedure:
   the deadline stay recoverable.
 
 The deadline ends the window also if an operator does not remove the flags.
-The 0.9.0 checks apply to 0.9.0 messages until the deadline or the unvet.
+The OLD checks apply to OLD messages until the deadline or the unvet.
 
 Known limits:
 
 - Two publishes on one emitter in one transaction make the second publish
   transient. The watcher accepts the transient publish only if its emitter
   create and its exercise have the same package id. Thus a transaction that
-  publishes under 0.9.0 and 0.9.1 on one emitter loses the second message.
+  publishes under OLD and NEW on one emitter loses the second message.
   The ledger keeps its sequence number. Reobservation applies the same rule.
   The watcher increments
   `wormhole_canton_publish_without_read_party_stakeholder_total`. Step 13
@@ -1902,22 +1907,22 @@ Known limits:
 
 **Rollback.**
 
-1. On each guardian, set `--cantonPackageID` to the 0.9.0 id and
-   `--cantonPackageVersion=0.9.0`.
-2. On each guardian, set `--cantonRetiringPackageID` to the 0.9.1 id and
-   `--cantonRetiringPackageVersion=0.9.1`.
+1. On each guardian, set `--cantonPackageID` to the OLD id and
+   `--cantonPackageVersion` to the OLD version.
+2. On each guardian, set `--cantonRetiringPackageID` to the NEW id and
+   `--cantonRetiringPackageVersion` to the NEW version.
 3. Set `--cantonRetiringPackageAcceptedUntil` to a new deadline.
 4. Restart the guardians one at a time.
-5. Make sure that each guardian exports the 0.9.0 id as `current` and the
-   0.9.1 id as `retiring`.
+5. Make sure that each guardian exports the OLD id as `current` and the
+   NEW id as `retiring`.
 6. Continue only when all guardians confirm step 5.
-7. If step 17 is complete, vet 0.9.0 again on all participants.
-8. Tell integrators to submit with the 0.9.0 package id.
-9. Before the new deadline, unvet 0.9.1 on all participants.
-10. Recover the 0.9.1 messages with steps 18 to 24. Use the 0.9.1 package id.
+7. If step 17 is complete, vet OLD again on all participants.
+8. Tell integrators to submit with the OLD package id.
+9. Before the new deadline, unvet NEW on all participants.
+10. Recover the NEW messages with steps 18 to 24. Use the NEW package id.
 
-> **WARNING:** Do not vet 0.9.0 again before 0.9.0 is the current id on each
-> guardian. A guardian without the id drops each 0.9.0 message.
+> **WARNING:** Do not vet OLD again before OLD is the current id on each
+> guardian. A guardian without the id drops each OLD message.
 
 > **CAUTION:** The sandbox test `TestCantonWatcherUpgradeWindow` shows that
 > the retiring core can publish on an emitter that the current core wrote
@@ -2133,7 +2138,7 @@ read-as party id (wildcard filter). No functional gate remains. One item is open
    (`canton/Dockerfile` fetches dpm, then builds the DARs). It must also cover the
    **guardian connecting** to `canton:6865` across the k8s Service.
 
-Today `--canton` stands up the **chain + contracts** for Daml-side development
+The `--canton` component stands up the **chain + contracts** for Daml-side development
 (iterating on the templates, `dpm test`); the watcher↔ledger path itself is
 covered by the integration test in §9.
 
@@ -2196,8 +2201,7 @@ genesis. The emergency choices `ReplaceEmitterRegistryFeeAdmin` and
 them is a threshold ceremony of two transactions: `guardianGovernance` archives
 the on-ledger `FeeWithdrawalAuthorization` first, then `feeCustody` transfers. Because every publish reads the fee off the
 `CoreState`, the participants of `guardianGovernance` and `feeCustody` are
-informees of every publish, a deliberate throughput/liveness trade recorded in
-Open Questions.
+informees of every publish. §11 lists the throughput and liveness cost as open.
 
 **Onboarding fee admin.** `onboardingFeeAdmin` is a plain field on
 `EmitterRegistry` and `ReplayRootRegistry`. It is the only controller of
@@ -2218,7 +2222,7 @@ destination. The admin gets no funds (`testCompromisedFeeAdminStopsOnlyOnboardin
 **Liveness.** Each core function needs only the authority of its caller and the
 inherited `guardianGovernance` signature. Publish, the watcher, VAA check,
 consume, registration, claim, fee charging and governance continue
-when the former operator or the onboarding fee admin is offline. LocalNet
+when the genesis operator or the onboarding fee admin is offline. LocalNet
 rehearses this with the operator participant disconnected
 (`localnet/gg_operator_independence.sh`). If the onboarding fee admin is offline, only
 `SetRegistrationFee` and `SetClaimFee` stop. The current fees stay. Any
@@ -2226,8 +2230,8 @@ guardian participant serves every core disclosure. If all guardian participants
 stop serving disclosures, the failure is fail-safe. Transactions stop
 constructing. Guardians then see nothing new and sign nothing new.
 
-**Former operator.** No core template or choice has an `operator` party.
-The former operator is thus a party with no
+**Genesis operator.** No core template or choice has an `operator` party.
+The operator that offers genesis is thus a party with no core
 role. Its compromised key has no core signature and no core power
 (`testPartyWithNoRoleHasNoCorePower`).
 
@@ -2279,35 +2283,37 @@ makes it a `guardianGovernance` host.
    guardian set rotation, and owner-key rotation run on Splice LocalNet
    ([`localnet/README.md`](localnet/README.md)). Caveats: one container runs all
    participants, and the owner keys are host files.
-3. **Guardian hosting topology.** _Mechanism resolved:_ guardians observe
+3. **Guardian hosting topology.** Guardians observe
    through `guardianGovernance`, hosted on every guardian participant (§4.1,
-   §10); `--cantonReadAsParty` maps to it (§7.1). **Residual (needs a human
-   decision):** the production `PartyToParticipant` runbook (host the party
+   §10); `--cantonReadAsParty` maps to it (§7.1). **Open:** the production
+   `PartyToParticipant` runbook (host the party
    _before_ genesis, or run Canton party replication / ACS import so a
    late-joining participant receives prior contracts), and the confirmation
    threshold across guardian participants.
-4. **Native fees.** _Mechanism resolved:_ CIP-0056 (Token Standard V1)
+4. **Native fees.** CIP-0056 (Token Standard V1)
    allocations, consumed atomically inside `PublishMessage` / `RegisterEmitter`
    / `ClaimReplayRoot`, with fee custody under the `feeCustody` quorum party
    (the fee registry runs only as the payer and `feeCustody`,
    inside `FeeChargeAuthorityScope`)
-   and `TransferFees` minting on-ledger withdrawal authorizations (§4.2). **Residual:** validate against real amulet on
-   DevNet (the test suite uses a mock token implementing the interfaces; the
-   real registry adds choice contexts, deadlines, locking, and featured-app
-   rewards — the executor earns them as the amulet "provider"); the fee
-   instrument and recipient are genesis-fixed (no governance action — decide
-   whether that needs one before mainnet); the `CoreState` reference on every
-   publish adds guardianGovernance and feeCustody participants to
-   the publish informee set (throughput/liveness trade to size); NTT paths
-   where `guardianGovernance` pays a fee abort once a fee is above 0, so they
-   need a separate fee payer first; a receiver-preapproval transfer
-   (`TransferPreapproval`) would remove custody authority at charge time
-   (Token Standard V2 follow-up); Token
-   Standard V2 (CIP-0112) migration when it reaches mainnet
-   (`Wormhole.Core.Fees.chargeFee` is the seam).
+   and `TransferFees` minting on-ledger withdrawal authorizations (§4.2). **Open:**
+   - Validation against real amulet on DevNet. The test suite uses a mock token
+     that implements the interfaces. The real registry adds choice contexts,
+     deadlines, locking, and featured-app rewards (the executor earns them as
+     the amulet "provider").
+   - The fee instrument and recipient are genesis-fixed. No governance action
+     changes them.
+   - The `CoreState` reference on each publish adds the `guardianGovernance` and
+     `feeCustody` participants to the publish informee set. The
+     throughput and liveness cost of this is not sized yet.
+   - The message fee stays 0 until each NTT path has a fee payer that is not
+     `guardianGovernance` (`docs/canton_guardian_operations.md` §7.8).
+   - A receiver-preapproval transfer (`TransferPreapproval`) gives no custody
+     authority at charge time. It needs Token Standard V2.
+   - Token Standard V2 (CIP-0112) support when it reaches mainnet
+     (`Wormhole.Core.Fees.chargeFee` is the seam).
 5. **ContractUpgrade mechanism.** Each guardian participant vets the new Daml
-   package out of band. Confirm this flow, and decide how strictly the recorded
-   target package-id gates it.
+   package out of band. **Open:** a check of this flow, and how strictly the
+   recorded target package-id gates it.
    The package uses no contract keys, so the Daml upgrade rule that bars a new key
    on a deployed template does not apply.
 6. **Governance emitter.** Uses the standard governance emitter (Solana, chain 1,

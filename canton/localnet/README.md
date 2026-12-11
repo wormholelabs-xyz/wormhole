@@ -55,7 +55,7 @@ Set `DB_PORT` to use a different port.
 | `test/` | Script tests. They do not need Docker. |
 | `console/` | Console configuration and console scripts. |
 | `console/owner_signing_prelude.canton` | Shared console code of the owner-key scripts: external signer, owner keys, guardian policy checks. |
-| `console/owner_key_rotation_lib.canton` | Decisions of the owner-key rotation: party order, safety stop, outcome, stored signed changes. |
+| `console/owner_key_rotation_lib.canton` | Rotation logic of the owner keys: party order, safety stop, outcome, stored signed changes. |
 | `owner_key_input_checks.sh` | Checks owner names and the custody artifacts file. Lists active rotation faults. |
 | `interactive_submit.js` | Prepares, signs and executes one external-party submission. LocalNet only. |
 | `gg_lib.sh` | Shared functions for the `gg_*.sh` scripts. |
@@ -692,7 +692,7 @@ The last line of each rehearsal shows the current owner names.
 
 #### Results of the rotation measurements
 
-Canton 3.7.3 on LocalNet, four runs, before `feeCustody` existed:
+Canton 3.7.3 on LocalNet, four runs. The rotation list of these runs has no `feeCustody`:
 
 - R3: on each participant, the namespace and `guardianGovernance` changed. `nttCustody` did not change.
 - R4: the participant rejects the complete load call. No mapping changes.

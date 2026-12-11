@@ -1,97 +1,58 @@
-# A14-3: Emitter Address Uniqueness
+# Emitter Address Uniqueness
 
-## Status
-
-Options 1 and 5 of this document are in `wormhole-core`.
-No core template has an `operator` party.
-`guardianGovernance` is the registrar and the sole signatory of `EmitterRegistry`.
-The section [Implementation of options 1 and 5](#implementation-of-options-1-and-5) gives the change, the version decision, the deployment, and the scan.
-
-Status of each finding:
-
-- A14-1 holds: the owner signs each `Emitter`, so no other party creates an `Emitter` of that owner.
-- A14-2 holds: the owner and `guardianGovernance` sign each `Emitter`, so the owner alone cannot rewind it.
-- A14-3 holds: a registry reset needs `guardianGovernance` alone, that is the k-of-n guardian ceremony.
-
-The sections [Problem](#problem) to [Selected options](#selected-options) give the analysis before the change.
-There, "the operator" is the former `operator` signatory.
-
-## Problem
+## Summary
 
 Wormhole needs a unique message id on every runtime.
 The message id is the tuple (chain, emitter address, sequence).
+On Canton, `wormhole-core` enforces these properties:
+
+- Owner binding: the owner signs each `Emitter`, so no other party creates an `Emitter` of that owner.
+- No owner rewind: the owner and `guardianGovernance` sign each `Emitter`, so the owner alone cannot rewind it.
+- No registry reset: `guardianGovernance` is the sole signatory of `EmitterRegistry`.
+  A registry reset needs `guardianGovernance` alone, that is the k-of-n guardian ceremony.
+
+No core template has an `operator` party.
+`guardianGovernance` is the registrar of each emitter address.
+
+## Threat
 
 The Canton emitter address is `keccak256(tag, registrar, owner, emitterId)`.
 `emitterAddressFor` in `canton/core/daml/Wormhole/Core/State.daml` computes it.
 The watcher computes the same value (`DeriveEmitterAddress` in `node/pkg/watchers/canton/watcher.go`).
-
 The `emitterId` comes from the `nextId` field of `EmitterRegistry`.
-Before option 1, the operator was the only signatory of `EmitterRegistry`.
-Thus the operator alone could create a new registry with any `nextId`.
-`mkInitialEmitterRegistry` (`canton/core/daml/Wormhole/Core/Setup.daml`) starts each registry at 0.
 
-An honest owner that registers through the new registry gets an id that it already has.
-`RegisterEmitter` then creates an `Emitter` with the old address and sequence 0.
-The owner co-signs the new `Emitter`, so the watcher accepts both emitters.
-Two messages with one message id then reach quorum.
+A second `Emitter` of an issued identity gives two messages with one message id.
 The processor signs each digest independently (`handleMessage` in `node/pkg/processor/message.go`).
+Thus both messages can reach quorum.
+Two paths give such an `Emitter`:
 
-## Effect on NTT
+- A registry reset: a new `EmitterRegistry` starts at an issued `nextId`.
+  An honest owner that registers through it gets an issued address with sequence 0.
+- An owner rewind: a direct create of an `Emitter` with an issued identity and a lower sequence.
+
+Each path needs the `guardianGovernance` signature.
+
+## NTT
 
 NTT mints each transceiver `Emitter` through `RegisterManager` (NTT repository, `Wormhole/Ntt/Governance.daml`).
 The requester is `guardianGovernance` for every deployment.
 Thus all NTT transceivers have the same owner.
-The caller supplies `emitterRegistryCid`.
-The only check is on the operator and `guardianGovernance` fields of the new `Emitter`.
-A registry that the operator resets passes this check.
+`RegisterManager` passes `expectedGuardianGovernance = guardianGovernance` (a `Party`) to `RegisterEmitter`.
 
-After a reset, a new NTT deployment can get the transceiver address of an existing deployment.
-The new deployment then publishes from the same address, starting at sequence 0.
-A destination chain that accepts a transceiver peer by address alone accepts these messages.
+A destination chain that accepts a transceiver peer by address alone depends on this uniqueness.
 The NTT manager address in the payload uses the `NttGovernance` counter.
-That counter has `guardianGovernance` as a signatory, so the operator cannot reset it.
-Thus the manager peer check on the destination still stops a forged transfer.
-The A14-3 risk for NTT is a transceiver-level collision, not a direct mint.
+That counter has `guardianGovernance` as a signatory.
+Thus the manager peer check on the destination is a second control against a forged transfer.
 
-## Selected options
-
-**Option 1: registry co-signed by `guardianGovernance`.**
-`guardianGovernance` is a signatory of `EmitterRegistry`.
-The genesis ceremony creates the registry together with `CoreState`.
-`RegisterEmitter` inherits the signature, as `CoreState` choices do.
-The operator alone cannot create a registry. A reset needs the guardian threshold.
-
-**Option 5: `Emitter` co-signed by `guardianGovernance`.**
-`guardianGovernance` is a signatory of `Emitter`.
-`RegisterEmitter` and `PublishMessage` inherit the signatures.
-The watcher drops a `PublishMessage` event when its read-as party is not a stakeholder of the `Emitter`.
-The operator and the owner cannot create a second `Emitter` of an issued identity (A14-2).
-The create needs the guardian threshold.
-
-**Reason.** Option 1 closes A14-3. Option 5 closes A14-2.
-Both keep the address formula and the NTT code the same.
-Option 5 adds no new confirmation: each `PublishMessage` already needs the threshold of `guardianGovernance` through `CoreState`.
-The other options of the analysis need a new address tag, a large watcher change, or a shared NTT counter:
-
-| Option | Operator alone | Operator and owner | Address formula | Watcher | NTT | Cost |
-| - | - | - | - | - | - | - |
-| 1. Co-signed registry | Stops | Does not stop | Same | Pin only | None | Low |
-| 2. Per-owner counter | Stops | Does not stop | v2 tag | Change | One shared counter | Medium |
-| 3. Owner salt | Stops | Does not stop | v2 tag and salt | Change | Salt from manager address | Medium |
-| 4. Watcher lineage | Stops | Stops | Same | Large change | None | High |
-| 5. Co-signed `Emitter` | Stops | Stops | Same | Stakeholder check | None | Low |
-
-## Implementation of options 1 and 5
-
-### Change
+## Enforcement
 
 - `EmitterRegistry` has the fields `guardianGovernance`, `onboardingFeeAdmin`, `registrationFee` and `nextId`.
   `guardianGovernance` is its sole signatory.
 - `Emitter` signatories are `owner, guardianGovernance`.
   `guardianGovernance` is a signatory, not an observer.
 - The registrar of each emitter address is `guardianGovernance`: `emitterAddressFor guardianGovernance requester nextId`.
-  The preimage encoding and the tag `wormhole:emitter:v1` do not change.
-- `RegisterEmitter` keeps the controllers `requester, payer`.
+  The preimage uses the tag `wormhole:emitter:v1`.
+- `RegisterEmitter` has the controllers `requester, payer`.
   The choice body inherits the `guardianGovernance` signature from the registry.
 - `RegisterEmitter` takes `expectedGuardianGovernance : Party` as its last argument.
   The registration fails with "registry guardianGovernance mismatch" unless the registry names that party.
@@ -99,11 +60,11 @@ The other options of the analysis need a new address tag, a large watcher change
 - `SetRegistrationFee` is a consuming choice on `EmitterRegistry`.
   Its controller is `onboardingFeeAdmin`, a plain field and not a signatory.
   It creates the successor with the new fee, the same `nextId` and the same admin.
-  The template precondition rejects a negative fee and a fee above `maxOnboardingFee`.
+  The choice rejects a fee below `minimumRegistrationFee` (1) and a fee above `maxOnboardingFee`.
 - `ReplaceEmitterRegistryFeeAdmin` is a consuming choice with the controller `guardianGovernance`.
   It is the emergency ceremony that replaces the admin.
 - Template preconditions bound the counters:
-  - `EmitterRegistry`: `0 <= nextId <= maxEmitterId + 1` and `0 <= registrationFee <= maxOnboardingFee`.
+  - `EmitterRegistry`: `0 <= nextId <= maxEmitterId + 1` and `minimumRegistrationFee <= registrationFee <= maxOnboardingFee`.
   - `Emitter`: `0 <= emitterId <= maxEmitterId` and `0 <= sequence <= maxEmitterSequence`.
   - `maxEmitterId` is 2^53 - 1, so every tool reads an id exactly. `maxEmitterSequence` is one below the `Int` maximum.
   - `maxOnboardingFee` is 10^16 units of 10^-10, that is 10^6 fee-instrument units. It bounds the registration fee and the claim fee.
@@ -127,14 +88,19 @@ The other options of the analysis need a new address tag, a large watcher change
   `guardianGovernance`, `feeCustody` and `nttCustody` accept it in one prepared transaction, each with the owner threshold.
   `AcceptGenesis` creates `CoreState`, `EmitterRegistry` with `nextId = 0`, `ReplayRootRegistry`, `NttGovernance` and the
   `guardianGovernance` `CoinFactory`. When a `CoreState` of `guardianGovernance` is active, the scripts stop.
-- The NTT package code does not change.
-  The NTT tests change (refer to [NTT](#ntt)).
+- A re-genesis (`ReGenesisReplacing`) sets `firstEmitterId` to the `nextId` of the earlier registry.
+  Thus a re-genesis issues no emitter id a second time.
 
 `SetRegistrationFee` uses a delegated admin, not a governance VAA.
 The core governance actions in `sdk/vaa/payloads.go` have no registration fee action.
 The admin changes only the fee. `guardianGovernance`, the guardian threshold party, replaces the admin.
 
-### Tests
+A change to the signatories of a template is not a valid smart contract upgrade (SCU).
+Canton recomputes the signatories when a choice runs on a contract under a newer package.
+If the recomputed set differs from the stored set, the choice fails with `INTERPRETATION_UPGRADE_ERROR_VALIDATION_FAILED`.
+`damlc` reports such a change only as the warning `upgraded-template-expression-changed`.
+
+## Tests
 
 - `testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry` (`Test/TestRedTeamCore.daml`).
   A party with no role tries to create a registry that names the real `guardianGovernance`.
@@ -153,14 +119,14 @@ The admin changes only the fee. `guardianGovernance`, the guardian threshold par
   - a party with no role with `guardianGovernance`.
 
   Each attempt fails with an authorization failure.
-- `testGovernanceSignsEveryEmitter` and `testCoreTemplateSignatoriesAndObservers`.
+- `testGovernanceSignsEveryEmitter` (`Test/TestGuardianVisibility.daml`) and `testCoreTemplateSignatoriesAndObservers` (`Test/TestOperatorIndependence.daml`).
   The signatories of an `Emitter` are exactly the owner and `guardianGovernance`.
-- `testEmitterAddressUsesGuardianGovernanceAsRegistrar` and `testPartyWithNoRoleHasNoCorePower` (`Test/TestOperatorIndependence.daml`).
+- `testEmitterAddressUsesGuardianGovernanceAsRegistrar` (`Test/TestOperatorIndependence.daml`).
 - `testEmitterIdBounds` (`Test/TestCore.daml`). A table over each precondition bound, including the exhausted registry.
 - `testRegisterEmitterChecksExpectedGuardianGovernance` (`Test/TestFees.daml`).
 - `testSetRegistrationFee` (`Test/TestFees.daml`).
   `guardianGovernance` alone and an outsider cannot change the fee.
-  A negative fee fails. A fee above `maxOnboardingFee` fails.
+  A negative fee, a zero fee and a fee above `maxOnboardingFee` fail.
   The onboarding fee admin changes the fee.
   `nextId` stays 2.
   The next registration pays the new fee and gets emitter id 2.
@@ -188,10 +154,9 @@ The admin changes only the fee. `guardianGovernance`, the guardian threshold par
   CI runs it in the job `canton-tools`.
   Each rule in [Scan](#scan) has a failing row and a passing row.
 
-### Contention and liveness
+## Contention and liveness
 
-The registry stays one contract. Each `RegisterEmitter` consumes it.
-Thus the contention does not change.
+The registry is one contract. Each `RegisterEmitter` consumes it, so registrations contend on it.
 
 `guardianGovernance` is a signatory of the consumed registry and of its successor.
 Thus each participant that hosts `guardianGovernance` is an informee of each `RegisterEmitter`.
@@ -201,38 +166,24 @@ A registration completes only when the confirmation threshold of `guardianGovern
 Effect on liveness:
 
 - If fewer guardian participants than the threshold are available, registrations stop.
-- Publishes already depend on the same threshold, because `PublishMessage` exercises choices on `CoreState`.
-- Before option 1, a registration with a zero fee did not need a guardian participant.
-- Option 5 adds no new confirmation: each `PublishMessage` already needs the threshold through `CoreState`.
+- Publishes depend on the same threshold, because `PublishMessage` exercises choices on `CoreState`.
+- The `guardianGovernance` signature on `Emitter` adds no confirmation: each `PublishMessage` already needs the threshold through `CoreState`.
 - The onboarding fee admin changes `registrationFee` with `SetRegistrationFee`.
   The choice keeps `nextId`, so the admin does not enter `nextId` by hand.
 - If the admin is offline, only fee changes stop. A `guardianGovernance` ceremony replaces the admin.
 
-### Version decision
-
-A change to the signatories of a template is not a valid smart contract upgrade (SCU) of a contract.
-Canton recomputes the signatories when a choice runs on a contract under a newer package.
-For a contract from before the change, the recomputed set includes `guardianGovernance`, but the stored set does not.
-Thus the choice fails with `INTERPRETATION_UPGRADE_ERROR_VALIDATION_FAILED`.
-
-`damlc` reports each change only as the warning `upgraded-template-expression-changed`.
-
-No participant outside LocalNet vetted an earlier `wormhole-core` version, and no guardian signed a chain-75 VAA from one.
-Thus the current version starts from a fresh genesis. There is no migration package for earlier contracts.
-
-### Deployment
+## Deployment
 
 Every emitter address includes the registrar, and the registrar is `guardianGovernance`.
 One `guardianGovernance` is one deployment.
-The registrar changed from the operator to `guardianGovernance`, so every emitter address changed.
-No message id of the current version can then be equal to a message id of an earlier deployment.
+Thus two deployments never share an emitter address.
 
-1. Build the dependents on the current version (NTT-first rule).
-2. Upload the current DAR and the rebuilt dependent DARs to each guardian participant.
+1. Build the dependents on the current `wormhole-core` version. Build NTT first.
+2. Upload the current DAR and the dependent DARs to each guardian participant.
 3. Vet these DARs on each guardian participant.
-   Do not vet an earlier `wormhole-core` version on a guardian participant.
-4. Allocate `feeCustody` in the `guardianGovernance` namespace, with the hosts, the confirmation threshold and the
-   signing keys of `guardianGovernance`.
+   Do not vet another `wormhole-core` version on a guardian participant.
+4. Allocate `feeCustody` and `nttCustody` in the `guardianGovernance` namespace, each with the hosts, the
+   confirmation threshold and the signing keys of `guardianGovernance`.
 5. Select the onboarding fee admin party.
 6. Run the genesis ceremony: the operator offers genesis, and the guardians accept the offer once (`AcceptGenesis`).
    It creates `CoreState`, `EmitterRegistry` with `nextId = 0`, `ReplayRootRegistry`, `NttGovernance` and the
@@ -242,27 +193,23 @@ No message id of the current version can then be equal to a message id of an ear
    Use begin offset 0, `EXPECT_ACTIVE_REGISTRIES=1`, and `EXPECTED_CORE_PACKAGE_ID` set to the current package id.
    Each scan must pass with `firstId` 0. Stop if a scan fails.
 8. Set `--cantonPackageID` to the current package id and `--cantonPackageVersion` to its version on each guardian.
-9. Announce `guardianGovernance`, the package id, and the registry to integrators (refer to [Integrator cutover](#integrator-cutover)).
+9. Announce `guardianGovernance`, the package id, and the registry to integrators (refer to [Integrator onboarding](#integrator-onboarding)).
 
-A re-genesis (`ReGenesisReplacing`) sets `firstEmitterId` to the `nextId` of the earlier registry.
-Thus a re-genesis issues no emitter ID a second time.
-
-> **WARNING:** A guardian participant that vets an earlier `wormhole-core` version lets a submitter run choices under that version.
+> **WARNING:** A guardian participant that vets another `wormhole-core` version lets a submitter run choices under that version.
 > The scan fails on such a participant.
 
 > **CAUTION:** The prepared-transaction check of the ceremony is not yet implemented.
 > Each owner signs the hash that the preparing participant returns.
 > An owner that does not trust that participant must decode the prepared transaction and compare the hash with an independent computation before it signs.
 
-### Integrator cutover
+## Integrator onboarding
 
-1. Integrators that depend on `wormhole-core` rebuild on the current version. NTT is the first dependent (NTT-first rule).
-2. Each integrator registers a new `Emitter` through the registry of the current version, with `expectedGuardianGovernance = gg` (a `Party`).
-   The new emitter has a new address, because the registrar is `guardianGovernance`.
-3. Integrators register the new emitter address with their peers on other chains.
+1. Integrators that depend on `wormhole-core` build on the current version. NTT is the first dependent.
+2. Each integrator registers an `Emitter` through the registry, with `expectedGuardianGovernance = gg` (a `Party`).
+3. Integrators register the emitter address with their peers on other chains.
 4. Integrators get the disclosure of the registry and `CoreState` from the disclosure service (README §4.7).
 
-### Scan
+## Scan
 
 `canton/tools/emitter_id_scan.sh` reads the ledger as `guardianGovernance`.
 The token must belong to a user with exactly one right: `CanReadAs(guardianGovernance)`.
@@ -290,13 +237,7 @@ The script fails if one of these conditions occurs:
 - The number of active registries is not `EXPECT_ACTIVE_REGISTRIES` (default 1, minimum 1). Thus the scan fails when it finds no registry.
 - An active registry has `nextId` other than `firstId`.
 
-### NTT
-
-Rebuild NTT on the current `wormhole-core` version (NTT-first rule).
-`RegisterManager` must pass `expectedGuardianGovernance = guardianGovernance` (a `Party`) to `RegisterEmitter`.
-The NTT test package needs changes: tests that create or archive a registry or an `Emitter` without `guardianGovernance` fail.
-
-### Open items
+## Open items
 
 These items need no Daml change:
 
@@ -305,13 +246,13 @@ These items need no Daml change:
 
 ## Related contracts
 
-| Contract | Signatories | Same class as A14-3 | Severity | Action |
-| - | - | - | - | - |
-| `CoreState` | `guardianGovernance`, `feeCustody` | No. | None. | None. |
-| `ReplayRootRegistry` | `guardianGovernance` | No. It has no counter. Each claim needs the consumer signature and the `expectedGuardianGovernance` pin. | None. | None. |
-| `ReplayNode` | consumer, `guardianGovernance` | No. Only the consumer claims a root for itself. | None. | None. |
-| `Emitter` | owner, `guardianGovernance` | No. A rewind needs the guardian threshold (A14-2, option 5). | None. | None. |
-| NTT `NttGovernance` | `guardianGovernance`, `nttCustody` (NTT repository) | No. The `nextId` counter needs the `guardianGovernance` signature. `AcceptGenesis` creates it. | None. | None. |
-| NTT `NttManager`, `LockedLedger` | include `guardianGovernance` | No. Only `RegisterManager` creates them. | None. | None. |
-
 Each core counter needs the `guardianGovernance` signature.
+
+| Contract | Signatories | Reset or duplicate path |
+| - | - | - |
+| `CoreState` | `guardianGovernance`, `feeCustody` | None. It has no emitter counter. |
+| `ReplayRootRegistry` | `guardianGovernance` | None. It has no counter. Each claim needs the consumer signature and the `expectedGuardianGovernance` pin. |
+| `ReplayNode` | consumer, `guardianGovernance` | None. Only the consumer claims a root for itself. |
+| `Emitter` | owner, `guardianGovernance` | A rewind needs the guardian threshold. |
+| NTT `NttGovernance` | `guardianGovernance`, `nttCustody` (NTT repository) | The `nextId` counter needs the `guardianGovernance` signature. `AcceptGenesis` creates it. |
+| NTT `NttManager`, `LockedLedger` | include `guardianGovernance` | None. Only `RegisterManager` creates them. |

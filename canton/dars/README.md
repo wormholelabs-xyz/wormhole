@@ -24,12 +24,12 @@ A package of LF 2.3 can data-depend on lower LF 2.x versions. Token Standard V2 
 parallel `-v2` interface family — adopting it is additive, not a replacement
 (see README Open Questions).
 
-## Previous `wormhole-core` releases
+## `wormhole-core` DAR and upgrades
 
 This directory holds no `wormhole-core` DAR.
-No participant outside LocalNet vetted a version of `wormhole-core`, so `core/daml.yaml` has no `upgrades:` line.
+A deployment of the current version starts from a first genesis, so `core/daml.yaml` has no `upgrades:` line.
 The 0.15.0 main package id is `1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225` (Daml SDK 3.7.3).
-`node/pkg/cantonclient/approved_core_packages_test.go` lists the package ids of the earlier versions, which `guardiand` rejects.
+`node/pkg/cantonclient/approved_core_packages.json` approves only this package id.
 
 To check the package id, run
 `dpm damlc inspect-dar --json dars/<dar>` and read `main_package_id`.

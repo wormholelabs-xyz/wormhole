@@ -2,8 +2,8 @@
 
 ## Scope
 
-This document records attacks against the Canton core bridge and the guardian watcher.
-Each attack has a test that asserts the attack fails.
+This document lists the attacks against the Canton core bridge and the guardian watcher.
+Each attack has a test that asserts the attack fails, except where the row states otherwise.
 A failing test identifies an open finding.
 
 ## Test Locations
@@ -24,28 +24,28 @@ To regenerate the fixtures, run step 3 with `CANTON_VECTORGEN=write`.
 
 ## Results
 
-| ID | Attack | Result | Evidence | Severity | Proposed fix |
+| ID | Attack | Result | Evidence | Severity | Mitigation |
 | - | - | - | - | - | - |
 | A1 | Skip or redirect a fee. Use a shadow `CoreState` or omit the fee input. | Held. | `testRedTeamA1FeeCannotBeSkipped`; `TestFees.test*PinsGuardianGovernance`; `testShadowAnchorsAreRejected`; `TestCantonWatcherGovernanceReaderIntegration`. | None. | None. |
-| A1-2 | Redeem a forged VAA on an integrator through a shadow `CoreState` under a throwaway `guardianGovernance`. | Fixed: `ExampleIntegrator.Redeem` pins `guardianGovernance`. | `Test.ExampleIntegrator.testIntegratorCoreStatePin`; `testOutsiderCannotForgeCoreStateOfRealGuardianGovernance`. | Medium. | Integrators pin `guardianGovernance`. |
+| A1-2 | Redeem a forged VAA on an integrator through a shadow `CoreState` under a throwaway `guardianGovernance`. | Held: `ExampleIntegrator.Redeem` pins `guardianGovernance`. | `Test.ExampleIntegrator.testIntegratorCoreStatePin`; `testOutsiderCannotForgeCoreStateOfRealGuardianGovernance`. | Medium. | Integrators pin `guardianGovernance`. |
 | A2 | Forge a message from a look-alike package. | Held. | `TestCantonWatcherIgnoresLookalikePackage`. | None. | Keep the package-id pin. |
 | A6-1 | Send a bad guardian set upgrade. | Held. | `testRedTeamA6GuardianSetUpgradeRules`. | None. | None. |
 | A6-2 | Sign a VAA with bad signatures or the superseded set. | Held. | `testRedTeamA6QuorumAndSignerOrder`. | None. | None. |
 | A6-3 | Use an expired guardian set. | Held. The expiry check accepts the expiry second. | `testRedTeamA6ExpiredGuardianSet`. | None. | None. |
 | A9-1 | Send a malformed VAA encoding. | Held. | `testRedTeamA9MalformedEncodings`; `testRedTeamA9MalformedGovernancePayloads`. | None. | None. |
-| A9-2 | Send a governance payload with a trailing byte. | Fixed. | `testRedTeamA9GovernancePayloadExactLength`; `testParseGovernanceRequiresExactPacketLength`. | Low. | None. |
-| A9-3 | Publish fields that the watcher drops. | Fixed. | `testRedTeamA9PublishFieldBoundaries`. | Low. | None. |
+| A9-2 | Send a governance payload with a trailing byte. | Held. | `testRedTeamA9GovernancePayloadExactLength`; `testParseGovernanceRequiresExactPacketLength`. | Low. | None. |
+| A9-3 | Publish fields that the watcher drops. | Held. | `testRedTeamA9PublishFieldBoundaries`. | Low. | None. |
 | A9-4 | Publish a payload above 750 bytes. | Accepted by design. No core bridge caps the payload size (EVM parity). | `testRedTeamA9PublishAcceptsAnyPayloadSize`; `TestSubscribeUpdatesUpdateSizeLimit`. | None. | The watcher receive limit `maxLedgerUpdateBytes` bounds one update. |
-| A9-5 | Replay a VAA in uppercase hex. | Held. | `testRedTeamA9HexCaseReplay`. | None. | None. |
-| A14-1 | A non-owner (for example the former operator) creates an emitter for a third party. | Held. No core template has an operator. | `testRedTeamA14PartyWithNoRoleCannotForgeThirdPartyEmitter`; `testPartyWithNoRoleHasNoCorePower`. | None. | None. |
-| A14-2 | The owner, alone or with another party, rewinds the owner sequence. | Fixed: the owner and `guardianGovernance` sign each `Emitter`. | `testRedTeamA14ColludingOwnerCannotDuplicateEmitter`; `testGovernanceSignsEveryEmitter`; `testCoreTemplateSignatoriesAndObservers`. | Low. | Fresh genesis ([A14](A14_EMITTER_ID_UNIQUENESS.md)). |
-| A14-3 | A party (for example the former operator) resets the registry counter. | Fixed. A reset needs `guardianGovernance` alone (k-of-n ceremony). | `testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry`; `testPartyWithNoRoleHasNoCorePower`; `testSetRegistrationFee`; `testOnboardingFeeAdminChangesOnlyOnboardingFees`; scan test. | Medium. | Fresh genesis ([A14](A14_EMITTER_ID_UNIQUENESS.md)). |
-| A14-4 | Publish on a rogue-`guardianGovernance` `Emitter`. The transaction is one that the real `guardianGovernance` witnesses. | Fixed. The watcher drops a publish where its read-as party is not a stakeholder. | `TestMessagesFromTxRequiresReadPartyStakeholder`; `TestCantonWatcherDropsWitnessOnlyPublish`. | Medium. | None. |
+| A9-5 | Replay a VAA in uppercase hex. | Held. | `testHexBytesParse` (case "uppercase"). | None. | None. |
+| A14-1 | A non-owner (for example the genesis operator) creates an emitter for a third party. | Held. No core template has an operator. | `testRedTeamA14PartyWithNoRoleCannotForgeThirdPartyEmitter`; `testPartyWithNoRoleHasNoCorePower`. | None. | None. |
+| A14-2 | The owner, alone or with another party, rewinds the owner sequence. | Held: the owner and `guardianGovernance` sign each `Emitter`. | `testRedTeamA14ColludingOwnerCannotDuplicateEmitter`; `testGovernanceSignsEveryEmitter`; `testCoreTemplateSignatoriesAndObservers`. | Low. | Scan on each guardian participant ([EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md#scan)). |
+| A14-3 | A party (for example the genesis operator) resets the registry counter. | Held. A reset needs `guardianGovernance` alone (k-of-n ceremony). | `testRedTeamA14PartyWithNoRoleCannotResetEmitterRegistry`; `testPartyWithNoRoleHasNoCorePower`; `testSetRegistrationFee`; `testOnboardingFeeAdminChangesOnlyOnboardingFees`; scan test. | Medium. | Scan on each guardian participant ([EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md#scan)). |
+| A14-4 | Publish on a rogue-`guardianGovernance` `Emitter`. The transaction is one that the real `guardianGovernance` witnesses. | Held. The watcher drops a publish where its read-as party is not a stakeholder. | `TestMessagesFromTxRequiresReadPartyStakeholder`; `TestCantonWatcherDropsWitnessOnlyPublish`. | Medium. | None. |
 | A14-5 | Reuse a retired emitter address: register again, recreate the `Emitter` or publish on a retired cid. Retire the emitter of another owner. | Held. `RetireEmitter` has the controller `owner` only. The registry `nextId` only increases. | `testOwnerRetiresEmitter`; `testRetiredEmitterAddressIsNeverRegisteredAgain`; `testRetireEmitterNeedsTheOwner`; `testRetireEmitterRejectsAnotherAddress`; `testPublishAfterRetireFails`; `testRetiredEmitterSequenceNeverRepeats`. | None. | None. |
 | R1 | Publish inside `try` and roll back. | Held. | `testRedTeamR1RollbackOfPublishRejected`. | None. | None. |
 | R2 | Run attacker code in the fee charge with an allocation that the instrument admin did not sign. | Held. The admin-signed registry code is F1-core. | `TestFees.testFeeValidationMatrix`. | None. | None. |
-| F1-core | Fee registry code acts as `guardianGovernance`. | Fixed: `feeCustody` is the fee recipient. `CoreState` rejects `feeCustody` as the fee instrument admin. | `testRedTeamF1FeeRegistryCannotActAsGuardianGovernance`; `testRedTeamF1FeeRegistryCannotPublishOnGuardianGovernanceEmitter`; `testRedTeamF1PrivilegedPartyCannotPayAFee`; `testCoreStateFeeRecipientIsADistinctCustodyParty`; `testFeeRegistryActsOnlyAsFeeCustody`; `testFeeCustodyReceivesFeesOnEveryChargePoint`; `testChargeFeeRejectsEachPrivilegedParty`; `testCoreStateEnsureRejectsInconsistentGenesis`. | High. | `guardiand` rejects the package ids of the earlier versions. |
-| OI-1 | A party with no role (for example the former operator), or a relayed governance VAA, changes core state. | Held. Each core function needs only caller authority. Governance keeps the genesis fields. | `testEachCoreFunctionNeedsOnlyCallerAuthority`; `testPartyWithNoRoleHasNoCorePower`; `testRelayedGovernanceRejectsInvalidVAA`; `testGovernanceConsumedDigestCheck`; `testGovernanceGenesisFieldChecksRejectEachChange`; `testEmitterAddressUsesGuardianGovernanceAsRegistrar`. | None. | None. |
+| F1-core | Fee registry code acts as `guardianGovernance`. | Held: `feeCustody` is the fee recipient. `CoreState` rejects `feeCustody` as the fee instrument admin. | `testRedTeamF1FeeRegistryCannotActAsGuardianGovernance`; `testRedTeamF1FeeRegistryCannotPublishOnGuardianGovernanceEmitter`; `testRedTeamF1PrivilegedPartyCannotPayAFee`; `testCoreStateFeeRecipientIsADistinctCustodyParty`; `testFeeRegistryActsOnlyAsFeeCustody`; `testFeeCustodyReceivesFeesOnEveryChargePoint`; `testChargeFeeRejectsEachPrivilegedParty`; `testCoreStateEnsureRejectsInconsistentGenesis`. | High. | `guardiand` accepts only the approved core package ids (`approved_core_packages.json`). |
+| OI-1 | A party with no role (for example the genesis operator), or a relayed governance VAA, changes core state. | Held. Each core function needs only caller authority. Governance keeps the genesis fields. | `testEachCoreFunctionNeedsOnlyCallerAuthority`; `testPartyWithNoRoleHasNoCorePower`; `testRelayedGovernanceRejectsInvalidVAA`; `testGovernanceReplayFailsOnTheTrie`; `testGovernanceGenesisFieldChecksRejectEachChange`; `testEmitterAddressUsesGuardianGovernanceAsRegistrar`. | None. | None. |
 | OI-2 | The operator participant goes offline after genesis. | Held on LocalNet. With `app-provider` disconnected, each core function and each NTT function commits. Only the onboarding fee change stops. | `canton/localnet/gg_operator_independence.sh` steps 5 to 20. | None. | None. |
 | G1 | Apply a governance VAA twice, also after a guardian set upgrade, a re-genesis or a trie split, or after more than 32 governance actions. | Held: the core governance trie keeps each digest. | `testConsumedGovernanceStaysRecordedAfterManyActions`; `testGovernanceReplayFailsOnTheTrie`; `testResignedGovernanceBodyIsRejected`; `testGovernanceTrieSplitsAndKeepsHistory`; `testRegenesisCoreStateKeepsGovernanceHistory`; `testTransferFeesReplayRejected`. | None. | None. |
 | G2 | Block a governance VAA: consume its digest into the core governance trie without applying it, give `SubmitGovernanceVAA` another trie, or claim a second root of the trie. | Held. The core rejects its own namespaces in `VerifyAndConsumeVAA` and `ClaimReplayRoot`. Genesis records the governance claim pair. The choice pins the node. | `testReservedCoreNamespacesAreRejected`; `testGovernanceReplayNodeMustBeTheCoreGovernanceTrie`; `testGovernanceReplayNodeMustCoverTheDigestAndBeActive`; `testFailedGovernanceActionConsumesNothing`; `testInitialClaimedRootsNodeRecordsGovernancePairs`. | None. | None. |
@@ -85,11 +85,11 @@ An uppercase replay fails with `action already consumed` or `digest already cons
 
 ### A9: Governance payload length
 
-A `parseGovernance` that reads fixed offsets ignores the bytes after them.
+A parser that reads fixed offsets ignores the bytes after them.
 A quorum of guardians must sign the packet, so the exposure is low.
-EVM rejects the packet, so the gap is a parity gap.
+EVM rejects such a packet.
 
-Fix: `parseGovernance` (`Governance.daml`) requires the exact length of each action.
+`parseGovernance` (`Governance.daml`) requires the exact length of each action.
 The lengths come from the guardian serializers in `sdk/vaa/payloads.go`:
 
 - ContractUpgrade: 67 bytes (`BodyContractUpgrade.Serialize`).
@@ -105,7 +105,7 @@ If the ledger accepts such a field, the emitter sequence increases and the payer
 The guardians then sign no VAA for that sequence.
 An integrator that passes user input to these fields can then lose user funds.
 
-Fix: `PublishMessage` (`State.daml`) checks these conditions before the fee charge:
+`PublishMessage` (`State.daml`) checks these conditions before the fee charge:
 
 - The payload is a well-formed `MessagePayload`: lowercase hex with an even length (`README.md` §4.8).
 - The nonce is in the range 0 to 4294967295.
@@ -130,7 +130,7 @@ A registry reset then needs `guardianGovernance` alone, that is the k-of-n guard
 `SetRegistrationFee` keeps `nextId`.
 A registry under a rogue `guardianGovernance` cannot publish against the real `CoreState`.
 It can publish against a shadow `CoreState` of the same rogue party.
-[A14_EMITTER_ID_UNIQUENESS.md](A14_EMITTER_ID_UNIQUENESS.md) gives the options, the change, the deployment, and the scan.
+[EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md) gives the enforcement, the deployment, and the scan.
 
 A14-4: `guardianGovernance` witnesses each node below a node where it is an informee.
 Thus a `PublishMessage` on a rogue-`guardianGovernance` `Emitter` below such a node reaches the stream of `guardianGovernance`.
@@ -163,11 +163,11 @@ That implementation runs with the authority of the allocation controllers. Refer
 The executor and the sender are the payer. The receiver is `feeRecipient`.
 The fee registry body runs with the authority of these controllers.
 It also runs with the authority of the allocation signatories. `chargeFee` requires the instrument admin among them.
-With `guardianGovernance` as `feeRecipient`, the registry body runs as `guardianGovernance` on each paid publish, registration and replay-root claim.
+If `guardianGovernance` is the `feeRecipient`, the registry body runs as `guardianGovernance` on each paid publish, registration and replay-root claim.
 With that authority, it can publish on each `guardianGovernance`-owned `Emitter`. The guardians sign the message.
 A payer or a fee instrument admin equal to `guardianGovernance` gives the same result.
 
-The current invariants:
+These invariants stop the attack:
 
 - `feeRecipient` is `feeCustody`, a quorum party in the guardian namespace. It co-signs `CoreState`.
 - The `CoreState` precondition rejects `feeRecipient` equal to `guardianGovernance`.
@@ -216,4 +216,4 @@ The transaction needs the upgrade vetted on every informee participant.
 The package-id pin stops forged messages at the watcher.
 The pin does not stop a forged `CoreState`.
 A test needs more than one participant, so this attack has no test.
-Fix: guardians vet only the package ids that governance approves.
+Mitigation: guardians vet only the package ids that governance approves.

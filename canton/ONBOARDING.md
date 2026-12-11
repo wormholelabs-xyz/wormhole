@@ -2,7 +2,7 @@
 
 This guide is for Wormhole guardian operators. It lists everything you need to run a Canton validator for the Wormhole integration, where each item comes from, and how to set it up.
 
-It is based on the public Canton docs and the Wormhole `integration/canton` branch as of 2026-11-30. On that date DevNet ran Splice 0.10.3, TestNet 0.10.2 and MainNet 0.10.1. Check the linked Canton pages for the current version before you deploy. Items marked **TBD** are decisions Wormhole Labs still owes you; they are collected in [Open items](#open-items).
+This guide uses the public Canton docs and the Wormhole `integration/canton` branch as of 2026-11-30. On that date DevNet ran Splice 0.10.3, TestNet 0.10.2 and MainNet 0.10.1. Check the linked Canton pages for the current version before you deploy. Items marked **TBD** are not set yet. Wormhole Labs owns them, and [Open items](#open-items) lists them.
 
 This guide gets you from nothing to a running node and watcher. The procedures you follow afterwards (package upgrades, key rotation, adding a guardian, fee withdrawals) are in the guardian operations runbook, [`docs/canton_guardian_operations.md`](../docs/canton_guardian_operations.md). Section numbers in this guide that start with "runbook" refer to it.
 
@@ -89,7 +89,7 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 | OIDC provider | Auth0, Keycloak or Okta. Must support the client-credentials and authorization-code flows and sign tokens with RS256. |
 | Hostname and ingress | A domain for the wallet and name-service web UIs, for example `wallet.validator.<your-hostname>`. Only your own operators use them, so the ingress can stay on a private network or behind a VPN. |
 | TLS endpoint for the Ledger API | A private gRPC endpoint with TLS in front of the participant's Ledger API, for `guardiand` (step 12). Its certificate must chain to a CA in the trust store of the `guardiand` host. |
-| Participant key storage | Plan for an external KMS (AWS or GCP). We expect to require one for MainNet; the final decision is **TBD**, and you should not deploy your MainNet node before it is made. Canton does not support moving an existing participant to a KMS: the only path is a fresh node with a new identity, which after step 9 means a new hosting ceremony. |
+| Participant key storage | Plan for an external KMS (AWS or GCP). Whether MainNet requires one is **TBD**. Do not deploy your MainNet node until Wormhole Labs gives this rule. Canton does not support moving an existing participant to a KMS: the only path is a fresh node with a new identity, which after step 9 means a new hosting ceremony. |
 | Namespace owner key | An Ed25519 key held in your HSM, KMS or offline signer. It is separate from your guardian signing key and from the participant's keys. |
 | Canton Coin (CC) for traffic | **TBD** whether you fund this or Wormhole Labs tops up your node. Your node sends a confirmation for every Wormhole publish on Canton, and each confirmation uses traffic, so the cost rises with message volume. A node without traffic cannot confirm and counts as offline. |
 
@@ -393,7 +393,7 @@ The package list of each network gives the version and package ID of each packag
 
 They also depend on the Splice token-standard interface packages (`splice-api-token-*`); vet the IDs they depend on. Wormhole Labs publishes the exact package IDs for each network.
 
-These versions are not upgrades of earlier ones. A participant that already holds an earlier `wormhole-core` or `ntt` package, for example from a rehearsal, rejects the new DARs. Use a participant that has never had them.
+These versions are not upgrades of other versions. A participant that already holds another `wormhole-core` or `ntt` package, for example from a rehearsal, rejects the new DARs. Use a participant that has never had them.
 
 Build each DAR from the release commit Wormhole Labs published, with the pinned SDK version (`dpm build --all` in the `canton` directory). Put the published package list in `packages.json` beside `guardian.env`, then:
 
@@ -503,7 +503,7 @@ The reason is that whoever operates the participant controls what your `guardian
 
 ## Open items
 
-These are being settled by Wormhole Labs and this guide will be updated as they are.
+Wormhole Labs owns these items. This guide changes when an item is complete.
 
 The first group must be settled before the step it affects can run on MainNet.
 
