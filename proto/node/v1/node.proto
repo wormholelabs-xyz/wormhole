@@ -235,8 +235,10 @@ message CoreBridgeSetVerificationPolicy {
   repeated uint32 accepted_schemes = 3;
   // SchemeIDs of the required schemes, which must be accepted.
   repeated uint32 required_schemes = 4;
+  // SchemeIDs of the schemes in which governance VAAs must also reach quorum, which must be accepted.
+  repeated uint32 governance_required_schemes = 5;
   // One verifier for each accepted scheme that the target chain does not verify natively, in ascending SchemeID order.
-  repeated Verifier verifiers = 5;
+  repeated Verifier verifiers = 6;
 }
 
 // GuardianKey specifies the on-disk format for a node's guardian key.

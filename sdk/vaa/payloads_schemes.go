@@ -31,9 +31,11 @@ type (
 	BodyCoreSetVerificationPolicy struct {
 		ChainID     ChainID
 		PolicyIndex uint64
-		// Accepted and Required are bitmaps in which bit n corresponds to SchemeID n.
+		// Accepted, Required and GovernanceRequired are bitmaps in which bit n corresponds to SchemeID n.
 		Accepted [32]byte
 		Required [32]byte
+		// GovernanceRequired are the schemes in which governance VAAs must also reach quorum.
+		GovernanceRequired [32]byte
 		// Verifiers in strictly ascending SchemeID order.
 		Verifiers []SchemeVerifier
 	}
@@ -169,7 +171,7 @@ func (b BodyCoreSetVerificationPolicy) validate() error {
 	if b.ChainID == ChainIDUnset {
 		return errors.New("verification policy must target a chain")
 	}
-	if b.Accepted[31]&1 != 0 || b.Required[31]&1 != 0 {
+	if b.Accepted[31]&1 != 0 || b.Required[31]&1 != 0 || b.GovernanceRequired[31]&1 != 0 {
 		return errors.New("scheme 0 is invalid")
 	}
 	if b.Accepted == ([32]byte{}) {
@@ -178,6 +180,9 @@ func (b BodyCoreSetVerificationPolicy) validate() error {
 	for i := range b.Required {
 		if b.Required[i]&^b.Accepted[i] != 0 {
 			return errors.New("required schemes must be accepted")
+		}
+		if b.GovernanceRequired[i]&^b.Accepted[i] != 0 {
+			return errors.New("governance-required schemes must be accepted")
 		}
 	}
 	if len(b.Verifiers) > math.MaxUint8 {
@@ -203,6 +208,7 @@ func (b BodyCoreSetVerificationPolicy) Serialize() ([]byte, error) {
 	MustWrite(payload, binary.BigEndian, b.PolicyIndex)
 	payload.Write(b.Accepted[:])
 	payload.Write(b.Required[:])
+	payload.Write(b.GovernanceRequired[:])
 	MustWrite(payload, binary.BigEndian, uint8(len(b.Verifiers))) // #nosec G115 -- checked by validate
 	for _, v := range b.Verifiers {
 		MustWrite(payload, binary.BigEndian, uint8(v.SchemeID))
@@ -229,6 +235,9 @@ func DeserializeCoreSetVerificationPolicy(data []byte) (*BodyCoreSetVerification
 	}
 	if _, err := io.ReadFull(reader, b.Required[:]); err != nil {
 		return nil, errors.New("failed to read required schemes")
+	}
+	if _, err := io.ReadFull(reader, b.GovernanceRequired[:]); err != nil {
+		return nil, errors.New("failed to read governance-required schemes")
 	}
 	var numVerifiers uint8
 	if err := binary.Read(reader, binary.BigEndian, &numVerifiers); err != nil {

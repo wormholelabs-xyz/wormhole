@@ -363,11 +363,12 @@ func TestGuardianSetUpgradeV2Invalid(t *testing.T) {
 func TestSetVerificationPolicyRoundTrip(t *testing.T) {
 	verifier := Address{31: 0xee}
 	b := BodyCoreSetVerificationPolicy{
-		ChainID:     ChainIDEthereum,
-		PolicyIndex: 3,
-		Accepted:    SchemeBitmap(SchemeSecp256k1, SchemeMLDSA44),
-		Required:    SchemeBitmap(SchemeMLDSA44),
-		Verifiers:   []SchemeVerifier{{SchemeID: SchemeMLDSA44, Verifier: verifier}},
+		ChainID:            ChainIDEthereum,
+		PolicyIndex:        3,
+		Accepted:           SchemeBitmap(SchemeSecp256k1, SchemeMLDSA44),
+		Required:           SchemeBitmap(SchemeMLDSA44),
+		GovernanceRequired: SchemeBitmap(SchemeSecp256k1),
+		Verifiers:          []SchemeVerifier{{SchemeID: SchemeMLDSA44, Verifier: verifier}},
 	}
 	payload, err := b.Serialize()
 	require.NoError(t, err)
@@ -375,6 +376,7 @@ func TestSetVerificationPolicyRoundTrip(t *testing.T) {
 	want := hex.EncodeToString(CoreModule) + "07" + "0002" + "0000000000000003" +
 		hex.EncodeToString(append(make([]byte, 31), 0x06)) +
 		hex.EncodeToString(append(make([]byte, 31), 0x04)) +
+		hex.EncodeToString(append(make([]byte, 31), 0x02)) +
 		"01" + "02" + hex.EncodeToString(verifier[:])
 	assert.Equal(t, want, hex.EncodeToString(payload))
 
@@ -386,11 +388,15 @@ func TestSetVerificationPolicyRoundTrip(t *testing.T) {
 func TestSetVerificationPolicyInvalid(t *testing.T) {
 	secp := SchemeBitmap(SchemeSecp256k1)
 	tests := map[string]BodyCoreSetVerificationPolicy{
-		"chain 0":               {Accepted: secp},
-		"empty accepted":        {ChainID: ChainIDEthereum},
-		"scheme 0 accepted":     {ChainID: ChainIDEthereum, Accepted: SchemeBitmap(SchemeInvalid, SchemeSecp256k1)},
-		"scheme 0 required":     {ChainID: ChainIDEthereum, Accepted: secp, Required: SchemeBitmap(SchemeInvalid)},
-		"required not accepted": {ChainID: ChainIDEthereum, Accepted: secp, Required: SchemeBitmap(SchemeMLDSA44)},
+		"chain 0":                      {Accepted: secp},
+		"empty accepted":               {ChainID: ChainIDEthereum},
+		"scheme 0 accepted":            {ChainID: ChainIDEthereum, Accepted: SchemeBitmap(SchemeInvalid, SchemeSecp256k1)},
+		"scheme 0 required":            {ChainID: ChainIDEthereum, Accepted: secp, Required: SchemeBitmap(SchemeInvalid)},
+		"required not accepted":        {ChainID: ChainIDEthereum, Accepted: secp, Required: SchemeBitmap(SchemeMLDSA44)},
+		"scheme 0 governance-required": {ChainID: ChainIDEthereum, Accepted: secp, GovernanceRequired: SchemeBitmap(SchemeInvalid)},
+		"governance-required not accepted": {
+			ChainID: ChainIDEthereum, Accepted: secp, GovernanceRequired: SchemeBitmap(SchemeMLDSA44),
+		},
 		"verifiers descending": {ChainID: ChainIDEthereum, Accepted: SchemeBitmap(1, 2, 3), Verifiers: []SchemeVerifier{
 			{SchemeID: 3}, {SchemeID: 2},
 		}},
