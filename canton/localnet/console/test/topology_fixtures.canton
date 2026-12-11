@@ -1,11 +1,12 @@
 // In-memory topology values of the offline console tests. Run after owner_signing_prelude.canton.
 import com.digitalasset.canton.topology.transaction.HostingParticipant
 
-// newTestSigningKey: a fresh Ed25519 public key in the DER SPKI format of the owner key files.
+// newTestSigningKey: a fresh ML-DSA-65 public key in the DER SPKI format of the owner key files.
+val topologyFixtureKeyProvider = new org.bouncycastle.jce.provider.BouncyCastleProvider()
 def newTestSigningKey(): SigningPublicKey = {
-  val keyPair = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+  val keyPair = java.security.KeyPairGenerator.getInstance("ML-DSA-65", topologyFixtureKeyProvider).generateKeyPair()
   SigningPublicKey
-    .create(CryptoKeyFormat.DerX509Spki, ByteString.copyFrom(keyPair.getPublic.getEncoded), SigningKeySpec.EcCurve25519, SigningKeyUsage.All)
+    .create(CryptoKeyFormat.DerX509Spki, ByteString.copyFrom(keyPair.getPublic.getEncoded), SigningKeySpec.MlDsa65, SigningKeyUsage.All)
     .getOrElse(sys.error("test signing key"))
 }
 val testOwnerKeys: Seq[SigningPublicKey] = Seq.fill(6)(newTestSigningKey())

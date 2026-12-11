@@ -126,8 +126,8 @@ def intendedCustodyRotation(changes: IntendedRotationChanges): IntendedTopologyC
   changes.partyChanges.collectFirst { case (party, change) if party == testCustodyPartyId => change }.getOrElse(sys.error("no nttCustody change"))
 def rotatedCustody(hosts: Seq[HostingParticipant], serial: Int) = generatedCustody(2, hosts, testSigningKeys(2, newRotationKeys), serial)
 def testSigned(transaction: TopologyTransaction[TopologyChangeOp, TopologyMapping]): GenericSignedTopologyTransaction =
-  SignedTopologyTransaction.withSignature(transaction, Signature.fromExternalSigning(SignatureFormat.fromSigningAlgoSpec(SigningAlgorithmSpec.Ed25519),
-    ByteString.copyFrom(new Array[Byte](64)), ownerKeys.head.fingerprint, SigningAlgorithmSpec.Ed25519), isProposal = false, testProtocolVersion)
+  SignedTopologyTransaction.withSignature(transaction, Signature.fromExternalSigning(SignatureFormat.fromSigningAlgoSpec(SigningAlgorithmSpec.MlDsa65),
+    ByteString.copyFrom(new Array[Byte](mlDsa65SignatureLengthBytes)), ownerKeys.head.fingerprint, SigningAlgorithmSpec.MlDsa65), isProposal = false, testProtocolVersion)
 def intendedTransaction(intended: IntendedTopologyChange) = generatedTransaction(TopologyChangeOp.Replace, intended.serial.value, intended.mapping)
 // checkStoredCustodyAgainstAgreedViews: the stored bundle holds this nttCustody change and the intended other changes.
 def checkStoredCustodyAgainstAgreedViews(storedCustody: TopologyTransaction[TopologyChangeOp, TopologyMapping]): Unit = {
