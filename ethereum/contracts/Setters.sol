@@ -4,6 +4,7 @@
 pragma solidity ^0.8.0;
 
 import "./State.sol";
+import "./SchemeState.sol";
 
 contract Setters is State {
     function updateGuardianSetIndex(uint32 newIndex) internal {
@@ -20,6 +21,29 @@ contract Setters is State {
             require(set.keys[i] != address(0), "Invalid key");
         }
         _state.guardianSets[index] = set;
+    }
+
+    function storeGuardianSetSchemes(uint32 index, uint256 schemes, uint8 numGuardians) internal {
+        SchemeState.data().guardianSetSchemes[index] = SchemeState.GuardianSetSchemes({
+            schemes: schemes,
+            numGuardians: numGuardians
+        });
+    }
+
+    function storeGuardianSetCommitments(uint32 index, uint8 schemeId, bytes32[] memory commitments) internal {
+        SchemeState.data().guardianSetCommitments[index][schemeId] = commitments;
+    }
+
+    function setVerificationPolicy(uint64 policyIndex, uint256 accepted, uint256 required, uint256 governanceRequired) internal {
+        SchemeState.Layout storage s = SchemeState.data();
+        s.verificationPolicyIndex = policyIndex;
+        s.acceptedSchemes = accepted;
+        s.requiredSchemes = required;
+        s.governanceRequiredSchemes = governanceRequired;
+    }
+
+    function setSchemeVerifier(uint8 schemeId, address verifier) internal {
+        SchemeState.data().schemeVerifiers[schemeId] = verifier;
     }
 
     function setInitialized(address implementatiom) internal {

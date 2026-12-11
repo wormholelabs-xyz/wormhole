@@ -1,0 +1,30 @@
+# A separate Foundry project from ethereum/, because the vendored verifier
+# needs a newer compiler and EVM version (mcopy) than the Core contracts.
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+cache_path = "cache"
+libs = ["../lib"]
+# wormhole-core: the Core contracts, for the ISchemeVerifier interface the
+# registry implements.
+remappings = ["forge-std/=../lib/forge-std/src/", "wormhole-core/=../contracts/"]
+allow_paths = ["../contracts"]
+solc_version = "0.8.30"
+# Cancun is the oldest EVM version with mcopy, which the vendored code uses.
+evm_version = "cancun"
+# The upstream build settings, which its gas figures were measured with.
+via_ir = true
+optimizer = true
+optimizer_runs = 10000
+# The vector test publishes ~70 keys at ~11M gas each.
+gas_limit = 9223372036854775807
+# Tests read the fixtures and the helper runtime they deploy.
+fs_permissions = [
+    { access = "read", path = "./test/fixtures" },
+    { access = "read", path = "./vendor/fireblocks/helpers" },
+]
+
+[fmt]
+line_length = 120
+ignore = ["vendor/**"]
