@@ -2,6 +2,7 @@ package cantondisclosure
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,7 +16,13 @@ const testOneReplayNodeEntryBytes = int64(testReplayNodeBlobBytes) + indexEntryO
 // testReplayNodeBlobBytes below the replay node byte budget of testScopeByteCapBytes.
 func newTestNttGovernanceFillerLeavingRoomFor(t *testing.T, nodeCount int64) IndexedCoreContract {
 	t.Helper()
-	fillerBlobBytes := testReplayNodeRoomBytesOf(testScopeByteCapBytes) - indexEntryOverheadBytes - nodeCount*testOneReplayNodeEntryBytes
+	return newTestNttGovernanceFillerLeavingRoomUnderCapFor(t, testScopeByteCapBytes, nodeCount)
+}
+
+// newTestNttGovernanceFillerLeavingRoomUnderCapFor is newTestNttGovernanceFillerLeavingRoomFor for byteCapBytes.
+func newTestNttGovernanceFillerLeavingRoomUnderCapFor(t *testing.T, byteCapBytes int64, nodeCount int64) IndexedCoreContract {
+	t.Helper()
+	fillerBlobBytes := testReplayNodeRoomBytesOf(byteCapBytes) - indexEntryOverheadBytes - nodeCount*testOneReplayNodeEntryBytes
 	require.Positive(t, fillerBlobBytes)
 	return newTestReplayNodeContract(t, 1, testOtherNttGovernanceNamespace, "", int(fillerBlobBytes))
 }
@@ -302,6 +309,102 @@ func TestResnapshotTickAfterAnEvictionStartsAByteCapRetryBuild(t *testing.T) {
 			}
 			session.stopReplacementBuild()
 			session.stopResnapshotComparison()
+		})
+	}
+}
+
+// Characterization of current behavior: an NTT manager node evicts nothing, so a consume or split of a held manager
+// node at a full replay node byte budget leaves the manager without its covering node until a rebuild.
+func TestReplayNodeBudgetFullSkipsLargerSuccessorAndSplitChildrenOfAnNttManagerNode(t *testing.T) {
+	const consumedDigestBytes = replayDigestNibbleCount / 2
+	// Room for a parent and its 16 split children.
+	const splitScaleByteCapBytes = int64(40_000)
+	splitChildPrefixes := strings.Split("0123456789abcdef", "")
+	testCases := []struct {
+		name string
+		// roomForNodeCount is the budget room beside the filler, in nodes of testOneReplayNodeEntryBytes; the predecessor
+		// takes one.
+		roomForNodeCount            int64
+		successorPrefixes           []string
+		successorBlobBytes          int
+		expectedHeldPrefixes        []string
+		expectedSkippedCreateCount  uint64
+		expectedCoveringPrefix      string
+		expectedCoveringLookupError error
+	}{
+		{
+			name:                        "full budget: consume successor with one more digest is skipped",
+			roomForNodeCount:            1,
+			successorPrefixes:           []string{""},
+			successorBlobBytes:          testReplayNodeBlobBytes + consumedDigestBytes,
+			expectedSkippedCreateCount:  1,
+			expectedCoveringLookupError: ErrReplayNodeMissAfterByteCapSkip,
+		},
+		{
+			name:                   "room for one more node: consume successor with one more digest is held",
+			roomForNodeCount:       2,
+			successorPrefixes:      []string{""},
+			successorBlobBytes:     testReplayNodeBlobBytes + consumedDigestBytes,
+			expectedHeldPrefixes:   []string{""},
+			expectedCoveringPrefix: "",
+		},
+		{
+			name:                        "full budget: split keeps the first child and skips the other 15",
+			roomForNodeCount:            1,
+			successorPrefixes:           splitChildPrefixes,
+			successorBlobBytes:          testReplayNodeBlobBytes,
+			expectedHeldPrefixes:        []string{"0"},
+			expectedSkippedCreateCount:  15,
+			expectedCoveringLookupError: ErrReplayNodeMissAfterByteCapSkip,
+		},
+		{
+			name:                   "room for 16 children: split children are held",
+			roomForNodeCount:       16,
+			successorPrefixes:      splitChildPrefixes,
+			successorBlobBytes:     testReplayNodeBlobBytes,
+			expectedHeldPrefixes:   splitChildPrefixes,
+			expectedCoveringPrefix: "a",
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			require.Equal(t, uint64(len(testCase.successorPrefixes)), uint64(len(testCase.expectedHeldPrefixes))+testCase.expectedSkippedCreateCount)
+			predecessorNode := newTestReplayNodeContract(t, 2, testNamespace, "", testReplayNodeBlobBytes)
+			index := newBootstrappedTestIndex(t, splitScaleByteCapBytes, newTestNttGovernanceFillerLeavingRoomUnderCapFor(t, splitScaleByteCapBytes, testCase.roomForNodeCount), predecessorNode)
+			require.True(t, indexHoldsContract(index, predecessorNode.ContractID()))
+			require.False(t, index.Status().ReplayNodesLeftOutAtByteBudget)
+
+			successorNodesByPrefix := make(map[string]IndexedCoreContract, len(testCase.successorPrefixes))
+			transactionUpdates := []coreContractIndexUpdate{archivedIndexUpdate(predecessorNode)}
+			for successorIndex, successorPrefix := range testCase.successorPrefixes {
+				successorNode := newTestReplayNodeContract(t, 3+successorIndex, testNamespace, successorPrefix, testCase.successorBlobBytes)
+				successorNodesByPrefix[successorPrefix] = successorNode
+				transactionUpdates = append(transactionUpdates, createdIndexUpdate(successorNode))
+			}
+			applyTestTransaction(t, index, transactionUpdates...)
+
+			heldSuccessorCount := 0
+			for successorPrefix, successorNode := range successorNodesByPrefix {
+				if indexHoldsContract(index, successorNode.ContractID()) {
+					require.Contains(t, testCase.expectedHeldPrefixes, successorPrefix)
+					heldSuccessorCount++
+				}
+			}
+			require.Equal(t, len(testCase.expectedHeldPrefixes), heldSuccessorCount)
+			require.False(t, indexHoldsContract(index, predecessorNode.ContractID()))
+			status := index.Status()
+			require.Equal(t, testCase.expectedSkippedCreateCount, status.SkippedReplayNodeCreateCount)
+			require.Equal(t, uint64(0), status.EvictedReplayNodeCount, "an NTT manager create evicts nothing")
+			require.Equal(t, testCase.expectedSkippedCreateCount > 0, status.ReplayNodesLeftOutAtByteBudget)
+			requireUsedBytesMatchLiveContracts(t, index)
+
+			covering, err := index.LookupCoveringReplayNode(testPartyID(t, testServedReplayConsumer), testReplayNamespace(t, testNamespace), testReplayDigest(t, testCoveredDigestHexText))
+			if testCase.expectedCoveringLookupError != nil {
+				require.ErrorIs(t, err, testCase.expectedCoveringLookupError)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, successorNodesByPrefix[testCase.expectedCoveringPrefix].ContractID(), covering.Contract().ContractID())
 		})
 	}
 }
