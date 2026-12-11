@@ -1,7 +1,7 @@
 # Canton Guardian Operations
 
 This document gives the operation responsibilities of a Wormhole guardian on the Canton Network.
-It is a draft. Items with the label **Open item**, and the items in Section 10.2, need a decision before MainNet.
+Items with the label **Open item**, and the items in Section 10.2, are not complete. Each must be complete before MainNet.
 
 For the design of the Canton core bridge and watcher, refer to [`canton/README.md`](../canton/README.md).
 For the LocalNet rehearsal of each ceremony, refer to [`canton/localnet/README.md`](../canton/localnet/README.md).
@@ -317,7 +317,7 @@ A bad snapshot has these effects:
 
 Do not set `crashAfterFailedValidation = false`.
 
-LocalNet rehearsal on 2026-11-17 with three hosts and a confirmation threshold of 2:
+LocalNet rehearsal with three hosts and a confirmation threshold of 2:
 
 - An existing host gave a new host a snapshot with an invented `Coin` of 1,000,000 tokens.
 - The import accepted the `Coin` with `ContractImportMode.Validation`.
@@ -361,7 +361,7 @@ An `Observation` host during onboarding is an exception to the `Confirmation` ru
 It is also an exception to the hosting checks of the owner key rotation (Section 7.4).
 Do not rotate owner keys while a host is at `Observation`.
 
-LocalNet rehearsal on 2026-11-19 ([`gg_observation_onboarding_check.sh`](../canton/localnet/gg_observation_onboarding_check.sh)):
+LocalNet rehearsal ([`gg_observation_onboarding_check.sh`](../canton/localnet/gg_observation_onboarding_check.sh)):
 
 - The rehearsal onboarded `guardian4` at `Confirmation`, changed it to `Observation`, then promoted it again.
   It did not onboard a host at `Observation` with the onboarding flag. It did not wait for a commitment interval.
@@ -493,7 +493,7 @@ The error code is `INVALID_PRESCRIBED_SYNCHRONIZER_ID`.
 With 2.0.0 vetted on one host, a create by package name selects version 1.0.0.
 Thus each host must vet a package, not only the threshold number of hosts.
 One guardian that does not vet a package stops all `gg` transactions on that package.
-This rehearsal passed live on 2026-11-17, with the two-of-three case (Section 7.5).
+This rehearsal passed live on LocalNet, with the two-of-three case (Section 7.5).
 
 ### 6.4 New `wormhole-core` versions
 
@@ -505,8 +505,7 @@ Example: it changes the signatories or observers of a template, or the type of a
 
 The procedure of Section 6.7 applies only to a non-breaking version.
 The current version is 0.15.0.
-No deployment of an earlier version exists outside LocalNet.
-Thus a deployment of 0.15.0 starts from a first genesis (Section 7.2).
+A deployment of 0.15.0 starts from a first genesis (Section 7.2).
 The approved list of `guardiand` contains only 0.15.0.
 
 The watcher accepts a `PublishMessage` only from the package ID in `--cantonPackageID`.
@@ -560,7 +559,7 @@ This is the one-id procedure. It is the default.
 The watcher accepts one core package ID during the procedure.
 
 NOTE: Section 7.5 of `canton/README.md` gives the reasons for each gate.
-It also gives the two-id window, an alternative that needs a guardian decision (Section 10.1, "The two-id window for a core package upgrade").
+It also gives the two-id window. Use it only when all guardians agree to it for that upgrade (Section 10.1, "The two-id window for a core package upgrade").
 
 Before step 1, install a `guardiand` release whose approved list contains the old and the new core package ID.
 The approved list is `node/pkg/cantonclient/approved_core_packages.json`. It gives the version of each package ID.
@@ -607,14 +606,14 @@ Thus no value moves without a message that the guardians can sign.
 WARNING: From step 5 to step 14, your guardian does not sign messages under the new core package ID.
 This includes the messages of each dependent package on the new core version.
 These messages get VAAs only after step 16.
-The two-id window removes this outage. It needs a guardian decision (Section 10.1).
+The two-id window removes this outage (Section 10.1).
 
 Step 16 reads each update from your participant.
 Participant pruning removes old updates, and then the reobservation request fails.
 Make sure that the retention of your participant is longer than the time from step 2 to step 16.
 
 After the unvet, contracts that the old version created work under the new version.
-A LocalNet rehearsal of an earlier non-breaking upgrade shows this for `CoreState` and `Emitter`.
+A LocalNet rehearsal of a non-breaking upgrade shows this for `CoreState` and `Emitter`.
 
 **Open item:** a LocalNet run of the abort procedure (Section 6.7.4).
 
@@ -787,9 +786,9 @@ Thus the new `CoreState` rejects each `TransferFees` VAA that the old `CoreState
 A governance VAA on the old `CoreState` after the agreement of the parameters makes `AcceptGenesis` fail. Then agree new parameters.
 
 Archive each `FeeWithdrawalAuthorization` of the old core version before the unvet.
-An authorization that stays active at the unvet can give a second transfer for one decision.
+An authorization that stays active at the unvet can give a second transfer for one withdrawal.
 `gg` can archive it later if each `gg` host vets the old core version again, or if the new core version can use it.
-If the guardians also made a new `TransferFees` VAA for that decision, one decision gives two transfers.
+If the guardians also sign a new `TransferFees` VAA for that withdrawal, one withdrawal gives two transfers.
 
 Do these steps after the re-genesis and before the unvet of the old core version:
 
@@ -830,10 +829,9 @@ Use this procedure for each `gg` signing ceremony.
 ### 7.2 Genesis acceptance
 
 A deployment of `wormhole-core` starts from a first genesis or from a re-genesis.
-The current version is 0.15.0. No deployment of an earlier version exists outside LocalNet.
-Thus a deployment of 0.15.0 starts from a first genesis.
-Contracts of an earlier version do not move to 0.15.0.
-For the reason, refer to [`EMITTER_ADDRESS_UNIQUENESS.md`](../canton/EMITTER_ADDRESS_UNIQUENESS.md).
+The current version is 0.15.0.
+A deployment of 0.15.0 starts from a first genesis.
+For the emitter registry steps and the scan, refer to [`EMITTER_ADDRESS_UNIQUENESS.md`](../canton/EMITTER_ADDRESS_UNIQUENESS.md).
 
 The operator does the deployment work.
 It uploads the DARs to its participant and allocates its party.
@@ -969,8 +967,7 @@ The rehearsal checks these results:
 - A VAA of the new set with an old key fails with `invalid signature for guardian index 0`.
 - With a set of three guardians, a VAA with two signatures fails with `no quorum: have 2, need 3`.
 
-The rotation from a one-guardian set to a three-guardian set passed live on 2026-11-17.
-All five results above passed in that run.
+A live LocalNet run of the rotation from a one-guardian set to a three-guardian set passed all five results.
 
 LocalNet uses the clock time, thus it does not reach the expiry time.
 The Daml Script test `Test.TestCore:testGuardianSetUpgradeExpiry` checks the expiry boundary.
@@ -1068,9 +1065,9 @@ Procedure:
 13. Do the custody hosting comparison (Section 2).
 
 Canton gives each change of one load call its own effective time.
-On LocalNet with Canton 3.7.3, the spread was about 1 s.
+On LocalNet with Canton 3.7.3, the spread is about 1 s.
 In that window, `gg` and the namespace accept the removed key after the custody party changes.
-This window is an input to the decision on the owner key threshold (Section 10.1).
+Take this window into account when you set the owner key threshold (Section 10.1).
 
 After the rotation, a signature from the removed key is not valid.
 A `gg` transaction with the removed key fails with `FAILED_TO_EXECUTE_TRANSACTION`.
@@ -1133,9 +1130,7 @@ The log is in `localnet-state/evidence/` next to the repository.
 The first line of the log shows the arguments and the Git commit.
 The evidence logs are on the rehearsal host. They are not in the repository.
 
-The rehearsals of Sections 2.3, 6.3, 7.3 and 7.4 passed on LocalNet with an earlier `wormhole-core` version.
-
-**Open item:** run these rehearsals again with the current `wormhole-core` version.
+**Open item:** a LocalNet run of the rehearsals of Sections 2.3, 6.3, 7.3 and 7.4 with the current `wormhole-core` version.
 Include `gg_rotation_fault_check.sh` and `gg_rotation_safety_stop_check.sh` (Section 7.4).
 
 `canton/localnet/README.md` gives the limits of the LocalNet rehearsal.
@@ -1238,7 +1233,7 @@ Replace the admin with the emergency ceremony (Section 7.9).
 CAUTION: A participant that stops to host a party keeps its copy of the contracts of that party.
 The copy does not change after the removal.
 If the participant hosts another stakeholder of these contracts, it rejects valid transactions with `LOCAL_VERDICT_INACTIVE_CONTRACTS`.
-LocalNet showed this on 2026-11-19: a removed host rejected an NTT `Release` because of an archived custody pot.
+A LocalNet run shows this: a removed host rejects an NTT `Release` because of an archived custody pot.
 Do not add a removed participant again without a new replication (Section 4.3).
 
 **Open item:** the procedure to remove the stale contracts of a party from a participant that no longer hosts it.
@@ -1783,23 +1778,20 @@ Only the delegated guardians sign such a message.
 A VAA results only if the delegated guardians alone reach the guardian set quorum.
 The Canton core has no payload limit, as on the other core bridges.
 
-## 10. Open items and decisions
+## 10. Custody, upgrade policy and open items
 
-### 10.1 Decisions
+### 10.1 Custody and upgrade policy
 
-**Custody of third-party token registries. Decided: the dedicated party `nttCustody`.**
+**Custody of third-party token registries.**
 NTT lets the guardian quorum accept custody of a lock/unlock deployment.
-The NTT red-team finding "quorum custody gives gg authority to registry code" showed the risk of `gg` custody.
-With `gg` as the sender on a third-party registry, the registry code ran with the authority of `gg`.
-Such a registry could mint other `gg` tokens and move other holdings that `gg` owns.
+The dedicated party `nttCustody` owns each quorum-held reserve, and `gg` never owns a reserve (`NttManager.reserveCustodian`).
+The registry code of a third-party registry runs with the authority of the sender.
+If `gg` is the sender, such a registry can mint other `gg` tokens and move other holdings that `gg` owns.
+`nttCustody` as the sender keeps this authority away from `gg`.
 Message fees are not `gg` holdings: `feeCustody` holds them ("Fee custody" below).
 
-The decision is a dedicated custody party.
-`nttCustody` owns each quorum-held reserve, and `gg` never owns a reserve.
-NTT implements this decision (`NttManager.reserveCustodian`).
-The owner accepts the residual risk: a vetted registry can move each holding of `nttCustody`.
+Residual risk: a vetted registry can move each holding of `nttCustody`.
 This includes the reserves of other quorum-held deployments (NTT `REDTEAM.md`, "Residual risk").
-
 Each guardian examines a third-party registry package before its participant vets it for quorum custody.
 
 The LocalNet rehearsal of the dedicated custody party:
@@ -1817,14 +1809,14 @@ Two owner keys and two confirming hosts can move each holding of `nttCustody` wi
 **Owner key threshold of `nttCustody` and `feeCustody`.**
 Each custody party uses the owner keys and the threshold of `gg`: 2 of 3 on LocalNet.
 The guardian quorum for a VAA is 13 of 19.
-Decide the relation of the owner key threshold to the guardian quorum for each custody party before MainNet.
+**Open item:** the relation of the owner key threshold to the guardian quorum for each custody party.
 In a complete owner key rotation, `gg` and the namespace accept the removed key for up to about 1 s
 after the custody party changes (Section 7.4).
 
 **Fee custody.**
 `feeCustody` is the fee recipient and a `CoreState` signatory.
 The fee registry code runs on each paid charge with the authority of the allocation controllers.
-With `gg` as the fee recipient, the fee registry code runs with the authority of `gg`.
+If `gg` is the fee recipient, the fee registry code runs with the authority of `gg`.
 With that authority, it can publish a message on each `gg`-owned `Emitter`, and the guardians sign it.
 Thus `gg` is not the fee recipient. The fee registry code runs only with the authority of the payer and `feeCustody`.
 When a fee is due, `chargeFee` rejects `gg` as payer or receiver, and `gg` or `feeCustody` as fee instrument admin.
@@ -1832,28 +1824,27 @@ Thus an NTT path where `gg` pays a fee fails when the fee is above 0.
 Such a path must have a separate fee payer before any fee goes above 0 (Section 7.8).
 The custody party separates Daml authority. It does not separate key authority.
 Two owner keys and two confirming hosts can move each holding of `feeCustody` without a VAA.
-Follow-up: a transfer with a receiver preapproval gives no custody authority at charge time (Token Standard V2).
+A transfer with a receiver preapproval gives no custody authority at charge time. It needs Token Standard V2.
 
 **Hosting of `feeCustody`.**
-Decision on 2026-11-23: `feeCustody` stays a `CoreState` signatory.
+`feeCustody` is a `CoreState` signatory.
 Thus the hosts of `feeCustody` confirm each `PublishMessage`, each VAA check and each governance transaction.
 Each custody party always has the hosts, the confirmation threshold and the owner keys of `gg` (Section 2).
 Then `feeCustody` adds no liveness dependency to the `gg` hosts.
 A hosting procedure or a key procedure changes the three parties together (Sections 4.3, 4.4, 7.4 and 7.7).
 The last step of each procedure is the custody hosting comparison with `gg_show_topology.sh`.
-The alternative is a pull model, in which `feeCustody` is not a `CoreState` signatory.
-That alternative stays an option if the hosting of `feeCustody` must be different from `gg`.
 
 **The two-id window for a core package upgrade.**
-The one-id procedure (Section 6.7) has a signing outage from step 5 to step 14 and a coordinated restart.
+The one-id procedure (Section 6.7) is the default.
+It has a signing outage from step 5 to step 14 and a coordinated restart.
 The watcher accepts an optional retiring package ID with a record-time deadline.
 The flags are `--cantonRetiringPackageID`, `--cantonRetiringPackageVersion` and `--cantonRetiringPackageAcceptedUntil`.
 With these flags, the watcher accepts two package IDs until the deadline.
 Then each restart is a rolling restart, and messages under the new package ID get VAAs without reobservation.
 Section 7.5 of `canton/README.md` gives the two-id window procedure.
 The two-id window applies only to a non-breaking version (Section 6.4).
-The decision is when the guardians can use the two-id window in place of the one-id procedure.
-Until a decision, use the one-id procedure in Section 6.7, and do not set the retiring flags.
+Use the one-id procedure, and do not set the retiring flags, unless all guardians agree to the two-id window for that upgrade.
+**Open item:** the policy for when the guardians use the two-id window.
 
 ### 10.2 Open items
 
@@ -1866,7 +1857,7 @@ Until a decision, use the one-id procedure in Section 6.7, and do not set the re
 | Recovery of an honest host after a forged approval | 4.4 |
 | Signed comparison of snapshot digests before an import | 4.4 |
 | LocalNet rehearsal of `Observation`-first onboarding with the onboarding flag | 4.4 |
-| Removal of stale party contracts from a former host | 7.7 |
+| Removal of stale party contracts from a removed host | 7.7 |
 | Threshold k of n of the owner keys for MainNet | 5.1 |
 | Production tool to decode and hash prepared transactions | 5.3 |
 | Location, writer and authentication of each trust source | 6.0 |
@@ -1884,13 +1875,13 @@ Until a decision, use the one-id procedure in Section 6.7, and do not set the re
 | Owner key threshold of `nttCustody` and `feeCustody` | 10.1 |
 | Fee payer of NTT paths where `gg` pays, before any fee above 0 | 7.8, 10.1 |
 | Owner key rotation of a party that holds reserves | 7.4 |
-| A set of package IDs in the watcher for the upgrade period | 10.1 |
+| Policy for the two-id window of a core package upgrade | 10.1 |
 
-### 10.3 Resolved items
+### 10.3 Checked behavior
 
-| Item | Resolution |
+| Item | Result |
 | - | - |
-| An `Observation` host and the confirmation threshold | An `Observation` host does not count. After the promotion to `Confirmation`, it counts. LocalNet, 2026-11-19 (Section 4.4). |
+| An `Observation` host and the confirmation threshold | An `Observation` host does not count. After the promotion to `Confirmation`, it counts. LocalNet (Section 4.4). |
 | Multi-participant hosting of `gg` | Passed on three LocalNet participants at `Confirmation` with threshold 2 (Section 2.3). |
 | Vetting on a subset of hosts | Rejected at prepare. Each host must vet (Section 6.3). |
 | Mandatory `gg` party in the watcher | `--cantonReadAsParty` is mandatory outside unsafe dev mode (Section 8). |
@@ -1898,9 +1889,9 @@ Until a decision, use the one-id procedure in Section 6.7, and do not set the re
 | Guardian set rotation to three guardians | Passed on LocalNet, with the below-quorum rejection (Section 7.3). |
 | Guardian set expiry boundary | The check compares whole seconds, `now <= expiry`, as on EVM (Section 7.3). |
 | `TxID` on different participants | The `TxID` is the update ID, the same on each participant (Section 8.1). |
-| Custody of third-party token registries | NTT uses the dedicated party `nttCustody`. `gg` never owns a reserve. The owner accepts the residual risk of a shared custody pool (Section 10.1). |
-| Emitter address uniqueness against a compromised operator | `gg` is the only signatory of `EmitterRegistry` and a signatory of each `Emitter` (Section 7.2). |
-| Operator dependency | Each Wormhole function runs with the operator participant disconnected. LocalNet, `gg_operator_independence.sh` (Section 7.10). |
+| Custody of third-party token registries | NTT uses the dedicated party `nttCustody`. `gg` never owns a reserve. A vetted registry can move each holding of the shared custody pool (Section 10.1). |
+| Emitter address uniqueness | `gg` is the only signatory of `EmitterRegistry` and a signatory of each `Emitter` (Section 7.2). |
+| Operation with the operator participant offline | Each Wormhole function runs with the operator participant disconnected. LocalNet, `gg_operator_independence.sh` (Section 7.10). |
 | Confirmation threshold of a multi-host `gg` | The devnet setup script requires a majority of the hosts (Section 4.1). |
 | Contracts of the old core version after the unvet | They work under the new version. LocalNet rehearsal (Section 6.7). |
-| LocalNet rehearsal of the core package upgrade | Passed for an earlier non-breaking upgrade, before the maximum canary time and the abort procedure (Section 6.7). |
+| One-id core package upgrade on LocalNet | Passed for a non-breaking upgrade. The maximum canary time and the abort procedure have no LocalNet run (Section 6.7). |
