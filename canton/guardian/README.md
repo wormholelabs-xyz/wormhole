@@ -133,7 +133,7 @@ and each guardian signs again.
 ## Owner signer
 
 `OWNER_SIGNER_ARGV` is your signer program and its arguments as a JSON array. The scripts add the bytes to sign as
-lowercase hex and read the 64-byte Ed25519 signature as lowercase hex from stdout. The signer signs the bytes that
+lowercase hex and read the 3309-byte ML-DSA-65 signature as 6618 lowercase hex characters from stdout. The signer signs the bytes that
 the hex encodes: 34 bytes for a topology transaction, 32 bytes for the genesis transaction. The scripts check each
 signature against `OWNER_PUBLIC_KEY_FILE` before they use it. The signer does not run in your current directory:
 give the program and each file argument as an absolute path.

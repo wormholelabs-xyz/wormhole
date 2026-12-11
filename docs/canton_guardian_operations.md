@@ -53,7 +53,7 @@ The last step of each hosting procedure and each key procedure is the custody ho
 | - | - |
 | Hosting permission | `Confirmation` on every guardian participant. Never `Submission`. |
 | Confirmation threshold | Greater than 1, and a majority of the hosts. One participant cannot confirm for `gg` alone. |
-| Owner keys | One Ed25519 key for each guardian. A threshold of owner keys controls the `gg` namespace. |
+| Owner keys | One ML-DSA-65 key for each guardian. A threshold of owner keys controls the `gg` namespace. |
 | Signatory of | `CoreState`, `EmitterRegistry`, `ReplayRootRegistry`, every `Emitter`, every `ReplayNode`, every `GuardianGovernanceReplayNode`, `NttGovernance`, every NTT manager and each `FeeWithdrawalAuthorization`. |
 | Messages | Each `PublishMessage` runs on an `Emitter` that `gg` signs. Thus guardians see each message. |
 | Other roles | Mint authority for Wormhole-administered tokens. |
@@ -387,14 +387,28 @@ LocalNet rehearsal ([`gg_observation_onboarding_check.sh`](../canton/localnet/gg
 Each guardian holds one owner key.
 A threshold of owner keys signs each `gg` topology change and each `gg` submission.
 
-- Key algorithm: Ed25519.
-- Canton imports the public key as an X.509 SubjectPublicKeyInfo DER key.
+- Key algorithm: ML-DSA-65 (FIPS 204, pure mode, empty context). The scripts refuse all other algorithms.
+- Canton imports the public key as an X.509 SubjectPublicKeyInfo DER key of exactly 1974 bytes.
 - The signer command is a JSON array of strings: the program, then its arguments.
 - The ceremony script adds the hex hash as the last argument and runs the program directly.
-- The signer writes the 64-byte Ed25519 signature to standard output as lowercase hex.
+- The signer writes the 3309-byte ML-DSA-65 signature to standard output as 6618 lowercase hex characters.
+- Two signatures of one hash are different. Do not compare signature bytes.
+- The participant and the global synchronizer must run Canton 3.7.7 or later.
+  The synchronizer must list ML-DSA-65 in its required signing algorithms and keys.
+  The ceremony scripts read these static parameters and stop before the first topology change if ML-DSA-65 is missing.
 - The signer must finish in 30 seconds. The ceremony script stops a signer that runs longer, and the ceremony fails.
 - The devnet scripts read the signer commands from `GG_OWNER_SIGN_ARGV_1`, `GG_OWNER_SIGN_ARGV_2` and `GG_OWNER_SIGN_ARGV_3`.
 - [`canton/devnet/guardian_key_tool.js`](../canton/devnet/guardian_key_tool.js) shows this contract for local tests only.
+
+Custody options for ML-DSA-65:
+
+| Custody | Status |
+| - | - |
+| GCP Cloud KMS | ML-DSA-65 keys at the software protection level only. HSM protection is not available. |
+| HSM | ML-DSA support depends on the vendor and the firmware. Get written confirmation from the vendor before you use it. |
+| Offline signer | Any FIPS 204 implementation that signs in pure mode with an empty context. |
+
+NOTE: The signer must use pure ML-DSA-65 with an empty context. HashML-DSA and a non-empty context give signatures that Canton refuses.
 
 1. Generate the owner key in your HSM, KMS or offline signer.
 2. Export the public key in DER SubjectPublicKeyInfo format.

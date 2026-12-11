@@ -1,22 +1,23 @@
 # Canton LocalNet for the Wormhole core bridge
 
 This directory starts a local Canton Network with Docker.
-The network uses Splice 0.10.2 on Canton 3.7.3.
-DevNet and MainNet use the same versions.
+The network uses Splice 0.10.6 on Canton 3.7.7.
+Canton 3.7.7 is the first release with ML-DSA-65 for external party signatures.
+The DARs stay on Daml SDK 3.7.3.
 
 ## Software versions
 
 | Item | Value |
 | --- | --- |
-| Splice release | 0.10.2, commit `e214318836feb7cee420dee33e85c7a6abbc7c04` |
+| Splice release | 0.10.6, commit `ee9fc67451d55fef0eb2672d2b95ae1e0cd9f001` |
 | Compose files | `cluster/compose/localnet` from that Splice commit |
-| Canton | 3.7.3 (from `GET /v2/version`) |
+| Canton | 3.7.7 (from `GET /v2/version`) |
 | Protocol version | 37 |
 | Daml-LF versions | 2.1, 2.2, 2.3, 2.4 |
 | Image digests | `images.lock` and `compose.digests.yaml` |
 
 The scripts use the LocalNet files from the Splice release.
-The `cn-quickstart` copy of these files is older than Splice 0.10.2.
+The `cn-quickstart` copy of these files is older than Splice 0.10.6.
 
 ## Network topology
 
@@ -118,7 +119,7 @@ done
 canton/tools/publish_message_scan_test.sh
 ```
 
-The console tests need the Canton console jar in `../vendor/canton-3.7.3/`, or in `$CANTON_VENDOR_DIR/canton-3.7.3/`.
+The console tests need the Canton console jar in `../vendor/canton-3.7.7/`, or in `$CANTON_VENDOR_DIR/canton-3.7.7/`.
 They do not need LocalNet or Docker. They use `console/test/offline-participant.conf`.
 If the jar is missing, the tests stop. They do not copy the jar from Docker.
 `console_jar_from_image.sh` copies the jar from the canton image of `images.lock` and checks its SHA-256.
@@ -150,7 +151,7 @@ canton/localnet/test/console_table_test.sh
    canton/localnet/start.sh
    ```
 
-   The first start clones the Splice compose files into `../vendor/splice-0.10.2`.
+   The first start clones the Splice compose files into `../vendor/splice-0.10.6`.
    The script stops if the clone is at a different commit.
 
 3. Upload the DARs to the `app-provider` validator:
@@ -242,14 +243,18 @@ A new version must be a valid upgrade of the old version.
 
 These scripts rehearse the production topology of `guardianGovernance`.
 The party is a decentralized-namespace external party.
-Three Ed25519 owner keys control it, with a threshold of 2.
+Three ML-DSA-65 owner keys control it, with a threshold of 2.
+ML-DSA-65 is FIPS 204 ML-DSA in pure mode with an empty context.
 All three participants host it at `Confirmation` permission.
 The confirmation threshold is 2.
 
 The scripts keep keys, artifacts and contract ids in `../localnet-state`.
 Set `LOCALNET_STATE_DIR` to use a different directory.
-The console scripts use the Canton 3.7.3 console jar from the `canton` container.
-`canton_console.sh` copies the jar to `../vendor/canton-3.7.3` on the first run.
+The console scripts use the Canton 3.7.7 console jar from the `canton` container.
+`canton_console.sh` copies the jar to `../vendor/canton-3.7.7` on the first run.
+`compose.sequencer-public-api.yaml` publishes the sequencer public API on `127.0.0.1:5008`.
+`gg_host.sh` reads the static synchronizer parameters there.
+It stops before the first topology change if the synchronizer does not accept ML-DSA-65.
 
 NOTE: The owner keys are files on the host. Production keeps them in guardian custody.
 
@@ -271,7 +276,8 @@ Keep the logs as the evidence of each run.
 
 - LocalNet is running.
 - You built the DARs. Refer to the procedure above.
-- `node` 18 or later (`interactive_submit.js` uses the built-in `fetch`), `jq`, `java` 21 and `go` are on the `PATH`.
+- `node` 24.7 or later, `jq`, `java` 21 and `go` are on the `PATH`.
+  `guardian_key_tool.js` and `interactive_submit.js` use the ML-DSA functions of the built-in `crypto` module.
 
 ### Host the parties and run genesis
 
@@ -536,7 +542,7 @@ The rotation has these phases:
 
 The signer of each owner must finish in 30 seconds.
 The script stops a signer that runs longer.
-The signature must be exactly 64 bytes as 128 lowercase hex characters.
+The signature must be exactly 3309 bytes as 6618 lowercase hex characters.
 
 1. Replace `owner3` with a new key `owner4`:
 
