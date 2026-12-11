@@ -17,7 +17,7 @@ import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Upgrade.sol";
 abstract contract Governance is GovernanceStructs, Messages, Setters, ERC1967Upgrade {
     event ContractUpgraded(address indexed oldContract, address indexed newContract);
     event GuardianSetAdded(uint32 indexed index);
-    event VerificationPolicySet(uint64 indexed policyIndex, uint256 acceptedSchemes, uint256 requiredSchemes);
+    event VerificationPolicySet(uint64 indexed policyIndex, uint256 acceptedSchemes, uint256 requiredSchemes, uint256 governanceRequiredSchemes);
 
     // "Core" (left padded)
     bytes32 constant module = 0x00000000000000000000000000000000000000000000000000000000436f7265;
@@ -169,8 +169,8 @@ abstract contract Governance is GovernanceStructs, Messages, Setters, ERC1967Upg
 
     /**
      * @dev Sets this chain's complete verification policy via Governance VAA/VM
-     * (SetVerificationPolicy): accepted schemes, required schemes, and a verifier for each accepted
-     * scheme that is not verified natively.
+     * (SetVerificationPolicy): accepted, required and governance-required schemes, and a verifier for
+     * each accepted scheme that is not verified natively.
      */
     function submitSetVerificationPolicy(bytes memory _vm) public {
         // Verify the VAA is valid before processing it
@@ -187,9 +187,11 @@ abstract contract Governance is GovernanceStructs, Messages, Setters, ERC1967Upg
         // Policies never go backwards, but may skip ahead
         require(policy.policyIndex > getVerificationPolicyIndex(), "policy index must increase");
 
-        // SchemeID 0 is invalid. Since required must be a subset of accepted, its bit 0 is clear too.
+        // SchemeID 0 is invalid. Since required and governance-required must be subsets of accepted,
+        // their bit 0 is clear too.
         require(policy.accepted != 0 && policy.accepted & 1 == 0, "invalid accepted schemes");
         require(policy.required & ~policy.accepted == 0, "required schemes must be accepted");
+        require(policy.governanceRequired & ~policy.accepted == 0, "governance-required schemes must be accepted");
 
         // Every accepted scheme must have keys in the current guardian set
         require(
@@ -226,9 +228,9 @@ abstract contract Governance is GovernanceStructs, Messages, Setters, ERC1967Upg
             setSchemeVerifier(policy.verifiers[i].schemeId, address(uint160(uint256(policy.verifiers[i].verifier))));
         }
 
-        setVerificationPolicy(policy.policyIndex, policy.accepted, policy.required);
+        setVerificationPolicy(policy.policyIndex, policy.accepted, policy.required, policy.governanceRequired);
 
-        emit VerificationPolicySet(policy.policyIndex, policy.accepted, policy.required);
+        emit VerificationPolicySet(policy.policyIndex, policy.accepted, policy.required, policy.governanceRequired);
     }
 
     /**
@@ -300,14 +302,15 @@ abstract contract Governance is GovernanceStructs, Messages, Setters, ERC1967Upg
 
     /**
      * @dev Parses a Governance VAA/VM (v1 or v2) and reverts unless it is valid. Governance VAAs
-     * must reach quorum in every accepted scheme.
+     * must also reach quorum in every governance-required scheme, so that a scheme can be accepted,
+     * and its verifier exercised, before governance depends on it.
      */
     function parseAndVerifyGovernanceVM(bytes memory encodedVM) internal view returns (Structs.VM memory vm) {
         SignatureBlock[] memory blocks;
         (vm, blocks) = parseVMInternal(encodedVM);
 
-        // Verify the VAA is valid, requiring every accepted scheme
-        (bool isValid, string memory reason) = verifyParsedVM(vm, encodedVM, blocks, getAcceptedSchemes());
+        // Verify the VAA is valid, also requiring every governance-required scheme
+        (bool isValid, string memory reason) = verifyParsedVM(vm, encodedVM, blocks, getGovernanceRequiredSchemes());
         require(isValid, reason);
 
         // only current guardianset can sign governance packets

@@ -35,9 +35,11 @@ library SchemeState {
         mapping(uint32 => mapping(uint8 => bytes32[])) guardianSetCommitments;
 
         // Verification policy. Zero acceptedSchemes means the initial policy,
-        // which accepts only secp256k1.
+        // which accepts only secp256k1 and requires it for governance.
         uint256 acceptedSchemes;
         uint256 requiredSchemes;
+        // Schemes in which governance VAAs must also reach quorum
+        uint256 governanceRequiredSchemes;
         uint64 verificationPolicyIndex;
 
         // Mapping of scheme_id => verifier, for accepted schemes that are not
