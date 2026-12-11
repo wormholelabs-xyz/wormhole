@@ -31,6 +31,8 @@ pub enum Error {
     InvalidDerivedAccount,
     GuardianSetStillActive,
     InvalidProgramOwner,
+    InvalidGuardianAccounts,
+    NotGuardianAccount,
 }
 
 /// Errors thrown by the program will bubble up to the solitaire wrapper, which needs a way to

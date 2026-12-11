@@ -142,6 +142,73 @@ impl SerializeGovernancePayload for GovernancePayloadGuardianSetChange {
 impl DeserializeGovernancePayload for GovernancePayloadGuardianSetChange {
 }
 
+/// Guardian account set upgrade (action 6): a chain-specific guardian set whose entries are the
+/// 32-byte accounts the guardians attest from on the target chain. On Solana, each entry is a
+/// pubkey.
+pub struct GovernancePayloadGuardianAccountSetChange {
+    // New GuardianSetIndex
+    pub new_guardian_set_index: u32,
+
+    // Attesting account of each guardian
+    pub new_guardian_accounts: Vec<[u8; 32]>,
+}
+
+impl SerializePayload for GovernancePayloadGuardianAccountSetChange {
+    fn serialize<W: Write>(&self, v: &mut W) -> std::result::Result<(), SolitaireError> {
+        use byteorder::WriteBytesExt;
+        v.write_u32::<BigEndian>(self.new_guardian_set_index)?;
+        v.write_u8(self.new_guardian_accounts.len() as u8)?;
+        for account in self.new_guardian_accounts.iter() {
+            v.write_all(account)?;
+        }
+        Ok(())
+    }
+}
+
+impl DeserializePayload for GovernancePayloadGuardianAccountSetChange
+where
+    Self: DeserializeGovernancePayload,
+{
+    fn deserialize(buf: &mut &[u8]) -> Result<Self, SolitaireError> {
+        let mut c = Cursor::new(buf);
+        Self::check_governance_header(&mut c)?;
+
+        // Accounts are chain-specific, so unlike other actions, chain 0 (all chains) is rejected.
+        // The header check above has already read the chain at bytes 33..35.
+        let header = &c.get_ref()[..];
+        if u16::from_be_bytes([header[33], header[34]]) != crate::OUR_CHAIN_ID {
+            return Err(crate::error::Error::InvalidGovernanceChain.into());
+        }
+
+        let new_index = c.read_u32::<BigEndian>()?;
+
+        let accounts_len = c.read_u8()?;
+        let mut accounts = Vec::with_capacity(accounts_len as usize);
+        for _ in 0..accounts_len {
+            let mut account = [0u8; 32];
+            c.read_exact(&mut account)?;
+            accounts.push(account);
+        }
+
+        if c.position() != c.into_inner().len() as u64 {
+            return Err(InvalidAccountData.into());
+        }
+
+        Ok(GovernancePayloadGuardianAccountSetChange {
+            new_guardian_set_index: new_index,
+            new_guardian_accounts: accounts,
+        })
+    }
+}
+
+impl SerializeGovernancePayload for GovernancePayloadGuardianAccountSetChange {
+    const MODULE: &'static str = "Core";
+    const ACTION: u8 = 6;
+}
+
+impl DeserializeGovernancePayload for GovernancePayloadGuardianAccountSetChange {
+}
+
 pub struct GovernancePayloadSetMessageFee {
     // New fee in lamports
     pub fee: U256,

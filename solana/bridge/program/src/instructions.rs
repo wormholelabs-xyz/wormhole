@@ -24,18 +24,23 @@ use std::io::{
 
 use crate::{
     accounts::{
+        AttestationDerivationData,
         Bridge,
         Claim,
         ClaimDerivationData,
         FeeCollector,
+        GuardianAccounts,
+        GuardianAccountsDerivationData,
         GuardianSet,
         GuardianSetDerivationData,
         PostedVAA,
         PostedVAADerivationData,
         Sequence,
         SequenceDerivationData,
+        SignatureSet,
     },
     types::ConsistencyLevel,
+    AttestData,
     ClosePostedMessageData,
     CloseSignatureSetAndPostedVAAData,
     InitializeData,
@@ -44,6 +49,7 @@ use crate::{
     SetFeesData,
     TransferFeesData,
     UpgradeContractData,
+    UpgradeGuardianAccountSetData,
     UpgradeGuardianSetData,
     VerifySignaturesData,
     CHAIN_ID_GOVERNANCE,
@@ -291,6 +297,133 @@ pub fn upgrade_contract(
         data: (
             crate::instruction::Instruction::UpgradeContract,
             UpgradeContractData {},
+        )
+            .try_to_vec()
+            .unwrap(),
+    }
+}
+
+/// Address of the attestation signature set for a guardian set and VAA digest
+/// (keccak256(keccak256(body))).
+pub fn attestation_address(
+    program_id: &Pubkey,
+    guardian_set_index: u32,
+    digest: [u8; 32],
+) -> Pubkey {
+    SignatureSet::<'_, { AccountState::Uninitialized }>::key(
+        &AttestationDerivationData {
+            guardian_set_index,
+            digest,
+        },
+        program_id,
+    )
+}
+
+/// `attester` attests, as guardian `guardian_index` of guardian set `guardian_set_index`, the VAA
+/// digest keccak256(`hash`), where `hash` is keccak256 of the VAA body. Several of these fit in one
+/// transaction.
+pub fn attest(
+    program_id: Pubkey,
+    payer: Pubkey,
+    attester: Pubkey,
+    guardian_set_index: u32,
+    guardian_index: u8,
+    hash: [u8; 32],
+) -> solitaire::Result<Instruction> {
+    let guardian_set = GuardianSet::<'_, { AccountState::Uninitialized }>::key(
+        &GuardianSetDerivationData {
+            index: guardian_set_index,
+        },
+        &program_id,
+    );
+    let guardian_accounts = GuardianAccounts::<'_, { AccountState::Uninitialized }>::key(
+        &GuardianAccountsDerivationData {
+            index: guardian_set_index,
+        },
+        &program_id,
+    );
+    let signature_set = attestation_address(
+        &program_id,
+        guardian_set_index,
+        crate::accounts::vaa_digest(&hash),
+    );
+
+    Ok(Instruction {
+        program_id,
+
+        accounts: vec![
+            AccountMeta::new(payer, true),
+            AccountMeta::new_readonly(attester, true),
+            AccountMeta::new_readonly(guardian_set, false),
+            AccountMeta::new_readonly(guardian_accounts, false),
+            AccountMeta::new(signature_set, false),
+            AccountMeta::new_readonly(sysvar::clock::id(), false),
+            AccountMeta::new_readonly(sysvar::rent::id(), false),
+            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+        ],
+
+        data: (
+            crate::instruction::Instruction::Attest,
+            AttestData {
+                guardian_index,
+                hash,
+            },
+        )
+            .try_to_vec()?,
+    })
+}
+
+pub fn upgrade_guardian_account_set(
+    program_id: Pubkey,
+    payer: Pubkey,
+    payload_message: Pubkey,
+    emitter: Pubkey,
+    old_index: u32,
+    new_index: u32,
+    sequence: u64,
+) -> Instruction {
+    let bridge = Bridge::<'_, { AccountState::Uninitialized }>::key(None, &program_id);
+    let claim = Claim::<'_>::key(
+        &ClaimDerivationData {
+            emitter_address: emitter.to_bytes(),
+            emitter_chain: CHAIN_ID_GOVERNANCE,
+            sequence,
+        },
+        &program_id,
+    );
+
+    let guardian_set_old = GuardianSet::<'_, { AccountState::Initialized }>::key(
+        &GuardianSetDerivationData { index: old_index },
+        &program_id,
+    );
+
+    let guardian_set_new = GuardianSet::<'_, { AccountState::Uninitialized }>::key(
+        &GuardianSetDerivationData { index: new_index },
+        &program_id,
+    );
+
+    let guardian_accounts_new = GuardianAccounts::<'_, { AccountState::Uninitialized }>::key(
+        &GuardianAccountsDerivationData { index: new_index },
+        &program_id,
+    );
+
+    Instruction {
+        program_id,
+
+        accounts: vec![
+            AccountMeta::new(payer, true),
+            AccountMeta::new(bridge, false),
+            AccountMeta::new_readonly(payload_message, false),
+            AccountMeta::new(claim, false),
+            AccountMeta::new(guardian_set_old, false),
+            AccountMeta::new(guardian_set_new, false),
+            AccountMeta::new(guardian_accounts_new, false),
+            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+        ],
+
+        data: (
+            crate::instruction::Instruction::UpgradeGuardianAccountSet,
+            UpgradeGuardianAccountSetData {},
         )
             .try_to_vec()
             .unwrap(),

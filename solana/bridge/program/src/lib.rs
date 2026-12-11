@@ -174,12 +174,16 @@ pub mod wasm;
 pub mod accounts;
 
 pub use accounts::{
+    AttestationDerivationData,
     BridgeConfig,
     BridgeData,
     Claim,
     ClaimData,
     ClaimDerivationData,
     FeeCollector,
+    GuardianAccounts,
+    GuardianAccountsData,
+    GuardianAccountsDerivationData,
     GuardianSet,
     GuardianSetData,
     GuardianSetDerivationData,
@@ -200,6 +204,7 @@ pub use accounts::{
 pub mod api;
 
 pub use api::{
+    attest,
     close_posted_message,
     close_signature_set_and_posted_vaa,
     initialize,
@@ -209,8 +214,11 @@ pub use api::{
     set_fees,
     transfer_fees,
     upgrade_contract,
+    upgrade_guardian_account_set,
     upgrade_guardian_set,
     verify_signatures,
+    Attest,
+    AttestData,
     ClosePostedMessage,
     ClosePostedMessageData,
     CloseSignatureSetAndPostedVAA,
@@ -230,6 +238,8 @@ pub use api::{
     UninitializedMessage,
     UpgradeContract,
     UpgradeContractData,
+    UpgradeGuardianAccountSet,
+    UpgradeGuardianAccountSetData,
     UpgradeGuardianSet,
     UpgradeGuardianSetData,
     VerifySignatures,
@@ -262,4 +272,6 @@ solitaire! {
     PostMessageUnreliable         => post_message_unreliable,
     ClosePostedMessage            => close_posted_message,
     CloseSignatureSetAndPostedVAA => close_signature_set_and_posted_vaa,
+    Attest                        => attest,
+    UpgradeGuardianAccountSet     => upgrade_guardian_account_set,
 }

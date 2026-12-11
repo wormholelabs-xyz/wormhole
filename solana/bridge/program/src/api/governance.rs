@@ -19,6 +19,8 @@ use crate::{
             Claim,
         },
         Bridge,
+        GuardianAccounts,
+        GuardianAccountsDerivationData,
         GuardianSet,
         GuardianSetDerivationData,
     },
@@ -26,9 +28,11 @@ use crate::{
         InvalidFeeRecipient,
         InvalidGovernanceKey,
         InvalidGovernanceWithdrawal,
+        InvalidGuardianAccounts,
         InvalidGuardianSetUpgrade,
     },
     types::{
+        GovernancePayloadGuardianAccountSetChange,
         GovernancePayloadGuardianSetChange,
         GovernancePayloadSetMessageFee,
         GovernancePayloadTransferFees,
@@ -37,6 +41,7 @@ use crate::{
     DeserializePayload,
     PayloadMessage,
     CHAIN_ID_GOVERNANCE,
+    MAX_LEN_GUARDIAN_KEYS,
 };
 
 /// Fail if the emitter is not the known governance key, or the emitting chain is not Solana.
@@ -194,6 +199,113 @@ pub fn upgrade_guardian_set(
 
     // Set guardian set index
     accs.bridge.guardian_set_index = accs.vaa.new_guardian_set_index;
+
+    Ok(())
+}
+
+#[derive(FromAccounts)]
+pub struct UpgradeGuardianAccountSet<'b> {
+    /// Payer for account creation (vaa-claim, guardian set, guardian accounts)
+    pub payer: Mut<Signer<Info<'b>>>,
+
+    /// Bridge config
+    pub bridge: Mut<Bridge<'b, { AccountState::Initialized }>>,
+
+    /// Guardian account set change VAA
+    pub vaa: PayloadMessage<'b, GovernancePayloadGuardianAccountSetChange>,
+
+    /// An Uninitialized Claim account to consume the VAA.
+    pub claim: Mut<Claim<'b>>,
+
+    /// Old guardian set
+    pub guardian_set_old: Mut<GuardianSet<'b, { AccountState::Initialized }>>,
+
+    /// New guardian set
+    pub guardian_set_new: Mut<GuardianSet<'b, { AccountState::Uninitialized }>>,
+
+    /// Attesting accounts of the new guardian set
+    pub guardian_accounts_new: Mut<GuardianAccounts<'b, { AccountState::Uninitialized }>>,
+}
+
+#[derive(BorshDeserialize, BorshSerialize, Default)]
+pub struct UpgradeGuardianAccountSetData {}
+
+/// Replaces the guardian set with one whose guardians attest (see `Attest`) from the given Solana
+/// accounts instead of signing.
+///
+/// The new guardian set's secp256k1 keys are all zero, which no signature recovers to, so
+/// `VerifySignatures` cannot approve anything for it. Its key count still sets the quorum in
+/// `PostVAA`, and its expiry works as for any other guardian set.
+pub fn upgrade_guardian_account_set(
+    ctx: &ExecutionContext,
+    accs: &mut UpgradeGuardianAccountSet,
+    _data: UpgradeGuardianAccountSetData,
+) -> Result<()> {
+    verify_governance(&accs.vaa)?;
+    claim::consume(ctx, accs.payer.key, &mut accs.claim, &accs.vaa)?;
+
+    let new_index = accs.vaa.new_guardian_set_index;
+    let accounts = accs.vaa.new_guardian_accounts.clone();
+
+    // Every guardian needs a distinct, non-zero account, so that no account approves for two
+    // guardians.
+    if accounts.is_empty() || accounts.len() > MAX_LEN_GUARDIAN_KEYS {
+        return Err(InvalidGuardianAccounts.into());
+    }
+    for (i, account) in accounts.iter().enumerate() {
+        if *account == [0u8; 32] || accounts[..i].contains(account) {
+            return Err(InvalidGuardianAccounts.into());
+        }
+    }
+
+    // Enforce single increments when upgrading.
+    if accs.guardian_set_old.index != new_index.wrapping_sub(1)
+        || accs.bridge.guardian_set_index != new_index.wrapping_sub(1)
+    {
+        return Err(InvalidGuardianSetUpgrade.into());
+    }
+
+    accs.guardian_set_old.verify_derivation(
+        ctx.program_id,
+        &GuardianSetDerivationData {
+            index: accs.guardian_set_old.index,
+        },
+    )?;
+    accs.guardian_set_new.verify_derivation(
+        ctx.program_id,
+        &GuardianSetDerivationData { index: new_index },
+    )?;
+    accs.guardian_accounts_new.verify_derivation(
+        ctx.program_id,
+        &GuardianAccountsDerivationData { index: new_index },
+    )?;
+
+    // Set expiration time for the old set
+    accs.guardian_set_old.expiration_time =
+        accs.vaa.meta().vaa_time + accs.bridge.config.guardian_set_expiration_time;
+
+    // Initialize the new guardian set without secp256k1 keys.
+    accs.guardian_set_new.index = new_index;
+    accs.guardian_set_new.creation_time = accs.vaa.meta().vaa_time;
+    accs.guardian_set_new.keys = vec![[0u8; 20]; accounts.len()];
+    accs.guardian_set_new.create(
+        &GuardianSetDerivationData { index: new_index },
+        ctx,
+        accs.payer.key,
+        Exempt,
+    )?;
+
+    accs.guardian_accounts_new.index = new_index;
+    accs.guardian_accounts_new.accounts = accounts;
+    accs.guardian_accounts_new.create(
+        &GuardianAccountsDerivationData { index: new_index },
+        ctx,
+        accs.payer.key,
+        Exempt,
+    )?;
+
+    // Set guardian set index
+    accs.bridge.guardian_set_index = new_index;
 
     Ok(())
 }

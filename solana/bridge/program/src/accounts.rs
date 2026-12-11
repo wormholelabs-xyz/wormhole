@@ -1,6 +1,7 @@
 pub mod bridge;
 pub mod claim;
 pub mod fee_collector;
+pub mod guardian_accounts;
 pub mod guardian_set;
 pub mod posted_message;
 pub mod posted_vaa;
@@ -11,6 +12,7 @@ pub use self::{
     bridge::*,
     claim::*,
     fee_collector::*,
+    guardian_accounts::*,
     guardian_set::*,
     posted_message::*,
     posted_vaa::*,

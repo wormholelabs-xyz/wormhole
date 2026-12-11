@@ -205,6 +205,11 @@ pub fn verify_signatures(
         }
 
         let key = accs.guardian_set.keys[s.signer_index as usize];
+        // Guardian sets created by a guardian account set upgrade have zero keys: their guardians
+        // attest instead of signing. No signature recovers to the zero address; reject explicitly.
+        if key == [0u8; 20] {
+            return Err(ProgramError::InvalidArgument.into());
+        }
         // Check key in ix
         if key != secp_ixs[s.sig_index as usize].address {
             return Err(ProgramError::InvalidArgument.into());
