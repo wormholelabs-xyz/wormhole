@@ -1,0 +1,31 @@
+name = "DamlLFTranslation"
+defaultTargets = ["DamlLF", "Generated", "Differential", "Refinement"]
+
+# Phase 1 hand model: the refinement target.
+[[require]]
+name = "VaaGovernance"
+path = "../../lean/VaaGovernance"
+
+# Phase 2 Part B authorization model: the target of the NTT child-action refinement.
+[[require]]
+name = "DamlLedger"
+path = "../../lean/DamlLedger"
+
+[[require]]
+name = "ReplayRegistry"
+path = "../../lean/ReplayRegistry"
+
+[[lean_lib]]
+name = "DamlLF"
+
+[[lean_lib]]
+name = "Generated"
+globs = ["Generated.+"]
+
+[[lean_lib]]
+name = "Differential"
+globs = ["Differential.+"]
+
+[[lean_lib]]
+name = "Refinement"
+globs = ["Refinement.+"]

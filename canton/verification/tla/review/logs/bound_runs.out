@@ -1,0 +1,8 @@
+L_Governance_gs3 | exit 0 | 2541 states generated, 520 distinct states found, 0 states left on queue. | depth 13 | 1s | Model checking completed. No error has been found. 
+L_Governance_gs3_cap4 | exit 0 | 3997 states generated, 1000 distinct states found, 0 states left on queue. | depth 13 | 1s | Model checking completed. No error has been found. 
+L_Governance_gs3_cov3 | exit 12 | 1022 states generated, 203 distinct states found, 48 states left on queue. | depth 10 | 1s | Error: Invariant Unreached_GuardianSetIndexThree is violated. Error: The behavior up to this point is: 
+L_Governance_gs3_covfee | exit 12 | 452 states generated, 92 distinct states found, 27 states left on queue. | depth 8 | 0s | Error: Invariant Unreached_SecondFeeChange is violated. Error: The behavior up to this point is: 
+L_GovernanceShadow | exit 0 | 32002333 states generated, 2117808 distinct states found, 0 states left on queue. | depth 32 | 170s | Model checking completed. No error has been found. 
+L_Replay | exit 0 | 16253053 states generated, 1461384 distinct states found, 0 states left on queue. | depth 24 | 421s | Model checking completed. No error has been found. 
+L_OperatorOffline | exit 124 | Progress(17) at 2026-12-08 02:55:47: 85,369,294 states generated (4,314,837 s/min), 9,165,104 distinct states found (386,408 ds/min), 3,787,933 states left on queue. | depth  | 1200s | TIMEOUT after 1200s 
+L_Emitters | exit 0 | 27225841 states generated, 1623600 distinct states found, 0 states left on queue. | depth 21 | 151s | Model checking completed. No error has been found. 

@@ -1,0 +1,10 @@
+name = "PartD"
+defaultTargets = ["PartD"]
+
+# Phase 1 package: guardian sets, governance application and fee charging (items 2 and 4).
+[[require]]
+name = "VaaGovernance"
+path = "../../lean/VaaGovernance"
+
+[[lean_lib]]
+name = "PartD"

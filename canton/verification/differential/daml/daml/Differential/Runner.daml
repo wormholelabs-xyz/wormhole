@@ -1,0 +1,102 @@
+-- | Runs every generated vector through the core parsers and fails once at the
+-- end with the list of mismatches.
+module Differential.Runner where
+
+import Daml.Script
+import DA.Exception (message)
+import DA.Foldable (forA_)
+import DA.Text qualified as T
+import Differential.Types
+import Differential.Vectors
+import Wormhole.Core.Bytes
+import Wormhole.Core.Governance
+import Wormhole.Core.VAA
+
+expectedVaaOf : VAA -> ExpectedVaa
+expectedVaaOf vaa = ExpectedVaa with
+  version = vaa.version
+  guardianSetIndex = vaa.guardianSetIndex
+  signatures = map (\signature -> ExpectedSignature with
+    guardianIndex = signature.guardianIndex; r = hexTextOf signature.r
+    s = hexTextOf signature.s; v = signature.v) vaa.signatures
+  timestamp = vaa.timestamp
+  nonce = vaa.nonce
+  emitterChain = vaa.emitterChain
+  emitterAddress = hexTextOf vaa.emitterAddress
+  sequence = hexTextOf vaa.sequence
+  consistencyLevel = vaa.consistencyLevel
+  payload = hexTextOf vaa.payload
+  body = hexTextOf vaa.body
+  hash = hexTextOf vaa.hash
+
+expectedGovernanceOf : GovernanceAction -> ExpectedGovernance
+expectedGovernanceOf action = case action of
+  ContractUpgrade chain newContract -> ExpectedContractUpgrade with chain; newContract = hexTextOf newContract
+  GuardianSetUpgrade chain newIndex newKeys -> ExpectedGuardianSetUpgrade with chain; newIndex; newKeys = map hexTextOf newKeys
+  SetMessageFee chain fee -> ExpectedSetMessageFee with chain; fee
+  TransferFees chain amount recipient -> ExpectedTransferFees with chain; amount; recipient = hexTextOf recipient
+
+-- | Daml outcome: Left reason (constructor Left or abort) or the projected fields.
+-- The projection runs inside the thunk, so every field is forced under 'tryToEither'.
+damlVaaOutcome : Text -> Script (Either Text ExpectedVaa)
+damlVaaOutcome hexText = case parseHexText hexText of
+  Left constructorError -> pure (Left ("EncodedVaa: " <> constructorError))
+  Right encodedVaa -> do
+    result <- tryToEither \() -> let projected = expectedVaaOf (parseVAA encodedVaa) in forcedProjection projected
+    pure (either (\caughtException -> Left ("parseVAA abort: " <> message caughtException)) Right result)
+
+damlGovernanceOutcome : Text -> Script (Either Text ExpectedGovernance)
+damlGovernanceOutcome hexText = case parseHexText hexText of
+  Left constructorError -> pure (Left ("MessagePayload: " <> constructorError))
+  Right payload -> do
+    result <- tryToEither \() -> let projected = expectedGovernanceOf (parseGovernance payload) in forcedProjection projected
+    pure (either (\caughtException -> Left ("parseGovernance abort: " <> message caughtException)) Right result)
+
+-- | Compares the value with itself so every nested field is evaluated inside the catch.
+forcedProjection : Eq a => a -> Script a
+forcedProjection projected =
+  if projected == projected then pure projected else abort "forcedProjection: value differs from itself"
+
+-- | One line per vector: "PASS ..." or "FAIL ...".
+compareOutcome : (Eq a, Show a) => Text -> Optional a -> Either Text a -> Text
+compareOutcome name expected outcome = case (expected, outcome) of
+  (None, Left reason) -> "PASS reject " <> name <> " (" <> reason <> ")"
+  (Some expectedValue, Right actualValue)
+    | expectedValue == actualValue -> "PASS accept " <> name
+    | otherwise -> "FAIL " <> name <> ": fields differ: expected " <> show expectedValue <> " got " <> show actualValue
+  (Some _, Left reason) -> "FAIL " <> name <> ": expected accept, Daml rejected: " <> reason
+  (None, Right actualValue) -> "FAIL " <> name <> ": expected reject, Daml accepted: " <> show actualValue
+
+summarize : Text -> [Text] -> Script ()
+summarize label outcomeLines = do
+  let failures = filter (T.isPrefixOf "FAIL") outcomeLines
+      acceptPasses = filter (T.isPrefixOf "PASS accept") outcomeLines
+      rejectPasses = filter (T.isPrefixOf "PASS reject") outcomeLines
+  debug (label <> ": total " <> show (length outcomeLines) <> ", pass accept " <> show (length acceptPasses)
+    <> ", pass reject " <> show (length rejectPasses) <> ", fail " <> show (length failures))
+  forA_ failures debug
+  assertMsg (label <> ": " <> show (length failures) <> " mismatches: " <> T.intercalate " | " failures) (null failures)
+
+testDifferentialVaaVectors : Script ()
+testDifferentialVaaVectors = do
+  assertMsg "no VAA vectors" (not (null vaaVectors))
+  outcomeLines <- forA vaaVectors \vector ->
+    compareOutcome vector.name vector.expected <$> damlVaaOutcome vector.hexText
+  summarize "VAA" outcomeLines
+
+testDifferentialGovernanceVectors : Script ()
+testDifferentialGovernanceVectors = do
+  assertMsg "no governance vectors" (not (null governanceVectors))
+  outcomeLines <- forA governanceVectors \vector ->
+    compareOutcome vector.name vector.expected <$> damlGovernanceOutcome vector.hexText
+  summarize "governance" outcomeLines
+
+-- | The catch pattern must see a pure abort and a deep field abort.
+testCatchPatternSeesAborts : Script ()
+testCatchPatternSeesAborts = do
+  versionTwo <- damlVaaOutcome ("02" <> T.implode (replicate 112 "0"))
+  assertMsg "version 2 must abort" (either (T.isInfixOf "unsupported VAA version") (const False) versionTwo)
+  truncatedBody <- damlVaaOutcome ("0100000000" <> "01" <> T.implode (replicate 110 "0"))
+  assertMsg "signature past end must abort" (either (T.isInfixOf "abort") (const False) truncatedBody)
+  shortPacket <- damlGovernanceOutcome "00"
+  assertMsg "short governance packet must abort" (either (T.isInfixOf "abort") (const False) shortPacket)

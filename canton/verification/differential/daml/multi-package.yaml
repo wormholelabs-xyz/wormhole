@@ -1,0 +1,3 @@
+# Standalone: the core DAR is built from canton/ with `dpm build --all`.
+packages:
+  - .

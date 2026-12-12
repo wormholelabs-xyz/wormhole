@@ -1,0 +1,8 @@
+U_ClaimsShadow | exit 0 | 1333729 states generated, 91584 distinct states found, 0 states left on queue. | depth 21 | 36s | Model checking completed. No error has been found. 
+U_ReplayShadow | exit 0 | 841429 states generated, 74088 distinct states found, 0 states left on queue. | depth 24 | 12s | Model checking completed. No error has been found. 
+U_GovernanceShadow | exit 0 | 4148833 states generated, 300528 distinct states found, 0 states left on queue. | depth 25 | 31s | Model checking completed. No error has been found. 
+R2_ClaimsShadow_noslot | exit 124 | Progress(17) at 2026-12-08 03:40:01: 26,392,647 states generated (2,689,602 s/min), 1,294,110 distinct states found (121,242 ds/min), 523,159 states left on queue. | depth  | 600s | TIMEOUT after 600s 
+R2_ReplayShadow_noslot_direct | exit 124 | Progress(17) at 2026-12-08 03:50:02: 47,843,582 states generated (6,085,511 s/min), 4,678,226 distinct states found (511,650 ds/min), 2,546,056 states left on queue. | depth  | 600s | TIMEOUT after 600s 
+R2_EmittersShadow_noslot | exit 0 | 4644865 states generated, 139264 distinct states found, 0 states left on queue. | depth 28 | 31s | Model checking completed. No error has been found. 
+R2_EmittersShadow_copies2 | exit 0 | 55361719 states generated, 2007666 distinct states found, 0 states left on queue. | depth 60 | 270s | Model checking completed. No error has been found. 
+R2_GovernanceShadow_noslot | exit 124 | Progress(18) at 2026-12-08 04:05:03: 83,942,886 states generated (8,800,686 s/min), 5,254,137 distinct states found (487,059 ds/min), 2,842,872 states left on queue. | depth  | 600s | TIMEOUT after 600s 

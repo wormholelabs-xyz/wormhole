@@ -1,0 +1,5 @@
+name = "DamlLedger"
+defaultTargets = ["DamlLedger"]
+
+[[lean_lib]]
+name = "DamlLedger"

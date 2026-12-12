@@ -1,0 +1,51 @@
+-- | Raw 'parseVAA' on forged 'EncodedVaa' values, against Lean
+-- @WireFormat.RawParseVaa.parseVAA_eq_parseEncodedVaaText_evenLengthPrefix@: raw 'parseVAA'
+-- equals the constructor rule then 'parseVAA' on the even-length prefix of the text.
+-- @dpm script --input-file@ decodes JSON straight into Daml values, as the Ledger API does,
+-- so the forged values skip the constructor rule. run_differential.sh feeds the cases.
+module Differential.RawParse where
+
+import Daml.Script
+import DA.Either (isLeft, isRight)
+import DA.Exception (message)
+import DA.Text qualified as T
+import Differential.Runner (damlVaaOutcome, expectedVaaOf, forcedProjection)
+import Differential.Types
+import Wormhole.Core.Bytes
+import Wormhole.Core.VAA
+
+data RawParseVaaExpectation
+  = SameAsEvenLengthPrefix
+  | RawParseRejects
+  deriving (Eq, Show)
+
+data RawParseVaaCase = RawParseVaaCase with
+    caseName    : Text
+    forgedVaa   : EncodedVaa
+    expectation : RawParseVaaExpectation
+  deriving (Eq, Show)
+
+-- | Raw 'parseVAA' on the forged value; every field is forced inside the catch.
+rawParseVaaOutcome : EncodedVaa -> Script (Either Text ExpectedVaa)
+rawParseVaaOutcome forgedVaa = do
+  result <- tryToEither \() -> let projected = expectedVaaOf (parseVAA forgedVaa) in forcedProjection projected
+  pure (either (\caughtException -> Left ("parseVAA abort: " <> message caughtException)) Right result)
+
+evenLengthPrefixOf : Text -> Text
+evenLengthPrefixOf hexText = T.take (2 * (T.length hexText / 2)) hexText
+
+-- | One line per case: "PASS ..." or "FAIL ...".
+runRawParseVaaCases : [RawParseVaaCase] -> Script [Text]
+runRawParseVaaCases rawCases = do
+  assertMsg "no raw parseVAA cases" (not (null rawCases))
+  forA rawCases \rawCase -> do
+    rawOutcome <- rawParseVaaOutcome rawCase.forgedVaa
+    prefixOutcome <- damlVaaOutcome (evenLengthPrefixOf (hexTextOf rawCase.forgedVaa))
+    let acceptedFields = either (const None) Some
+        matchesLeanLemma = acceptedFields rawOutcome == acceptedFields prefixOutcome
+        matchesExpectation = case rawCase.expectation of
+          SameAsEvenLengthPrefix -> isRight rawOutcome
+          RawParseRejects -> isLeft rawOutcome
+        verdict = if matchesLeanLemma && matchesExpectation then "PASS " else "FAIL "
+    pure (verdict <> rawCase.caseName <> " (expected " <> show rawCase.expectation <> ", raw "
+      <> either identity (const "accepted") rawOutcome <> ", lemma " <> show matchesLeanLemma <> ")")

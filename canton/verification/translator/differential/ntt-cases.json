@@ -1,0 +1,472 @@
+[
+ {
+  "name": "NativeTokenTransferCase valid",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "994e54540800000000499602d2111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222220002",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NativeTokenTransferCase max uint64 amount",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "994e545408ffffffffffffffff111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222220002",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NativeTokenTransferCase zero amount, zero decimals",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "994e5454000000000000000000111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222220002",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NativeTokenTransferCase decimals 9",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "994e5454090000000000000001111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222220002",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NativeTokenTransferCase additional payload",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "994e545406000000000000002a1111111111111111111111111111111111111111111111111111111111111111222222222222222222222222222222222222222222222222222222222222222200040004deadbeef",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NativeTokenTransferCase explicit empty additional payload",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "994e545406000000000000002a1111111111111111111111111111111111111111111111111111111111111111222222222222222222222222222222222222222222222222222222222222222200040000",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NativeTokenTransferCase trailing byte",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "994e54540800000000499602d211111111111111111111111111111111111111111111111111111111111111112222222222222222222222222222222222222222222222222222222222222222000200",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NativeTokenTransferCase truncated",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "994e54540800000000499602d21111111111111111111111111111111111111111111111111111111111111111222222222222222222222222222222222222222222222222222222222222222200",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NativeTokenTransferCase wrong prefix",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "004e54540800000000499602d2111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222220002",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NativeTokenTransferCase uppercase",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "994E54540800000000499602D2111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222220002",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NativeTokenTransferCase odd length",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "994e54540800000000499602d21111111111111111111111111111111111111111111111111111111111111111222222222222222222222222222222222222222222222222222222222222222200020",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NativeTokenTransferCase empty",
+  "case": {
+   "kind": "NativeTokenTransferCase",
+   "hexText": "",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttManagerMessageCase valid",
+  "case": {
+   "kind": "NttManagerMessageCase",
+   "hexText": "33333333333333333333333333333333333333333333333333333333333333334444444444444444444444444444444444444444444444444444444444444444004f994e54540800000000499602d2111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222220002",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttManagerMessageCase payload length past end",
+  "case": {
+   "kind": "NttManagerMessageCase",
+   "hexText": "3333333333333333333333333333333333333333333333333333333333333333444444444444444444444444444444444444444444444444444444444444444400c8994e54540800000000499602d2111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222220002",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttManagerMessageCase trailing bytes",
+  "case": {
+   "kind": "NttManagerMessageCase",
+   "hexText": "33333333333333333333333333333333333333333333333333333333333333334444444444444444444444444444444444444444444444444444444444444444004f994e54540800000000499602d2111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222220002abcd",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "WormholeTransceiverMessageCase valid",
+  "case": {
+   "kind": "WormholeTransceiverMessageCase",
+   "hexText": "9945ff1066666666666666666666666666666666666666666666666666666666666666667777777777777777777777777777777777777777777777777777777777777777009133333333333333333333333333333333333333333333333333333333333333334444444444444444444444444444444444444444444444444444444444444444004f994e54540800000000499602d21111111111111111111111111111111111111111111111111111111111111111222222222222222222222222222222222222222222222222222222222222222200020000",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "WormholeTransceiverMessageCase transceiver payload",
+  "case": {
+   "kind": "WormholeTransceiverMessageCase",
+   "hexText": "9945ff1066666666666666666666666666666666666666666666666666666666666666667777777777777777777777777777777777777777777777777777777777777777009133333333333333333333333333333333333333333333333333333333333333334444444444444444444444444444444444444444444444444444444444444444004f994e54540800000000499602d211111111111111111111111111111111111111111111111111111111111111112222222222222222222222222222222222222222222222222222222222222222000200020102",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "WormholeTransceiverMessageCase missing transceiver payload length",
+  "case": {
+   "kind": "WormholeTransceiverMessageCase",
+   "hexText": "9945ff1066666666666666666666666666666666666666666666666666666666666666667777777777777777777777777777777777777777777777777777777777777777009133333333333333333333333333333333333333333333333333333333333333334444444444444444444444444444444444444444444444444444444444444444004f994e54540800000000499602d2111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222220002",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase accept admin",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e747401000255555555555555555555555555555555555555555555555555555555555555550000000000000007",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase register burn/mint, registering admin",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e747402000288888888888888888888888888888888888888888888888888888888888888880600",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase register burn/mint, guardian governance",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e747402000088888888888888888888888888888888888888888888888888888888888888880a01",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase register burn/mint, unknown admin",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e747402000288888888888888888888888888888888888888888888888888888888888888880602",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase rotate factory",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e747403000255555555555555555555555555555555555555555555555555555555555555557fffffffffffffff",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase set peer",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e74740400025555555555555555555555555555555555555555555555555555555555555555000000000000000700059999999999999999999999999999999999999999999999999999999999999999aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa08",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase pause",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e74740500025555555555555555555555555555555555555555555555555555555555555555000000000000000701",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase unpause",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e74740500025555555555555555555555555555555555555555555555555555555555555555000000000000000700",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase paused flag 2",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e74740500025555555555555555555555555555555555555555555555555555555555555555000000000000000702",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase propose admin",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e7474060002555555555555555555555555555555555555555555555555555555555555555500000000000000070013616c6963653a3a313232306161626263636464",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase propose admin, simple party",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e7474060002555555555555555555555555555555555555555555555555555555555555555500000000000000070005416c696365",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase propose admin, non-ASCII byte",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e7474060002555555555555555555555555555555555555555555555555555555555555555500000000000000070002c3a9",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase propose admin, not a party id",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e7474060002555555555555555555555555555555555555555555555555555555555555555500000000000000070003612362",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase propose admin, empty party id",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e7474060002555555555555555555555555555555555555555555555555555555555555555500000000000000070000",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase unknown action",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e747407000255555555555555555555555555555555555555555555555555555555555555550000000000000007",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase core module",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000436f726501000255555555555555555555555555555555555555555555555555555555555555550000000000000007",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "NttGovernanceCase trailing byte",
+  "case": {
+   "kind": "NttGovernanceCase",
+   "hexText": "00000000000000000000000000000000000000000000000000000000004e74740100025555555555555555555555555555555555555555555555555555555555555555000000000000000700",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "TransceiverRegistrationCase valid",
+  "case": {
+   "kind": "TransceiverRegistrationCase",
+   "hexText": "18fc67c22712bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "TransceiverRegistrationCase short",
+  "case": {
+   "kind": "TransceiverRegistrationCase",
+   "hexText": "18fc67c22712bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "TransceiverInitCase valid",
+  "case": {
+   "kind": "TransceiverInitCase",
+   "hexText": "9c23bd3bcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc01dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd12",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "TransceiverInitCase wrong prefix",
+  "case": {
+   "kind": "TransceiverInitCase",
+   "hexText": "9c23bd3ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc01dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd12",
+   "rawAmount": "0",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "TrimAmountCase 1000000000 9->8",
+  "case": {
+   "kind": "TrimAmountCase",
+   "hexText": "",
+   "rawAmount": "1000000000",
+   "fromDecimals": "9",
+   "wireDecimals": "8"
+  }
+ },
+ {
+  "name": "TrimAmountCase 123456789 6->6",
+  "case": {
+   "kind": "TrimAmountCase",
+   "hexText": "",
+   "rawAmount": "123456789",
+   "fromDecimals": "6",
+   "wireDecimals": "6"
+  }
+ },
+ {
+  "name": "TrimAmountCase 987654321987654321 10->8",
+  "case": {
+   "kind": "TrimAmountCase",
+   "hexText": "",
+   "rawAmount": "987654321987654321",
+   "fromDecimals": "10",
+   "wireDecimals": "8"
+  }
+ },
+ {
+  "name": "TrimAmountCase 5 0->0",
+  "case": {
+   "kind": "TrimAmountCase",
+   "hexText": "",
+   "rawAmount": "5",
+   "fromDecimals": "0",
+   "wireDecimals": "0"
+  }
+ },
+ {
+  "name": "TrimAmountCase 0 8->8",
+  "case": {
+   "kind": "TrimAmountCase",
+   "hexText": "",
+   "rawAmount": "0",
+   "fromDecimals": "8",
+   "wireDecimals": "8"
+  }
+ },
+ {
+  "name": "TrimAmountCase 999999999999 10->2",
+  "case": {
+   "kind": "TrimAmountCase",
+   "hexText": "",
+   "rawAmount": "999999999999",
+   "fromDecimals": "10",
+   "wireDecimals": "2"
+  }
+ },
+ {
+  "name": "TrimAmountCase 9223372036854775807 10->8",
+  "case": {
+   "kind": "TrimAmountCase",
+   "hexText": "",
+   "rawAmount": "9223372036854775807",
+   "fromDecimals": "10",
+   "wireDecimals": "8"
+  }
+ },
+ {
+  "name": "TrimAmountCase 1999 3->0",
+  "case": {
+   "kind": "TrimAmountCase",
+   "hexText": "",
+   "rawAmount": "1999",
+   "fromDecimals": "3",
+   "wireDecimals": "0"
+  }
+ }
+]

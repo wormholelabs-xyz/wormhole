@@ -1,0 +1,639 @@
+-- | NTT choice scenarios on one Daml Script IDE ledger, in a fixed order.
+-- 'Differential/NttChoices.lean' replays the same steps through the generated Lean
+-- and compares each outcome line and transaction tree.
+module TranslatorNttDifferential.ChoiceScenarios where
+
+import Daml.Script hiding (AnyContractId)
+import qualified Daml.Script as Script
+import DA.List (dedupOn, sort)
+import DA.Map qualified as Map
+import DA.Optional (catOptionals)
+import DA.Text qualified as T
+import DA.TextMap qualified as TextMap
+import DA.Time (addRelTime, days)
+
+import Splice.Api.Token.AllocationV1
+import Splice.Api.Token.HoldingV1 (Holding, InstrumentId (..))
+import Splice.Api.Token.MetadataV1 (AnyValue (..), ChoiceContext (..), ExtraArgs (..), emptyMetadata)
+import Splice.Api.Token.BurnMintV1 (BurnMintFactory, BurnMintFactory_BurnMint (..), BurnMintOutput (..))
+import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
+import Token.CIP0056.Coin (Coin (..))
+import Token.CIP0056.CoinAllocation (CoinAllocation (..))
+import Token.CIP0056.CoinFactory (CoinFactory (..))
+import Token.CIP0056.CoinTransfer (CoinTransferInstruction, TransferPreapproval (..), transferPreapprovalContextKey)
+import Wormhole.Core.Bytes
+import Wormhole.Core.Fees (FeeChargeAuthorityScope, emptyExtraArgs)
+import Wormhole.Core.GuardianSet (guardianAddressFromPublicKey)
+import Wormhole.Core.Replay (GuardianGovernanceReplayNode (..), ReplayNode, claimedRootDigest, claimedRootsNamespace, coreGovernanceReplayNamespace)
+import Wormhole.Core.Setup
+import Wormhole.Core.State
+import Wormhole.Core.VAA (parseVAA, spkiPrefixSecp256k1)
+import Wormhole.Ntt.Bytes
+import Wormhole.Ntt.Deposit
+import Wormhole.Ntt.Get (wireAmountUint64FromDecimal)
+import Wormhole.Ntt.Governance
+import Wormhole.Ntt.Ledger
+import Wormhole.Ntt.Manager
+import Wormhole.Ntt.Payload
+
+-- | The script result. @values@ are labelled inputs the Lean replay needs (party ids, VAAs, digests).
+data ChoiceRun = ChoiceRun with
+    values : [NamedValue]
+    steps  : [StepRecord]
+
+data NamedValue = NamedValue with
+    name  : Text
+    value : Text
+
+-- | @tree@ is the transaction tree in pre-order: @depth|created T@ or @depth|exercised T C@.
+data StepRecord = StepRecord with
+    label   : Text
+    outcome : Text
+    tree    : [Text]
+
+----------------------------------------------------------------------
+-- Guardian signing
+----------------------------------------------------------------------
+
+data GuardianKey = GuardianKey with
+    privateKey : Text
+    publicKey  : GuardianPublicKey
+
+generateGuardianKey : Script GuardianKey
+generateGuardianKey = do
+  pair <- secp256k1generatekeypair
+  let spkiHex = T.asciiToLower pair.publicKey
+      prefixHex = hexTextOf spkiPrefixSecp256k1
+  assertMsg ("unexpected public key encoding: " <> spkiHex) (prefixHex `T.isPrefixOf` spkiHex)
+  pure GuardianKey with privateKey = pair.privateKey, publicKey = parseHexTextOrAbort (T.drop (T.length prefixHex) spkiHex)
+
+derSignatureToRs : HexBytes -> (EcdsaSignatureR, EcdsaSignatureS)
+derSignatureToRs der =
+  let rLength = bytesToInt (sliceBytes 3 1 der)
+      r = sliceBytes 4 rLength der
+      sOffset = 4 + rLength
+      sLength = bytesToInt (sliceBytes (sOffset + 1) 1 der)
+      s = sliceBytes (sOffset + 2) sLength der
+  in ( parseHexBytesAsOrAbort (leftPadTo 32 (stripLeadingZeroBytes r))
+     , parseHexBytesAsOrAbort (leftPadTo 32 (stripLeadingZeroBytes s)) )
+
+-- | A single-signature VAA of guardian set 0, body timestamp 0.
+signVaa : GuardianKey -> Int -> EmitterAddress -> Int -> MessagePayload -> Script EncodedVaa
+signVaa key emitterChain emitterAddress sequence payload = do
+  let body = intToBytesN 0 4 <> intToBytesN 0 4
+        <> intToBytesN emitterChain 2 <> hexBytesOf emitterAddress
+        <> intToBytesN sequence 8 <> intToHexByte 0 <> hexBytesOf payload
+  derHex <- secp256k1signWithEcdsaOnly key.privateKey (hexTextOf (keccak256Bytes (keccak256Bytes body)))
+  let (r, s) = derSignatureToRs (parseHexTextOrAbort (T.asciiToLower derHex))
+  pure (parseHexBytesAsOrAbort (intToHexByte 1 <> intToBytesN 0 4 <> intToHexByte 1
+    <> intToHexByte 0 <> hexBytesOf r <> hexBytesOf s <> intToHexByte 0 <> body))
+
+bytes32FromTail : HexEncodedBytes a => Text -> a
+bytes32FromTail tailHex = parseHexBytesAsOrAbort (leftPadTo 32 (parseHexTextOrAbort tailHex))
+
+peerChainId : Int
+peerChainId = 2
+
+testRootIdentity : NttGovernanceRootIdentity
+testRootIdentity = bytes32FromTail "11"
+
+testPeerManagerAddress : NttManagerAddress
+testPeerManagerAddress = bytes32FromTail "bb"
+
+testPeerTransceiverAddress : EmitterAddress
+testPeerTransceiverAddress = bytes32FromTail "cc"
+
+----------------------------------------------------------------------
+-- Transaction trees
+----------------------------------------------------------------------
+
+templateNameOf : Script.AnyContractId -> Text
+templateNameOf cid = case catOptionals
+    [ named "Wormhole.Core.State:CoreState" (fromAnyContractId @CoreState cid)
+    , named "Wormhole.Core.State:EmitterRegistry" (fromAnyContractId @EmitterRegistry cid)
+    , named "Wormhole.Core.State:ReplayRootRegistry" (fromAnyContractId @ReplayRootRegistry cid)
+    , named "Wormhole.Core.State:Emitter" (fromAnyContractId @Emitter cid)
+    , named "Wormhole.Core.State:FeeWithdrawalAuthorization" (fromAnyContractId @FeeWithdrawalAuthorization cid)
+    , named "Wormhole.Core.Fees:FeeChargeAuthorityScope" (fromAnyContractId @FeeChargeAuthorityScope cid)
+    , named "Wormhole.Core.Replay:GuardianGovernanceReplayNode" (fromAnyContractId @GuardianGovernanceReplayNode cid)
+    , named "Wormhole.Core.Replay:ReplayNode" (fromAnyContractId @ReplayNode cid)
+    , named "Wormhole.Ntt.Governance:NttGovernance" (fromAnyContractId @NttGovernance cid)
+    , named "Wormhole.Ntt.Manager:NttManager" (fromAnyContractId @NttManager cid)
+    , named "Wormhole.Ntt.Ledger:LockedLedger" (fromAnyContractId @LockedLedger cid)
+    , named "Wormhole.Ntt.Deposit:DepositPreapproval" (fromAnyContractId @DepositPreapproval cid)
+    , named "Token.CIP0056.Coin:Coin" (fromAnyContractId @Coin cid)
+    , named "Token.CIP0056.CoinAllocation:CoinAllocation" (fromAnyContractId @CoinAllocation cid)
+    , named "Token.CIP0056.CoinFactory:CoinFactory" (fromAnyContractId @CoinFactory cid)
+    , named "Token.CIP0056.CoinTransfer:CoinTransferInstruction" (fromAnyContractId @CoinTransferInstruction cid)
+    , named "Token.CIP0056.CoinTransfer:TransferPreapproval" (fromAnyContractId @TransferPreapproval cid)
+    ] of
+  [name] -> name
+  _ -> "unknown"
+  where
+    named : Text -> Optional (ContractId t) -> Optional Text
+    named name = fmap (const name)
+
+treeLines : Int -> TreeEvent -> [Text]
+treeLines depth event = case event of
+  CreatedEvent created -> [show depth <> "|created " <> templateNameOf created.contractId]
+  ExercisedEvent exercised ->
+    (show depth <> "|exercised " <> templateNameOf exercised.contractId <> " " <> exercised.choice)
+      :: concatMap (treeLines (depth + 1)) exercised.childEvents
+
+describeRejection : SubmitError -> Text
+describeRejection submitError = case submitError of
+  FailureStatusError failureStatus -> "rejected: " <> failureStatus.message
+  otherError -> "rejected: " <> show otherError
+
+-- | Run one submission and record its outcome and tree.
+recordStep : Text -> SubmitOptions -> Commands a -> Script (StepRecord, Optional a)
+recordStep label options commands = do
+  result <- trySubmitResultAndTree options commands
+  pure case result of
+    Right (value, tree) ->
+      ((StepRecord with label, outcome = "accepted", tree = concatMap (treeLines 0) tree.rootEvents), Some value)
+    Left submitError -> ((StepRecord with label, outcome = describeRejection submitError, tree = []), None)
+
+----------------------------------------------------------------------
+-- World
+----------------------------------------------------------------------
+
+data World = World with
+    gg                 : Party
+    nttCustody         : Party
+    issuer             : Party
+    feeCustody         : Party
+    feeInstrumentAdmin : Party
+    relayer            : Party
+    user               : Party
+    recipient          : Party
+    guardianKey        : GuardianKey
+    coreStateCid       : ContractId CoreState
+    issuerFactoryCid   : ContractId CoinFactory
+    ggFactoryCid       : ContractId CoinFactory
+
+readers : World -> [Party] -> SubmitOptions
+readers world actors = actAs actors <> readAs [world.gg, world.nttCustody, world.issuer, world.recipient, world.user]
+
+issuerInstrument : World -> InstrumentId
+issuerInstrument world = InstrumentId with admin = world.issuer, id = "USDX"
+
+feeInstrumentOf : World -> InstrumentId
+feeInstrumentOf world = InstrumentId with admin = world.feeInstrumentAdmin, id = "UNUSED"
+
+managerAt : World -> NttManagerAddress -> Script (ContractId NttManager, NttManager)
+managerAt world address = do
+  managers <- query @NttManager world.gg
+  case [ entry | entry@(_, manager) <- managers, manager.managerAddress == address ] of
+    [entry] -> pure entry
+    found -> abort ("expected one manager, got " <> show (length found))
+
+managerAddressOfAdmin : World -> Party -> Script NttManagerAddress
+managerAddressOfAdmin world admin = do
+  managers <- query @NttManager world.gg
+  case [ manager.managerAddress | (_, manager) <- managers, manager.admin == admin ] of
+    [address] -> pure address
+    found -> abort ("expected one manager of the admin, got " <> show (length found))
+
+ledgerOf : World -> NttManagerAddress -> Script (ContractId LockedLedger)
+ledgerOf world address = do
+  ledgers <- query @LockedLedger world.gg
+  case [ cid | (cid, ledger) <- ledgers, ledger.managerAddress == address ] of
+    [cid] -> pure cid
+    found -> abort ("expected one ledger, got " <> show (length found))
+
+emitterOf : World -> Int -> Script (ContractId Emitter)
+emitterOf world emitterId = do
+  emitters <- query @Emitter world.gg
+  case [ cid | (cid, emitter) <- emitters, emitter.emitterId == emitterId ] of
+    [cid] -> pure cid
+    found -> abort ("expected one emitter, got " <> show (length found))
+
+nodeCovering : World -> Text -> Text -> Script (ContractId GuardianGovernanceReplayNode)
+nodeCovering world namespace digestHex = do
+  nodes <- query @GuardianGovernanceReplayNode world.gg
+  case [ cid | (cid, node) <- nodes, node.namespace == namespace, hexTextOf node.prefix `T.isPrefixOf` digestHex ] of
+    [cid] -> pure cid
+    found -> abort ("expected one covering node, got " <> show (length found))
+
+preapprovalOf : World -> Party -> Script (ContractId TransferPreapproval)
+preapprovalOf world owner = do
+  existing <- query @TransferPreapproval owner
+  case [ cid | (cid, preapproval) <- existing, preapproval.instrumentId == issuerInstrument world ] of
+    cid :: _ -> pure cid
+    [] -> submit owner do createCmd TransferPreapproval with owner, instrumentId = issuerInstrument world
+
+preapprovalArgs : ContractId TransferPreapproval -> ExtraArgs
+preapprovalArgs preapprovalCid = ExtraArgs with
+  context = ChoiceContext with
+    values = TextMap.fromList [(transferPreapprovalContextKey, AV_ContractId (coerceContractId preapprovalCid))]
+  meta = emptyMetadata
+
+feeAllocationOf : World -> Party -> Script (ContractId Allocation, ExtraArgs)
+feeAllocationOf world payer = do
+  now <- getTime
+  allocationCid <- submit (actAs world.feeInstrumentAdmin <> actAs payer) do
+    createCmd CoinAllocation with
+      allocation = AllocationSpecification with
+        settlement = SettlementInfo with
+          executor = payer
+          settlementRef = Reference with id = "wormhole-fee", cid = None
+          requestedAt = now
+          allocateBefore = now
+          settleBefore = now `addRelTime` days 1
+          meta = emptyMetadata
+        transferLegId = "fee"
+        transferLeg = TransferLeg with
+          sender = payer
+          receiver = world.feeCustody
+          amount = 1.0
+          instrumentId = feeInstrumentOf world
+          meta = emptyMetadata
+  pure (toInterfaceContractId @Allocation allocationCid, emptyExtraArgs)
+
+mintCoin : Party -> ContractId CoinFactory -> InstrumentId -> Party -> Decimal -> Script (ContractId Holding)
+mintCoin factoryAdmin factoryCid instrumentId owner amount = do
+  result <- submit (actAs factoryAdmin <> actAs owner) do
+    exerciseCmd (toInterfaceContractId @BurnMintFactory factoryCid) BurnMintFactory_BurnMint with
+      expectedAdmin = factoryAdmin
+      instrumentId
+      inputHoldingCids = []
+      outputs = [BurnMintOutput with owner, amount, context = emptyExtraArgs.context]
+      extraActors = [owner]
+      extraArgs = emptyExtraArgs
+  case result.outputCids of
+    [coinCid] -> pure coinCid
+    outputs -> abort ("expected one minted coin, got " <> show (length outputs))
+
+inboundVaa : World -> EmitterAddress -> NttManagerAddress -> Party -> Int -> Int -> Script EncodedVaa
+inboundVaa world emitterAddress recipientManager recipient sequence wireAmount =
+  signVaa world.guardianKey peerChainId emitterAddress sequence
+    (encodeWormholeTransceiverMessage WormholeTransceiverMessage with
+      sourceManager = testPeerManagerAddress
+      recipientManager
+      managerPayload = encodeNttManagerMessage NttManagerMessage with
+        id = parseHexBytesAsOrAbort (intToBytesN sequence 32)
+        sender = bytes32FromTail "01"
+        payload = encodeNativeTokenTransfer NativeTokenTransfer with
+          decimals = 8
+          amount = wireAmountUint64FromDecimal (intToDecimal wireAmount)
+          sourceToken = bytes32FromTail "dd"
+          recipientAddress = partyAddressFor recipient
+          recipientChain = cantonChainId
+          additionalPayload = mempty
+      transceiverPayload = mempty)
+
+governanceVaa : World -> Int -> NttGovernanceAction -> Script EncodedVaa
+governanceVaa world sequence action =
+  signVaa world.guardianKey solanaGovernanceChainId defaultGovernanceContract sequence (encodeNttGovernance action)
+
+----------------------------------------------------------------------
+-- Steps
+----------------------------------------------------------------------
+
+registerLockUnlock : World -> Text -> Party -> Script (StepRecord, [NamedValue])
+registerLockUnlock world label admin = do
+  [(governanceCid, governance)] <- query @NttGovernance world.gg
+  [(emitterRegistryCid, _)] <- query @EmitterRegistry world.gg
+  [(replayRootRegistryCid, _)] <- query @ReplayRootRegistry world.gg
+  let claimedDigestHex = hexTextOf (claimedRootDigest world.gg
+        (nttDeploymentNamespaceFor LockUnlock (issuerInstrument world) admin governance.nextId))
+  claimedRootsNodeCid <- nodeCovering world claimedRootsNamespace claimedDigestHex
+  emitterFeeAllocation <- feeAllocationOf world admin
+  claimFeeAllocation <- feeAllocationOf world admin
+  (record, _) <- recordStep label (readers world [admin]) do
+    exerciseCmd governanceCid RegisterManager with
+      admin
+      chainId = cantonChainId
+      emitterRegistryCid
+      replayRootRegistryCid
+      claimedRootsNodeCid
+      instrumentId = issuerInstrument world
+      instrumentNonce = 0
+      tokenConfig = LockUnlock
+      tokenDecimals = 8
+      factory = TransferFactoryCid (toInterfaceContractId @TransferFactory world.issuerFactoryCid)
+      coreStateCid = world.coreStateCid
+      consistencyLevel = 0
+      emitterFeeAllocation
+      claimFeeAllocation
+      feeAllocation = None
+  pure (record, [NamedValue with name = label <> ".claimedDigest", value = claimedDigestHex])
+
+setPeerStep : World -> Text -> NttManagerAddress -> Optional NttManagerAddress -> Script StepRecord
+setPeerStep world label address emitterOwnerAddress = do
+  (managerCid, manager) <- managerAt world address
+  emitterManager <- case emitterOwnerAddress of
+    None -> pure manager
+    Some other -> snd <$> managerAt world other
+  transceiverEmitterCid <- emitterOf world emitterManager.transceiverEmitterId
+  fst <$> recordStep label (readers world [manager.admin]) do
+    exerciseCmd managerCid SetPeer with
+      chainId = peerChainId
+      peer = Peer with managerAddress = testPeerManagerAddress, transceiverAddress = testPeerTransceiverAddress, decimals = 8
+      transceiverEmitterCid
+      coreStateCid = world.coreStateCid
+      consistencyLevel = 0
+      payer = manager.admin
+      feeAllocation = None
+
+transferStep : World -> Text -> Party -> NttManagerAddress -> Optional NttManagerAddress -> ContractId Holding -> Script StepRecord
+transferStep world label sender address emitterOwnerAddress holdingCid = do
+  (managerCid, manager) <- managerAt world address
+  emitterManager <- case emitterOwnerAddress of
+    None -> pure manager
+    Some other -> snd <$> managerAt world other
+  transceiverEmitterCid <- emitterOf world emitterManager.transceiverEmitterId
+  ledgerCid <- case manager.tokenConfig of
+    LockUnlock -> Some <$> ledgerOf world address
+    BurnMint -> pure None
+  custodianPreapprovalCid <- preapprovalOf world manager.reserveCustodian
+  fst <$> recordStep label (readers world [sender] <> readAs [manager.admin]) do
+    exerciseCmd managerCid Transfer with
+      user = sender
+      transceiverEmitterCid
+      coreStateCid = world.coreStateCid
+      ledgerCid
+      recipientChain = peerChainId
+      recipientAddress = bytes32FromTail "ee"
+      rawAmount = 100000000.0
+      nonce = 0
+      consistencyLevel = 0
+      inputHoldingCids = [holdingCid]
+      feeAllocation = None
+      extraArgs = preapprovalArgs custodianPreapprovalCid
+      expectedManagerAddress = address
+      expectedRecipientManagerAddress = testPeerManagerAddress
+
+releaseStep : World -> Text -> NttManagerAddress -> NttManagerAddress -> EncodedVaa -> Script StepRecord
+releaseStep world label address ledgerAddress vaaBytes = do
+  (managerCid, manager) <- managerAt world address
+  ledgerCid <- ledgerOf world ledgerAddress
+  replayNodeCid <- nodeCovering world manager.namespace (hexTextOf (parseVAA vaaBytes).hash)
+  recipientPreapprovalCid <- preapprovalOf world world.recipient
+  fst <$> recordStep label (readers world [world.relayer] <> readAs [manager.admin]) do
+    exerciseCmd managerCid Release with
+      executor = world.relayer
+      coreStateCid = world.coreStateCid
+      replayNodeCid
+      vaaBytes
+      recipient = world.recipient
+      ledgerCid
+      extraArgs = preapprovalArgs recipientPreapprovalCid
+
+mintStep : World -> Text -> NttManagerAddress -> ContractId DepositPreapproval -> EncodedVaa -> Script StepRecord
+mintStep world label address depositPreapprovalCid vaaBytes = do
+  (managerCid, manager) <- managerAt world address
+  replayNodeCid <- nodeCovering world manager.namespace (hexTextOf (parseVAA vaaBytes).hash)
+  fst <$> recordStep label (readers world [world.relayer]) do
+    exerciseCmd managerCid Mint with
+      executor = world.relayer
+      coreStateCid = world.coreStateCid
+      replayNodeCid
+      vaaBytes
+      recipient = world.recipient
+      depositPreapprovalCid
+      extraArgs = emptyExtraArgs
+
+-- | @executor@ relays; its authority lets the body fetch a factory of that party.
+setFactoryByVaaStep : World -> Text -> Party -> NttManagerAddress -> NttFactory -> EncodedVaa -> Script StepRecord
+setFactoryByVaaStep world label executor address newFactory vaaBytes = do
+  (managerCid, manager) <- managerAt world address
+  replayNodeCid <- nodeCovering world manager.namespace (hexTextOf (parseVAA vaaBytes).hash)
+  fst <$> recordStep label (readers world [executor]) do
+    exerciseCmd managerCid SetFactoryByVaa with
+      executor
+      newFactory
+      coreStateCid = world.coreStateCid
+      replayNodeCid
+      vaaBytes
+      extraArgs = emptyExtraArgs
+
+-- | One line per active coin, ledger and manager, sorted: owner or admin labels, amounts and configuration.
+finalStateOf : World -> [(Party, Text)] -> Script StepRecord
+finalStateOf world partyLabels = do
+  let labelOf party = case lookup party partyLabels of
+        Some label -> label
+        None -> partyToText party
+  coins <- query @Coin world.gg
+  coinsOfOthers <- concat <$> forA (map fst partyLabels) (\party -> query @Coin party)
+  let allCoins = map snd (dedupOn fst (coins <> coinsOfOthers))
+  ledgers <- query @LockedLedger world.gg
+  managers <- query @NttManager world.gg
+  let coinLines = [ "Coin " <> labelOf coin.owner <> " " <> labelOf coin.instrumentId.admin <> " " <> show coin.amount | coin <- allCoins ]
+      ledgerLines = [ "LockedLedger " <> labelOf ledger.admin <> " balance=" <> show ledger.balance
+                        <> " holdings=" <> show (length ledger.custodyHoldingCids) | (_, ledger) <- ledgers ]
+      managerLines = [ "NttManager " <> labelOf manager.admin <> " epoch=" <> show manager.configEpoch
+                        <> " peers=" <> show (Map.size manager.peers) <> " paused=" <> show manager.paused | (_, manager) <- managers ]
+  pure StepRecord with label = "final state", outcome = "accepted", tree = sort (coinLines <> ledgerLines <> managerLines)
+
+-- | The steps, in order. Labels starting with @reject@ expect a rejection at a pinned line.
+runNttChoiceScenarios : Script ChoiceRun
+runNttChoiceScenarios = do
+  guardianKey <- generateGuardianKey
+  gg <- allocateParty "Gg"
+  nttCustody <- allocateParty "NttCustody"
+  issuer <- allocateParty "Issuer"
+  feeCustody <- allocateParty "FeeCustody"
+  feeInstrumentAdmin <- allocateParty "FeeInstrumentAdmin"
+  onboardingFeeAdmin <- allocateParty "OnboardingFeeAdmin"
+  relayer <- allocateParty "Relayer"
+  user <- allocateParty "User"
+  recipient <- allocateParty "Recipient"
+  adminA <- allocateParty "AdminA"
+  adminA2 <- allocateParty "AdminA2"
+  adminB <- allocateParty "AdminB"
+  let registryParties = RegistryParties with guardianGovernance = gg, onboardingFeeAdmin
+      genesisSet = GenesisGuardianSet with
+        guardianSetIndex = 0
+        guardians = [GenesisGuardian with address = guardianAddressFromPublicKey guardianKey.publicKey, publicKey = guardianKey.publicKey]
+  coreStateCid <- submit (actAs gg <> actAs feeCustody) do
+    createCmd (mkInitialCoreState gg solanaGovernanceChainId defaultGovernanceContract genesisSet
+      (InstrumentId with admin = feeInstrumentAdmin, id = "UNUSED") feeCustody)
+  _ <- submit gg do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
+  _ <- submit gg do createCmd (mkInitialReplayRootRegistry registryParties minimumClaimFee)
+  _ <- submit gg do createCmd (mkInitialClaimedRootsNode gg [nttGovernanceReplayNamespaceFor testRootIdentity])
+  _ <- submit gg do createCmd (mkInitialCoreGovernanceReplayNode gg)
+  _ <- submit gg do createCmd (mkInitialGovernanceReplayNode gg (nttGovernanceReplayNamespaceFor testRootIdentity))
+  _ <- submit (actAs gg <> actAs nttCustody) do
+    createCmd NttGovernance with guardianGovernance = gg, nttCustody, nextId = 0, rootIdentity = testRootIdentity
+  issuerFactoryCid <- submit issuer do createCmd CoinFactory with admin = issuer
+  ggFactoryCid <- submit gg do createCmd CoinFactory with admin = gg
+  let world = World with ..
+
+  (registerA, registerAValues) <- registerLockUnlock world "register A" adminA
+  (registerA2, registerA2Values) <- registerLockUnlock world "register A2" adminA2
+
+  [(governanceCid, governance)] <- query @NttGovernance gg
+  [(emitterRegistryCid, _)] <- query @EmitterRegistry gg
+  [(replayRootRegistryCid, _)] <- query @ReplayRootRegistry gg
+  let burnMintInstrument = InstrumentId with admin = gg, id = nttInstrumentIdFor adminB 0
+      claimedDigestB = hexTextOf (claimedRootDigest gg (nttDeploymentNamespaceFor BurnMint burnMintInstrument adminB governance.nextId))
+  registerVaa <- governanceVaa world 1 RegisterBurnMintManager with
+    chain = cantonChainId
+    registrationBinding = nttRegistrationBindingFor testRootIdentity gg adminB 0
+    tokenDecimals = 8
+    initialAdmin = RegisteringAdminIsInitialAdmin
+  let registerVaaDigest = hexTextOf (parseVAA registerVaa).hash
+  claimedRootsNodeB <- nodeCovering world claimedRootsNamespace claimedDigestB
+  governanceNodeB <- nodeCovering world (nttGovernanceReplayNamespaceFor testRootIdentity) registerVaaDigest
+  emitterFeeB <- feeAllocationOf world adminB
+  claimFeeB <- feeAllocationOf world adminB
+  (registerB, _) <- recordStep "register B by VAA" (readers world [adminB]) do
+    exerciseCmd governanceCid RegisterManagerByVaa with
+      admin = adminB
+      emitterRegistryCid
+      replayRootRegistryCid
+      claimedRootsNodeCid = claimedRootsNodeB
+      instrumentNonce = 0
+      factory = BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory ggFactoryCid)
+      coreStateCid
+      consistencyLevel = 0
+      emitterFeeAllocation = emitterFeeB
+      claimFeeAllocation = claimFeeB
+      feeAllocation = None
+      vaaBytes = registerVaa
+      governanceReplayNodeCid = governanceNodeB
+      extraArgs = emptyExtraArgs
+
+  addressA <- managerAddressOfAdmin world adminA
+  addressA2 <- managerAddressOfAdmin world adminA2
+  addressB <- managerAddressOfAdmin world adminB
+
+  rejectSetPeer <- setPeerStep world "reject SetPeer foreign emitter (Manager.daml:627)" addressA (Some addressA2)
+  setPeerA <- setPeerStep world "SetPeer A" addressA None
+  setPeerA2 <- setPeerStep world "SetPeer A2" addressA2 None
+  setPeerB <- setPeerStep world "SetPeer B" addressB None
+
+  userCoin <- mintCoin issuer issuerFactoryCid (issuerInstrument world) user 1.0
+  rejectTransferEmitter <- transferStep world "reject Transfer foreign emitter (Manager.daml:1005)" user addressA (Some addressA2) userCoin
+  lockA <- transferStep world "Transfer lock A" user addressA None userCoin
+  ggCoin <- mintCoin issuer issuerFactoryCid (issuerInstrument world) gg 1.0
+  rejectGgSender <- transferStep world "reject Transfer by gg (Cip56.daml:109)" gg addressA None ggCoin
+  userCoin2 <- mintCoin issuer issuerFactoryCid (issuerInstrument world) user 1.0
+  lockA2 <- transferStep world "Transfer lock A2" user addressA2 None userCoin2
+
+  releaseVaa <- inboundVaa world testPeerTransceiverAddress addressA recipient 1 50000000
+  wrongEmitterVaa <- inboundVaa world (bytes32FromTail "cd") addressA recipient 2 50000000
+  foreignLedgerVaa <- inboundVaa world testPeerTransceiverAddress addressA recipient 3 50000000
+  rejectEmitter <- releaseStep world "reject Release wrong emitter (Manager.daml:540)" addressA addressA wrongEmitterVaa
+  rejectLedger <- releaseStep world "reject Release foreign ledger (Manager.daml:419)" addressA addressA2 foreignLedgerVaa
+  releaseA <- releaseStep world "Release A" addressA addressA releaseVaa
+
+  (managerCidA, _) <- managerAt world addressA
+  ledgerCidA <- ledgerOf world addressA
+  custodianPreapprovalA <- preapprovalOf world adminA
+  (consolidate, _) <- recordStep "ConsolidateCustody A" (readers world [relayer] <> readAs [adminA]) do
+    exerciseCmd managerCidA ConsolidateCustody with
+      caller = relayer, ledgerCid = ledgerCidA, extraArgs = preapprovalArgs custodianPreapprovalA
+
+  topUpCoin <- mintCoin issuer issuerFactoryCid (issuerInstrument world) user 1.0
+  ledgerCidTopUp <- ledgerOf world addressA
+  (topUpA, _) <- recordStep "TopUpCustody A" (readers world [user] <> readAs [adminA]) do
+    exerciseCmd managerCidA TopUpCustody with
+      donor = user, ledgerCid = ledgerCidTopUp, amount = 1.0, donorHoldingCids = [topUpCoin]
+      extraArgs = preapprovalArgs custodianPreapprovalA
+  donationCoin <- mintCoin issuer issuerFactoryCid (issuerInstrument world) user 1.0
+  ledgerCidDonation <- ledgerOf world addressA
+  (replaceByDonationA, _) <- recordStep "ReplaceCustodyByDonation A" (readers world [user] <> readAs [adminA]) do
+    exerciseCmd managerCidA ReplaceCustodyByDonation with
+      donor = user, ledgerCid = ledgerCidDonation, amount = 1.0, donorHoldingCids = [donationCoin]
+      extraArgs = preapprovalArgs custodianPreapprovalA
+  ledgerCidReplace <- ledgerOf world addressA
+  Some ledgerReplace <- queryContractId world.gg ledgerCidReplace
+  (replaceHoldingsA, _) <- recordStep "ReplaceCustodyHoldings A" (readers world [adminA]) do
+    exerciseCmd managerCidA ReplaceCustodyHoldings with
+      ledgerCid = ledgerCidReplace, replacementHoldingCids = ledgerReplace.custodyHoldingCids
+  adoptedCoin <- mintCoin issuer issuerFactoryCid (issuerInstrument world) adminA 1.0
+  ledgerCidAdopt <- ledgerOf world addressA
+  (adoptA, _) <- recordStep "AdoptCustodyHoldings A" (readers world [adminA]) do
+    exerciseCmd managerCidA AdoptCustodyHoldings with
+      ledgerCid = ledgerCidAdopt, adoptedHoldingCids = [adoptedCoin]
+
+  recipientDeposit <- submit recipient do createCmd DepositPreapproval with owner = recipient, instrumentId = burnMintInstrument
+  userDeposit <- submit user do createCmd DepositPreapproval with owner = user, instrumentId = burnMintInstrument
+  mintVaa <- inboundVaa world testPeerTransceiverAddress addressB recipient 4 100000000
+  foreignDepositVaa <- inboundVaa world testPeerTransceiverAddress addressB recipient 5 100000000
+  rejectDeposit <- mintStep world "reject Mint foreign deposit pre-approval (Manager.daml:1274)" addressB userDeposit foreignDepositVaa
+  mintB <- mintStep world "Mint B" addressB recipientDeposit mintVaa
+
+  recipientCoins <- query @Coin recipient
+  let [recipientCoin] = [ toInterfaceContractId @Holding cid | (cid, coin) <- recipientCoins, coin.instrumentId == burnMintInstrument ]
+  burnB <- transferStep world "Transfer burn B" recipient addressB None recipientCoin
+
+  (_, managerB) <- managerAt world addressB
+  rotateVaa <- governanceVaa world 2 RotateToCanonicalFactory with
+    chain = cantonChainId, managerAddress = addressB, configEpoch = managerB.configEpoch
+  rejectFactory <- setFactoryByVaaStep world "reject SetFactoryByVaa non-canonical factory (Manager.daml:935)" issuer addressB
+    (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory issuerFactoryCid)) rotateVaa
+  ggFactory2 <- submit gg do createCmd CoinFactory with admin = gg
+  rotateB <- setFactoryByVaaStep world "SetFactoryByVaa B" relayer addressB
+    (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory ggFactory2)) rotateVaa
+
+  (managerCidA2, _) <- managerAt world addressA2
+  issuerFactory2 <- submit issuer do createCmd CoinFactory with admin = issuer
+  (setFactoryA2, _) <- recordStep "SetFactory A2" (readers world [adminA2]) do
+    exerciseCmd managerCidA2 SetFactory with
+      newFactory = TransferFactoryCid (toInterfaceContractId @TransferFactory issuerFactory2)
+  (managerCidA2Paused, _) <- managerAt world addressA2
+  (pauseA2, _) <- recordStep "SetPaused A2" (readers world [adminA2]) do
+    exerciseCmd managerCidA2Paused SetPaused with newPaused = True
+
+  (managerCidB, _) <- managerAt world addressB
+  (proposeB, _) <- recordStep "ProposeAdminTransfer B to gg" (readers world [adminB]) do
+    exerciseCmd managerCidB ProposeAdminTransfer with newAdmin = gg
+  (managerCidB2, managerB2) <- managerAt world addressB
+  acceptVaa <- governanceVaa world 3 AcceptAdminToGovernance with
+    chain = cantonChainId, managerAddress = addressB, configEpoch = managerB2.configEpoch
+  acceptNode <- nodeCovering world managerB2.namespace (hexTextOf (parseVAA acceptVaa).hash)
+  custodyPreapproval <- preapprovalOf world nttCustody
+  (acceptB, _) <- recordStep "AcceptAdminTransferByVaa B" (readers world [relayer] <> readAs [adminB]) do
+    exerciseCmd managerCidB2 AcceptAdminTransferByVaa with
+      executor = relayer
+      coreStateCid
+      replayNodeCid = acceptNode
+      vaaBytes = acceptVaa
+      ledgerCid = None
+      extraArgs = preapprovalArgs custodyPreapproval
+
+  let partyLabels =
+        [ (gg, "gg"), (nttCustody, "nttCustody"), (issuer, "issuer"), (feeCustody, "feeCustody")
+        , (feeInstrumentAdmin, "feeInstrumentAdmin"), (relayer, "relayer"), (user, "user"), (recipient, "recipient")
+        , (adminA, "adminA"), (adminA2, "adminA2"), (adminB, "adminB") ]
+  finalState <- finalStateOf world partyLabels
+  let vaaValue name vaaBytes =
+        [ NamedValue with name, value = hexTextOf vaaBytes
+        , NamedValue with name = name <> ".digest", value = hexTextOf (parseVAA vaaBytes).hash ]
+      partyValue name party = NamedValue with name, value = partyToText party
+  pure ChoiceRun with
+    values =
+      [ partyValue "gg" gg, partyValue "nttCustody" nttCustody, partyValue "issuer" issuer
+      , partyValue "feeCustody" feeCustody, partyValue "feeInstrumentAdmin" feeInstrumentAdmin
+      , partyValue "onboardingFeeAdmin" onboardingFeeAdmin, partyValue "relayer" relayer
+      , partyValue "user" user, partyValue "recipient" recipient
+      , partyValue "adminA" adminA, partyValue "adminA2" adminA2, partyValue "adminB" adminB
+      , NamedValue with name = "guardianPublicKey", value = hexTextOf guardianKey.publicKey
+      , NamedValue with name = "guardianAddress", value = hexTextOf (guardianAddressFromPublicKey guardianKey.publicKey)
+      , NamedValue with name = "register B.claimedDigest", value = claimedDigestB
+      , NamedValue with name = "cantonChainId", value = show cantonChainId
+      , NamedValue with name = "burnMintInstrumentId", value = burnMintInstrument.id
+      , NamedValue with name = "rootIdentity", value = hexTextOf testRootIdentity
+      , NamedValue with name = "defaultGovernanceContract", value = hexTextOf defaultGovernanceContract
+      , NamedValue with name = "claimedRootsNamespace", value = claimedRootsNamespace
+      , NamedValue with name = "coreGovernanceNamespace", value = coreGovernanceReplayNamespace
+      , NamedValue with name = "nttGovernanceNamespace", value = nttGovernanceReplayNamespaceFor testRootIdentity
+      , NamedValue with name = "claimedRoot.core", value = hexTextOf (claimedRootDigest gg coreGovernanceReplayNamespace)
+      , NamedValue with name = "claimedRoot.ntt", value = hexTextOf (claimedRootDigest gg (nttGovernanceReplayNamespaceFor testRootIdentity)) ]
+      <> registerAValues <> registerA2Values
+      <> vaaValue "registerVaa" registerVaa <> vaaValue "releaseVaa" releaseVaa
+      <> vaaValue "wrongEmitterVaa" wrongEmitterVaa <> vaaValue "foreignLedgerVaa" foreignLedgerVaa
+      <> vaaValue "mintVaa" mintVaa <> vaaValue "foreignDepositVaa" foreignDepositVaa
+      <> vaaValue "rotateVaa" rotateVaa <> vaaValue "acceptVaa" acceptVaa
+    steps =
+      [ registerA, registerA2, registerB
+      , rejectSetPeer, setPeerA, setPeerA2, setPeerB
+      , rejectTransferEmitter, lockA, rejectGgSender, lockA2
+      , rejectEmitter, rejectLedger, releaseA, consolidate
+      , topUpA, replaceByDonationA, replaceHoldingsA, adoptA
+      , rejectDeposit, mintB, burnB
+      , rejectFactory, rotateB, setFactoryA2, pauseA2, proposeB, acceptB, finalState ]

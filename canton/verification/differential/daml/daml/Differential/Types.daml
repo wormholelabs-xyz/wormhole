@@ -1,0 +1,46 @@
+-- | Vector shapes shared by the generated 'Differential.Vectors' and the runner.
+module Differential.Types where
+
+data ExpectedSignature = ExpectedSignature with
+    guardianIndex : Int
+    r             : Text
+    s             : Text
+    v             : Int
+  deriving (Eq, Show)
+
+-- | Go 'Unmarshal' fields; hex fields are lowercase without a prefix.
+data ExpectedVaa = ExpectedVaa with
+    version          : Int
+    guardianSetIndex : Int
+    signatures       : [ExpectedSignature]
+    timestamp        : Int
+    nonce            : Int
+    emitterChain     : Int
+    emitterAddress   : Text
+    sequence         : Text
+    consistencyLevel : Int
+    payload          : Text
+    body             : Text
+    hash             : Text
+  deriving (Eq, Show)
+
+-- | @expected = None@: Go rejects the bytes.
+data VaaVector = VaaVector with
+    name     : Text
+    hexText  : Text
+    expected : Optional ExpectedVaa
+  deriving (Eq, Show)
+
+data ExpectedGovernance
+  = ExpectedContractUpgrade with chain : Int; newContract : Text
+  | ExpectedGuardianSetUpgrade with chain : Int; newIndex : Int; newKeys : [Text]
+  | ExpectedSetMessageFee with chain : Int; fee : Int
+  | ExpectedTransferFees with chain : Int; amount : Int; recipient : Text
+  deriving (Eq, Show)
+
+-- | @expected = None@: the packet must be rejected.
+data GovernanceVector = GovernanceVector with
+    name     : Text
+    hexText  : Text
+    expected : Optional ExpectedGovernance
+  deriving (Eq, Show)

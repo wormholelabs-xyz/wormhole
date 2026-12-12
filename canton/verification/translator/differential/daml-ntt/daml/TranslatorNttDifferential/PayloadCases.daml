@@ -1,0 +1,70 @@
+-- | NTT wire-codec and amount cases, run on the Daml Script IDE ledger.
+-- 'Differential/NttPayloads.lean' computes the same outcome lines through the generated Lean.
+module TranslatorNttDifferential.PayloadCases where
+
+import Daml.Script
+import Wormhole.Core.Bytes
+import Wormhole.Ntt.Amount
+import Wormhole.Ntt.Get (Get, runGet, wireAmountUint64Decimal)
+import Wormhole.Ntt.Payload
+
+data NttCaseKind
+  = NativeTokenTransferCase
+  | NttManagerMessageCase
+  | WormholeTransceiverMessageCase
+  | NttGovernanceCase
+  | TransceiverRegistrationCase
+  | TransceiverInitCase
+  | TrimAmountCase
+  deriving (Eq, Show)
+
+-- | @hexText@ feeds the codec cases; @rawAmount@, @fromDecimals@ and @wireDecimals@ feed 'TrimAmountCase'.
+data NttCase = NttCase with
+    kind         : NttCaseKind
+    hexText      : Text
+    rawAmount    : Int
+    fromDecimals : Int
+    wireDecimals : Int
+  deriving (Eq, Show)
+
+-- | @ok <re-encoded hex> <show of the decoded value>@, or @err <message>@.
+decodedOutcome : Show a => Get a -> (a -> Text) -> Text -> Text
+decodedOutcome decoder reencode hexText = case parseHexText hexText of
+  Left message -> "err " <> message
+  Right (buffer : HexBytes) -> case runGet decoder buffer of
+    Left message -> "err " <> message
+    Right decoded -> "ok " <> reencode decoded <> " " <> show decoded
+
+hexBytesText : HexBytes -> Text
+hexBytesText = hexTextOf
+
+messagePayloadText : MessagePayload -> Text
+messagePayloadText = hexTextOf
+
+trimOutcome : Int -> Int -> Int -> Text
+trimOutcome rawAmount fromDecimals wireDecimals =
+  let trimmed = trimToDecimals (intToDecimal rawAmount) fromDecimals wireDecimals
+  in "ok " <> show trimmed
+       <> " " <> show (wireAmountUint64Decimal trimmed.amount)
+       <> " " <> show (untrimToDecimals trimmed fromDecimals)
+       <> " " <> show (untrimToDecimal trimmed.amount trimmed.decimals fromDecimals)
+       <> " " <> show (trimmedToDecimal trimmed)
+
+nttCaseOutcome : NttCase -> Text
+nttCaseOutcome nttCase = case nttCase.kind of
+  NativeTokenTransferCase ->
+    decodedOutcome getNativeTokenTransfer (hexBytesText . encodeNativeTokenTransfer) nttCase.hexText
+  NttManagerMessageCase ->
+    decodedOutcome getNttManagerMessage (hexBytesText . encodeNttManagerMessage) nttCase.hexText
+  WormholeTransceiverMessageCase ->
+    decodedOutcome getWormholeTransceiverMessage (messagePayloadText . encodeWormholeTransceiverMessage) nttCase.hexText
+  NttGovernanceCase ->
+    decodedOutcome getNttGovernance (hexBytesText . nttGovernancePacketBytes) nttCase.hexText
+  TransceiverRegistrationCase ->
+    decodedOutcome getTransceiverRegistration (messagePayloadText . encodeTransceiverRegistration) nttCase.hexText
+  TransceiverInitCase ->
+    decodedOutcome getTransceiverInit (messagePayloadText . encodeTransceiverInit) nttCase.hexText
+  TrimAmountCase -> trimOutcome nttCase.rawAmount nttCase.fromDecimals nttCase.wireDecimals
+
+runNttCases : [NttCase] -> Script [Text]
+runNttCases nttCases = pure (map nttCaseOutcome nttCases)

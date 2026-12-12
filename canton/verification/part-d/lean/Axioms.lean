@@ -1,0 +1,23 @@
+import PartD
+
+#print axioms PartD.TrieNodeBounds.consume_keeps_wellFormed
+#print axioms PartD.TrieNodeBounds.consume_keeps_sizeBound
+#print axioms PartD.TrieNodeBounds.deepest_node_holds_at_most_sixteen
+#print axioms PartD.TrieNodeBounds.node_holds_at_most_190
+#print axioms PartD.TrieNodeBounds.node_stores_at_most_8192_nibbles
+#print axioms PartD.TrieNodeBounds.consume_writes_at_most_8192_nibbles
+#print axioms PartD.TrieNodeBounds.replay_trie_node_and_write_bounds
+#print axioms PartD.TrieNodeBounds.split_can_create_overfull_child
+#print axioms PartD.FeeConservation.nonpositive_fee_charge_moves_nothing
+#print axioms PartD.FeeConservation.positive_fee_charge_executes_allocation
+#print axioms PartD.FeeConservation.positive_fee_charge_conserves_value
+#print axioms PartD.FeeConservation.self_paid_fee_charge_moves_nothing
+#print axioms PartD.DisclosureHarmlessness.accepted_run_with_any_lookup_equals_run_on_active_contracts
+#print axioms PartD.DisclosureHarmlessness.forged_or_stale_read_is_rejected
+#print axioms PartD.DisclosureHarmlessness.disclosure_hypotheses_are_satisfiable
+#print axioms PartD.GuardianSetRotation.replaced_set_active_iff_within_one_day
+#print axioms PartD.GuardianSetRotation.upgrade_keeps_replaced_set_verifying_for_one_day
+#print axioms PartD.GuardianSetRotation.expired_set_verifies_no_vaa
+#print axioms PartD.GuardianSetRotation.governance_never_extends_an_expiry
+#print axioms PartD.GuardianSetRotation.governance_keeps_active_previous_set_within_three
+#print axioms PartD.GuardianSetRotation.upgrade_installs_set_active_at_every_time
