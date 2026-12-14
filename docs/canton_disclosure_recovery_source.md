@@ -59,7 +59,7 @@ Then it reads the contract by ID on its own participant.
   Thus a second guardian URL does not help.
 - Without a recovery source, the operator fix is to increase `--indexByteCapBytes`.
   Refer to `docs/canton_guardian_operations.md` Section 7.12.3 and Section 7.12.4.
-  During a rebuild, the memory need is up to 3 times the cap.
+  Plan for a peak memory of 8 times the cap during a rebuild and a snapshot comparison (Section 7.12.3 of the operations guide).
 
 ### 1.5 Measured size
 
