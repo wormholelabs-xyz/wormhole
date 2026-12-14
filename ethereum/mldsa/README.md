@@ -15,7 +15,9 @@ On-chain verification of `SchemeMLDSA44` signatures, as specified in [whitepaper
 | `src/MLDSA44Prepare.sol`          | The on-chain derivation of a prepared key from a 1,312-byte public key.                                     |
 | `src/MLDSA44PreparedKey.sol`      | The prepared key layout and shared constants.                                                               |
 | `vendor/fireblocks/`              | Third-party code, unmodified, including the verifier (see [Vendored code](#vendored-code)).                 |
+| `src/PreVerifiedSchemeVerifier.sol` | Proof of concept: a verifier that only accepts signatures pre-verified in earlier transactions (see [Pre-verification](#pre-verification-proof-of-concept)). |
 | `test/WormholeMLDSA44.t.sol`      | Tests against NIST, Wycheproof and Wormhole vectors.                                                        |
+| `test/PreVerifiedMLDSA44.t.sol`   | The same vectors through `PreVerifiedSchemeVerifier`, and its gas.                                          |
 | `test/fixtures/`                  | The test vectors and the script that builds them.                                                           |
 
 ## How it works
@@ -79,6 +81,31 @@ Verifying a VAA from a 19-Guardian set needs 13 `SchemeMLDSA44` signatures. Each
 | **Total**                                                                                            | **~16.8M–16.9M** |
 
 That is over the 16,777,216 (2²⁴) gas cap per transaction of EIP-7825, before any integrator logic, so a VAA v2 that must be verified with `SchemeMLDSA44` cannot be verified in a single transaction on Ethereum. The signature checks alone leave only ~0.62M under the cap. Chains with a higher per-transaction limit are less constrained.
+
+### Pre-verification (proof of concept)
+
+`PreVerifiedSchemeVerifier` splits a quorum's verification across transactions without any change to Core. It wraps another verifier (here the registry) and is named in its place in a `SetVerificationPolicy`:
+
+1. Anyone calls `preVerify(digest, commitments, signatures)`, in as many transactions as needed. It checks each signature with the wrapped verifier and records `(commitment, digest)` for each that is valid, skips any already recorded, and reverts if any is invalid.
+2. The VAA v2 then carries the 1-byte marker `0x00` in place of each `SchemeMLDSA44` signature. Core still checks guardian indices, quorum, guardian set expiry and the policy, and calls `verify` for each guardian. `verify` accepts only the marker, and only for a recorded `(commitment, digest)`; it never checks a full signature itself.
+
+The records are the verifier's own, so a policy that names a different verifier starts with none, and records are keyed by key commitment, so they carry across guardian sets that keep a key. The VAA's digest is unchanged, since signatures are not part of the body.
+
+Measured by `test_gasQuorum13` here (the ML-DSA-44 part, on the quorum vectors) and `testGas_Quorum13` in `forge-test/PreVerifiedSchemeVerifier.t.sol` (Core's part, with 19 Guardians and a 133-byte payload), with every account cold. Transaction figures add the base cost and the EIP-7623 calldata cost to the measured execution.
+
+| Path, quorum of 13 of 19                                   |  VAA bytes | Transactions | Gas to verify the VAA                    |
+| ---------------------------------------------------------- | ---------: | -----------: | ---------------------------------------- |
+| Today: VAA v1, secp256k1                                   |      1,048 |            1 | 0.17M (0.13M in `parseAndVerifyVM`)      |
+| VAA v2, 13 full `SchemeMLDSA44` signatures                 |     31,669 |            1 | ~17.3M: over the 16.78M cap              |
+| VAA v2, pre-verified                                       |        222 |            3 | 9.83M + 8.46M to pre-verify, then 0.16M  |
+| VAA v2, secp256k1 and pre-verified `SchemeMLDSA44` required |      1,086 |            3 | 9.83M + 8.46M to pre-verify, then 0.29M  |
+
+- **The VAA itself costs about what it does today.** With markers, `parseAndVerifyVM` takes 0.14M against 0.13M for a VAA v1, since Core reads 13 cold storage slots through the verifier where it would run 13 `ecrecover`s. Integrators keep calling `parseAndVerifyVM` in one transaction, as now.
+- **Pre-verifying costs about 7% more than verifying inline**, ~18.45M against ~17.3M in all, counting the transaction that verifies the VAA, because of the extra transactions, recording each signature (~22K) and handling the signatures twice. Each batch fits under the cap: 7 signatures take 9.83M and 6 take 8.46M, so a quorum needs two batches. An inline VAA does not fit at all.
+- **Inline verification breaks down** as 16.15M for the 13 ML-DSA-44 verifications, 0.63M for Core to parse and pass on 13 full-size signatures, and ~0.5M of calldata.
+- **The relayer pays for state.** Each pre-verified signature leaves a permanent record of one storage slot; Core cannot clear it, since `parseAndVerifyVM` is a `view` function and any number of integrators may verify the same VAA.
+
+Every signature in a block has the same length, so a VAA's `SchemeMLDSA44` block is either all markers or all full signatures. Core requires signatures of at least one byte, which is why the marker is one byte and not empty.
 
 ## Caveats
 

@@ -17,6 +17,8 @@ remappings = [
     'ds-test/=lib/forge-std/lib/ds-test/src/',
     'forge-std/=lib/forge-std/src/',
     'truffle/=node_modules/truffle/',
+    # As in mldsa/foundry.toml, so that tests here can build verifiers from mldsa/src
+    'wormhole-core/=contracts/',
 ]
 
 [fmt]
