@@ -47,16 +47,24 @@ func parseGuardianKeyScheme(flagValue string) (vaa.SchemeID, error) {
 	}
 }
 
+// checkKeygenFlagsForScheme rejects flags that do not apply to the scheme.
+func checkKeygenFlagsForScheme(scheme vaa.SchemeID, blockTypeChanged bool) error {
+	if scheme == vaa.SchemeMLDSA44 && blockTypeChanged {
+		return fmt.Errorf("--block-type applies to secp256k1 keys only")
+	}
+	return nil
+}
+
 // writeNewMLDSA44GuardianKey writes a random ML-DSA-44 key to keyPath and prints its public key and commitment.
 func writeNewMLDSA44GuardianKey(keyPath string, description string, publicOutput io.Writer) error {
 	seed := make([]byte, mldsa.PrivateKeySize)
+	defer clear(seed)
 	if _, err := rand.Read(seed); err != nil {
 		return fmt.Errorf("failed to generate seed: %w", err)
 	}
 	if err := guardiansigner.WriteMLDSA44Key(seed, description, keyPath, false); err != nil {
 		return fmt.Errorf("failed to write key: %w", err)
 	}
-	clear(seed)
 
 	signer, err := guardiansigner.NewMLDSA44FileSigner(false, keyPath)
 	if err != nil {
@@ -75,14 +83,14 @@ func runKeygen(cmd *cobra.Command, args []string) {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if err := checkKeygenFlagsForScheme(scheme, cmd.Flags().Changed("block-type")); err != nil {
+		log.Fatal(err)
+	}
 
 	log.Print("Creating new ", scheme, " key at ", args[0])
 
 	switch scheme {
 	case vaa.SchemeMLDSA44:
-		if cmd.Flags().Changed("block-type") {
-			log.Fatal("--block-type applies to secp256k1 keys only")
-		}
 		if err := writeNewMLDSA44GuardianKey(args[0], *keyDescription, os.Stdout); err != nil {
 			log.Fatal(err)
 		}

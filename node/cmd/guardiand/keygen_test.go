@@ -73,3 +73,10 @@ func TestWriteNewMLDSA44GuardianKeyMakesDistinctKeys(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, first.Commitment(), second.Commitment())
 }
+
+func TestCheckKeygenFlagsForScheme(t *testing.T) {
+	require.NoError(t, checkKeygenFlagsForScheme(vaa.SchemeSecp256k1, true))
+	require.NoError(t, checkKeygenFlagsForScheme(vaa.SchemeSecp256k1, false))
+	require.NoError(t, checkKeygenFlagsForScheme(vaa.SchemeMLDSA44, false))
+	require.Error(t, checkKeygenFlagsForScheme(vaa.SchemeMLDSA44, true))
+}
