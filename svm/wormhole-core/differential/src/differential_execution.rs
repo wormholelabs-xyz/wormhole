@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use mollusk_svm::{
     Mollusk,
-    program::{keyed_account_for_system_program, loader_keys::LOADER_V3},
+    program::{
+        keyed_account_for_bpf_loader_v3_program, keyed_account_for_system_program,
+        loader_keys::LOADER_V3,
+    },
     result::types::{TransactionProgramResult, TransactionResult},
 };
 use solana_account::Account;
@@ -166,7 +169,8 @@ impl DifferentialCore {
         referenced_addresses
             .into_iter()
             .filter(|address| {
-                *address != sysvar::instructions::ID && *address != self.core_program_id
+                *address != sysvar::instructions::ID
+                    && (*address != self.core_program_id || ledger.get(address).is_some())
             })
             .map(|address| {
                 let account = match address {
@@ -179,6 +183,7 @@ impl DifferentialCore {
                     address if address == system_program::ID => {
                         keyed_account_for_system_program().1
                     }
+                    address if address == LOADER_V3 => keyed_account_for_bpf_loader_v3_program().1,
                     address => ledger.get(&address).cloned().unwrap_or_default(),
                 };
                 (address, account)

@@ -55,6 +55,16 @@ fn elf64_file_length_bytes(elf_bytes: &[u8]) -> usize {
         + usize::from(section_header_entry_size) * usize::from(section_header_count)
 }
 
+pub fn is_sbpf_v3_elf(elf_bytes: &[u8]) -> bool {
+    const ELF64_FLAGS_OFFSET: usize = 0x30;
+    const SBPF_V3_FLAGS: u32 = 3;
+    u32::from_le_bytes(
+        elf_bytes[ELF64_FLAGS_OFFSET..ELF64_FLAGS_OFFSET + 4]
+            .try_into()
+            .expect("4 bytes"),
+    ) == SBPF_V3_FLAGS
+}
+
 fn mainnet_core_v0_elf_without_padding() -> Vec<u8> {
     let mut elf_bytes = read_mainnet_core_v0_elf();
     let elf_length_bytes = elf64_file_length_bytes(&elf_bytes);
