@@ -424,7 +424,7 @@ jobs:
             test_args: "--lib" # Skip doctests; anchor interfaces lack solana_program dependency
           - path: svm/wormhole-core/Cargo.toml
             args: "--workspace --locked"
-            test_args: "--lib" # Integration tests need the reference core binaries
+            test_args: ""
           # Token Metadata parser for SVM token bridge
           - path: solana/modules/token_bridge/token_metadata_parser/Cargo.toml
             args: "--workspace"
