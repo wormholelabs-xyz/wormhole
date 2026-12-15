@@ -12,14 +12,10 @@ import (
 	"math/big"
 	"math/rand"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/certusone/wormhole/node/pkg/guardiansigner"
-	"github.com/certusone/wormhole/node/pkg/watchers/evm/connectors"
 	"github.com/certusone/wormhole/node/pkg/watchers/interfaces"
 	"github.com/holiman/uint256"
 	"github.com/prometheus/client_golang/prometheus"
@@ -44,7 +40,6 @@ import (
 )
 
 const maxResetReleaseTimerDays = 90
-const ecdsaSignatureLength = 65
 
 var (
 	ErrNotaryNotEnabled = errors.New("notary is not enabled")
@@ -69,10 +64,6 @@ type nodePrivilegedService struct {
 	signedInC                 chan<- *gossipv1.SignedVAAWithQuorum
 	governor                  *governor.ChainGovernor
 	notary                    *notary.Notary
-	evmConnector              connectors.Connector
-	gsCache                   sync.Map
-	guardianSigner            guardiansigner.GuardianSigner
-	guardianAddress           ethcommon.Address
 	rpcMap                    map[string]string
 	reobservers               interfaces.Reobservers
 }
@@ -86,9 +77,6 @@ func NewPrivService(
 	signedInC chan<- *gossipv1.SignedVAAWithQuorum,
 	gov *governor.ChainGovernor,
 	notary *notary.Notary,
-	evmConnector connectors.Connector,
-	guardianSigner guardiansigner.GuardianSigner,
-	guardianAddress ethcommon.Address,
 	rpcMap map[string]string,
 	reobservers interfaces.Reobservers,
 
@@ -102,9 +90,6 @@ func NewPrivService(
 		signedInC:                 signedInC,
 		governor:                  gov,
 		notary:                    notary,
-		evmConnector:              evmConnector,
-		guardianSigner:            guardianSigner,
-		guardianAddress:           guardianAddress,
 		rpcMap:                    rpcMap,
 		reobservers:               reobservers,
 	}
@@ -326,6 +311,10 @@ func tokenBridgeSetPauserAddresses(req *nodev1.BridgeSetPauserAddresses, timesta
 	if err != nil {
 		return nil, err
 	}
+	freezer, err := decodePauserAddress("freezer", req.Freezer)
+	if err != nil {
+		return nil, err
+	}
 	unpauser, err := decodePauserAddress("unpauser", req.Unpauser)
 	if err != nil {
 		return nil, err
@@ -335,6 +324,7 @@ func tokenBridgeSetPauserAddresses(req *nodev1.BridgeSetPauserAddresses, timesta
 		Module:        req.Module,
 		TargetChainID: chainID,
 		Pauser:        pauser,
+		Freezer:       freezer,
 		Unpauser:      unpauser,
 	}.Serialize()
 	if err != nil {
@@ -344,8 +334,8 @@ func tokenBridgeSetPauserAddresses(req *nodev1.BridgeSetPauserAddresses, timesta
 	return vaa.CreateGovernanceVAA(timestamp, nonce, sequence, guardianSetIndex, body), nil
 }
 
-// decodePauserAddress decodes a hex pauser/unpauser address string. An empty
-// string decodes to an empty slice, which the serializer encodes as a
+// decodePauserAddress decodes a hex pauser/freezer/unpauser address string. An
+// empty string decodes to an empty slice, which the serializer encodes as a
 // zero-length address - i.e. the role being unassigned.
 func decodePauserAddress(field, s string) ([]byte, error) {
 	b, err := hex.DecodeString(s)
@@ -1058,7 +1048,7 @@ func (s *nodePrivilegedService) InjectGovernanceVAA(ctx context.Context, req *no
 
 		vaaInjectionsTotal.Inc()
 
-		s.injectC <- &common.MessagePublication{ // Note on channel capacity: Only blocks this command
+		s.injectC <- &common.MessagePublication{ //nolint:channelcheck // Only blocks this command
 			TxID:             ethcommon.Hash{}.Bytes(),
 			Timestamp:        v.Timestamp,
 			Nonce:            v.Nonce,
@@ -1160,7 +1150,7 @@ func (s *nodePrivilegedService) fetchMissing(
 			// Inject into the gossip signed VAA receive path.
 			// This has the same effect as if the VAA was received from the network
 			// (verifying signature, storing in local DB...).
-			s.signedInC <- &gossipv1.SignedVAAWithQuorum{ // Note on channel capacity: Only blocks this command
+			s.signedInC <- &gossipv1.SignedVAAWithQuorum{ //nolint:channelcheck // Only blocks this command
 				Vaa: vaaBytes,
 			}
 
@@ -1518,139 +1508,6 @@ func (s *nodePrivilegedService) PurgePythNetVaas(ctx context.Context, req *nodev
 	}, nil
 }
 
-func (s *nodePrivilegedService) SignExistingVAA(ctx context.Context, req *nodev1.SignExistingVAARequest) (*nodev1.SignExistingVAAResponse, error) {
-	v, err := vaa.Unmarshal(req.Vaa)
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal VAA: %w", err)
-	}
-
-	if req.NewGuardianSetIndex <= v.GuardianSetIndex {
-		return nil, errors.New("new guardian set index must be higher than provided VAA")
-	}
-
-	if s.evmConnector == nil {
-		return nil, errors.New("the node needs to have an Ethereum connection configured to sign existing VAAs")
-	}
-
-	var gs *common.GuardianSet
-	if cachedGs, exists := s.gsCache.Load(v.GuardianSetIndex); exists {
-		var ok bool
-		gs, ok = cachedGs.(*common.GuardianSet)
-		if !ok {
-			return nil, fmt.Errorf("internal error")
-		}
-	} else {
-		evmGs, gsErr := s.evmConnector.GetGuardianSet(ctx, v.GuardianSetIndex)
-		if gsErr != nil {
-			return nil, fmt.Errorf("failed to load guardian set [%d]: %w", v.GuardianSetIndex, gsErr)
-		}
-		gs = &common.GuardianSet{
-			Keys:  evmGs.Keys,
-			Index: v.GuardianSetIndex,
-		}
-		s.gsCache.Store(v.GuardianSetIndex, gs)
-	}
-
-	if slices.Index(gs.Keys, s.guardianAddress) != -1 {
-		return nil, fmt.Errorf("local guardian is already on the old set")
-	}
-
-	// Verify VAA
-	err = v.Verify(gs.Keys)
-	if err != nil {
-		return nil, fmt.Errorf("failed to verify existing VAA: %w", err)
-	}
-
-	if len(req.NewGuardianAddrs) > 255 {
-		return nil, errors.New("new guardian set has too many guardians")
-	}
-	newGS := make([]ethcommon.Address, len(req.NewGuardianAddrs))
-	for i, guardianString := range req.NewGuardianAddrs {
-		guardianAddress := ethcommon.HexToAddress(guardianString)
-		newGS[i] = guardianAddress
-	}
-
-	// Make sure there are no duplicates. Compact needs to take a sorted slice to remove all duplicates.
-	newGSSorted := slices.Clone(newGS)
-	slices.SortFunc(newGSSorted, func(a, b ethcommon.Address) int {
-		return bytes.Compare(a[:], b[:])
-	})
-	newGsLen := len(newGSSorted)
-	if len(slices.Compact(newGSSorted)) != newGsLen {
-		return nil, fmt.Errorf("duplicate guardians in the guardian set")
-	}
-
-	localGuardianIndex := slices.Index(newGS, s.guardianAddress)
-	if localGuardianIndex == -1 {
-		return nil, fmt.Errorf("local guardian is not a member of the new guardian set")
-	}
-
-	newVAA := &vaa.VAA{
-		Version: v.Version,
-		// Set the new guardian set index
-		GuardianSetIndex: req.NewGuardianSetIndex,
-		// Signatures will be repopulated
-		Signatures:       nil,
-		Timestamp:        v.Timestamp,
-		Nonce:            v.Nonce,
-		Sequence:         v.Sequence,
-		ConsistencyLevel: v.ConsistencyLevel,
-		EmitterChain:     v.EmitterChain,
-		EmitterAddress:   v.EmitterAddress,
-		Payload:          v.Payload,
-	}
-
-	// Copy original VAA signatures
-	for _, sig := range v.Signatures {
-		signerAddress := gs.Keys[sig.Index]
-		newIndex := slices.Index(newGS, signerAddress)
-		// Guardian is not part of the new set
-		if newIndex == -1 {
-			continue
-		}
-		newVAA.Signatures = append(newVAA.Signatures, &vaa.Signature{
-			Index:     uint8(newIndex), // #nosec G115 -- The length of newGS is constrained to a uint8 above
-			Signature: sig.Signature,
-		})
-	}
-
-	// Add our own signature only if the new guardian set would reach quorum
-	if vaa.CalculateQuorum(len(newGS)) > len(newVAA.Signatures)+1 {
-		return nil, errors.New("cannot reach quorum on new guardian set with the local signature")
-	}
-
-	// Add local signature
-	sig, err := s.guardianSigner.Sign(ctx, v.SigningDigest().Bytes())
-	if err != nil {
-		panic(err)
-	}
-
-	signature := [ecdsaSignatureLength]byte{}
-	copy(signature[:], sig)
-
-	newVAA.Signatures = append(newVAA.Signatures, &vaa.Signature{
-		Index:     uint8(localGuardianIndex), // #nosec G115 -- The length of newGS is constrained to a uint8 above
-		Signature: signature,
-	})
-
-	// Sort VAA signatures by guardian ID
-	slices.SortFunc(newVAA.Signatures, func(a, b *vaa.Signature) int {
-		if a.Index < b.Index {
-			return -1
-		} else if a.Index > b.Index {
-			return 1
-		}
-		return 0
-	})
-
-	newVAABytes, err := newVAA.Marshal()
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal new VAA: %w", err)
-	}
-
-	return &nodev1.SignExistingVAAResponse{Vaa: newVAABytes}, nil
-}
-
 func (s *nodePrivilegedService) DumpRPCs(ctx context.Context, req *nodev1.DumpRPCsRequest) (*nodev1.DumpRPCsResponse, error) {
 	return &nodev1.DumpRPCsResponse{
 		Response: s.rpcMap,
@@ -1662,18 +1519,15 @@ func (s *nodePrivilegedService) GetAndObserveMissingVAAs(ctx context.Context, re
 	url := req.GetUrl()
 	apiKey := req.GetApiKey()
 
-	// Create the body of the request
-	jsonBody := []byte(`{"apiKey": "` + apiKey + `"}`)
-	jsonBodyReader := bytes.NewReader(jsonBody)
-
-	// Create the actual request
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, url, jsonBodyReader)
+	// The API key identifies this Guardian to the endpoint, which returns the missing VAAs it is expected to observe.
+	// The request has no body.
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, url, http.NoBody)
 	if err != nil {
 		fmt.Printf("GetAndObserveMissingVAAs: could not create request: %s\n", err)
 		return nil, err
 	}
 
-	httpRequest.Header.Set("Content-Type", "application/json")
+	httpRequest.Header.Set("Authorization", "Bearer "+apiKey)
 
 	client := http.Client{
 		Timeout: 30 * time.Second,
@@ -1695,6 +1549,9 @@ func (s *nodePrivilegedService) GetAndObserveMissingVAAs(ctx context.Context, re
 		return nil, err
 	}
 	fmt.Printf("client: response body: %s\n", resBody)
+	if results.StatusCode < 200 || results.StatusCode > 299 {
+		return nil, fmt.Errorf("missing VAA endpoint returned %s: %s", results.Status, bytes.TrimSpace(resBody))
+	}
 	type MissingVAA struct {
 		Chain  int    `json:"chain"`
 		VaaKey string `json:"vaaKey"`
@@ -1755,6 +1612,8 @@ func (s *nodePrivilegedService) GetAndObserveMissingVAAs(ctx context.Context, re
 			continue
 		}
 		obsvReq.ChainId = uint32(missingVAA.Chain) // #nosec G115 -- This conversion is checked above
+		// Receiving guardians drop requests whose timestamp is more than 15 minutes from now (p2p.processSignedObservationRequest).
+		obsvReq.Timestamp = time.Now().UnixNano()
 		obsvReq.TxHash, err = hex.DecodeString(strings.TrimPrefix(missingVAA.Txhash, "0x"))
 		if err != nil {
 			obsvReq.TxHash, err = base58.Decode(missingVAA.Txhash)

@@ -23,11 +23,11 @@ import (
 	"github.com/certusone/wormhole/node/pkg/readiness"
 	"github.com/certusone/wormhole/node/pkg/supervisor"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/tidwall/gjson"
 	"github.com/wormhole-foundation/wormhole/sdk/vaa"
 	"go.uber.org/zap"
-	"nhooyr.io/websocket"
-	"nhooyr.io/websocket/wsjson"
 )
 
 // ReadLimitSize can be used to increase the read limit size on the listening connection. The default read limit size is not large enough,
@@ -148,7 +148,12 @@ func (e *Watcher) Run(ctx context.Context) error {
 		ContractAddress: e.contract,
 	})
 
-	errC := make(chan error)
+	// Buffer one error so a child runnable can report the first failure before
+	// Run reaches its final select. Without the buffer, a child runnable could
+	// fail before Run is ready to receive the error, potentially causing the
+	// runnable to exit without restarting.
+	errC := make(chan error, 1)
+
 	logger := supervisor.Logger(ctx)
 
 	logger.Info("Starting watcher",
@@ -221,7 +226,7 @@ func (e *Watcher) Run(ctx context.Context) error {
 				blocksBody, err := common.SafeRead(resp.Body)
 				if err != nil {
 					logger.Error("query latest block response read error", zap.String("network", e.networkName), zap.Error(err))
-					errC <- err // Note on channel capacity: The watcher will exit anyway
+					common.WriteToChannelWithoutBlocking(errC, err, "cosmwasm_errc")
 					resp.Body.Close()
 					continue
 				}
@@ -321,7 +326,7 @@ func (e *Watcher) Run(ctx context.Context) error {
 					p2p.DefaultRegistry.AddErrorCount(e.chainID, 1)
 					connectionErrors.WithLabelValues(e.networkName, "channel_read_error").Inc()
 					logger.Error("error reading channel", zap.String("network", e.networkName), zap.Error(err))
-					errC <- err // Note on channel capacity: The watcher will exit anyway
+					common.WriteToChannelWithoutBlocking(errC, err, "cosmwasm_errc")
 					return nil
 				}
 
@@ -580,9 +585,14 @@ func EventsToMessagePublications(contract string, txHash string, events []gjson.
 			logger.Error("sequence cannot be parsed as int", zap.String("network", networkName), zap.String("tx_hash", txHash), zap.String("value", sequence))
 			continue
 		}
+		timestamp, err := vaa.TimeFromUnix(blockTimeInt)
+		if err != nil {
+			logger.Error("blocktime is outside the supported VAA timestamp range", zap.String("network", networkName), zap.String("tx_hash", txHash), zap.String("value", blockTime), zap.Error(err))
+			continue
+		}
 		messagePublication := &common.MessagePublication{
 			TxID:             txHashValue.Bytes(),
-			Timestamp:        time.Unix(blockTimeInt, 0),
+			Timestamp:        timestamp,
 			Nonce:            uint32(nonceInt),
 			Sequence:         sequenceInt,
 			EmitterChain:     watcherChainID, // SECURITY: Must not be user controllable

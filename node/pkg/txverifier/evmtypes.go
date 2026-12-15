@@ -11,8 +11,10 @@ import (
 	"fmt"
 
 	"math/big"
+	"sync/atomic"
 	"time"
 
+	node_common "github.com/certusone/wormhole/node/pkg/common"
 	connectors "github.com/certusone/wormhole/node/pkg/watchers/evm/connectors"
 	"github.com/certusone/wormhole/node/pkg/watchers/evm/connectors/ethabi"
 	"github.com/ethereum/go-ethereum"
@@ -166,27 +168,27 @@ type TransferVerifier[E evmClient, C connector] struct {
 	client E
 	// Mapping to track the transactions that have been processed. Indexed by a log's txHash.
 	// An evaluation may contain multiple results, one for each relevant LogMessagePublished event.
-	evaluations map[common.Hash]*receiptEvaluation
+	evaluations *evaluationsLockedMap
 
 	// The last block number that the program has processed.
 	// Used to determine the size of historic receipts to keep in memory.
 	// Must increase monotonically.
-	lastBlockNumber uint64
+	lastBlockNumber atomic.Uint64
 
 	// The block height difference between the latest block and the oldest block to keep in memory.
 	pruneHeightDelta uint64
 
 	// Cached calls to `isWrapped()` on the token bridge.
-	isWrappedCache map[string]bool
+	isWrappedCache *lockedMap[string, bool]
 
 	// Cached calls to `chainId()` for wrapped asset contracts.
-	chainIdCache map[string]vaa.ChainID
+	chainIdCache *lockedMap[string, vaa.ChainID]
 
 	// Cached calls to `nativeContract()` for wrapped asset contracts.
-	nativeContractCache map[string]vaa.Address
+	nativeContractCache *lockedMap[string, vaa.Address]
 
 	// Cached calls to `decimals()` for token contracts (both wrapped and native).
-	decimalsCache map[common.Address]uint8
+	decimalsCache *lockedMap[common.Address, uint8]
 }
 
 func NewTransferVerifier(ctx context.Context, connector connectors.Connector, tvAddrs *TVAddresses, pruneHeightDelta uint64, logger *zap.Logger) (*TransferVerifier[*ethClient.Client, connectors.Connector], error) {
@@ -217,13 +219,13 @@ func NewTransferVerifier(ctx context.Context, connector connectors.Connector, tv
 		logger:              *logger,
 		evmConnector:        connector,
 		client:              connector.Client(),
-		evaluations:         make(map[common.Hash]*receiptEvaluation),
-		lastBlockNumber:     0,
+		evaluations:         NewEvaluationsLockedMap(),
+		lastBlockNumber:     atomic.Uint64{},
 		pruneHeightDelta:    pruneHeightDelta,
-		isWrappedCache:      make(map[string]bool),
-		chainIdCache:        make(map[string]vaa.ChainID),
-		nativeContractCache: make(map[string]vaa.Address),
-		decimalsCache:       make(map[common.Address]uint8),
+		isWrappedCache:      NewLockedMap[string, bool](),
+		chainIdCache:        NewLockedMap[string, vaa.ChainID](),
+		nativeContractCache: NewLockedMap[string, vaa.Address](),
+		decimalsCache:       NewLockedMap[common.Address, uint8](),
 	}, nil
 }
 
@@ -251,8 +253,10 @@ func NewSubscription(client *ethClient.Client, connector connectors.Connector) *
 		client:    client,
 		connector: connector,
 		logC:      make(chan *ethabi.AbiLogMessagePublished),
-		errC:      make(chan error),
-		quit:      make(chan struct{}),
+		// Buffer one subscription error so it can survive until the main loop is
+		// ready to receive it. Later errors are best-effort because Subscribe retries.
+		errC: make(chan error, 1),
+		quit: make(chan struct{}),
 	}
 }
 
@@ -275,8 +279,8 @@ func (s *Subscription) Subscribe(ctx context.Context) {
 				)
 
 				if err != nil {
-					s.errC <- fmt.Errorf("failed to subscribe to logs: %w", err) // Note on channel capacity: Will only block this subscriber routine
-					time.Sleep(RECONNECT_DELAY)                                  //nolint:forbidigo // TODO: This code should be refactored to not use time.Sleep; // Wait before retrying
+					node_common.WriteToChannelWithoutBlocking(s.errC, fmt.Errorf("failed to subscribe to logs: %w", err), "txverifier_errc")
+					time.Sleep(RECONNECT_DELAY) //nolint:forbidigo // TODO: This code should be refactored to not use time.Sleep; // Wait before retrying
 					continue
 				}
 
@@ -286,7 +290,7 @@ func (s *Subscription) Subscribe(ctx context.Context) {
 				err = s.handleSubscription(ctx, subscription)
 
 				if err != nil {
-					s.errC <- err               // Note on channel capacity: Will only block this subscriber routine
+					node_common.WriteToChannelWithoutBlocking(s.errC, err, "txverifier_errc")
 					time.Sleep(RECONNECT_DELAY) //nolint:forbidigo // TODO: This code should be refactored to not use time.Sleep; // Wait before retrying
 				}
 			}
@@ -819,7 +823,7 @@ func (tv *TransferVerifier[ethClient, Connector]) chainId(
 
 	// If the token address already exists in the wrappedCache mapping the
 	// cached value can be returned.
-	if chainId, exists := tv.chainIdCache[tokenAddressAsKey]; exists {
+	if chainId, exists := tv.chainIdCache.Get(tokenAddressAsKey); exists {
 		tv.logger.Debug("using cached chain ID", zap.String("tokenAddress", wrappedAddr.String()), zap.String("chainID", chainId.String()))
 		return chainId, nil
 	}
@@ -853,7 +857,7 @@ func (tv *TransferVerifier[ethClient, Connector]) chainId(
 		return vaa.ChainIDUnset, parseErr
 	}
 
-	tv.chainIdCache[tokenAddressAsKey] = chainID
+	tv.chainIdCache.Set(tokenAddressAsKey, chainID)
 
 	return chainID, nil
 }
@@ -875,7 +879,7 @@ func (tv *TransferVerifier[ethClient, Connector]) nativeContract(
 
 	// If the token address already exists in the wrappedCache mapping the
 	// cached value can be returned.
-	if originAddr, exists := tv.nativeContractCache[tokenAddressAsKey]; exists {
+	if originAddr, exists := tv.nativeContractCache.Get(tokenAddressAsKey); exists {
 		tv.logger.Debug("using cached origin address", zap.String("tokenAddress", wrappedAddr.String()), zap.String("originAddr", originAddr.String()))
 		return originAddr, nil
 	}
@@ -905,22 +909,14 @@ func (tv *TransferVerifier[ethClient, Connector]) nativeContract(
 		return ZERO_ADDRESS_VAA, errors.New(msg)
 	}
 
-	if bytes.Equal(result, ZERO_ADDRESS.Bytes()) {
-		msg := "nativeContract() returned the zero address"
-		tv.logger.Warn(msg,
-			zap.Int("len", len(result)),
-			zap.String("result", fmt.Sprintf("%x", result)))
-
-		return ZERO_ADDRESS_VAA, errors.New(msg)
-	}
-
+	// NOTE: origin addresses may in some cases be the zero address (ALGO native asset)
 	originAddr, convertErr := vaa.BytesToAddress(result)
 	if convertErr != nil {
 		return ZERO_ADDRESS_VAA, convertErr
 	}
 
 	// Insert into cache.
-	tv.nativeContractCache[tokenAddressAsKey] = originAddr
+	tv.nativeContractCache.Set(tokenAddressAsKey, originAddr)
 
 	return originAddr, nil
 }
@@ -936,7 +932,7 @@ func (tv *TransferVerifier[ethClient, Connector]) isWrappedAsset(
 
 	// If the token address already exists in the isWrappedCache mapping the
 	// cached value can be returned.
-	if wrapped, exists := tv.isWrappedCache[tokenAddressAsKey]; exists {
+	if wrapped, exists := tv.isWrappedCache.Get(tokenAddressAsKey); exists {
 		tv.logger.Debug("asset found in isWrapped cache, returning")
 		return wrapped, nil
 	}
@@ -954,7 +950,6 @@ func (tv *TransferVerifier[ethClient, Connector]) isWrappedAsset(
 	tv.logger.Debug("calling isWrappedAsset()", zap.String("tokenAddress", addr.String()))
 
 	result, err := tv.client.CallContract(ctx, evmCallMsg, nil)
-
 	if err != nil {
 		tv.logger.Warn("isWrappedAsset() call error", zap.Error(err))
 		return false, err
@@ -968,7 +963,7 @@ func (tv *TransferVerifier[ethClient, Connector]) isWrappedAsset(
 	// equal to EVM_WORD_LENGTH. Grab the last byte.
 	wrapped := result[EVM_WORD_LENGTH-1] == 1
 
-	tv.isWrappedCache[tokenAddressAsKey] = wrapped
+	tv.isWrappedCache.Set(tokenAddressAsKey, wrapped)
 	tv.logger.Debug("isWrappedAsset result", zap.Bool("isWrapped", wrapped), zap.String("result bytes", fmt.Sprintf("%x", result)))
 
 	return wrapped, nil
@@ -1030,6 +1025,9 @@ func (i InvalidLogError) Error() string {
 // validate() ensures a TransferLog is well-formed. This means that its fields
 // are not nil and in most cases are not equal to the zero-value for the
 // field's type.
+//
+// NOTE: origin addresses may in some cases be the zero address (the native ALGO
+// asset on Algorand is asset ID 0), so a zero origin address is not rejected here.
 func validate[L TransferLog](tLog TransferLog) error {
 
 	// Generic validation for all TransferLogs
@@ -1047,10 +1045,6 @@ func validate[L TransferLog](tLog TransferLog) error {
 
 	if tLog.TransferAmount().Sign() == -1 {
 		return &InvalidLogError{Msg: "transfer amount is negative"}
-	}
-
-	if Cmp(tLog.OriginAddress(), ZERO_ADDRESS_VAA) == 0 {
-		return &InvalidLogError{Msg: "originAddress is the zero address"}
 	}
 
 	switch log := tLog.(type) {
@@ -1107,6 +1101,8 @@ func validate[L TransferLog](tLog TransferLog) error {
 }
 
 // getDecimals() is equivalent to calling decimals() on a contract that follows the ERC20 standard.
+// Returns the number of decimals for the given ERC20 token. The eth_call is made at the RPC
+// node's default block (latest).
 func (tv *TransferVerifier[evmClient, connector]) getDecimals(
 	tokenAddress common.Address,
 ) (decimals uint8, err error) {
@@ -1118,9 +1114,9 @@ func (tv *TransferVerifier[evmClient, connector]) getDecimals(
 	}
 
 	// First check if this token's decimals is stored in cache
-	if _, exists := tv.decimalsCache[tokenAddress]; exists {
+	if cachedValue, exists := tv.decimalsCache.Get(tokenAddress); exists {
 		tv.logger.Debug("asset decimals found in cache, returning")
-		return tv.decimalsCache[tokenAddress], nil
+		return cachedValue, nil
 	}
 
 	// If the decimals aren't cached, perform an eth_call lookup for the decimals
@@ -1131,6 +1127,7 @@ func (tv *TransferVerifier[evmClient, connector]) getDecimals(
 	}
 
 	result, err := tv.client.CallContract(ctx, evmCallMsg, nil)
+
 	if err != nil {
 		tv.logger.Warn("error from getDecimals() for token",
 			zap.String("tokenAddress", tokenAddress.String()),
@@ -1152,7 +1149,7 @@ func (tv *TransferVerifier[evmClient, connector]) getDecimals(
 	decimals = result[EVM_WORD_LENGTH-1]
 
 	// Add the decimal value to the cache
-	tv.decimalsCache[tokenAddress] = decimals
+	tv.decimalsCache.Set(tokenAddress, decimals)
 	tv.logger.Debug("adding new token's decimals to cache",
 		zap.String("tokenAddress", tokenAddress.String()),
 		zap.Uint8("tokenDecimals", decimals))

@@ -60,6 +60,8 @@ func (c ChainID) String() string {
 		return "sei"
 	case ChainIDRootstock:
 		return "rootstock"
+	case ChainIDXLayer:
+		return "xlayer"
 	case ChainIDLinea:
 		return "linea"
 	case ChainIDBerachain:
@@ -126,6 +128,12 @@ func (c ChainID) String() string {
 		return "tron"
 	case ChainIDArc:
 		return "arc"
+	case ChainIDRobinhoodChain:
+		return "robinhoodchain"
+	case ChainIDHydration:
+		return "hydration"
+	case ChainIDElysium:
+		return "elysium"
 	case ChainIDWormchain:
 		return "wormchain"
 	case ChainIDCosmoshub:
@@ -222,6 +230,8 @@ func ChainIDFromString(s string) (ChainID, error) {
 		return ChainIDSei, nil
 	case "rootstock":
 		return ChainIDRootstock, nil
+	case "xlayer":
+		return ChainIDXLayer, nil
 	case "linea":
 		return ChainIDLinea, nil
 	case "berachain":
@@ -288,6 +298,12 @@ func ChainIDFromString(s string) (ChainID, error) {
 		return ChainIDTron, nil
 	case "arc":
 		return ChainIDArc, nil
+	case "robinhoodchain":
+		return ChainIDRobinhoodChain, nil
+	case "hydration":
+		return ChainIDHydration, nil
+	case "elysium":
+		return ChainIDElysium, nil
 	case "wormchain":
 		return ChainIDWormchain, nil
 	case "cosmoshub":
@@ -358,6 +374,7 @@ func GetAllNetworkIDs() []ChainID {
 		ChainIDFileCoin,
 		ChainIDSei,
 		ChainIDRootstock,
+		ChainIDXLayer,
 		ChainIDLinea,
 		ChainIDBerachain,
 		ChainIDSeiEVM,
@@ -391,6 +408,9 @@ func GetAllNetworkIDs() []ChainID {
 		ChainIDNexus,
 		ChainIDTron,
 		ChainIDArc,
+		ChainIDRobinhoodChain,
+		ChainIDHydration,
+		ChainIDElysium,
 		ChainIDWormchain,
 		ChainIDCosmoshub,
 		ChainIDEvmos,

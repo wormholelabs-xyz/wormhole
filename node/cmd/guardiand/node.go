@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/certusone/wormhole/node/pkg/accountant"
 	"github.com/certusone/wormhole/node/pkg/guardiansigner"
 	"github.com/certusone/wormhole/node/pkg/watchers"
 	"github.com/certusone/wormhole/node/pkg/watchers/ibc"
@@ -129,11 +130,12 @@ var (
 	ibcBlockHeightURL *string
 	ibcContract       *string
 
-	accountantContract      *string
-	accountantWS            *string
-	accountantCheckEnabled  *bool
-	accountantKeyPath       *string
-	accountantKeyPassPhrase *string
+	accountantContract                   *string
+	accountantWS                         *string
+	accountantCheckEnabled               *bool
+	accountantKeyPath                    *string
+	accountantKeyPassPhrase              *string
+	accountantSubmitObservationBatchSize *int
 
 	accountantNttContract      *string
 	accountantNttKeyPath       *string
@@ -170,6 +172,9 @@ var (
 
 	baseRPC      *string
 	baseContract *string
+
+	xlayerRPC      *string
+	xlayerContract *string
 
 	lineaRPC      *string
 	lineaContract *string
@@ -238,6 +243,15 @@ var (
 	arcRPC      *string
 	arcContract *string
 
+	hydrationRPC      *string
+	hydrationContract *string
+
+	robinhoodChainRPC      *string
+	robinhoodChainContract *string
+
+	elysiumRPC      *string
+	elysiumContract *string
+
 	sepoliaRPC      *string
 	sepoliaContract *string
 
@@ -280,8 +294,9 @@ var (
 	// Loki cloud logging parameters
 	telemetryLokiURL *string
 
-	// Prometheus remote write URL
-	promRemoteURL *string
+	// Prometheus remote write URL and push interval
+	promRemoteURL      *string
+	promRemoteInterval *time.Duration
 
 	chainGovernorEnabled      *bool
 	governorFlowCancelEnabled *bool
@@ -404,6 +419,7 @@ func init() {
 	accountantKeyPath = NodeCmd.Flags().String("accountantKeyPath", "", "path to accountant private key for signing transactions")
 	accountantKeyPassPhrase = NodeCmd.Flags().String("accountantKeyPassPhrase", "", "pass phrase used to unarmor the accountant key file")
 	accountantCheckEnabled = NodeCmd.Flags().Bool("accountantCheckEnabled", false, "Should accountant be enforced on transfers")
+	accountantSubmitObservationBatchSize = NodeCmd.Flags().Int("accountantSubmitObservationBatchSize", accountant.DefaultSubmitObservationBatchSize, "maximum number of observations to submit to the accountant contract in one transaction")
 
 	accountantNttContract = NodeCmd.Flags().String("accountantNttContract", "", "Address of the NTT accountant smart contract on wormchain")
 	accountantNttKeyPath = NodeCmd.Flags().String("accountantNttKeyPath", "", "path to NTT accountant private key for signing transactions")
@@ -453,6 +469,9 @@ func init() {
 
 	baseRPC = node.RegisterFlagWithValidationOrFail(NodeCmd, "baseRPC", "Base RPC URL", "ws://eth-devnet:8545", []string{"ws", "wss"})
 	baseContract = NodeCmd.Flags().String("baseContract", "", "Base contract address")
+
+	xlayerRPC = node.RegisterFlagWithValidationOrFail(NodeCmd, "xlayerRPC", "XLayer RPC URL", "ws://eth-devnet:8545", []string{"ws", "wss"})
+	xlayerContract = NodeCmd.Flags().String("xlayerContract", "", "XLayer contract address")
 
 	inkRPC = node.RegisterFlagWithValidationOrFail(NodeCmd, "inkRPC", "Ink RPC URL", "ws://eth-devnet:8545", []string{"ws", "wss"})
 	inkContract = NodeCmd.Flags().String("inkContract", "", "Ink contract address")
@@ -509,6 +528,15 @@ func init() {
 	arcRPC = node.RegisterFlagWithValidationOrFail(NodeCmd, "arcRPC", "Arc RPC URL", "http://eth-devnet:8545", []string{"http", "https", "ws", "wss"})
 	arcContract = NodeCmd.Flags().String("arcContract", "", "Arc contract address")
 
+	hydrationRPC = node.RegisterFlagWithValidationOrFail(NodeCmd, "hydrationRPC", "Hydration RPC URL", "http://eth-devnet:8545", []string{"http", "https", "ws", "wss"})
+	hydrationContract = NodeCmd.Flags().String("hydrationContract", "", "Hydration contract address")
+
+	robinhoodChainRPC = node.RegisterFlagWithValidationOrFail(NodeCmd, "robinhoodChainRPC", "Robinhood Chain RPC URL", "http://eth-devnet:8545", []string{"http", "https", "ws", "wss"})
+	robinhoodChainContract = NodeCmd.Flags().String("robinhoodChainContract", "", "Robinhood Chain contract address")
+
+	elysiumRPC = node.RegisterFlagWithValidationOrFail(NodeCmd, "elysiumRPC", "Elysium RPC URL", "http://eth-devnet:8545", []string{"http", "https", "ws", "wss"})
+	elysiumContract = NodeCmd.Flags().String("elysiumContract", "", "Elysium contract address")
+
 	arbitrumSepoliaRPC = node.RegisterFlagWithValidationOrFail(NodeCmd, "arbitrumSepoliaRPC", "Arbitrum on Sepolia RPC URL", "ws://eth-devnet:8545", []string{"ws", "wss"})
 	arbitrumSepoliaContract = NodeCmd.Flags().String("arbitrumSepoliaContract", "", "Arbitrum on Sepolia contract address")
 
@@ -547,6 +575,7 @@ func init() {
 	telemetryLokiURL = NodeCmd.Flags().String("telemetryLokiURL", "", "Loki cloud logging URL")
 
 	promRemoteURL = NodeCmd.Flags().String("promRemoteURL", "", "Prometheus remote write URL (Grafana)")
+	promRemoteInterval = NodeCmd.Flags().Duration("promRemoteInterval", minPromRemoteInterval, "Interval between Prometheus remote write pushes (minimum and default 15s, e.g. 1m)")
 
 	chainGovernorEnabled = NodeCmd.Flags().Bool("chainGovernorEnabled", false, "Run the chain governor")
 	governorFlowCancelEnabled = NodeCmd.Flags().Bool("governorFlowCancelEnabled", false, "Enable flow cancel on the governor")
@@ -582,6 +611,10 @@ var (
 )
 
 const envPrefix = "GUARDIAND"
+
+// minPromRemoteInterval is the default and the shortest allowed --promRemoteInterval. Each push
+// gathers and sends the whole metrics registry, so the interval may only be lengthened.
+const minPromRemoteInterval = 15 * time.Second
 
 // "Why would anyone do this?" are famous last words.
 //
@@ -903,6 +936,7 @@ func runNode(cmd *cobra.Command, args []string) {
 	*arbitrumContract = checkEvmArgs(logger, *arbitrumRPC, *arbitrumContract, vaa.ChainIDArbitrum)
 	*optimismContract = checkEvmArgs(logger, *optimismRPC, *optimismContract, vaa.ChainIDOptimism)
 	*baseContract = checkEvmArgs(logger, *baseRPC, *baseContract, vaa.ChainIDBase)
+	*xlayerContract = checkEvmArgs(logger, *xlayerRPC, *xlayerContract, vaa.ChainIDXLayer)
 	*lineaContract = checkEvmArgs(logger, *lineaRPC, *lineaContract, vaa.ChainIDLinea)
 	*berachainContract = checkEvmArgs(logger, *berachainRPC, *berachainContract, vaa.ChainIDBerachain)
 	*unichainContract = checkEvmArgs(logger, *unichainRPC, *unichainContract, vaa.ChainIDUnichain)
@@ -921,6 +955,7 @@ func runNode(cmd *cobra.Command, args []string) {
 	*megaEthContract = checkEvmArgs(logger, *megaEthRPC, *megaEthContract, vaa.ChainIDMegaETH)
 	*zeroGravityContract = checkEvmArgs(logger, *zeroGravityRPC, *zeroGravityContract, vaa.ChainIDZeroGravity)
 	*tronContract = checkEvmArgs(logger, *tronRPC, *tronContract, vaa.ChainIDTron)
+	*elysiumContract = checkEvmArgs(logger, *elysiumRPC, *elysiumContract, vaa.ChainIDElysium)
 
 	// These chains will only ever be testnet / devnet.
 	*sepoliaContract = checkEvmArgs(logger, *sepoliaRPC, *sepoliaContract, vaa.ChainIDSepolia)
@@ -933,6 +968,8 @@ func runNode(cmd *cobra.Command, args []string) {
 	*tempoContract = checkEvmArgs(logger, *tempoRPC, *tempoContract, vaa.ChainIDTempo)
 	*nexusContract = checkEvmArgs(logger, *nexusRPC, *nexusContract, vaa.ChainIDNexus)
 	*arcContract = checkEvmArgs(logger, *arcRPC, *arcContract, vaa.ChainIDArc)
+	*hydrationContract = checkEvmArgs(logger, *hydrationRPC, *hydrationContract, vaa.ChainIDHydration)
+	*robinhoodChainContract = checkEvmArgs(logger, *robinhoodChainRPC, *robinhoodChainContract, vaa.ChainIDRobinhoodChain)
 
 	if !argsConsistent([]string{*solanaContract, *solanaRPC}) {
 		logger.Fatal("Both --solanaContract and --solanaRPC must be set or both unset")
@@ -1089,6 +1126,7 @@ func runNode(cmd *cobra.Command, args []string) {
 	rpcMap["seiWS"] = *seiWS
 	rpcMap["seiLCD"] = *seiLCD
 	// ChainIDRootstock is not supported in the guardian.
+	rpcMap["xlayerRPC"] = *xlayerRPC
 	rpcMap["lineaRPC"] = *lineaRPC
 	rpcMap["berachainRPC"] = *berachainRPC
 	rpcMap["seiEvmRPC"] = *seiEvmRPC
@@ -1267,7 +1305,26 @@ func runNode(cmd *cobra.Command, args []string) {
 		}
 	}
 	usingPromRemoteWrite := *promRemoteURL != ""
+	// Metrics are expected alongside Loki logs outside devnet. For now a missing URL only warns;
+	// a future release will make it fatal, and --disableTelemetry will then disable metrics too.
+	if env != common.UnsafeDevNet {
+		if !*disableTelemetry && !usingPromRemoteWrite {
+			logger.Warn("--promRemoteURL is not set. A future release will require it, like --telemetryLokiURL, unless --disableTelemetry is set. Contact the Wormhole Foundation for a URL.")
+		}
+		if *disableTelemetry && usingPromRemoteWrite {
+			logger.Warn("--disableTelemetry does not disable metrics yet, so metrics are still pushed to --promRemoteURL. A future release will stop pushing metrics when --disableTelemetry is set.")
+		}
+		if *disableTelemetry && usingLoki {
+			logger.Warn("--telemetryLokiURL is ignored because --disableTelemetry is set, so no logs are sent")
+		}
+	}
+	// Publish which telemetry is configured (never the URLs, which carry credentials).
+	featureFlags = append(featureFlags, telemetryFeature(!*disableTelemetry && usingLoki, usingPromRemoteWrite))
 	if usingPromRemoteWrite {
+		if *promRemoteInterval < minPromRemoteInterval {
+			logger.Fatal("--promRemoteInterval must be at least 15s", zap.Duration("promRemoteInterval", *promRemoteInterval))
+		}
+
 		var info promremotew.PromTelemetryInfo
 		info.PromRemoteURL = *promRemoteURL
 		info.Labels = map[string]string{
@@ -1279,9 +1336,10 @@ func runNode(cmd *cobra.Command, args []string) {
 		}
 
 		promLogger := logger.With(zap.String("component", "prometheus_scraper"))
+		promLogger.Info("Pushing metrics with Prometheus remote write", zap.Duration("interval", *promRemoteInterval))
 		errC := make(chan error)
 		common.StartRunnable(rootCtx, errC, false, "prometheus_scraper", func(ctx context.Context) error {
-			t := time.NewTicker(15 * time.Second)
+			t := time.NewTicker(*promRemoteInterval)
 
 			for {
 				select {
@@ -1432,6 +1490,19 @@ func runNode(cmd *cobra.Command, args []string) {
 			Contract:          *baseContract,
 			CcqBackfillCache:  *ccqBackfillCache,
 			TxVerifierEnabled: slices.Contains(txVerifierChains, vaa.ChainIDBase),
+		}
+
+		watcherConfigs = append(watcherConfigs, wc)
+	}
+
+	if shouldStart(xlayerRPC) {
+		wc := &evm.WatcherConfig{
+			NetworkID:         "xlayer",
+			ChainID:           vaa.ChainIDXLayer,
+			Rpc:               *xlayerRPC,
+			Contract:          *xlayerContract,
+			CcqBackfillCache:  *ccqBackfillCache,
+			TxVerifierEnabled: slices.Contains(txVerifierChains, vaa.ChainIDXLayer),
 		}
 
 		watcherConfigs = append(watcherConfigs, wc)
@@ -1680,6 +1751,39 @@ func runNode(cmd *cobra.Command, args []string) {
 			ChainID:          vaa.ChainIDArc,
 			Rpc:              *arcRPC,
 			Contract:         *arcContract,
+			CcqBackfillCache: *ccqBackfillCache,
+		}
+		watcherConfigs = append(watcherConfigs, wc)
+	}
+
+	if shouldStart(hydrationRPC) {
+		wc := &evm.WatcherConfig{
+			NetworkID:        "hydration",
+			ChainID:          vaa.ChainIDHydration,
+			Rpc:              *hydrationRPC,
+			Contract:         *hydrationContract,
+			CcqBackfillCache: *ccqBackfillCache,
+		}
+		watcherConfigs = append(watcherConfigs, wc)
+	}
+
+	if shouldStart(robinhoodChainRPC) {
+		wc := &evm.WatcherConfig{
+			NetworkID:        "robinhoodchain",
+			ChainID:          vaa.ChainIDRobinhoodChain,
+			Rpc:              *robinhoodChainRPC,
+			Contract:         *robinhoodChainContract,
+			CcqBackfillCache: *ccqBackfillCache,
+		}
+		watcherConfigs = append(watcherConfigs, wc)
+	}
+
+	if shouldStart(elysiumRPC) {
+		wc := &evm.WatcherConfig{
+			NetworkID:        "elysium",
+			ChainID:          vaa.ChainIDElysium,
+			Rpc:              *elysiumRPC,
+			Contract:         *elysiumContract,
 			CcqBackfillCache: *ccqBackfillCache,
 		}
 		watcherConfigs = append(watcherConfigs, wc)
@@ -2055,13 +2159,13 @@ func runNode(cmd *cobra.Command, args []string) {
 	guardianOptions := []*node.GuardianOption{
 		node.GuardianOptionDatabase(db),
 		node.GuardianOptionWatchers(watcherConfigs, ibcWatcherConfig),
-		node.GuardianOptionAccountant(*accountantWS, *accountantContract, *accountantCheckEnabled, accountantWormchainConn, *accountantNttContract, accountantNttWormchainConn),
+		node.GuardianOptionAccountant(*accountantWS, *accountantContract, *accountantCheckEnabled, accountantWormchainConn, *accountantNttContract, accountantNttWormchainConn, *accountantSubmitObservationBatchSize),
 		node.GuardianOptionGovernor(*chainGovernorEnabled, *governorFlowCancelEnabled, *coinGeckoApiKey),
 		node.GuardianOptionNotary(*notaryEnabled),
 		node.GuardianOptionManagerService(*managerServiceEnabled, managerSigners, *ethRPC),
 		node.GuardianOptionGatewayRelayer(*gatewayRelayerContract, gatewayRelayerWormchainConn),
 		node.GuardianOptionQueryHandler(*ccqEnabled, *ccqAllowedRequesters),
-		node.GuardianOptionAdminService(*adminSocketPath, ethRPC, ethContract, rpcMap),
+		node.GuardianOptionAdminService(*adminSocketPath, rpcMap),
 		node.GuardianOptionStatusServer(*statusAddr),
 		node.GuardianOptionAlternatePublisher(guardianAddrAsBytes, *additionalPublishers),
 		node.GuardianOptionProcessor(*p2pNetworkID, *ethDelegatedGuardiansContract != ""),
@@ -2156,4 +2260,19 @@ func argsConsistent(args []string) bool {
 	}
 
 	return true
+}
+
+// telemetryFeature is the heartbeat feature flag naming the telemetry this node sends:
+// "telemetry:logs|metrics", "telemetry:logs", "telemetry:metrics" or "telemetry:none".
+func telemetryFeature(logs, metrics bool) string {
+	switch {
+	case logs && metrics:
+		return "telemetry:logs|metrics"
+	case logs:
+		return "telemetry:logs"
+	case metrics:
+		return "telemetry:metrics"
+	default:
+		return "telemetry:none"
+	}
 }

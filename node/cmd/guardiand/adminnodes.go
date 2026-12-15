@@ -110,6 +110,7 @@ func runListNodes(cmd *cobra.Command, args []string) {
 		// Filecoin is not supported in the guardian.
 		{"Sei", vaa.ChainIDSei},
 		// Rootstock is not supported in the guardian.
+		{"XLayer", vaa.ChainIDXLayer},
 		{"Linea", vaa.ChainIDLinea},
 		{"Berachain", vaa.ChainIDBerachain},
 		{"SeiEVM", vaa.ChainIDSeiEVM},
@@ -134,6 +135,9 @@ func runListNodes(cmd *cobra.Command, args []string) {
 		{"Nexus", vaa.ChainIDNexus},
 		{"Tron", vaa.ChainIDTron},
 		{"Arc", vaa.ChainIDArc},
+		{"RobinhoodChain", vaa.ChainIDRobinhoodChain},
+		{"Hydration", vaa.ChainIDHydration},
+		{"Elysium", vaa.ChainIDElysium},
 		// The IBC chains (4000 range) are not included here.
 		{"Sepolia", vaa.ChainIDSepolia},
 		{"ArbitrumSepolia", vaa.ChainIDArbitrumSepolia},

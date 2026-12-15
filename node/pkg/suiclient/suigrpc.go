@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	pb "github.com/block-vision/sui-go-sdk/pb/sui/rpc/v2"
+	pb "github.com/blockvisionhq/sui-go-sdk/pb/sui/rpc/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"go.uber.org/zap"
@@ -23,6 +23,11 @@ var suiGrpcNilResponses = promauto.NewCounter(
 		Name: "wormhole_sui_grpc_nil_responses_total",
 		Help: "Total number of nil checkpoint responses received from the Sui gRPC subscription stream",
 	})
+
+// suiGrpcMaxReceiveMessageSize raises grpc-go's 4 MiB default so most normal checkpoints
+// fit. A large enough checkpoint will still be dropped, and the Guardian will
+// skip the messages in it.
+const suiGrpcMaxReceiveMessageSize = 32 * 1024 * 1024
 
 type GrpcLedgerServiceClientInterface interface {
 	GetObject(ctx context.Context, req *pb.GetObjectRequest) (*pb.GetObjectResponse, error)
@@ -168,6 +173,14 @@ func (s *SuiGrpcClient) GetTransaction(ctx context.Context, digest string, field
 		return SuiTransaction{}, fmt.Errorf("sui gRPC GetTransaction: transaction did not execute successfully (or its execution status is missing) for digest=%s", digest)
 	}
 
+	// Ensure the returned transaction digest matches the requested digest. Note that not all callsites are interested in this check,
+	// so it's only performed if the caller requested the digest field.
+	if slices.Contains(fields, TransactionFieldDigest) {
+		if resp.Transaction.Digest == nil || *resp.Transaction.Digest != digest {
+			return SuiTransaction{}, fmt.Errorf("sui gRPC GetTransaction: returned transaction digest does not match requested digest for digest=%s", digest)
+		}
+	}
+
 	return grpcExecutedTransactionToSuiTransaction(resp.Transaction), nil
 }
 
@@ -258,7 +271,7 @@ func (s *SuiGrpcClient) SubscribeToTransactionEvents(ctx context.Context, eventT
 				}
 
 				// An RPC communication error occurred. Note that this terminates the goroutine.
-				errorChannel <- err
+				errorChannel <- err //nolint:channelcheck // A single write occurs and then exits. Because it's buffered above, this is safe.
 				return
 			}
 
@@ -323,7 +336,7 @@ func (s *SuiGrpcClient) SubscribeToTransactionEvents(ctx context.Context, eventT
 					// Writing to eventWriteChannel could be blocking if there are no readers. Use a select to include
 					// a simultaneous check to bail out if the context is cancelled.
 					select {
-					case eventWriteChannel <- SuiTransactionEvent{TxDigest: txDigest, Event: *suiEvent}:
+					case eventWriteChannel <- SuiTransactionEvent{TxDigest: txDigest, Event: *suiEvent}: //nolint:channelcheck // Don't want to drop RPC events. Continuous producer should block when the consumer isn't able to handle more.
 					case <-ctx.Done():
 						return
 					}
@@ -359,8 +372,12 @@ func NewSuiGrpcClient(rpcURL string, logger *zap.Logger, extraOpts ...grpc.DialO
 	creds := credentials.NewTLS(&tls.Config{
 		MinVersion: tls.VersionTLS12,
 	})
-	opts := make([]grpc.DialOption, 0, 1+len(extraOpts))
-	opts = append(opts, grpc.WithTransportCredentials(creds))
+	defaultOpts := []grpc.DialOption{
+		grpc.WithTransportCredentials(creds),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(suiGrpcMaxReceiveMessageSize)),
+	}
+	opts := make([]grpc.DialOption, 0, len(defaultOpts)+len(extraOpts))
+	opts = append(opts, defaultOpts...)
 	opts = append(opts, extraOpts...)
 
 	conn, err := grpc.NewClient(rpcURL, opts...)

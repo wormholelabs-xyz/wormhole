@@ -119,6 +119,7 @@ var perChainConfig = map[vaa.ChainID]PerChainConfig{
 	vaa.ChainIDArbitrum:        {NumWorkers: 5, TimestampCacheSupported: true},
 	vaa.ChainIDOptimism:        {NumWorkers: 5, TimestampCacheSupported: true},
 	vaa.ChainIDBase:            {NumWorkers: 5, TimestampCacheSupported: true},
+	vaa.ChainIDXLayer:          {NumWorkers: 1, TimestampCacheSupported: true},
 	vaa.ChainIDLinea:           {NumWorkers: 1, TimestampCacheSupported: true},
 	vaa.ChainIDBerachain:       {NumWorkers: 1, TimestampCacheSupported: true},
 	vaa.ChainIDUnichain:        {NumWorkers: 1, TimestampCacheSupported: true},
@@ -148,6 +149,9 @@ var perChainConfig = map[vaa.ChainID]PerChainConfig{
 	vaa.ChainIDNexus:           {NumWorkers: 1, TimestampCacheSupported: true},
 	vaa.ChainIDTron:            {NumWorkers: 1, TimestampCacheSupported: true},
 	vaa.ChainIDArc:             {NumWorkers: 1, TimestampCacheSupported: true},
+	vaa.ChainIDHydration:       {NumWorkers: 1, TimestampCacheSupported: true},
+	vaa.ChainIDRobinhoodChain:  {NumWorkers: 1, TimestampCacheSupported: true},
+	vaa.ChainIDElysium:         {NumWorkers: 1, TimestampCacheSupported: true},
 }
 
 // GetPerChainConfig returns the config for the specified chain. If the chain is not configured it returns an empty struct,

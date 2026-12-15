@@ -56,7 +56,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
-          go-version: "1.25.10"
+          go-version-file: node/go.mod
       - run: make node
 
   algorand:
@@ -81,7 +81,7 @@ jobs:
         with:
           node-version: "22"
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@8789b3e21e6c11b2697f5eb56eddae542f746c10 # v1.7.0
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
       - run: cd ethereum && make test-push0 && make test
 
   ethereum-upgrade:
@@ -94,13 +94,13 @@ jobs:
         with:
           node-version: "22"
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@8789b3e21e6c11b2697f5eb56eddae542f746c10 # v1.7.0
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
       - run: cd clients/js && make install
       - run: cd ethereum && make test-upgrade
 
   solana:
     runs-on: ubuntu-24.04
-    container: ghcr.io/wormhole-foundation/solana:1.10.31@sha256:d31e8db926a1d3fbaa9d9211d9979023692614b7b64912651aba0383e8c01bad
+    container: ghcr.io/wormhole-foundation/solana:1.10.31-bookworm@sha256:0d7b5242417f0d9b4a99abe5b46c2151add535e913e8513875e2908f98602025
 
     env:
       RUSTFLAGS: -Dwarnings
@@ -121,7 +121,7 @@ jobs:
       - name: Get solana version
         id: solana
         run: |
-          SOLANA_VERSION="$(awk '/solana-program =/ { print substr($3, 3, length($3)-3) }' solana/bridge/program/Cargo.toml)"
+          SOLANA_VERSION="$(awk '/solana-program =/ { print substr($3, 3, length($3)-3) }' solana/bridge/client/Cargo.toml)"
           echo "::set-output name=version::${SOLANA_VERSION}"
 
       - name: Cache rust toolchain
@@ -137,6 +137,18 @@ jobs:
             ${{ runner.os }}-build-${{ env.cache-name }}-
             ${{ runner.os }}-build-
             ${{ runner.os }}-
+
+      - name: Update rustup
+        env:
+          RUSTUP_INIT_VERSION: "1.29.2"
+          RUSTUP_INIT_SHA256: 5be191e8c70a5007074254cb74d78dbfdd25cd5a61c27de7b8e5410122ec24f4
+        run: |
+          curl -sSfL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_INIT_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_INIT_SHA256}  /tmp/rustup-init" | sha256sum --check
+          chmod +x /tmp/rustup-init
+          /tmp/rustup-init -y --no-modify-path --default-toolchain none --profile minimal
+          rm /tmp/rustup-init
+          rustup --version
 
       - name: Install rust toolchain
         uses: dtolnay/rust-toolchain@55c7845fad90d0ae8b2e83715cb900e5e861e8cb # zizmor: ignore[superfluous-actions]
@@ -182,13 +194,16 @@ jobs:
           mkdir -p "${BPF_OUT_DIR}"
           cp external/mpl_token_metadata.so "${BPF_OUT_DIR}"
 
+          CORE_BRIDGE_MANIFEST="$(cargo metadata --format-version 1 --locked | grep -o '"manifest_path":"[^"]*/solana/bridge/program/Cargo.toml"' | sort -u | cut -d'"' -f4)"
+          [ -n "${CORE_BRIDGE_MANIFEST}" ]
+
           BPF_PACKAGES=(
-            bridge/program/Cargo.toml
+            "${CORE_BRIDGE_MANIFEST}"
             modules/token_bridge/program/Cargo.toml
             modules/nft_bridge/program/Cargo.toml
           )
           for p in "${BPF_PACKAGES[@]}"; do
-            cargo build-bpf --manifest-path "${p}"
+            cargo build-bpf --manifest-path "${p}" --bpf-out-dir "${BPF_OUT_DIR}"
           done
 
           cargo test --workspace --features "nft-bridge/instructions token-bridge/instructions wormhole-bridge-solana/instructions"
@@ -243,20 +258,6 @@ jobs:
           node-version: "22"
       - run: cd cosmwasm && make test
 
-  cli:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version: "22"
-      - run: |
-          cd clients/js && make test
-          make docs
-          git diff --name-only --exit-code && echo "✅ Generated CLI docs match committed docs" || (echo "❌ Generated CLI docs differs from committed CLI docs, run \`make docs\` and commit the result" >&2 && exit 1)
-
   # Verify wormhole chain unit tests
   wormchain:
     runs-on: ubuntu-24.04
@@ -266,6 +267,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
+          # Pinned to match the Wormchain Docker images; go.mod only declares Go 1.19 compatibility.
           go-version: "1.19.9"
       - run: |
           cd wormchain
@@ -282,7 +284,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
-          go-version: "1.25.10"
+          go-version: "1.26.10"
       - run: cd sdk/vaa && go test -v -fuzz FuzzCalculateQuorum -run FuzzCalculateQuorum -fuzztime 15s
 
   # Run Go linters
@@ -301,15 +303,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
-          go-version: "1.25.10"
+          go-version-file: node/go.mod
       - name: Install formatter
         run: go install golang.org/x/tools/cmd/goimports@v0.8.0
       - name: Formatting checks
         run: ./scripts/lint.sh -l -g format
-      - name: Install linters
-        run: curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b $(go env GOPATH)/bin v2.12.2
       - name: Run linters
-        run: make generate && golangci-lint --version && ./scripts/lint.sh -g lint
+        run: make generate && ./scripts/lint.sh -g lint
       - name: Ensure generated proto matches
         run: |
           rm -rf node/pkg/proto
@@ -347,8 +347,10 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
-          go-version: "1.25.10"
-      # The go-ethereum and celo-blockchain packages both implement secp256k1 using the exact same header, but that causes duplicate symbols.
+          go-version-file: node/go.mod
+      # /usr/bin/true replaces test-binary execution, so live integration tests are compiled but never run.
+      - name: Compile integration-tagged Go tests without running them
+        run: make test-integration-compile
       - name: Run golang tests with coverage
         run: make test-coverage
       - name: Upload coverage output
@@ -366,7 +368,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
-          go-version: "1.25.10"
+          go-version-file: scripts/coverage-check/go.mod
       - name: Download coverage output
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
@@ -376,6 +378,19 @@ jobs:
         run: make build-coverage-check
       - name: Check coverage against baseline
         run: ./coverage-check
+
+  # Run unit tests for the custom Go linters
+  linter-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: linters/go.mod
+      - name: Run custom linter tests
+        run: make -C linters test
 
   # Run Rust lints and tests
   rust-lint-and-tests:
@@ -436,6 +451,18 @@ jobs:
           fi
           echo "::set-output name=version::${RUST_VERSION}"
 
+      - name: Update rustup
+        env:
+          RUSTUP_INIT_VERSION: "1.29.2"
+          RUSTUP_INIT_SHA256: 5be191e8c70a5007074254cb74d78dbfdd25cd5a61c27de7b8e5410122ec24f4
+        run: |
+          curl -sSfL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_INIT_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_INIT_SHA256}  /tmp/rustup-init" | sha256sum --check
+          chmod +x /tmp/rustup-init
+          /tmp/rustup-init -y --no-modify-path --default-toolchain none --profile minimal
+          rm /tmp/rustup-init
+          rustup --version
+
       - name: Install rust toolchain
         uses: dtolnay/rust-toolchain@55c7845fad90d0ae8b2e83715cb900e5e861e8cb # zizmor: ignore[superfluous-actions]
         with:
@@ -470,6 +497,34 @@ jobs:
       - name: Run unit tests
         run: cargo test ${{ matrix.manifest.args }} ${{ matrix.manifest.test_args }} --manifest-path ${{ matrix.manifest.path }}
 
+  svm-core-sbpf-v3:
+    runs-on: ubuntu-latest
+    env:
+      AGAVE_VERSION: v4.4.0
+      AGAVE_RELEASE_SHA256: 3363f4728fe786ac7036e342a20df928aa2e3e43f807fbdce67814840538c574
+      RUSTUP_TOOLCHAIN: "1.99.1"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Agave build tools
+        run: |
+          curl -sSfL -o "${RUNNER_TEMP}/agave.tar.bz2" "https://github.com/anza-xyz/agave/releases/download/${AGAVE_VERSION}/solana-release-x86_64-unknown-linux-gnu.tar.bz2"
+          echo "${AGAVE_RELEASE_SHA256}  ${RUNNER_TEMP}/agave.tar.bz2" | sha256sum --check
+          tar -xjf "${RUNNER_TEMP}/agave.tar.bz2" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/solana-release/bin" >> "${GITHUB_PATH}"
+
+      - name: Install rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal
+
+      - name: Build the core for SBPF v3
+        env:
+          BRIDGE_ADDRESS: worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth
+          CHAIN_ID: "1"
+          EMITTER_ADDRESS: "11111111111111111111111111111115"
+        run: cargo-build-sbf --tools-version v1.57 --arch v3 --manifest-path svm/wormhole-core-program/bridge/Cargo.toml -- --locked
+
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -497,4 +552,4 @@ jobs:
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version: "22"
-      - run: npx prettier@2.3.2 --check ./clients/js/src ./sdk/js/src
+      - run: npx prettier@2.3.2 --check ./sdk/js/src

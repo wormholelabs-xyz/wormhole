@@ -81,6 +81,7 @@ var (
 		// vaa.ChainIDFileCoin:   Not supported in the guardian.
 		// vaa.ChainIDRootstock:  Not supported in the guardian.
 
+		vaa.ChainIDXLayer: {Finalized: true, Safe: true, EvmChainID: 196, PublicRPC: "https://xlayerrpc.okx.com", ContractAddr: "0x194B123c5E96B9b2E49763619985790Dc241CAC0"},
 		// As of 9/06/2024 Linea supports polling for finalized but not safe.
 		vaa.ChainIDLinea:     {Finalized: true, Safe: false, EvmChainID: 59144, PublicRPC: "https://rpc.linea.build", ContractAddr: "0x0C56aebD76E6D9e4a1Ec5e94F4162B4CBbf77b32"},
 		vaa.ChainIDBerachain: {Finalized: true, Safe: true, EvmChainID: 80094, PublicRPC: "https://berachain-rpc.publicnode.com", ContractAddr: "0xCa1D5a146B03f6303baF59e5AD5615ae0b9d146D"},
@@ -97,13 +98,17 @@ var (
 		vaa.ChainIDPlume:   {Finalized: true, Safe: true, EvmChainID: 98866, PublicRPC: "https://rpc.plume.org", ContractAddr: "0xaBf89de706B583424328B54dD05a8fC986750Da8"},
 		vaa.ChainIDXRPLEVM: {Finalized: true, Safe: true, EvmChainID: 1440000, PublicRPC: "https://rpc.xrplevm.org/", ContractAddr: "0xaBf89de706B583424328B54dD05a8fC986750Da8"},
 		// vaa.ChainIDPlasma: {Finalized: true, Safe: true, EvmChainID: _, PublicRPC: "", ContractAddr: ""},
-		vaa.ChainIDCreditCoin:  {Finalized: true, Safe: true, EvmChainID: 102030, PublicRPC: "https://mainnet3.creditcoin.network", ContractAddr: "0xaBf89de706B583424328B54dD05a8fC986750Da8"},
-		vaa.ChainIDMoca:        {Finalized: true, Safe: true, EvmChainID: 2288, PublicRPC: "https://rpc.mocachain.dev/", ContractAddr: "0xaBf89de706B583424328B54dD05a8fC986750Da8"},
-		vaa.ChainIDMegaETH:     {Finalized: true, Safe: true, EvmChainID: 4326, PublicRPC: "https://mainnet.megaeth.com/rpc", ContractAddr: "0xaBf89de706B583424328B54dD05a8fC986750Da8"},
-		vaa.ChainIDZeroGravity: {Finalized: true, Safe: true, EvmChainID: 16661, PublicRPC: "https://evmrpc.0g.ai", ContractAddr: "0xC699482c17d43b7D5349F2D3f58d61fEFA972B8c"},
-		vaa.ChainIDNexus:       {Finalized: true, Safe: true, EvmChainID: 3946, PublicRPC: "https://mainnet.rpc.nexus.xyz", ContractAddr: "0xC8aD24fC6063c41cB5C12a8e3851AafC3b3CF027"},
-		vaa.ChainIDTempo:       {Finalized: true, Safe: true, EvmChainID: 4217, PublicRPC: "https://rpc.tempo.xyz", ContractAddr: "0xbebdb6C8ddC678FfA9f8748f85C815C556Dd8ac6"},
-		vaa.ChainIDArc:         {Finalized: true, Safe: true, EvmChainID: 5042, PublicRPC: "https://rpc.arc.network", ContractAddr: "0xC8aD24fC6063c41cB5C12a8e3851AafC3b3CF027"},
+		vaa.ChainIDCreditCoin:     {Finalized: true, Safe: true, EvmChainID: 102030, PublicRPC: "https://mainnet3.creditcoin.network", ContractAddr: "0xaBf89de706B583424328B54dD05a8fC986750Da8"},
+		vaa.ChainIDMoca:           {Finalized: true, Safe: true, EvmChainID: 2288, PublicRPC: "https://rpc.mocachain.dev/", ContractAddr: "0xaBf89de706B583424328B54dD05a8fC986750Da8"},
+		vaa.ChainIDMegaETH:        {Finalized: true, Safe: true, EvmChainID: 4326, PublicRPC: "https://mainnet.megaeth.com/rpc", ContractAddr: "0xaBf89de706B583424328B54dD05a8fC986750Da8"},
+		vaa.ChainIDZeroGravity:    {Finalized: true, Safe: true, EvmChainID: 16661, PublicRPC: "https://evmrpc.0g.ai", ContractAddr: "0xC699482c17d43b7D5349F2D3f58d61fEFA972B8c"},
+		vaa.ChainIDTempo:          {Finalized: true, Safe: true, EvmChainID: 4217, PublicRPC: "https://rpc.tempo.xyz", ContractAddr: "0xbebdb6C8ddC678FfA9f8748f85C815C556Dd8ac6"},
+		vaa.ChainIDNexus:          {Finalized: true, Safe: true, EvmChainID: 3946, PublicRPC: "https://mainnet.rpc.nexus.xyz", ContractAddr: "0xC8aD24fC6063c41cB5C12a8e3851AafC3b3CF027"},
+		vaa.ChainIDTron:           {Finalized: true, Safe: false, EvmChainID: 728126428, PublicRPC: "https://api.trongrid.io/jsonrpc", ContractAddr: "0x3e7d05181025c985603960e6b2f7008f98b95659"},
+		vaa.ChainIDArc:            {Finalized: true, Safe: true, EvmChainID: 5042, PublicRPC: "https://rpc.arc.network", ContractAddr: "0xC8aD24fC6063c41cB5C12a8e3851AafC3b3CF027"},
+		vaa.ChainIDRobinhoodChain: {Finalized: true, Safe: true, EvmChainID: 4663, PublicRPC: "https://rpc.mainnet.chain.robinhood.com", ContractAddr: "0x141fBa8AD5D61bdaB45A047cF60b5Ad9784987FB"},
+		vaa.ChainIDHydration:      {Finalized: true, Safe: true, EvmChainID: 222222, PublicRPC: "https://rpc.coke.hydration.cloud", ContractAddr: "0x3792a6d63c31941B2805181771795D9176fA82A1"},
+		vaa.ChainIDElysium:        {Finalized: true, Safe: true, EvmChainID: 99901, PublicRPC: "", ContractAddr: "0xC8aD24fC6063c41cB5C12a8e3851AafC3b3CF027"},
 	}
 
 	// testnetChainConfig specifies the configuration for all chains enabled in Testnet.
@@ -155,6 +160,7 @@ var (
 		vaa.ChainIDTron: {Finalized: true, Safe: false, EvmChainID: 3448148188, PublicRPC: "https://nile.trongrid.io/jsonrpc", ContractAddr: "0x294b5510a771111df96acbc08515678edf0f83e0"},
 		// Arc testnet — USDC-native EVM L2; like Tron above, its public RPC is HTTP-only.
 		vaa.ChainIDArc:             {Finalized: true, Safe: true, EvmChainID: 5042002, PublicRPC: "https://rpc.testnet.arc.network", ContractAddr: "0xBB73cB66C26740F31d1FabDC6b7A46a038A300dd"},
+		vaa.ChainIDRobinhoodChain:  {Finalized: true, Safe: true, EvmChainID: 46630, PublicRPC: "https://rpc.testnet.chain.robinhood.com/rpc", ContractAddr: "0xBB73cB66C26740F31d1FabDC6b7A46a038A300dd"},
 		vaa.ChainIDSepolia:         {Finalized: true, Safe: true, EvmChainID: 11155111, PublicRPC: "https://ethereum-sepolia-rpc.publicnode.com", ContractAddr: "0x4a8bc80Ed5a4067f1CCf107057b8270E0cC11A78"},
 		vaa.ChainIDArbitrumSepolia: {Finalized: true, Safe: true, EvmChainID: 421614, PublicRPC: "https://arbitrum-sepolia-rpc.publicnode.com", ContractAddr: "0x6b9C8671cdDC8dEab9c719bB87cBd3e782bA6a35"},
 		vaa.ChainIDBaseSepolia:     {Finalized: true, Safe: true, EvmChainID: 84532, PublicRPC: "https://base-sepolia-rpc.publicnode.com", ContractAddr: "0x79A1027a6A159502049F10906D333EC57E95F083"},

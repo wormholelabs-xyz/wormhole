@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	mystenbcs "github.com/block-vision/sui-go-sdk/mystenbcs"
+	mystenbcs "github.com/blockvisionhq/sui-go-sdk/mystenbcs"
 	"github.com/certusone/wormhole/node/pkg/suiclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/wormhole-foundation/wormhole/sdk/vaa"
@@ -101,9 +101,11 @@ func (m *mockSuiClient) Close() error {
 	return nil
 }
 
-// registerObject registers the BCS-encoded contents for both the current (output) and previous
-// (input) versions of an object change, unless the result case is marked to be dropped (in which
-// case the object is left unregistered so lookups fail, mirroring a missing object).
+// registerObject registers the BCS-encoded contents for the current (output) and, when the
+// change has a previous version, the previous (input) versions of an object change. A change
+// with an empty PreviousVersion represents an object created in the same transaction, which has
+// no previous version to register. If the result case is marked to be dropped, the object is
+// left unregistered so lookups fail, mirroring a missing object.
 func (m *mockSuiClient) registerObject(change ObjectChange, result ResultTestCase) {
 	if result.drop {
 		return
@@ -122,7 +124,9 @@ func (m *mockSuiClient) registerObject(change ObjectChange, result ResultTestCas
 	}
 
 	m.objects[objKey(change.ObjectId, mustU64(change.Version))] = currentContents
-	m.objects[objKey(change.ObjectId, mustU64(change.PreviousVersion))] = previousContents
+	if change.PreviousVersion != "" {
+		m.objects[objKey(change.ObjectId, mustU64(change.PreviousVersion))] = previousContents
+	}
 }
 
 // --- test helpers ---
@@ -207,18 +211,23 @@ func makeWormholeEvent(eventType string, sender string, payload []byte, sequence
 	}
 }
 
-// toSuiObjectChange converts a test-local ObjectChange into a suiclient.SuiObjectChange.
+// toSuiObjectChange converts a test-local ObjectChange into a suiclient.SuiObjectChange. An
+// empty PreviousVersion produces a nil InputVersion, representing an object created in the
+// same transaction as the change.
 func toSuiObjectChange(change ObjectChange) suiclient.SuiObjectChange {
 	objectType := change.ObjectType
 	objectId := change.ObjectId
 	outputVersion := mustU64(change.Version)
-	inputVersion := mustU64(change.PreviousVersion)
-	return suiclient.SuiObjectChange{
+	suiChange := suiclient.SuiObjectChange{
 		ObjectID:      &objectId,
 		ObjectType:    &objectType,
 		OutputVersion: &outputVersion,
-		InputVersion:  &inputVersion,
 	}
+	if change.PreviousVersion != "" {
+		inputVersion := mustU64(change.PreviousVersion)
+		suiChange.InputVersion = &inputVersion
+	}
+	return suiChange
 }
 
 func toSuiObjectChanges(changes []ObjectChange) []suiclient.SuiObjectChange {
@@ -379,11 +388,12 @@ func TestProcessObjectUpdates(t *testing.T) {
 
 	// Decimals, token chain, token address, wrapped or not, balance/custody
 	tests := []struct {
-		name           string
-		objectChanges  []ObjectChange
-		resultList     []ResultTestCase
-		expectedResult map[string]TransferIntoBridge
-		expectedCount  uint
+		name                string
+		objectChanges       []ObjectChange
+		resultList          []ResultTestCase
+		expectedResult      map[string]TransferIntoBridge
+		expectedCount       uint
+		expectedErrContains string
 	}{
 		{
 			name: "TestProcessObjectNativeBase",
@@ -478,7 +488,7 @@ func TestProcessObjectUpdates(t *testing.T) {
 			name: "TestProcessObjectWrongPackageIdType",
 			objectChanges: []ObjectChange{
 				{
-					ObjectType:      "0x2::dynamic_field::Field<0xa340e3db1332c21f20f5c08bef0fa459e733575f9a7e2f5faca64f72cd5a54f2::token_registry::Key<0x2::sui::SUI>, 0xa340e3db1332c21f20f5c08bef0fa459e733575f9a7e2f5faca64f72cd5a54f2::native_asset::NativeAsset<0x2::sui::SUI>",
+					ObjectType:      "0x2::dynamic_field::Field<0xa340e3db1332c21f20f5c08bef0fa459e733575f9a7e2f5faca64f72cd5a54f2::token_registry::Key<0x2::sui::SUI>, 0xa340e3db1332c21f20f5c08bef0fa459e733575f9a7e2f5faca64f72cd5a54f2::native_asset::NativeAsset<0x2::sui::SUI>>",
 					Version:         normalVersion,
 					PreviousVersion: normalPreviousVersion,
 					ObjectId:        normalObjectNativeId,
@@ -494,7 +504,7 @@ func TestProcessObjectUpdates(t *testing.T) {
 			name: "TestProcessObjectNotDynamicField",
 			objectChanges: []ObjectChange{
 				{
-					ObjectType:      "0x11111111111111111111::dynamic_field::Field<0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::token_registry::Key<0x2::sui::SUI>, 0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::native_asset::NativeAsset<0x2::sui::SUI>",
+					ObjectType:      "0x11111111111111111111::dynamic_field::Field<0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::token_registry::Key<0x2::sui::SUI>, 0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::native_asset::NativeAsset<0x2::sui::SUI>>",
 					Version:         normalVersion,
 					PreviousVersion: normalPreviousVersion,
 					ObjectId:        normalObjectNativeId,
@@ -510,7 +520,7 @@ func TestProcessObjectUpdates(t *testing.T) {
 			name: "TestProcessObjectMismatchedCoinTypes",
 			objectChanges: []ObjectChange{
 				{
-					ObjectType:      "0x2::dynamic_field::Field<0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::token_registry::Key<0x2::sui::SUI>, 0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::native_asset::NativeAsset<0x11111111111111111111::sui::SUI>",
+					ObjectType:      "0x2::dynamic_field::Field<0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::token_registry::Key<0x2::sui::SUI>, 0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::native_asset::NativeAsset<0x11111111111111111111::sui::SUI>>",
 					Version:         normalVersion,
 					PreviousVersion: normalPreviousVersion,
 					ObjectId:        normalObjectNativeId,
@@ -526,7 +536,7 @@ func TestProcessObjectUpdates(t *testing.T) {
 			name: "TestProcessObjectNotAssetType",
 			objectChanges: []ObjectChange{
 				{
-					ObjectType:      "0x2::dynamic_field::Field<0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::token_registry::Key<0x2::sui::SUI>, 0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::not_native_asset::NativeAsset<0x2::sui::SUI>",
+					ObjectType:      "0x2::dynamic_field::Field<0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::token_registry::Key<0x2::sui::SUI>, 0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::not_native_asset::NativeAsset<0x2::sui::SUI>>",
 					Version:         normalVersion,
 					PreviousVersion: normalPreviousVersion,
 					ObjectId:        normalObjectNativeId,
@@ -543,7 +553,7 @@ func TestProcessObjectUpdates(t *testing.T) {
 			objectChanges: []ObjectChange{
 				{ObjectType: normalObjectForeignType, Version: normalVersion, PreviousVersion: normalPreviousVersion, ObjectId: normalObjectForeignId},
 				{
-					ObjectType:      "0x2::dynamic_field::Field<0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::token_registry::Key<0x2::sui::SUI>, 0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::not_native_asset::NativeAsset<0x2::sui::SUI>",
+					ObjectType:      "0x2::dynamic_field::Field<0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::token_registry::Key<0x2::sui::SUI>, 0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::not_native_asset::NativeAsset<0x2::sui::SUI>>",
 					Version:         fmt.Sprintf("%s111", normalVersion),
 					PreviousVersion: normalPreviousVersion,
 					ObjectId:        normalObjectNativeId,
@@ -588,15 +598,35 @@ func TestProcessObjectUpdates(t *testing.T) {
 			expectedCount: 1,
 		},
 		{
-			name: "TestProcessObjectMissingVersion",
+			// The object was created in the same transaction (no input version). Its
+			// previous balance is definitionally zero, so the full current custody counts
+			// as the transfer into the bridge.
+			name: "TestProcessObjectCreatedNative",
+			objectChanges: []ObjectChange{
+				{ObjectType: normalObjectNativeType, Version: normalVersion, PreviousVersion: "", ObjectId: normalObjectNativeId},
+			},
+			resultList: []ResultTestCase{
+				{tokenChain: normalChainIdNative, tokenAddress: normalTokenAddressNative, wrapped: false, newBalance: "1000", oldBalance: "0", decimals: 8},
+			},
+			expectedResult: map[string]TransferIntoBridge{
+				"9258181f5ceac8dbffb7030890243caed69a9599d2886d957a9cb7656af3bdb3-21": {Amount: big.NewInt(1000)},
+			},
+			expectedCount: 1,
+		},
+		{
+			// The object version is not registered on the mock, so the version lookups fail.
+			// A fetch failure for a relevant token-registry object must abort extraction with
+			// an error instead of silently omitting the transfer.
+			name: "TestProcessObjectFetchFailure",
 			objectChanges: []ObjectChange{
 				{ObjectType: normalObjectNativeType, Version: normalVersion, PreviousVersion: normalPreviousVersion, ObjectId: normalObjectNativeId},
 			},
 			resultList: []ResultTestCase{
 				{tokenChain: normalChainIdNative, tokenAddress: normalTokenAddressNative, wrapped: false, newBalance: "1000", oldBalance: "10", decimals: 8, drop: true},
 			},
-			expectedResult: map[string]TransferIntoBridge{},
-			expectedCount:  0,
+			expectedResult:      map[string]TransferIntoBridge{},
+			expectedCount:       0,
+			expectedErrContains: "error getting current object version",
 		},
 	}
 
@@ -613,7 +643,13 @@ func TestProcessObjectUpdates(t *testing.T) {
 			}
 
 			// Run function and check results
-			transfers := suiTxVerifier.extractTransfersIntoBridgeFromObjectChanges(ctx, toSuiObjectChanges(tt.objectChanges), logger)
+			transfers, extractErr := suiTxVerifier.extractTransfersIntoBridgeFromObjectChanges(ctx, toSuiObjectChanges(tt.objectChanges), logger)
+
+			if tt.expectedErrContains != "" {
+				assert.ErrorContains(t, extractErr, tt.expectedErrContains)
+				return
+			}
+			assert.NoError(t, extractErr)
 
 			// Check that expectedResult and transfers have same number of keys
 			assert.Equal(t, uint(len(tt.expectedResult)), uint(len(transfers)))
@@ -781,23 +817,128 @@ func TestDecodeSuiAssetObject(t *testing.T) {
 	addr := parseByteCSV("0,0,0,0,0,0,0,0,0,0,0,0,160,184,105,145,198,33,139,54,193,209,157,74,46,158,176,206,54,6,235,72")
 
 	// Unknown asset type -> error.
-	_, err := decodeSuiAssetObject("0x2::dynamic_field::Field<x::token_registry::Key<c>, y::other::Other<c>>", bcsNativeObject(1, addr, 8))
-	assert.Error(t, err)
+	_, err := decodeSuiAssetObject("other::Other", bcsNativeObject(1, addr, 8))
+	assert.ErrorContains(t, err, "neither a native nor wrapped token-bridge asset")
 
 	// Native type but undecodable (truncated) bytes -> error.
-	_, err = decodeSuiAssetObject("a::native_asset::NativeAsset<c>", []byte{0x01, 0x02})
-	assert.Error(t, err)
+	_, err = decodeSuiAssetObject(suiNativeAssetType, []byte{0x01, 0x02})
+	assert.ErrorContains(t, err, "failed to BCS-decode NativeAsset")
 
 	// Wrapped asset with an unknown token chain -> KnownChainIDFromNumber error.
-	_, err = decodeSuiAssetObject("a::wrapped_asset::WrappedAsset<c>", bcsWrappedObject(1, addr, 60000, 8))
-	assert.Error(t, err)
+	_, err = decodeSuiAssetObject(suiWrappedAssetType, bcsWrappedObject(1, addr, 60000, 8))
+	assert.ErrorContains(t, err, "failed to convert token chain 60000")
 
 	// Wrapped asset happy path.
-	info, err := decodeSuiAssetObject("a::wrapped_asset::WrappedAsset<c>", bcsWrappedObject(990, addr, 2, 8))
+	info, err := decodeSuiAssetObject(suiWrappedAssetType, bcsWrappedObject(990, addr, 2, 8))
 	assert.NoError(t, err)
 	assert.True(t, info.isWrapped)
 	assert.Equal(t, uint64(990), info.balance.Uint64())
 	assert.Equal(t, vaa.ChainIDEthereum, info.tokenChain)
+
+	// Native asset happy path.
+	info, err = decodeSuiAssetObject(suiNativeAssetType, bcsNativeObject(990, addr, 8))
+	assert.NoError(t, err)
+	assert.False(t, info.isWrapped)
+	assert.Equal(t, uint64(990), info.balance.Uint64())
+	assert.Equal(t, vaa.ChainIDSui, info.tokenChain)
+}
+
+// TestDecodeSuiAssetObjectHostileVectorLengthIsBounded pins the sui-go-sdk >= v1.3.1 BCS
+// decoder hardening: a decoded collection length must never be trusted for a direct
+// allocation. The crafted input is a 75-byte native-asset object whose custody is all
+// 0xff bytes; read under the wrapped-asset layout, the custody bytes are consumed as a
+// ULEB128 vector length on the order of terabytes. The vulnerable decoder (sui-go-sdk
+// v1.2.1) called make([]byte, size) on that length and terminated the process with an
+// unrecoverable out-of-memory throw; the hardened decoder's bounded preallocation must
+// turn it into an ordinary decode error.
+func TestDecodeSuiAssetObjectHostileVectorLengthIsBounded(t *testing.T) {
+	addr := parseByteCSV("0,0,0,0,0,0,0,0,0,0,0,0,160,184,105,145,198,33,139,54,193,209,157,74,46,158,176,206,54,6,235,72")
+
+	_, err := decodeSuiAssetObject(suiWrappedAssetType, bcsNativeObject(0xFFFFFFFFFFFFFFFF, addr, 9))
+
+	assert.Error(t, err)
+}
+
+func TestParseSuiAssetTypeConfusion(t *testing.T) {
+	const pkg = "0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d"
+
+	// A native asset whose coin type is named to contain the `WrappedAsset` string.
+	coinType := "0xa77ac6e9c1a04ba3af88b6bd1a5b1a48ee0a6e9d5a4a4f4b1c2d3e4f5a6b7c8d::wrapped_asset::WrappedAsset"
+	objectType := fmt.Sprintf(
+		"0x0000000000000000000000000000000000000000000000000000000000000002::dynamic_field::Field<"+
+			"%s::token_registry::Key<%s>,%s::native_asset::NativeAsset<%s>>",
+		pkg, coinType, pkg, coinType)
+
+	assetType, err := parseSuiAssetType(objectType, pkg)
+	assert.NoError(t, err)
+	// The validated verdict must be native, even though the object type string contains the
+	// `WrappedAsset` string inside the coin type.
+	assert.Equal(t, suiNativeAssetType, assetType)
+	assert.Contains(t, objectType, string(suiWrappedAssetType))
+}
+
+// TestParseSuiAssetType exercises each accept and reject branch of parseSuiAssetType directly.
+func TestParseSuiAssetType(t *testing.T) {
+	const pkg = "0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d"
+	const otherPkg = "0xa340e3db1332c21f20f5c08bef0fa459e733575f9a7e2f5faca64f72cd5a54f2"
+	const coin = "0x2::sui::SUI"
+
+	// build assembles a token-registry dynamic field object type from its variable parts.
+	build := func(keyPkg, keyCoin, valuePkg, valueAsset, valueCoin string) string {
+		return fmt.Sprintf("0x2::dynamic_field::Field<%s::token_registry::Key<%s>,%s::%s<%s>>",
+			keyPkg, keyCoin, valuePkg, valueAsset, valueCoin)
+	}
+
+	tests := []struct {
+		name          string
+		objectType    string
+		wantAssetType suiAssetType
+		wantErr       error
+	}{
+		{
+			name:          "ValidNative",
+			objectType:    build(pkg, coin, pkg, "native_asset::NativeAsset", coin),
+			wantAssetType: suiNativeAssetType,
+		},
+		{
+			name:          "ValidWrapped",
+			objectType:    build(pkg, coin, pkg, "wrapped_asset::WrappedAsset", coin),
+			wantAssetType: suiWrappedAssetType,
+		},
+		{
+			name:       "MalformedMissingClosingBracket",
+			objectType: strings.TrimSuffix(build(pkg, coin, pkg, "native_asset::NativeAsset", coin), ">"),
+			wantErr:    errNotTokenRegistryField,
+		},
+		{
+			name:       "NotAnAssetType",
+			objectType: build(pkg, coin, pkg, "not_native_asset::NativeAsset", coin),
+			wantErr:    errNotAssetType,
+		},
+		{
+			name:       "WrongPackageIdInKey",
+			objectType: build(otherPkg, coin, pkg, "native_asset::NativeAsset", coin),
+			wantErr:    errWrongPackageId,
+		},
+		{
+			name:       "WrongPackageIdInValue",
+			objectType: build(pkg, coin, otherPkg, "native_asset::NativeAsset", coin),
+			wantErr:    errWrongPackageId,
+		},
+		{
+			name:       "MismatchedCoinTypes",
+			objectType: build(pkg, coin, pkg, "native_asset::NativeAsset", "0x11111111111111111111::sui::SUI"),
+			wantErr:    errMismatchedCoinTypes,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assetType, err := parseSuiAssetType(tt.objectType, pkg)
+			assert.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.wantAssetType, assetType)
+		})
+	}
 }
 
 // TestProcessDigestPublic exercises the public ProcessDigest wrapper, including its handling of
@@ -830,6 +971,152 @@ func TestProcessDigestPublic(t *testing.T) {
 	// Insolvent: nothing deposited for the 100000 requested -> ProcessDigest converts the
 	// invariant violation into (false, nil).
 	ok, err = build("100000", "100000", big.NewInt(100000)).ProcessDigest(ctx, "HASH", "", logger)
+	assert.NoError(t, err)
+	assert.False(t, ok)
+}
+
+// TestProcessDigestNoRelevantEventsFailsClosed verifies that a transaction whose events yield
+// no token-bridge transfer request fails closed with an internal error instead of succeeding.
+// The watcher invokes the verifier only for messages it observed being published by the exact
+// digest being verified, so an empty extraction means the fetched transaction failed to
+// corroborate the observation (wrong or incomplete RPC response, non-canonical event type
+// rendering). That must surface as a retryable internal error, which the watcher maps to
+// CouldNotVerify and the Notary delays — never (true, nil), which previously marked such
+// messages Valid and let the Notary approve them without delay.
+func TestProcessDigestNoRelevantEventsFailsClosed(t *testing.T) {
+	logger := zap.NewNop()
+	ctx := context.TODO()
+
+	// The production call shape: a non-empty message ID for the observed message. The message
+	// ID format is <chainID>/<emitter without 0x>/<sequence>.
+	msgId := fmt.Sprintf("%d/%s/%d", vaa.ChainIDSui, "ccceeb29348f71bdd22ffef43a2a19c1f5b5e17c5cca5411529120182672ade5", 1)
+
+	// The correct event type, taken from a verifier instance so the cases stay in sync with
+	// NewSuiTransferVerifier's construction of it.
+	correctEventType := newTestSuiTransferVerifier(nil).suiEventType
+	emitter := "0xccceeb29348f71bdd22ffef43a2a19c1f5b5e17c5cca5411529120182672ade5"
+	wrongSender := "0x00000000000000000000000000000000000000000000000000000000000000ff"
+	payload := generatePayload(1, big.NewInt(990), SuiUsdcAddress, uint16(vaa.ChainIDSui))
+
+	cases := []struct {
+		name   string
+		events []suiclient.SuiEvent
+	}{
+		{name: "no events at all", events: nil},
+		{
+			name: "only a non-matching event type",
+			events: []suiclient.SuiEvent{
+				makeWormholeEvent("0x5306f64e312b581766351c07af79c72fcb1cd25147157fdc2f8ad76de9a3fb6a::other_module::OtherEvent", emitter, payload, 1),
+			},
+		},
+		{
+			name: "only a non-emitter sender",
+			events: []suiclient.SuiEvent{
+				makeWormholeEvent(correctEventType, wrongSender, payload, 1),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newMockSuiClient()
+			mock.transaction = suiclient.SuiTransaction{Events: tc.events}
+			verifier := newTestSuiTransferVerifier(mock)
+
+			ok, err := verifier.ProcessDigest(ctx, "HASH", msgId, logger)
+
+			// The fetched transaction did not corroborate the observed message, so
+			// verification must fail closed with ErrNoRequestOutOfBridge (which the watcher
+			// maps to CouldNotVerify), never report the message as verified.
+			assert.False(t, ok)
+			assert.ErrorIs(t, err, ErrNoRequestOutOfBridge)
+		})
+	}
+}
+
+// TestProcessDigestRelevantObjectFetchErrorFailsClosed verifies that a failure to fetch a
+// relevant token-registry object version surfaces as an internal error (which the watcher
+// maps to CouldNotVerify and the Notary delays), rather than being silently omitted and
+// treated as a missing deposit, which previously classified an honest transfer as Anomalous.
+// Decode failures of successfully fetched objects are deliberately different: chain state is
+// expected to produce well-formed objects, so those still flow through the missing-deposit
+// path to an anomalous verdict.
+func TestProcessDigestRelevantObjectFetchErrorFailsClosed(t *testing.T) {
+	logger := zap.NewNop()
+	ctx := context.TODO()
+
+	normalObjectNativeType := "0x2::dynamic_field::Field<0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::token_registry::Key<0x2::sui::SUI>, 0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::native_asset::NativeAsset<0x2::sui::SUI>>"
+	change := ObjectChange{
+		ObjectType:      normalObjectNativeType,
+		Version:         "6565",
+		PreviousVersion: "4040",
+		ObjectId:        "0x831c45a8d512c9cf46e7a8a947f7cbbb5e0a59829aa72450ff26fb1873fd0e94",
+	}
+
+	mock := newMockSuiClient()
+	verifier := newTestSuiTransferVerifier(mock)
+
+	// The object is intentionally NOT registered on the mock, so both version lookups fail,
+	// mirroring a transient RPC failure or an unavailable historical object version. The
+	// transaction otherwise contains a valid outbound transfer event.
+	mock.transaction = suiclient.SuiTransaction{
+		Events: []suiclient.SuiEvent{
+			makeWormholeEvent(verifier.suiEventType, verifier.suiTokenBridgeEmitter, generatePayload(1, big.NewInt(990), SuiUsdcAddress, uint16(vaa.ChainIDSui)), 1),
+		},
+		ObjectChanges: toSuiObjectChanges([]ObjectChange{change}),
+	}
+
+	ok, err := verifier.ProcessDigest(ctx, "HASH", "", logger)
+
+	// The fetch failure must be reported as a retryable internal error, never converted
+	// into an anomalous solvency verdict ((false, nil)).
+	assert.False(t, ok)
+	assert.ErrorIs(t, err, ErrFailedToExtractTransfersIntoBridge)
+}
+
+// TestProcessDigestCreatedNativeAssetCountsDeposit verifies that a token-registry object
+// created in the same transaction as the outbound transfer (attest_token followed by
+// transfer_tokens in one programmable transaction block has no input version for the new
+// NativeAsset field) still counts as a deposit: the previous balance is definitionally zero,
+// so the full current custody backs the Wormhole message. Previously the created object was
+// skipped entirely, leaving the honest transfer with no deposit and an anomalous verdict.
+func TestProcessDigestCreatedNativeAssetCountsDeposit(t *testing.T) {
+	logger := zap.NewNop()
+	ctx := context.TODO()
+
+	normalObjectNativeType := "0x2::dynamic_field::Field<0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::token_registry::Key<0x2::sui::SUI>, 0x26efee2b51c911237888e5dc6702868abca3c7ac12c53f76ef8eba0697695e3d::native_asset::NativeAsset<0x2::sui::SUI>>"
+	normalTokenAddressNative := "93,75,48,37,6,100,92,55,255,19,59,152,196,181,10,90,225,72,65,101,151,56,214,215,51,213,157,13,33,122,147,191"
+
+	// The registry object is created in this transaction: no previous version.
+	createdChange := ObjectChange{
+		ObjectType:      normalObjectNativeType,
+		Version:         "6565",
+		PreviousVersion: "",
+		ObjectId:        "0x831c45a8d512c9cf46e7a8a947f7cbbb5e0a59829aa72450ff26fb1873fd0e94",
+	}
+
+	build := func(custody string, amount *big.Int) *SuiTransferVerifier {
+		result := ResultTestCase{tokenChain: "21", tokenAddress: normalTokenAddressNative, wrapped: false, newBalance: custody, oldBalance: "0", decimals: 8}
+		mock := newMockSuiClient()
+		v := newTestSuiTransferVerifier(mock)
+		mock.transaction = suiclient.SuiTransaction{
+			Events:        []suiclient.SuiEvent{makeWormholeEvent(v.suiEventType, v.suiTokenBridgeEmitter, generatePayload(1, amount, SuiUsdcAddress, uint16(vaa.ChainIDSui)), 1)},
+			ObjectChanges: toSuiObjectChanges([]ObjectChange{createdChange}),
+		}
+		mock.registerObject(createdChange, result)
+		return v
+	}
+
+	// The registry object was created with custody exactly covering the outbound amount:
+	// the transfer is solvent and must verify as valid.
+	ok, err := build("990", big.NewInt(990)).ProcessDigest(ctx, "HASH", "", logger)
+	assert.NoError(t, err)
+	assert.True(t, ok)
+
+	// The registry object was created with custody below the outbound amount: the zero
+	// previous balance participates in the solvency check, so the transfer is anomalous
+	// ((false, nil)), not an internal error.
+	ok, err = build("100", big.NewInt(990)).ProcessDigest(ctx, "HASH", "", logger)
 	assert.NoError(t, err)
 	assert.False(t, ok)
 }

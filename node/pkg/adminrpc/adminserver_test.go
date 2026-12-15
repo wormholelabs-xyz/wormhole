@@ -4,324 +4,24 @@ package adminrpc
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	wh_common "github.com/certusone/wormhole/node/pkg/common"
 	"github.com/certusone/wormhole/node/pkg/db"
 	"github.com/certusone/wormhole/node/pkg/governor"
-	"github.com/certusone/wormhole/node/pkg/guardiansigner"
+	gossipv1 "github.com/certusone/wormhole/node/pkg/proto/gossip/v1"
 	nodev1 "github.com/certusone/wormhole/node/pkg/proto/node/v1"
-	"github.com/certusone/wormhole/node/pkg/watchers/evm/connectors"
-	dgAbi "github.com/certusone/wormhole/node/pkg/watchers/evm/connectors/delegated_guardians"
-	"github.com/certusone/wormhole/node/pkg/watchers/evm/connectors/ethabi"
-	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/ethereum/go-ethereum/event"
-	ethRpc "github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wormhole-foundation/wormhole/sdk/vaa"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/encoding/prototext"
 )
-
-type mockEVMConnector struct {
-	guardianAddrs    []common.Address
-	guardianSetIndex uint32
-}
-
-func (m mockEVMConnector) GetCurrentGuardianSetIndex(ctx context.Context) (uint32, error) {
-	return m.guardianSetIndex, nil
-}
-
-func (m mockEVMConnector) GetGuardianSet(ctx context.Context, index uint32) (ethabi.StructsGuardianSet, error) {
-	return ethabi.StructsGuardianSet{
-		Keys:           m.guardianAddrs,
-		ExpirationTime: 0,
-	}, nil
-}
-
-func (m mockEVMConnector) GetDelegatedGuardianConfig(ctx context.Context) ([]dgAbi.WormholeDelegatedGuardiansDelegatedGuardianSet, error) {
-	panic("unimplemented")
-}
-
-func (m mockEVMConnector) NetworkName() string {
-	panic("unimplemented")
-}
-
-func (m mockEVMConnector) ContractAddress() common.Address {
-	panic("unimplemented")
-}
-
-func (m mockEVMConnector) WatchLogMessagePublished(ctx context.Context, errC chan error, sink chan<- *ethabi.AbiLogMessagePublished) (event.Subscription, error) {
-	panic("unimplemented")
-}
-
-func (m mockEVMConnector) TransactionReceipt(ctx context.Context, txHash common.Hash) (*types.Receipt, error) {
-	panic("unimplemented")
-}
-
-func (m mockEVMConnector) TimeOfBlockByHash(ctx context.Context, hash common.Hash) (uint64, error) {
-	panic("unimplemented")
-}
-
-func (m mockEVMConnector) ParseLogMessagePublished(log types.Log) (*ethabi.AbiLogMessagePublished, error) {
-	panic("unimplemented")
-}
-
-func (m mockEVMConnector) SubscribeForBlocks(ctx context.Context, errC chan error, sink chan<- *connectors.NewBlock) (ethereum.Subscription, error) {
-	panic("unimplemented")
-}
-
-func (e mockEVMConnector) GetLatest(ctx context.Context) (latest, finalized, safe uint64, err error) {
-	panic("unimplemented")
-}
-
-func (m mockEVMConnector) RawCallContext(ctx context.Context, result interface{}, method string, args ...interface{}) error {
-	panic("unimplemented")
-}
-
-func (m mockEVMConnector) RawBatchCallContext(ctx context.Context, b []ethRpc.BatchElem) error {
-	panic("unimplemented")
-}
-
-func (c mockEVMConnector) Client() *ethclient.Client {
-	panic("unimplemented")
-}
-
-func (c mockEVMConnector) Close() {}
-
-func (c mockEVMConnector) SubscribeNewHead(ctx context.Context, ch chan<- *types.Header) (ethereum.Subscription, error) {
-	panic("unimplemented")
-}
-
-func generateGuardianSigners(num int) (signers []guardiansigner.GuardianSigner, addrs []common.Address) {
-	for i := 0; i < num; i++ {
-		signer, err := guardiansigner.GenerateSignerWithPrivatekeyUnsafe(nil)
-		if err != nil {
-			panic(err)
-		}
-		signers = append(signers, signer)
-		addrs = append(addrs, ethcrypto.PubkeyToAddress(signer.PublicKey(context.Background())))
-	}
-	return
-}
-
-func addrsToHexStrings(addrs []common.Address) (out []string) {
-	for _, addr := range addrs {
-		out = append(out, addr.String())
-	}
-	return
-}
-
-func generateMockVAA(gsIndex uint32, signers []guardiansigner.GuardianSigner, ts time.Time, t *testing.T) []byte {
-	t.Helper()
-	v := &vaa.VAA{
-		Version:          1,
-		GuardianSetIndex: gsIndex,
-		Signatures:       nil,
-		Timestamp:        ts,
-		Nonce:            3,
-		Sequence:         79,
-		ConsistencyLevel: 1,
-		EmitterChain:     1,
-		EmitterAddress:   vaa.Address{},
-		Payload:          []byte("test"),
-	}
-	for i, signer := range signers {
-		sig, err := signer.Sign(context.Background(), v.SigningDigest().Bytes())
-		if err != nil {
-			require.NoError(t, err)
-		}
-
-		signature := [ecdsaSignatureLength]byte{}
-		copy(signature[:], sig)
-
-		v.Signatures = append(v.Signatures, &vaa.Signature{
-			Index:     uint8(i), // #nosec G115 -- This conversion is safe based on the constants used
-			Signature: signature,
-		})
-
-	}
-
-	vBytes, err := v.Marshal()
-	if err != nil {
-		panic(err)
-	}
-	return vBytes
-}
-
-func setupAdminServerForVAASigning(gsIndex uint32, gsAddrs []common.Address) *nodePrivilegedService {
-	guardianSigner, err := guardiansigner.GenerateSignerWithPrivatekeyUnsafe(nil)
-	if err != nil {
-		panic(err)
-	}
-
-	connector := mockEVMConnector{
-		guardianAddrs:    gsAddrs,
-		guardianSetIndex: gsIndex,
-	}
-
-	return &nodePrivilegedService{
-		db:              nil,
-		injectC:         nil,
-		obsvReqSendC:    nil,
-		logger:          zap.L(),
-		signedInC:       nil,
-		governor:        nil,
-		evmConnector:    connector,
-		guardianSigner:  guardianSigner,
-		guardianAddress: ethcrypto.PubkeyToAddress(guardianSigner.PublicKey(context.Background())),
-	}
-}
-
-func TestSignExistingVAA_NoVAA(t *testing.T) {
-	s := setupAdminServerForVAASigning(0, []common.Address{})
-
-	_, err := s.SignExistingVAA(context.Background(), &nodev1.SignExistingVAARequest{
-		Vaa:                 nil,
-		NewGuardianAddrs:    nil,
-		NewGuardianSetIndex: 0,
-	})
-	require.ErrorContains(t, err, "failed to unmarshal VAA")
-}
-
-func TestSignExistingVAA_NotGuardian(t *testing.T) {
-	signers, gsAddrs := generateGuardianSigners(5)
-	s := setupAdminServerForVAASigning(0, gsAddrs)
-
-	v := generateMockVAA(0, signers, time.Now(), t)
-
-	_, err := s.SignExistingVAA(context.Background(), &nodev1.SignExistingVAARequest{
-		Vaa:                 v,
-		NewGuardianAddrs:    addrsToHexStrings(gsAddrs),
-		NewGuardianSetIndex: 1,
-	})
-	require.ErrorContains(t, err, "local guardian is not a member of the new guardian set")
-}
-
-func TestSignExistingVAA_InvalidVAA(t *testing.T) {
-	signers, gsAddrs := generateGuardianSigners(5)
-	s := setupAdminServerForVAASigning(0, gsAddrs)
-
-	v := generateMockVAA(0, signers[:2], time.Now(), t)
-
-	gsAddrs = append(gsAddrs, s.guardianAddress)
-	_, err := s.SignExistingVAA(context.Background(), &nodev1.SignExistingVAARequest{
-		Vaa:                 v,
-		NewGuardianAddrs:    addrsToHexStrings(gsAddrs),
-		NewGuardianSetIndex: 1,
-	})
-	require.ErrorContains(t, err, "failed to verify existing VAA")
-}
-
-func TestSignExistingVAA_DuplicateGuardian(t *testing.T) {
-	signers, gsAddrs := generateGuardianSigners(5)
-	s := setupAdminServerForVAASigning(0, gsAddrs)
-
-	v := generateMockVAA(0, signers, time.Now(), t)
-
-	gsAddrs = append(gsAddrs, s.guardianAddress)
-	gsAddrs = append(gsAddrs, s.guardianAddress)
-	_, err := s.SignExistingVAA(context.Background(), &nodev1.SignExistingVAARequest{
-		Vaa:                 v,
-		NewGuardianAddrs:    addrsToHexStrings(gsAddrs),
-		NewGuardianSetIndex: 1,
-	})
-	require.ErrorContains(t, err, "duplicate guardians in the guardian set")
-}
-
-func TestSignExistingVAA_AlreadyGuardian(t *testing.T) {
-	signers, gsAddrs := generateGuardianSigners(5)
-	s := setupAdminServerForVAASigning(0, gsAddrs)
-	s.evmConnector = mockEVMConnector{
-		guardianAddrs:    append(gsAddrs, s.guardianAddress),
-		guardianSetIndex: 0,
-	}
-
-	v := generateMockVAA(0, append(signers, s.guardianSigner), time.Now(), t)
-
-	gsAddrs = append(gsAddrs, s.guardianAddress)
-	_, err := s.SignExistingVAA(context.Background(), &nodev1.SignExistingVAARequest{
-		Vaa:                 v,
-		NewGuardianAddrs:    addrsToHexStrings(gsAddrs),
-		NewGuardianSetIndex: 1,
-	})
-	require.ErrorContains(t, err, "local guardian is already on the old set")
-}
-
-func TestSignExistingVAA_NotAFutureGuardian(t *testing.T) {
-	signers, gsAddrs := generateGuardianSigners(5)
-	s := setupAdminServerForVAASigning(0, gsAddrs)
-
-	v := generateMockVAA(0, signers, time.Now(), t)
-
-	_, err := s.SignExistingVAA(context.Background(), &nodev1.SignExistingVAARequest{
-		Vaa:                 v,
-		NewGuardianAddrs:    addrsToHexStrings(gsAddrs),
-		NewGuardianSetIndex: 1,
-	})
-	require.ErrorContains(t, err, "local guardian is not a member of the new guardian set")
-}
-
-func TestSignExistingVAA_CantReachQuorum(t *testing.T) {
-	signers, gsAddrs := generateGuardianSigners(5)
-	s := setupAdminServerForVAASigning(0, gsAddrs)
-
-	v := generateMockVAA(0, signers, time.Now(), t)
-
-	gsAddrs = append(gsAddrs, s.guardianAddress)
-	_, err := s.SignExistingVAA(context.Background(), &nodev1.SignExistingVAARequest{
-		Vaa:                 v,
-		NewGuardianAddrs:    addrsToHexStrings(append(gsAddrs, common.Address{0, 1}, common.Address{3, 1}, common.Address{8, 1})),
-		NewGuardianSetIndex: 1,
-	})
-	require.ErrorContains(t, err, "cannot reach quorum on new guardian set with the local signature")
-}
-
-func TestSignExistingVAA_Valid(t *testing.T) {
-	signers, gsAddrs := generateGuardianSigners(5)
-	s := setupAdminServerForVAASigning(0, gsAddrs)
-
-	// Pin the timestamp so v and v2 share it — otherwise a clock-second tick
-	// between the two generateMockVAA calls makes the digests (and signatures) differ.
-	ts := time.Now()
-	v := generateMockVAA(0, signers, ts, t)
-
-	gsAddrs = append(gsAddrs, s.guardianAddress)
-	res, err := s.SignExistingVAA(context.Background(), &nodev1.SignExistingVAARequest{
-		Vaa:                 v,
-		NewGuardianAddrs:    addrsToHexStrings(gsAddrs),
-		NewGuardianSetIndex: 1,
-	})
-
-	require.NoError(t, err)
-	v2 := generateMockVAA(1, append(signers, s.guardianSigner), ts, t)
-	require.Equal(t, v2, res.Vaa)
-}
-
-func TestSignExistingVAA_ValidMutatedSet(t *testing.T) {
-	signers, gsAddrs := generateGuardianSigners(5)
-	s := setupAdminServerForVAASigning(0, gsAddrs)
-
-	ts := time.Now()
-	v := generateMockVAA(0, signers, ts, t)
-
-	gsAddrs = append(gsAddrs[1:], s.guardianAddress) // We lose the first Guardian so the index changes for every Guardian
-	res, err := s.SignExistingVAA(context.Background(), &nodev1.SignExistingVAARequest{
-		Vaa:                 v,
-		NewGuardianAddrs:    addrsToHexStrings(gsAddrs),
-		NewGuardianSetIndex: 1,
-	})
-
-	require.NoError(t, err)
-	v2 := generateMockVAA(1, append(signers[1:], s.guardianSigner), ts, t)
-	require.Equal(t, v2, res.Vaa)
-}
 
 const govGuardianSetIndex = uint32(4)
 
@@ -371,15 +71,12 @@ func newNodePrivilegedServiceForGovernorTests() *nodePrivilegedService {
 	gov := governor.NewChainGovernor(zap.NewNop(), &db.MockGovernorDB{}, wh_common.GoTest, false, "")
 
 	return &nodePrivilegedService{
-		db:              nil,
-		injectC:         nil,
-		obsvReqSendC:    nil,
-		logger:          nil,
-		signedInC:       nil,
-		governor:        gov,
-		evmConnector:    nil,
-		guardianSigner:  nil,
-		guardianAddress: common.Address{},
+		db:           nil,
+		injectC:      nil,
+		obsvReqSendC: nil,
+		logger:       nil,
+		signedInC:    nil,
+		governor:     gov,
 	}
 }
 
@@ -587,27 +284,122 @@ func TestCoreBridgeTransferFeesToVaa_Errors(t *testing.T) {
 	}
 }
 
+func TestCoreBridgeSetMessageFeeToVaa(t *testing.T) {
+	const coreModuleAndAction = "00000000000000000000000000000000000000000000000000000000436f726503"
+	const expectedFee = "0000000000000000000000000000000000000000000000000000000000002710"
+
+	nonce := uint32(12345)
+	sequence := uint64(67890)
+
+	req := &nodev1.CoreBridgeSetMessageFee{
+		ChainId:    uint32(vaa.ChainIDSolana),
+		MessageFee: "10000",
+	}
+	v, err := coreBridgeSetMessageFeeToVaa(req, govTimestamp, govGuardianSetIndex, nonce, sequence)
+	require.NoError(t, err)
+	verifyGovernanceVAA(t, v, sequence, nonce)
+	// module || action || chain (uint16 = 1) || fee (uint256)
+	assert.Equal(t, coreModuleAndAction+"0001"+expectedFee, common.Bytes2Hex(v.Payload))
+}
+
+func TestCoreBridgeSetMessageFeeToVaa_Errors(t *testing.T) {
+	base := func() *nodev1.CoreBridgeSetMessageFee {
+		return &nodev1.CoreBridgeSetMessageFee{
+			ChainId:    uint32(vaa.ChainIDSolana),
+			MessageFee: "1",
+		}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(r *nodev1.CoreBridgeSetMessageFee)
+		errText string
+	}{
+		{"UnknownChain", func(r *nodev1.CoreBridgeSetMessageFee) { r.ChainId = 0xffff }, "failed to convert chain id"},
+		{"InvalidFee", func(r *nodev1.CoreBridgeSetMessageFee) { r.MessageFee = "not-a-number" }, "invalid new fee"},
+		{"FeeOverflow", func(r *nodev1.CoreBridgeSetMessageFee) {
+			r.MessageFee = "115792089237316195423570985008687907853269984665640564039457584007913129639936" // 2^256
+		}, "new fee overflow"},
+		{"NegativeFee", func(r *nodev1.CoreBridgeSetMessageFee) { r.MessageFee = "-1" }, "new fee cannot be negative"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := base()
+			tc.mutate(req)
+			_, err := coreBridgeSetMessageFeeToVaa(req, time.Now(), 4, 0, 0)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.errText)
+		})
+	}
+}
+
+func TestDelegatedManagerSetUpdateToVaa(t *testing.T) {
+	const delegatedManagerModuleAndAction = "0000000000000000000000000000000044656c6567617465644d616e61676572" + "01"
+
+	nonce := uint32(12345)
+	sequence := uint64(67890)
+
+	req := &nodev1.DelegatedManagerSetUpdate{
+		ManagerChainId:  65,
+		ManagerSetIndex: 2,
+		ManagerSet:      "aabbcc",
+	}
+	v, err := delegatedManagerSetUpdateToVaa(req, govTimestamp, govGuardianSetIndex, nonce, sequence)
+	require.NoError(t, err)
+	verifyGovernanceVAA(t, v, sequence, nonce)
+	// module || action || chain (0 = universal) || manager chain (uint16 = 65) || manager set index (uint32 = 2) || manager set
+	assert.Equal(t, delegatedManagerModuleAndAction+"0000"+"0041"+"00000002"+"aabbcc", common.Bytes2Hex(v.Payload))
+}
+
+func TestDelegatedManagerSetUpdateToVaa_Errors(t *testing.T) {
+	base := func() *nodev1.DelegatedManagerSetUpdate {
+		return &nodev1.DelegatedManagerSetUpdate{
+			ManagerChainId:  65,
+			ManagerSetIndex: 2,
+			ManagerSet:      "aabbcc",
+		}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(r *nodev1.DelegatedManagerSetUpdate)
+		errText string
+	}{
+		{"ManagerChainIdOutOfRange", func(r *nodev1.DelegatedManagerSetUpdate) { r.ManagerChainId = 0x10000 }, "invalid manager_chain_id"},
+		{"BadManagerSetHex", func(r *nodev1.DelegatedManagerSetUpdate) { r.ManagerSet = "zz" }, "invalid manager_set encoding"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := base()
+			tc.mutate(req)
+			_, err := delegatedManagerSetUpdateToVaa(req, time.Now(), 4, 0, 0)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.errText)
+		})
+	}
+}
+
 func TestTokenBridgeSetPauserAddresses(t *testing.T) {
 	evmPauser := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	evmFreezer := "dddddddddddddddddddddddddddddddddddddddd"
 	evmUnpauser := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	svmAddr := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
-	t.Run("EVM both addresses set", func(t *testing.T) {
+	t.Run("EVM all three addresses set", func(t *testing.T) {
 		req := &nodev1.BridgeSetPauserAddresses{
 			Module:        "TokenBridge",
 			TargetChainId: uint32(vaa.ChainIDEthereum),
 			Pauser:        evmPauser,
+			Freezer:       evmFreezer,
 			Unpauser:      evmUnpauser,
 		}
 		v, err := tokenBridgeSetPauserAddresses(req, time.Unix(0, 0), 4, 1, 1)
 		require.NoError(t, err)
-		// module(32) || action(04) || chain(0002) || pauserLen(14) || pauser || unpauserLen(14) || unpauser
+		// module(32) || action(04) || chain(0002) || pauserLen(14) || pauser || freezerLen(14) || freezer || unpauserLen(14) || unpauser
 		expected := "000000000000000000000000000000000000000000546f6b656e427269646765" +
-			"04" + "0002" + "14" + evmPauser + "14" + evmUnpauser
+			"04" + "0002" + "14" + evmPauser + "14" + evmFreezer + "14" + evmUnpauser
 		assert.Equal(t, expected, common.Bytes2Hex(v.Payload))
 	})
 
-	t.Run("Solana single address", func(t *testing.T) {
+	t.Run("Solana single address (freezer and unpauser unassigned)", func(t *testing.T) {
 		req := &nodev1.BridgeSetPauserAddresses{
 			Module:        "TokenBridge",
 			TargetChainId: uint32(vaa.ChainIDSolana),
@@ -616,11 +408,24 @@ func TestTokenBridgeSetPauserAddresses(t *testing.T) {
 		v, err := tokenBridgeSetPauserAddresses(req, time.Unix(0, 0), 4, 1, 1)
 		require.NoError(t, err)
 		expected := "000000000000000000000000000000000000000000546f6b656e427269646765" +
-			"04" + "0001" + "20" + svmAddr + "00"
+			"04" + "0001" + "20" + svmAddr + "00" + "00"
 		assert.Equal(t, expected, common.Bytes2Hex(v.Payload))
 	})
 
-	t.Run("Both unassigned", func(t *testing.T) {
+	t.Run("Freezer set, pauser and unpauser unassigned", func(t *testing.T) {
+		req := &nodev1.BridgeSetPauserAddresses{
+			Module:        "TokenBridge",
+			TargetChainId: uint32(vaa.ChainIDEthereum),
+			Freezer:       evmFreezer,
+		}
+		v, err := tokenBridgeSetPauserAddresses(req, time.Unix(0, 0), 4, 1, 1)
+		require.NoError(t, err)
+		expected := "000000000000000000000000000000000000000000546f6b656e427269646765" +
+			"04" + "0002" + "00" + "14" + evmFreezer + "00"
+		assert.Equal(t, expected, common.Bytes2Hex(v.Payload))
+	})
+
+	t.Run("All unassigned", func(t *testing.T) {
 		req := &nodev1.BridgeSetPauserAddresses{
 			Module:        "TokenBridge",
 			TargetChainId: uint32(vaa.ChainIDEthereum),
@@ -628,7 +433,7 @@ func TestTokenBridgeSetPauserAddresses(t *testing.T) {
 		v, err := tokenBridgeSetPauserAddresses(req, time.Unix(0, 0), 4, 1, 1)
 		require.NoError(t, err)
 		expected := "000000000000000000000000000000000000000000546f6b656e427269646765" +
-			"04" + "0002" + "00" + "00"
+			"04" + "0002" + "00" + "00" + "00"
 		assert.Equal(t, expected, common.Bytes2Hex(v.Payload))
 	})
 
@@ -651,6 +456,7 @@ func TestTokenBridgeSetPauserAddresses(t *testing.T) {
 			{"UnknownChain", func(r *nodev1.BridgeSetPauserAddresses) { r.TargetChainId = 0xffff }, "convert target_chain_id"},
 			{"ChainOutOfRange", func(r *nodev1.BridgeSetPauserAddresses) { r.TargetChainId = 0x10000 }, "convert target_chain_id"},
 			{"BadPauserHex", func(r *nodev1.BridgeSetPauserAddresses) { r.Pauser = "zz" }, "invalid pauser address encoding"},
+			{"BadFreezerHex", func(r *nodev1.BridgeSetPauserAddresses) { r.Freezer = "zz" }, "invalid freezer address encoding"},
 			{"BadUnpauserHex", func(r *nodev1.BridgeSetPauserAddresses) { r.Unpauser = "zz" }, "invalid unpauser address encoding"},
 		}
 		for _, tc := range cases {
@@ -674,6 +480,7 @@ func TestGovMsgToVaa_DispatchesBridgeSetPauserAddresses(t *testing.T) {
 				Module:        "TokenBridge",
 				TargetChainId: uint32(vaa.ChainIDEthereum),
 				Pauser:        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				Freezer:       "dddddddddddddddddddddddddddddddddddddddd",
 				Unpauser:      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			},
 		},
@@ -702,4 +509,86 @@ func TestGovMsgToVaa_DispatchesCoreBridgeTransferFees(t *testing.T) {
 	require.NotNil(t, v)
 	assert.Equal(t, uint64(11), v.Sequence)
 	assert.Equal(t, uint32(22), v.Nonce)
+}
+
+// TestGetAndObserveMissingVAAs_RequestCarriesBearerToken checks the request to the missing-VAA endpoint: the API key
+// goes in the Authorization header as a bearer token, and the request has no body, since the key identifies the
+// Guardian.
+func TestGetAndObserveMissingVAAs_RequestCarriesBearerToken(t *testing.T) {
+	type captured struct {
+		method, authorization string
+		body                  []byte
+	}
+	requests := make(chan captured, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := wh_common.SafeRead(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		requests <- captured{r.Method, r.Header.Get("Authorization"), body}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+
+	service := &nodePrivilegedService{logger: zap.NewNop()}
+
+	_, err := service.GetAndObserveMissingVAAs(context.Background(), &nodev1.GetAndObserveMissingVAAsRequest{Url: srv.URL, ApiKey: "erb_secret"})
+	require.NoError(t, err)
+
+	require.Len(t, requests, 1)
+	req := <-requests
+	assert.Equal(t, http.MethodPost, req.method)
+	assert.Equal(t, "Bearer erb_secret", req.authorization)
+	assert.Empty(t, req.body)
+}
+
+// TestGetAndObserveMissingVAAs_ErrorStatusIsReturned checks that a non-2xx response is reported with its status and
+// body instead of being parsed as the missing-VAA list.
+func TestGetAndObserveMissingVAAs_ErrorStatusIsReturned(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"title":"Unauthorized","status":401}`))
+	}))
+	defer srv.Close()
+
+	service := &nodePrivilegedService{logger: zap.NewNop()}
+
+	resp, err := service.GetAndObserveMissingVAAs(context.Background(), &nodev1.GetAndObserveMissingVAAsRequest{Url: srv.URL, ApiKey: "bad"})
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.ErrorContains(t, err, "401 Unauthorized")
+	assert.ErrorContains(t, err, `"title":"Unauthorized"`)
+}
+
+// TestGetAndObserveMissingVAAs_RequestsCarryCurrentTimestamp checks that the observation requests built from the
+// missing-VAA list are timestamped now. Receiving guardians drop requests whose timestamp is more than 15 minutes
+// from their clock, so a request without one only reaches the local node's watchers.
+func TestGetAndObserveMissingVAAs_RequestsCarryCurrentTimestamp(t *testing.T) {
+	txHash := "0x2d449abf3d03edeb6c0c8f980a1608207958c5165cde1053e76a1a361150cc62"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"chain":2,"vaaKey":"2/0000000000000000000000003ee18b2214aff97000d974cf647e7c347e8fa585/7","txhash":"` + txHash + `"}]`))
+	}))
+	defer srv.Close()
+
+	guardianDB := db.OpenDb(zap.NewNop(), nil)
+	defer guardianDB.Close()
+	obsvReqSendC := make(chan *gossipv1.ObservationRequest, 1)
+	service := &nodePrivilegedService{db: guardianDB, obsvReqSendC: obsvReqSendC, logger: zap.NewNop()}
+
+	before := time.Now()
+	_, err := service.GetAndObserveMissingVAAs(context.Background(), &nodev1.GetAndObserveMissingVAAsRequest{Url: srv.URL, ApiKey: "key"})
+	require.NoError(t, err)
+	after := time.Now()
+
+	require.Len(t, obsvReqSendC, 1)
+	req := <-obsvReqSendC
+	assert.Equal(t, uint32(vaa.ChainIDEthereum), req.ChainId)
+	assert.Equal(t, txHash[2:], hex.EncodeToString(req.TxHash))
+	sent := time.Unix(0, req.Timestamp)
+	assert.False(t, sent.Before(before), "request timestamp %v predates the call (%v)", sent, before)
+	assert.False(t, sent.After(after), "request timestamp %v postdates the call (%v)", sent, after)
 }

@@ -27,6 +27,7 @@ func ChainList() []ChainConfigEntry {
 		{EmitterChainID: vaa.ChainIDOptimism, DailyLimit: 1_000_000, BigTransactionSize: 100_000},
 		{EmitterChainID: vaa.ChainIDBase, DailyLimit: 2_500_000, BigTransactionSize: 250_000},
 		{EmitterChainID: vaa.ChainIDSei, DailyLimit: 10_000, BigTransactionSize: 10_000},
+		{EmitterChainID: vaa.ChainIDXLayer, DailyLimit: 0, BigTransactionSize: 0},
 		{EmitterChainID: vaa.ChainIDBerachain, DailyLimit: 10_000, BigTransactionSize: 10_000},
 		{EmitterChainID: vaa.ChainIDSeiEVM, DailyLimit: 500_000, BigTransactionSize: 50_000},
 		{EmitterChainID: vaa.ChainIDWormchain, DailyLimit: 500_000, BigTransactionSize: 50_000},
@@ -38,6 +39,6 @@ func ChainList() []ChainConfigEntry {
 		{EmitterChainID: vaa.ChainIDFogo, DailyLimit: 10_000, BigTransactionSize: 10_000},
 		{EmitterChainID: vaa.ChainIDMonad, DailyLimit: 500_000, BigTransactionSize: 50_000},
 		{EmitterChainID: vaa.ChainIDMegaETH, DailyLimit: 10_000, BigTransactionSize: 10_000},
-		{EmitterChainID: vaa.ChainIDZeroGravity, DailyLimit: 10_000, BigTransactionSize: 10_000},
+		{EmitterChainID: vaa.ChainIDZeroGravity, DailyLimit: 50_000, BigTransactionSize: 10_000},
 	}
 }

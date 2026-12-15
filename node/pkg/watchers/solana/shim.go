@@ -31,13 +31,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/certusone/wormhole/node/pkg/common"
 	"github.com/certusone/wormhole/node/pkg/watchers"
 	"github.com/gagliardetto/solana-go"
 	"github.com/gagliardetto/solana-go/rpc"
-	"github.com/near/borsh-go"
+	"github.com/wormhole-foundation/wormhole/sdk/vaa"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -116,7 +115,10 @@ func shimParsePostMessage(shimPostMessageDiscriminator []byte, buf []byte) (*Shi
 	}
 
 	data := new(ShimPostMessageData)
-	if err := borsh.Deserialize(data, buf[len(shimPostMessageDiscriminator):]); err != nil {
+	// The on-chain shim program ignores trailing bytes in post message instruction data,
+	// so the watcher must accept them too or it would fail to observe messages the chain
+	// accepted. All other parse sites mirror strict on-chain parsers and use decodeBorsh.
+	if err := decodeBorshAllowTrailing(data, buf[len(shimPostMessageDiscriminator):]); err != nil {
 		return nil, fmt.Errorf("failed to deserialize shim post message: %w", err)
 	}
 
@@ -135,7 +137,7 @@ func shimVerifyCoreMessage(buf []byte) (bool, error) {
 	}
 
 	var data PostMessageData
-	if err := borsh.Deserialize(&data, buf[1:]); err != nil {
+	if err := decodeBorsh(&data, buf[1:]); err != nil {
 		return false, fmt.Errorf("failed to deserialize core instruction data: %w", err)
 	}
 
@@ -153,7 +155,7 @@ func shimParseMessageEvent(shimMessageEventDiscriminator []byte, buf []byte) (*S
 	}
 
 	data := new(ShimMessageEventData)
-	if err := borsh.Deserialize(data, buf[len(shimMessageEventDiscriminator):]); err != nil {
+	if err := decodeBorsh(data, buf[len(shimMessageEventDiscriminator):]); err != nil {
 		return nil, fmt.Errorf("failed to deserialize shim message event: %w", err)
 	}
 
@@ -176,9 +178,8 @@ func (s *SolanaWatcher) shimProcessTopLevelInstruction(
 	alreadyProcessed ShimAlreadyProcessed,
 	isReobservation bool,
 ) (bool, error) {
-	topLevelIdx := uint16(topLevelIndex) // #nosec G115 -- The solana runtime max transaction size is 1232 bytes. So we'd never be able to have this many top level instructions.
-	// #nosec G115 -- The solana runtime max transaction size is 1232 bytes. So we'd never be able to have this many top level instructions.
-	if topLevelIdx >= uint16(len(tx.Message.Instructions)) {
+	topLevelIdx := uint16(topLevelIndex) // #nosec G115 -- The solana runtime can only support 64 top-level instructions per transaction max
+	if int(topLevelIdx) >= len(tx.Message.Instructions) {
 		return false, fmt.Errorf("topLevelIndex %d is greater than the total number of instructions in the tx message, %d", topLevelIdx, len(tx.Message.Instructions))
 	}
 	inst := tx.Message.Instructions[topLevelIdx]
@@ -226,7 +227,7 @@ func (s *SolanaWatcher) shimProcessInnerInstruction(
 	whProgramIndex uint16,
 	shimProgramIndex uint16,
 	tx *solana.Transaction,
-	innerInstructions []solana.CompiledInstruction,
+	innerInstructions []rpc.CompiledInstruction,
 	outerIdx int,
 	startIdx int,
 	alreadyProcessed ShimAlreadyProcessed,
@@ -266,7 +267,7 @@ func (s *SolanaWatcher) shimProcessRest(
 	whProgramIndex uint16,
 	shimProgramIndex uint16,
 	tx *solana.Transaction,
-	innerInstructions []solana.CompiledInstruction,
+	innerInstructions []rpc.CompiledInstruction,
 	outerIdx int,
 	startIdx int,
 	postMessage *ShimPostMessageData,
@@ -360,7 +361,7 @@ func (s *SolanaWatcher) shimProcessRest(
 
 	observation := &common.MessagePublication{
 		TxID:             tx.Signatures[0][:],
-		Timestamp:        time.Unix(int64(messageEvent.Timestamp), 0),
+		Timestamp:        vaa.TimeFromUnixUint32(messageEvent.Timestamp),
 		Nonce:            postMessage.Nonce,
 		Sequence:         messageEvent.Sequence,
 		EmitterChain:     s.chainID,
