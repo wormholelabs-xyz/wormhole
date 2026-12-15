@@ -140,6 +140,10 @@ impl DifferentialCore {
         self.core_program_id
     }
 
+    pub fn clock_unix_timestamp_seconds(&self) -> i64 {
+        self.reference.sysvars().clock.unix_timestamp
+    }
+
     pub fn set_clock_unix_timestamp_seconds(&mut self, unix_timestamp_seconds: i64) {
         for mollusk in [&mut self.reference, &mut self.candidate] {
             mollusk.sysvars_mut().clock.unix_timestamp = unix_timestamp_seconds;

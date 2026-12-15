@@ -3,11 +3,17 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_sdk_ids::system_program;
 
+use crate::core_addresses::{
+    GOVERNANCE_EMITTER_ADDRESS, GOVERNANCE_EMITTER_CHAIN, posted_vaa_address,
+};
 use crate::core_instructions::{
-    GuardianSignaturePositions, MAX_GUARDIAN_COUNT, PrecompileSignaturePosition,
-    initialize_instruction, post_vaa_instruction, verify_signatures_instruction,
+    GovernanceVaaAccounts, GuardianSignaturePositions, MAX_GUARDIAN_COUNT,
+    PrecompileSignaturePosition, close_posted_message_instruction,
+    close_signature_set_and_posted_vaa_instruction, initialize_instruction, post_vaa_instruction,
+    upgrade_guardian_set_instruction, verify_signatures_instruction,
 };
 use crate::differential_execution::{ComparedExecution, DifferentialCore, LedgerAccounts};
+use crate::governance_payloads::{GovernanceTargetChain, upgrade_guardian_set_payload};
 use crate::guardian_signing::{
     GuardianEthereumAddress, GuardianSigningKey, PrecompileSignature,
     secp256k1_precompile_instruction,
@@ -18,6 +24,8 @@ pub const SCENARIO_START_UNIX_TIMESTAMP_SECONDS: i64 = 1_765_000_000;
 pub const GUARDIAN_SET_EXPIRATION_SECONDS: u32 = 86_400;
 pub const INITIAL_MESSAGE_FEE_LAMPORTS: u64 = 100;
 pub const FUNDED_ACCOUNT_LAMPORTS: u64 = 1_000_000_000_000;
+/// `RETENTION_PERIOD` of the mainnet build.
+pub const MAINNET_RETENTION_PERIOD_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 /// `verify_signatures` reads the precompile at its own index minus one.
 fn guardian_signature_verification_instructions(
@@ -79,6 +87,32 @@ impl CoreScenario {
             .collect()
     }
 
+    pub fn quorum_signer_count(&self) -> u8 {
+        let guardian_count =
+            u8::try_from(self.guardian_signing_keys.len()).expect("at most 19 guardians");
+        guardian_count * 2 / 3 + 1
+    }
+
+    pub fn clock_unix_timestamp_seconds_u32(&self) -> u32 {
+        u32::try_from(self.core.clock_unix_timestamp_seconds()).expect("timestamp fits in u32")
+    }
+
+    pub fn advance_clock_seconds(&mut self, elapsed_seconds: i64) {
+        let advanced_unix_timestamp_seconds =
+            self.core.clock_unix_timestamp_seconds() + elapsed_seconds;
+        self.core
+            .set_clock_unix_timestamp_seconds(advanced_unix_timestamp_seconds);
+    }
+
+    pub fn select_guardian_set(
+        &mut self,
+        guardian_set_index: u32,
+        guardian_signing_keys: Vec<GuardianSigningKey>,
+    ) {
+        self.current_guardian_set_index = guardian_set_index;
+        self.guardian_signing_keys = guardian_signing_keys;
+    }
+
     pub fn replace_guardian_signing_keys(
         &mut self,
         guardian_signing_keys: Vec<GuardianSigningKey>,
@@ -107,42 +141,63 @@ impl CoreScenario {
             .execute_transaction(instructions, &payer, &mut self.ledger)
     }
 
+    /// One `verify_signatures` transaction per guardian, as the current client does.
     pub fn verify_guardian_signatures(
         &mut self,
         vaa_body: &VaaBody,
         signing_guardian_indexes: &[u8],
     ) -> (Address, Vec<ComparedExecution>) {
         let signature_set = self.next_deterministic_address();
-        let body_hash = vaa_body.body_hash();
         let executions = signing_guardian_indexes
             .iter()
-            .map(|&guardian_index| {
-                let signing_key = &self.guardian_signing_keys[usize::from(guardian_index)];
-                let precompile_signature = PrecompileSignature {
-                    signer_ethereum_address: signing_key.ethereum_address(),
-                    recoverable_signature: signing_key.sign_precompile_message(&body_hash),
-                };
-                let mut signature_positions: GuardianSignaturePositions =
-                    [None; MAX_GUARDIAN_COUNT];
-                signature_positions[usize::from(guardian_index)] =
-                    Some(PrecompileSignaturePosition::try_from(0).expect("position 0"));
-                let instructions = guardian_signature_verification_instructions(
-                    &[precompile_signature],
-                    &body_hash,
-                    || {
-                        verify_signatures_instruction(
-                            &self.core.core_program_id(),
-                            &self.payer,
-                            self.current_guardian_set_index,
-                            &signature_set,
-                            &signature_positions,
-                        )
-                    },
-                );
-                self.execute(&instructions)
+            .map(|guardian_index| {
+                self.verify_guardian_signatures_in_one_instruction(
+                    vaa_body,
+                    &signature_set,
+                    std::slice::from_ref(guardian_index),
+                )
             })
             .collect();
         (signature_set, executions)
+    }
+
+    pub fn verify_guardian_signatures_in_one_instruction(
+        &mut self,
+        vaa_body: &VaaBody,
+        signature_set: &Address,
+        signing_guardian_indexes: &[u8],
+    ) -> ComparedExecution {
+        let body_hash = vaa_body.body_hash();
+        let mut signature_positions: GuardianSignaturePositions = [None; MAX_GUARDIAN_COUNT];
+        let precompile_signatures: Vec<PrecompileSignature> = signing_guardian_indexes
+            .iter()
+            .zip(0u8..)
+            .map(|(&guardian_index, signature_position)| {
+                signature_positions[usize::from(guardian_index)] = Some(
+                    PrecompileSignaturePosition::try_from(signature_position)
+                        .expect("at most 19 signatures"),
+                );
+                let signing_key = &self.guardian_signing_keys[usize::from(guardian_index)];
+                PrecompileSignature {
+                    signer_ethereum_address: signing_key.ethereum_address(),
+                    recoverable_signature: signing_key.sign_precompile_message(&body_hash),
+                }
+            })
+            .collect();
+        let instructions = guardian_signature_verification_instructions(
+            &precompile_signatures,
+            &body_hash,
+            || {
+                verify_signatures_instruction(
+                    &self.core.core_program_id(),
+                    &self.payer,
+                    self.current_guardian_set_index,
+                    signature_set,
+                    &signature_positions,
+                )
+            },
+        );
+        self.execute(&instructions)
     }
 
     pub fn post_vaa(&mut self, vaa_body: &VaaBody, signature_set: &Address) -> ComparedExecution {
@@ -169,5 +224,93 @@ impl CoreScenario {
         }
         let post_vaa_execution = self.post_vaa(vaa_body, &signature_set);
         (signature_set, post_vaa_execution)
+    }
+
+    pub fn post_vaa_signed_by_quorum(
+        &mut self,
+        vaa_body: &VaaBody,
+    ) -> (Address, ComparedExecution) {
+        let quorum_signer_count = self.quorum_signer_count();
+        self.post_vaa_signed_by_first_guardians(vaa_body, quorum_signer_count)
+    }
+
+    pub fn governance_vaa_body(&self, sequence: u64, payload: Vec<u8>) -> VaaBody {
+        VaaBody {
+            timestamp_seconds: self.clock_unix_timestamp_seconds_u32(),
+            nonce: 0,
+            emitter_chain: GOVERNANCE_EMITTER_CHAIN,
+            emitter_address: GOVERNANCE_EMITTER_ADDRESS,
+            sequence,
+            consistency_level: 0,
+            payload,
+        }
+    }
+
+    pub fn post_vaa_body_with_quorum(&mut self, vaa_body: &VaaBody) -> GovernanceVaaAccounts {
+        let (_, post_vaa_execution) = self.post_vaa_signed_by_quorum(vaa_body);
+        assert!(post_vaa_execution.observed.succeeded());
+        GovernanceVaaAccounts::for_vaa(&self.core.core_program_id(), vaa_body)
+    }
+
+    pub fn post_governance_vaa(
+        &mut self,
+        sequence: u64,
+        payload: Vec<u8>,
+    ) -> GovernanceVaaAccounts {
+        let vaa_body = self.governance_vaa_body(sequence, payload);
+        self.post_vaa_body_with_quorum(&vaa_body)
+    }
+
+    /// On success, later signatures come from the new set.
+    pub fn upgrade_guardian_set(
+        &mut self,
+        new_guardian_signing_keys: Vec<GuardianSigningKey>,
+    ) -> ComparedExecution {
+        let old_guardian_set_index = self.current_guardian_set_index;
+        let new_guardian_set_index = old_guardian_set_index + 1;
+        let new_guardian_addresses: Vec<GuardianEthereumAddress> = new_guardian_signing_keys
+            .iter()
+            .map(GuardianSigningKey::ethereum_address)
+            .collect();
+        let governance_vaa = self.post_governance_vaa(
+            u64::from(new_guardian_set_index),
+            upgrade_guardian_set_payload(
+                GovernanceTargetChain::AllChains,
+                new_guardian_set_index,
+                &new_guardian_addresses,
+            ),
+        );
+        let upgrade = upgrade_guardian_set_instruction(
+            &self.core.core_program_id(),
+            &self.payer,
+            &governance_vaa,
+            old_guardian_set_index,
+            new_guardian_set_index,
+        );
+        let execution = self.execute(&[upgrade]);
+        if execution.observed.succeeded() {
+            self.select_guardian_set(new_guardian_set_index, new_guardian_signing_keys);
+        }
+        execution
+    }
+
+    pub fn close_posted_message(&mut self, message_account: &Address) -> ComparedExecution {
+        let close = close_posted_message_instruction(&self.core.core_program_id(), message_account);
+        self.execute(&[close])
+    }
+
+    pub fn close_signature_set_and_posted_vaa(
+        &mut self,
+        signature_set: &Address,
+        vaa_body: &VaaBody,
+    ) -> ComparedExecution {
+        let core_program_id = self.core.core_program_id();
+        let close = close_signature_set_and_posted_vaa_instruction(
+            &core_program_id,
+            signature_set,
+            &posted_vaa_address(&core_program_id, &vaa_body.body_hash()),
+            self.current_guardian_set_index,
+        );
+        self.execute(&[close])
     }
 }
