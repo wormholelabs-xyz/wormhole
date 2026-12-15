@@ -34,6 +34,9 @@ use crate::{
 /// FIPS 204 context string of `SchemeMLDSA44`: empty. Domain separation comes from `VAA_DIGEST_PREFIX`.
 pub const SCHEME_MLDSA44_CONTEXT: &[u8] = b"";
 
+/// Return data of `VerifyDigestSignature` for a valid signature; the Solana form of the EVM verifier's `1`.
+pub const VERIFY_DIGEST_SIGNATURE_VALID_RETURN_DATA: [u8; 1] = [1];
+
 #[cfg(not(feature = "no-entrypoint"))]
 solana_program_entrypoint::entrypoint!(process_instruction);
 
@@ -228,7 +231,9 @@ fn verify_digest_signature(
             SCHEME_MLDSA44_CONTEXT,
             signature,
         )
-        .map_err(|_| KeyRegistryError::InvalidSignature.into())
+        .map_err(|_| KeyRegistryError::InvalidSignature)?;
+    solana_cpi::set_return_data(&VERIFY_DIGEST_SIGNATURE_VALID_RETURN_DATA);
+    Ok(())
 }
 
 fn check_prepared_key_account_owned_by_registry(

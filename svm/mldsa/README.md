@@ -57,6 +57,13 @@ Anyone can publish a key. The verifier trusts the prepared-key bytes. Thus the p
 
 Then the program calculates the signed message from the digest and checks the signature.
 
+If the signature is correct, the instruction sets the return data to one byte, `[1]`. If the signature is not correct, the instruction fails with `InvalidSignature` and the transaction fails. A caller must accept the signature only if both of these conditions are true:
+
+- The return data is `[1]`.
+- The program ID of the return data is the registry program ID.
+
+Read the return data immediately after the call to the registry. Each call to a program clears the return data.
+
 Each call checks one signature. The Core bridge integration will count the quorum.
 
 ## Requirements
@@ -71,8 +78,8 @@ These numbers come from Mollusk with platform-tools v1.56 and SBPF v3.
 | Operation | Compute units | v1 transaction |
 |---|---:|---:|
 | Publish a key (`Allocate`, `Allocate`, `Prepare`) | 1,101,222 | 1,648 bytes |
-| Check one signature | 263,104 to 263,718 | 2,708 bytes |
-| Check 13 signatures, one in each transaction | 3,424,983 in total | 13 transactions |
+| Check one signature | 263,207 to 263,821 | 2,708 bytes |
+| Check 13 signatures, one in each transaction | 3,426,322 in total | 13 transactions |
 
 The cost of a signature check changes with the signature. Rent for one prepared-key account is about 0.1442 SOL. The program has no instruction that closes an account. If you allocate an account for an incorrect commitment, you cannot get its rent back.
 
