@@ -1,0 +1,26 @@
+[package]
+name = "wormhole-core-differential"
+description = "Runs the deployed SBPF v0 Wormhole core and a candidate core on the same transactions and compares the results"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+k256 = { version = "=0.14.0", features = ["ecdsa"] }
+mollusk-svm = { git = "https://github.com/wormholelabs-xyz/mollusk", rev = "ec6b967ee0d78f9e44525fef36754c014b0bb976", features = ["inner-instructions", "precompiles"] }
+solana-account = "=5.4.0"
+solana-address = { version = "=2.9.1", features = ["curve25519", "decode"] }
+solana-instruction = "=3.5.1"
+solana-keccak-hasher = { version = "=3.1.0", features = ["sha3"] }
+solana-rent = "=4.5.0"
+solana-sdk-ids = "=3.1.0"
+solana-sha256-hasher = { version = "=3.1.0", features = ["sha2"] }
+solana-svm-log-collector = "=4.5.0"
+solana-transaction-error = "=4.1.0"
+solana-transaction-status-client-types = { version = "=4.5.0", features = ["agave-unstable-api"] }
+# Mollusk fork: 0.18.1 built against Agave 4.5.0 (wormholelabs-xyz/mollusk, branch agave-4.5.0-on-main).
+agave-feature-set = { version = "=4.5.0", features = ["agave-unstable-api"] }
+solana-program-runtime = { version = "=4.5.0", features = ["agave-unstable-api"] }
