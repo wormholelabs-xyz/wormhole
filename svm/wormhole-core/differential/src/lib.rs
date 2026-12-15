@@ -5,5 +5,6 @@ pub mod core_binaries;
 pub mod core_instructions;
 pub mod core_scenarios;
 pub mod differential_execution;
+pub mod governance_payloads;
 pub mod guardian_signing;
 pub mod vaa_body;

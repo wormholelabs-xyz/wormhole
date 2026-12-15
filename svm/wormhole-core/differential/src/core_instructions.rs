@@ -5,8 +5,8 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_sdk_ids::{system_program, sysvar};
 
 use crate::core_addresses::{
-    bridge_config_address, emitter_sequence_address, fee_collector_address, guardian_set_address,
-    posted_vaa_address,
+    bridge_config_address, emitter_sequence_address, event_authority_address,
+    fee_collector_address, governance_claim_address, guardian_set_address, posted_vaa_address,
 };
 use crate::guardian_signing::{GuardianEthereumAddress, concat_guardian_addresses};
 use crate::vaa_body::VaaBody;
@@ -207,6 +207,134 @@ pub fn post_vaa_instruction(
             AccountMeta::new_readonly(sysvar::clock::ID, false),
             AccountMeta::new_readonly(sysvar::rent::ID, false),
             AccountMeta::new_readonly(system_program::ID, false),
+        ],
+    )
+}
+
+pub struct GovernanceVaaAccounts {
+    pub posted_vaa: Address,
+    pub claim: Address,
+}
+
+impl GovernanceVaaAccounts {
+    pub fn for_vaa(core_program_id: &Address, vaa_body: &VaaBody) -> Self {
+        Self {
+            posted_vaa: posted_vaa_address(core_program_id, &vaa_body.body_hash()),
+            claim: governance_claim_address(
+                core_program_id,
+                &vaa_body.emitter_address,
+                vaa_body.emitter_chain,
+                vaa_body.sequence,
+            ),
+        }
+    }
+}
+
+pub fn upgrade_guardian_set_instruction(
+    core_program_id: &Address,
+    payer: &Address,
+    governance_vaa: &GovernanceVaaAccounts,
+    old_guardian_set_index: u32,
+    new_guardian_set_index: u32,
+) -> Instruction {
+    Instruction::new_with_bytes(
+        *core_program_id,
+        &[CoreInstructionTag::UpgradeGuardianSet as u8],
+        vec![
+            AccountMeta::new(*payer, true),
+            AccountMeta::new(bridge_config_address(core_program_id), false),
+            AccountMeta::new_readonly(governance_vaa.posted_vaa, false),
+            AccountMeta::new(governance_vaa.claim, false),
+            AccountMeta::new(
+                guardian_set_address(core_program_id, old_guardian_set_index),
+                false,
+            ),
+            AccountMeta::new(
+                guardian_set_address(core_program_id, new_guardian_set_index),
+                false,
+            ),
+            AccountMeta::new_readonly(system_program::ID, false),
+        ],
+    )
+}
+
+pub fn set_fees_instruction(
+    core_program_id: &Address,
+    payer: &Address,
+    governance_vaa: &GovernanceVaaAccounts,
+) -> Instruction {
+    Instruction::new_with_bytes(
+        *core_program_id,
+        &[CoreInstructionTag::SetFees as u8],
+        vec![
+            AccountMeta::new(*payer, true),
+            AccountMeta::new(bridge_config_address(core_program_id), false),
+            AccountMeta::new_readonly(governance_vaa.posted_vaa, false),
+            AccountMeta::new(governance_vaa.claim, false),
+            AccountMeta::new_readonly(system_program::ID, false),
+        ],
+    )
+}
+
+pub fn transfer_fees_instruction(
+    core_program_id: &Address,
+    payer: &Address,
+    governance_vaa: &GovernanceVaaAccounts,
+    fee_recipient: &Address,
+) -> Instruction {
+    Instruction::new_with_bytes(
+        *core_program_id,
+        &[CoreInstructionTag::TransferFees as u8],
+        vec![
+            AccountMeta::new(*payer, true),
+            AccountMeta::new(bridge_config_address(core_program_id), false),
+            AccountMeta::new_readonly(governance_vaa.posted_vaa, false),
+            AccountMeta::new(governance_vaa.claim, false),
+            AccountMeta::new(fee_collector_address(core_program_id), false),
+            AccountMeta::new(*fee_recipient, false),
+            AccountMeta::new_readonly(sysvar::rent::ID, false),
+            AccountMeta::new_readonly(system_program::ID, false),
+        ],
+    )
+}
+
+pub fn close_posted_message_instruction(
+    core_program_id: &Address,
+    message_account: &Address,
+) -> Instruction {
+    Instruction::new_with_bytes(
+        *core_program_id,
+        &[CoreInstructionTag::ClosePostedMessage as u8],
+        vec![
+            AccountMeta::new(bridge_config_address(core_program_id), false),
+            AccountMeta::new(*message_account, false),
+            AccountMeta::new(fee_collector_address(core_program_id), false),
+            AccountMeta::new_readonly(sysvar::clock::ID, false),
+            AccountMeta::new_readonly(event_authority_address(core_program_id), false),
+            AccountMeta::new_readonly(*core_program_id, false),
+        ],
+    )
+}
+
+pub fn close_signature_set_and_posted_vaa_instruction(
+    core_program_id: &Address,
+    signature_set: &Address,
+    posted_vaa: &Address,
+    guardian_set_index: u32,
+) -> Instruction {
+    Instruction::new_with_bytes(
+        *core_program_id,
+        &[CoreInstructionTag::CloseSignatureSetAndPostedVaa as u8],
+        vec![
+            AccountMeta::new(bridge_config_address(core_program_id), false),
+            AccountMeta::new(*signature_set, false),
+            AccountMeta::new(*posted_vaa, false),
+            AccountMeta::new_readonly(
+                guardian_set_address(core_program_id, guardian_set_index),
+                false,
+            ),
+            AccountMeta::new(fee_collector_address(core_program_id), false),
+            AccountMeta::new_readonly(sysvar::clock::ID, false),
         ],
     )
 }
