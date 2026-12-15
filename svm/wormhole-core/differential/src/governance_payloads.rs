@@ -46,6 +46,17 @@ fn u64_as_u256_big_endian(amount: u64) -> [u8; 32] {
     amount_bytes
 }
 
+pub fn upgrade_contract_payload(
+    target_chain: GovernanceTargetChain,
+    new_program_buffer: &[u8; 32],
+) -> Vec<u8> {
+    [
+        governance_header(CoreGovernanceAction::UpgradeContract, target_chain),
+        new_program_buffer.to_vec(),
+    ]
+    .concat()
+}
+
 pub fn upgrade_guardian_set_payload(
     target_chain: GovernanceTargetChain,
     new_guardian_set_index: u32,

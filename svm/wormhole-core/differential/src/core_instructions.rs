@@ -2,11 +2,12 @@
 
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
-use solana_sdk_ids::{system_program, sysvar};
+use solana_sdk_ids::{bpf_loader_upgradeable, system_program, sysvar};
 
 use crate::core_addresses::{
     bridge_config_address, emitter_sequence_address, event_authority_address,
     fee_collector_address, governance_claim_address, guardian_set_address, posted_vaa_address,
+    program_data_address, upgrade_authority_address,
 };
 use crate::guardian_signing::{GuardianEthereumAddress, concat_guardian_addresses};
 use crate::vaa_body::VaaBody;
@@ -293,6 +294,34 @@ pub fn transfer_fees_instruction(
             AccountMeta::new(fee_collector_address(core_program_id), false),
             AccountMeta::new(*fee_recipient, false),
             AccountMeta::new_readonly(sysvar::rent::ID, false),
+            AccountMeta::new_readonly(system_program::ID, false),
+        ],
+    )
+}
+
+pub fn upgrade_contract_instruction(
+    core_program_id: &Address,
+    payer: &Address,
+    governance_vaa: &GovernanceVaaAccounts,
+    new_program_buffer: &Address,
+    spill: &Address,
+) -> Instruction {
+    Instruction::new_with_bytes(
+        *core_program_id,
+        &[CoreInstructionTag::UpgradeContract as u8],
+        vec![
+            AccountMeta::new(*payer, true),
+            AccountMeta::new(bridge_config_address(core_program_id), false),
+            AccountMeta::new_readonly(governance_vaa.posted_vaa, false),
+            AccountMeta::new(governance_vaa.claim, false),
+            AccountMeta::new_readonly(upgrade_authority_address(core_program_id), false),
+            AccountMeta::new(*spill, false),
+            AccountMeta::new(*new_program_buffer, false),
+            AccountMeta::new(program_data_address(core_program_id), false),
+            AccountMeta::new(*core_program_id, false),
+            AccountMeta::new_readonly(sysvar::rent::ID, false),
+            AccountMeta::new_readonly(sysvar::clock::ID, false),
+            AccountMeta::new_readonly(bpf_loader_upgradeable::ID, false),
             AccountMeta::new_readonly(system_program::ID, false),
         ],
     )

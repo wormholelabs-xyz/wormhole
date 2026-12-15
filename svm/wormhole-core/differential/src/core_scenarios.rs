@@ -1,11 +1,14 @@
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
-use solana_sdk_ids::system_program;
+use solana_rent::Rent;
+use solana_sdk_ids::{bpf_loader_upgradeable, system_program};
 
 use crate::core_addresses::{
-    GOVERNANCE_EMITTER_ADDRESS, GOVERNANCE_EMITTER_CHAIN, posted_vaa_address,
+    GOVERNANCE_EMITTER_ADDRESS, GOVERNANCE_EMITTER_CHAIN, posted_vaa_address, program_data_address,
+    upgrade_authority_address,
 };
+use crate::core_binaries::read_mainnet_core_v0_elf;
 use crate::core_instructions::{
     GovernanceVaaAccounts, GuardianSignaturePositions, MAX_GUARDIAN_COUNT,
     PrecompileSignaturePosition, close_posted_message_instruction,
@@ -42,6 +45,48 @@ fn guardian_signature_verification_instructions(
         ),
         verify_signatures(),
     ]
+}
+
+/// Bincode `UpgradeableLoaderState` variant indexes.
+const LOADER_V3_BUFFER_STATE: u32 = 1;
+const LOADER_V3_PROGRAM_STATE: u32 = 2;
+const LOADER_V3_PROGRAM_DATA_STATE: u32 = 3;
+
+fn loader_v3_buffer_metadata(authority: &Address) -> Vec<u8> {
+    [
+        &LOADER_V3_BUFFER_STATE.to_le_bytes()[..],
+        &[1],
+        authority.as_ref(),
+    ]
+    .concat()
+}
+
+fn loader_v3_program_state(program_data: &Address) -> Vec<u8> {
+    [
+        &LOADER_V3_PROGRAM_STATE.to_le_bytes()[..],
+        program_data.as_ref(),
+    ]
+    .concat()
+}
+
+fn loader_v3_program_data_metadata(deployment_slot: u64, upgrade_authority: &Address) -> Vec<u8> {
+    [
+        &LOADER_V3_PROGRAM_DATA_STATE.to_le_bytes()[..],
+        &deployment_slot.to_le_bytes(),
+        &[1],
+        upgrade_authority.as_ref(),
+    ]
+    .concat()
+}
+
+fn rent_exempt_loader_v3_account(account_data: Vec<u8>, executable: bool) -> Account {
+    Account {
+        lamports: Rent::default().minimum_balance(account_data.len()),
+        data: account_data,
+        owner: bpf_loader_upgradeable::ID,
+        executable,
+        rent_epoch: u64::MAX,
+    }
 }
 
 pub struct CoreScenario {
@@ -292,6 +337,43 @@ impl CoreScenario {
             self.select_guardian_set(new_guardian_set_index, new_guardian_signing_keys);
         }
         execution
+    }
+
+    /// The core as a loader-v3 program running the mainnet binary, plus a buffer holding
+    /// `new_program_elf`; both are under the core's upgrade authority. Returns the buffer.
+    pub fn deploy_core_as_upgradeable_with_buffer(&mut self, new_program_elf: &[u8]) -> Address {
+        const DEPLOYMENT_SLOT: u64 = 0;
+        let core_program_id = self.core.core_program_id();
+        let upgrade_authority = upgrade_authority_address(&core_program_id);
+        let program_data = program_data_address(&core_program_id);
+        self.ledger.insert(
+            core_program_id,
+            rent_exempt_loader_v3_account(loader_v3_program_state(&program_data), true),
+        );
+        self.ledger.insert(
+            program_data,
+            rent_exempt_loader_v3_account(
+                [
+                    loader_v3_program_data_metadata(DEPLOYMENT_SLOT, &upgrade_authority),
+                    read_mainnet_core_v0_elf(),
+                ]
+                .concat(),
+                false,
+            ),
+        );
+        let program_buffer = self.next_deterministic_address();
+        self.ledger.insert(
+            program_buffer,
+            rent_exempt_loader_v3_account(
+                [
+                    loader_v3_buffer_metadata(&upgrade_authority),
+                    new_program_elf.to_vec(),
+                ]
+                .concat(),
+                false,
+            ),
+        );
+        program_buffer
     }
 
     pub fn close_posted_message(&mut self, message_account: &Address) -> ComparedExecution {

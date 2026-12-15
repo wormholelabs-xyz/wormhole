@@ -57,3 +57,15 @@ pub fn governance_claim_address(
 pub fn event_authority_address(core_program_id: &Address) -> Address {
     derive_core_address(core_program_id, &[b"__event_authority"])
 }
+
+pub fn upgrade_authority_address(core_program_id: &Address) -> Address {
+    derive_core_address(core_program_id, &[b"upgrade"])
+}
+
+pub fn program_data_address(core_program_id: &Address) -> Address {
+    Address::find_program_address(
+        &[core_program_id.as_ref()],
+        &solana_sdk_ids::bpf_loader_upgradeable::ID,
+    )
+    .0
+}

@@ -528,6 +528,11 @@ jobs:
           EMITTER_ADDRESS: "11111111111111111111111111111115"
         run: cargo-build-sbf --tools-version v1.57 --arch v3 --manifest-path svm/wormhole-core-program/bridge/Cargo.toml -- --locked
 
+      - name: Compare the SBPF v3 core with the mainnet core
+        env:
+          WORMHOLE_CORE_CANDIDATE_ELF: ${{ github.workspace }}/svm/wormhole-core-program/target/deploy/bridge.so
+        run: cargo test --locked --manifest-path svm/wormhole-core/Cargo.toml -- --include-ignored
+
   docker:
     runs-on: ubuntu-latest
     steps:
