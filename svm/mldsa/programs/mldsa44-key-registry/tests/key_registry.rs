@@ -32,6 +32,8 @@ const V1_TRANSACTION_SIZE_LIMIT: usize = 4_096;
 const PAYER_LAMPORTS: u64 = 10_000_000_000;
 const PUBLISH_COMPUTE_UNIT_BOUND: u64 = 1_150_000;
 const VERIFY_COMPUTE_UNIT_BOUND: u64 = 270_000;
+/// Verifier interface value, pinned independently of the program constant.
+const VALID_SIGNATURE_RETURN_DATA: [u8; 1] = [1];
 
 // FIPS 204 ML-DSA-44 signature encoding: c̃ ‖ z (L polynomials) ‖ h (ω indices, K counts).
 const SIGNATURE_CHALLENGE_LEN: usize = 32;
@@ -744,19 +746,65 @@ fn verify_matches_go_wormhole_vectors() {
             ),
             &published.accounts,
         );
-        let expected_result = if vector.expected_valid {
-            ProgramResult::Success
-        } else {
-            program_failure_with(KeyRegistryError::InvalidSignature)
-        };
+        let (expected_result, expected_return_data): (ProgramResult, &[u8]) =
+            if vector.expected_valid {
+                (ProgramResult::Success, &VALID_SIGNATURE_RETURN_DATA)
+            } else {
+                (
+                    program_failure_with(KeyRegistryError::InvalidSignature),
+                    &[],
+                )
+            };
         assert_eq!(
             result.program_result, expected_result,
+            "{}",
+            vector.description
+        );
+        assert_eq!(
+            result.return_data, expected_return_data,
             "{}",
             vector.description
         );
         checked_vector_count += 1;
     }
     assert_eq!(checked_vector_count, 28);
+}
+
+/// Mollusk drops the return-data program ID.
+#[test]
+fn verify_returns_data_one_only_for_valid_signature() {
+    let svm = load_mollusk_with_registry();
+    let inputs = load_first_valid_wormhole_vector();
+    let published = publish_in_one_transaction(&svm, &inputs.public_key);
+
+    let valid_result = svm.process_instruction(
+        &build_verify_instruction(
+            &published.commitment,
+            &inputs.digest,
+            &inputs.signature,
+            published.prepared_key,
+        ),
+        &published.accounts,
+    );
+    assert_eq!(valid_result.program_result, ProgramResult::Success);
+    assert_eq!(valid_result.return_data, VALID_SIGNATURE_RETURN_DATA);
+
+    let mut invalid_signature = inputs.signature;
+    invalid_signature[0] ^= 1;
+    let invalid_result = svm.process_instruction(
+        &build_verify_instruction(
+            &published.commitment,
+            &inputs.digest,
+            &invalid_signature,
+            published.prepared_key,
+        ),
+        &published.accounts,
+    );
+    assert_eq!(
+        invalid_result.program_result,
+        program_failure_with(KeyRegistryError::InvalidSignature)
+    );
+    assert!(invalid_result.return_data.is_empty());
 }
 
 struct SignatureMutation {
