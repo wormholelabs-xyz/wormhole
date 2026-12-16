@@ -1,5 +1,6 @@
-// mldsa65_vectors generates the test fixtures of the NEAR Core contract's
-// SchemeMLDSA65 support (see whitepapers/0018_post_quantum_cryptography.md):
+// mldsa65_vectors generates the test fixtures of the NEAR and Sui Core
+// contracts' SchemeMLDSA65 support (see
+// whitepapers/0018_post_quantum_cryptography.md):
 //
 //   - Guardian keys for SchemeSecp256k1 and SchemeMLDSA65, and their commitments
 //   - VAA bodies, mostly governance actions, each signed by every Guardian in
@@ -12,13 +13,19 @@
 //
 // Signing and every expected ML-DSA result come from the Go standard library's
 // crypto/mldsa, an implementation independent of nearcore's ml_dsa_verify host
-// function under test. Keccak-256 comes from golang.org/x/crypto/sha3, since
-// the standard library's crypto/sha3 is SHA-3.
+// function and Sui's sui::mldsa::mldsa65_verify under test. Keccak-256 comes
+// from golang.org/x/crypto/sha3, since the standard library's crypto/sha3 is
+// SHA-3.
+//
+// NEAR gets 4 Guardians (quorum 3) and JSON. Sui gets 7 Guardians (quorum 5)
+// and a test-only Move module, with ML-DSA-65 signatures only on the bodies its
+// tests sign with ML-DSA-65, since every signature is 3,309 bytes.
 //
 // This is a separate module because crypto/mldsa needs Go 1.27, newer than
 // the node module's toolchain. Usage:
 //
 //	go run . > ../../../near/contracts/wormhole/src/tests/fixtures.json
+//	go run . -sui > ../../../sui/wormhole/sources/test/pqc_fixtures.move
 package main
 
 import (
@@ -27,8 +34,11 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
@@ -46,12 +56,10 @@ const (
 )
 
 const (
-	// quorum(4) == 3
-	numGuardians = 4
-
 	chainSolana   = 1
 	chainEthereum = 2
 	chainNear     = 15
+	chainSui      = 21
 
 	// Governance actions of the Core module
 	actionSetMessageFee         = 3
@@ -139,7 +147,7 @@ func secpCommitment(sk *secp256k1.PrivateKey) []byte {
 	return keccak256(sk.PubKey().SerializeUncompressed()[1:])
 }
 
-// mldsa44Commitment stands in for an ML-DSA-44 commitment: NEAR keeps the
+// mldsa44Commitment stands in for an ML-DSA-44 commitment: Core keeps the
 // commitments of schemes it does not verify, so they need not be real.
 func mldsa44Commitment(i int) []byte {
 	return keccak256([]byte(fmt.Sprintf("wormhole mldsa44 placeholder key %d", i)))
@@ -234,8 +242,22 @@ func setVerificationPolicy(chain uint16, index uint64, accepted, required, gover
 	return w
 }
 
-func setMessageFee(fee uint64) []byte {
-	w := coreGovernance(actionSetMessageFee, chainNear)
+// target is the chain the fixtures are for.
+type target struct {
+	name         string // in key labels and comments
+	chain        uint16
+	numGuardians int
+}
+
+var (
+	// quorum(4) == 3
+	near = target{"NEAR", chainNear, 4}
+	// quorum(7) == 5
+	sui = target{"Sui", chainSui, 7}
+)
+
+func setMessageFee(chain uint16, fee uint64) []byte {
+	w := coreGovernance(actionSetMessageFee, chain)
 	w.zeros(24)
 	w.u64(fee)
 	return w
@@ -272,12 +294,29 @@ func tokenBridgeAssetMeta(token [32]byte, chain uint16, decimals uint8, symbol, 
 func ids(v ...int) []int { return v }
 
 func main() {
+	forSui := flag.Bool("sui", false, "write the Sui fixtures, as a Move module, instead of NEAR's")
+	flag.Parse()
+
+	if !*forSui {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(generate(near)); err != nil {
+			panic(err)
+		}
+		return
+	}
+	writeMove(os.Stdout, generate(sui))
+}
+
+func generate(t target) output {
+	numGuardians := t.numGuardians
+	label := strings.ToLower(t.name)
 	guardians := make([]guardian, numGuardians)
 	out := output{Bodies: map[string]bodyOut{}}
 	var addresses, secpCommitments, mldsa65Commitments, mldsa44Commitments [][]byte
 	for i := range guardians {
-		secpSeed := deterministic(fmt.Sprintf("wormhole near secp256k1 test key %d", i))
-		mldsaSeed := deterministic(fmt.Sprintf("wormhole near mldsa65 test key %d", i))
+		secpSeed := deterministic(fmt.Sprintf("wormhole %s secp256k1 test key %d", label, i))
+		mldsaSeed := deterministic(fmt.Sprintf("wormhole %s mldsa65 test key %d", label, i))
 		guardians[i] = guardian{
 			secp:  secp256k1.PrivKeyFromBytes(secpSeed[:]),
 			mldsa: must(mldsa.NewPrivateKey(mldsa.MLDSA65(), mldsaSeed[:])),
@@ -322,14 +361,16 @@ func main() {
 		add(name, comment, chainSolana, governanceEmitter, payload)
 	}
 
+	chain := t.chain
+
 	// A message, as an integrator would receive it
-	add("message", "a message from Ethereum", chainEthereum, deterministic("emitter"), []byte("hello, post-quantum NEAR"))
+	add("message", "a message from Ethereum", chainEthereum, deterministic("emitter"), []byte("hello, post-quantum "+t.name))
 
 	// GuardianSetUpgradeV2
 	governance("gsu2_set1", "set 1 with secp256k1, ML-DSA-44 and ML-DSA-65 keys",
 		guardianSetUpgradeV2(0, 1, numGuardians, secpKeys, mldsa44Keys, mldsa65Keys))
-	governance("gsu2_set1_near", "set 1 for NEAR only, with secp256k1 and ML-DSA-65 keys",
-		guardianSetUpgradeV2(chainNear, 1, numGuardians, secpKeys, mldsa65Keys))
+	governance("gsu2_set1_"+label, "set 1 for "+t.name+" only, with secp256k1 and ML-DSA-65 keys",
+		guardianSetUpgradeV2(chain, 1, numGuardians, secpKeys, mldsa65Keys))
 	governance("gsu2_set1_wrong_chain", "set 1 for Ethereum only",
 		guardianSetUpgradeV2(chainEthereum, 1, numGuardians, secpKeys, mldsa65Keys))
 	governance("gsu2_set1_mldsa65_only", "set 1 with only ML-DSA-65 keys",
@@ -349,44 +390,44 @@ func main() {
 
 	// SetVerificationPolicy
 	governance("policy1_accept", "index 1: accept ML-DSA-65",
-		setVerificationPolicy(chainNear, 1, ids(1, 3), ids(), ids(1)))
+		setVerificationPolicy(chain, 1, ids(1, 3), ids(), ids(1)))
 	governance("policy2_governance", "index 2: also require ML-DSA-65 for governance",
-		setVerificationPolicy(chainNear, 2, ids(1, 3), ids(), ids(1, 3)))
+		setVerificationPolicy(chain, 2, ids(1, 3), ids(), ids(1, 3)))
 	governance("policy3_require", "index 3: require ML-DSA-65",
-		setVerificationPolicy(chainNear, 3, ids(1, 3), ids(3), ids(1, 3)))
+		setVerificationPolicy(chain, 3, ids(1, 3), ids(3), ids(1, 3)))
 	governance("policy4_retire_secp", "index 4: retire secp256k1",
-		setVerificationPolicy(chainNear, 4, ids(3), ids(3), ids(3)))
+		setVerificationPolicy(chain, 4, ids(3), ids(3), ids(3)))
 	governance("policy4_disable_mldsa65", "index 4: stop accepting ML-DSA-65",
-		setVerificationPolicy(chainNear, 4, ids(1), ids(), ids(1)))
+		setVerificationPolicy(chain, 4, ids(1), ids(), ids(1)))
 	governance("policy5_accept", "index 5: accept ML-DSA-65 again",
-		setVerificationPolicy(chainNear, 5, ids(1, 3), ids(), ids(1)))
+		setVerificationPolicy(chain, 5, ids(1, 3), ids(), ids(1)))
 	governance("policy1_governance_any", "index 1: accept ML-DSA-65, nothing governance-required",
-		setVerificationPolicy(chainNear, 1, ids(1, 3), ids(), ids()))
+		setVerificationPolicy(chain, 1, ids(1, 3), ids(), ids()))
 	governance("policy1_mldsa65_only", "index 1: accept and require only ML-DSA-65",
-		setVerificationPolicy(chainNear, 1, ids(3), ids(3), ids(3)))
+		setVerificationPolicy(chain, 1, ids(3), ids(3), ids(3)))
 	governance("policy7_skip", "index 7: accept ML-DSA-65, skipping indices",
-		setVerificationPolicy(chainNear, 7, ids(1, 3), ids(), ids(1)))
+		setVerificationPolicy(chain, 7, ids(1, 3), ids(), ids(1)))
 	governance("policy1_secp_only", "index 1: the initial policy",
-		setVerificationPolicy(chainNear, 1, ids(1), ids(), ids(1)))
-	governance("policy_invalid_mldsa44", "index 9: accept ML-DSA-44, which NEAR does not verify",
-		setVerificationPolicy(chainNear, 9, ids(1, 2), ids(), ids(1)))
-	governance("policy_invalid_verifier", "index 9: a verifier for ML-DSA-65, which NEAR verifies natively",
-		setVerificationPolicy(chainNear, 9, ids(1, 3), ids(), ids(1), verifier{schemeMLDSA65, deterministic("verifier")}))
+		setVerificationPolicy(chain, 1, ids(1), ids(), ids(1)))
+	governance("policy_invalid_mldsa44", "index 9: accept ML-DSA-44, which "+t.name+" does not verify",
+		setVerificationPolicy(chain, 9, ids(1, 2), ids(), ids(1)))
+	governance("policy_invalid_verifier", "index 9: a verifier for ML-DSA-65, which "+t.name+" verifies natively",
+		setVerificationPolicy(chain, 9, ids(1, 3), ids(), ids(1), verifier{schemeMLDSA65, deterministic("verifier")}))
 	governance("policy_invalid_empty", "index 9: nothing accepted",
-		setVerificationPolicy(chainNear, 9, ids(), ids(), ids()))
+		setVerificationPolicy(chain, 9, ids(), ids(), ids()))
 	governance("policy_invalid_scheme0", "index 9: SchemeID 0 accepted",
-		setVerificationPolicy(chainNear, 9, ids(0, 1), ids(), ids(1)))
+		setVerificationPolicy(chain, 9, ids(0, 1), ids(), ids(1)))
 	governance("policy_invalid_required", "index 9: required but not accepted",
-		setVerificationPolicy(chainNear, 9, ids(1), ids(3), ids(1)))
+		setVerificationPolicy(chain, 9, ids(1), ids(3), ids(1)))
 	governance("policy_invalid_governance", "index 9: governance-required but not accepted",
-		setVerificationPolicy(chainNear, 9, ids(1), ids(), ids(1, 3)))
+		setVerificationPolicy(chain, 9, ids(1), ids(), ids(1, 3)))
 	governance("policy_invalid_chain", "index 9: for Ethereum",
 		setVerificationPolicy(chainEthereum, 9, ids(1, 3), ids(), ids(1)))
 	governance("policy_invalid_chain0", "index 9: for chain 0",
 		setVerificationPolicy(0, 9, ids(1, 3), ids(), ids(1)))
 
 	// Other governance
-	governance("set_fee", "set the message fee to 7", setMessageFee(7))
+	governance("set_fee", "set the message fee to 7", setMessageFee(chain, 7))
 
 	// The token bridge
 	ethereumTokenBridge := deterministic("ethereum token bridge")
@@ -398,12 +439,7 @@ func main() {
 		tokenBridgeAssetMeta(deterministic("ethereum token"), chainEthereum, 18, "PQT", "Post-Quantum Token"))
 
 	addVectors(&out, guardians)
-
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(out); err != nil {
-		panic(err)
-	}
+	return out
 }
 
 // addVectors adds ML-DSA-65 vectors of SchemeMLDSA65 VAA signatures, valid and
@@ -441,4 +477,98 @@ func addVectors(out *output, guardians []guardian) {
 	flipped := append([]byte(nil), good...)
 	flipped[100] ^= 1
 	add(0, digest[:], flipped, false, "a flipped bit in the signature")
+}
+
+// suiMLDSA65Bodies are the bodies that the Sui tests sign with ML-DSA-65.
+var suiMLDSA65Bodies = []string{
+	"message",
+	"gsu2_set2",
+	"gsu2_set2_mldsa65_only",
+	"policy3_require",
+	"policy4_disable_mldsa65",
+	"policy4_retire_secp",
+	"set_fee",
+}
+
+// writeMove writes the fixtures as a test-only Move module, in the legacy
+// edition of the Sui Core package.
+func writeMove(f *os.File, out output) {
+	var b strings.Builder
+	p := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
+	bytesList := func(items []string) string {
+		quoted := make([]string, len(items))
+		for i, s := range items {
+			quoted[i] = "x\"" + s + "\""
+		}
+		return "vector[\n            " + strings.Join(quoted, ",\n            ") + "\n        ]"
+	}
+	fn := func(doc, name, typ, value string) {
+		p("\n    /// %s\n    public fun %s(): %s {\n        %s\n    }\n", doc, name, typ, value)
+	}
+	guardianField := func(get func(g guardianOut) string) []string {
+		var items []string
+		for _, g := range out.Guardians {
+			items = append(items, get(g))
+		}
+		return items
+	}
+
+	p("// SPDX-License-Identifier: Apache 2\n\n")
+	p("// Generated by node/hack/mldsa65_vectors with `go run . -sui`. Do not edit.\n\n")
+	p("/// Fixtures of SchemeMLDSA65 for %d Guardians (quorum 5), from Go's\n", len(out.Guardians))
+	p("/// crypto/mldsa: Guardian keys, VAA bodies with each Guardian's signatures,\n")
+	p("/// and ML-DSA-65 vectors. A body has ML-DSA-65 signatures only if the tests\n")
+	p("/// sign it with ML-DSA-65.\n")
+	p("#[test_only]\nmodule wormhole::pqc_fixtures {")
+
+	fn("The secp256k1 address of each Guardian", "guardian_addresses", "vector<vector<u8>>",
+		bytesList(guardianField(func(g guardianOut) string { return g.Address })))
+	for _, s := range []struct {
+		id   int
+		name string
+	}{{schemeSecp256k1, "secp256k1"}, {schemeMLDSA44, "mldsa44"}, {schemeMLDSA65, "mldsa65"}} {
+		fn("The "+s.name+" key commitment of each Guardian", s.name+"_commitments", "vector<vector<u8>>",
+			bytesList(guardianField(func(g guardianOut) string { return g.Commitments[s.id] })))
+	}
+	fn("The ML-DSA-65 public key of each Guardian", "mldsa65_public_keys", "vector<vector<u8>>",
+		bytesList(guardianField(func(g guardianOut) string { return g.MLDSA65PublicKey })))
+
+	names := make([]string, 0, len(out.Bodies))
+	for name := range out.Bodies {
+		if !strings.HasPrefix(name, "tb_") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		body := out.Bodies[name]
+		fn("Body: "+body.Comment, name, "vector<u8>", "x\""+body.Body+"\"")
+		fn("Each Guardian's secp256k1 signature of `"+name+"`", name+"_secp256k1", "vector<vector<u8>>",
+			bytesList(body.Signatures[schemeSecp256k1]))
+		if slices.Contains(suiMLDSA65Bodies, name) {
+			fn("Each Guardian's ML-DSA-65 signature of `"+name+"`", name+"_mldsa65", "vector<vector<u8>>",
+				bytesList(body.Signatures[schemeMLDSA65]))
+		}
+	}
+
+	// A Move constant is at most 65,535 bytes, so each vector is its own
+	// function and the list is assembled at runtime.
+	p("\n    /// The number of ML-DSA-65 vectors\n    public fun num_mldsa65_vectors(): u64 {\n        %d\n    }\n", len(out.Vectors))
+	p("\n    /// ML-DSA-65 vector `i` of a SchemeMLDSA65 VAA signature: (Guardian, VAA\n")
+	p("    /// digest, message M, signature, valid), with M checked with the empty context\n")
+	p("    public fun mldsa65_vector(i: u64): (u64, vector<u8>, vector<u8>, vector<u8>, bool) {\n")
+	for i := range out.Vectors {
+		p("        if (i == %d) return mldsa65_vector_%d();\n", i, i)
+	}
+	p("        abort 0\n    }\n")
+	for i, v := range out.Vectors {
+		p("\n    /// %s\n    fun mldsa65_vector_%d(): (u64, vector<u8>, vector<u8>, vector<u8>, bool) {\n", v.Comment, i)
+		p("        (\n            %d,\n            x\"%s\",\n            x\"%s\",\n            x\"%s\",\n            %t\n        )\n    }\n",
+			v.Key, v.Digest, v.Msg, v.Sig, v.Valid)
+	}
+	p("}\n")
+
+	if _, err := f.WriteString(b.String()); err != nil {
+		panic(err)
+	}
 }

@@ -14,11 +14,15 @@ module wormhole::update_guardian_set {
     use wormhole::guardian::{Self, Guardian};
     use wormhole::guardian_set::{Self};
     use wormhole::state::{Self, State, LatestOnly};
+    use wormhole::verification_policy::{Self};
 
     /// No guardians public keys found in VAA.
     const E_NO_GUARDIANS: u64 = 0;
     /// Guardian set index is not incremented from last known guardian set.
     const E_NON_INCREMENTAL_GUARDIAN_SETS: u64 = 1;
+    /// A scheme other than secp256k1 is accepted, and this upgrade would leave
+    /// it without keys: use `wormhole::update_guardian_set_v2`.
+    const E_USE_GUARDIAN_SET_UPGRADE_V2: u64 = 2;
 
     /// Specific governance payload ID (action) for updating the guardian set.
     const ACTION_UPDATE_GUARDIAN_SET: u8 = 2;
@@ -81,6 +85,17 @@ module wormhole::update_guardian_set {
         governance_payload: vector<u8>,
         the_clock: &Clock
     ): u32 {
+        // This upgrade only installs secp256k1 keys, so it would leave any
+        // other accepted scheme without keys.
+        let policy = state::verification_policy(wormhole_state);
+        assert!(
+            verification_policy::is_subset(
+                verification_policy::accepted(&policy),
+                verification_policy::of(verification_policy::scheme_secp256k1())
+            ),
+            E_USE_GUARDIAN_SET_UPGRADE_V2
+        );
+
         // Deserialize the payload as the updated guardian set.
         let UpdateGuardianSet {
             new_index,

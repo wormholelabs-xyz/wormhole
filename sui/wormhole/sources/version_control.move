@@ -16,16 +16,16 @@ module wormhole::version_control {
     //
     ////////////////////////////////////////////////////////////////////////////
 
-    public(friend) fun current_version(): V__0_2_0 {
-       V__0_2_0 {}
+    public(friend) fun current_version(): V__0_3_0 {
+       V__0_3_0 {}
     }
 
-    public(friend) fun previous_version(): V__DUMMY {
-        V__DUMMY {}
+    public(friend) fun previous_version(): V__0_2_0 {
+        V__0_2_0 {}
     }
 
     #[test_only]
-    public fun previous_version_test_only(): V__DUMMY {
+    public fun previous_version_test_only(): V__0_2_0 {
         previous_version()
     }
 
@@ -40,6 +40,11 @@ module wormhole::version_control {
 
     /// First published package on Sui mainnet.
     struct V__0_2_0 has store, drop, copy {}
+
+    /// VAA v2 and post-quantum signatures (ML-DSA-65), with a verification
+    /// policy. This build must be the only one that verifies VAAs: an earlier
+    /// build would ignore the policy.
+    struct V__0_3_0 has store, drop, copy {}
 
     // Dummy.
     struct V__DUMMY has store, drop, copy {}
