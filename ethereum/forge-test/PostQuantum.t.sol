@@ -234,27 +234,43 @@ contract TestPostQuantum is Test {
         s[2] = c;
     }
 
-    function _policyPayloadRaw(uint16 chain, uint64 index, uint256 accepted, uint256 required, uint8[] memory ids, bytes32[] memory verifiers)
-        internal
-        pure
-        returns (bytes memory p)
-    {
-        p = abi.encodePacked(MODULE, uint8(7), chain, index, accepted, required, uint8(ids.length));
+    function _policyPayloadRaw(
+        uint16 chain,
+        uint64 index,
+        uint256 accepted,
+        uint256 required,
+        uint256 governanceRequired,
+        uint8[] memory ids,
+        bytes32[] memory verifiers
+    ) internal pure returns (bytes memory p) {
+        p = abi.encodePacked(MODULE, uint8(7), chain, index, accepted, required, governanceRequired, uint8(ids.length));
         for (uint256 i = 0; i < ids.length; i++) {
             p = abi.encodePacked(p, ids[i], verifiers[i]);
         }
     }
 
+    /// A policy whose governance-required schemes are all of its accepted schemes.
     function _policyPayload(uint64 index, uint256 accepted, uint256 required, uint8[] memory ids, address[] memory verifiers)
         internal
         pure
         returns (bytes memory)
     {
+        return _policyPayloadGov(index, accepted, required, accepted, ids, verifiers);
+    }
+
+    function _policyPayloadGov(
+        uint64 index,
+        uint256 accepted,
+        uint256 required,
+        uint256 governanceRequired,
+        uint8[] memory ids,
+        address[] memory verifiers
+    ) internal pure returns (bytes memory) {
         bytes32[] memory v = new bytes32[](verifiers.length);
         for (uint256 i = 0; i < verifiers.length; i++) {
             v[i] = bytes32(uint256(uint160(verifiers[i])));
         }
-        return _policyPayloadRaw(CHAINID, index, accepted, required, ids, v);
+        return _policyPayloadRaw(CHAINID, index, accepted, required, governanceRequired, ids, v);
     }
 
     function _addresses(address a) internal pure returns (address[] memory s) {
@@ -317,6 +333,7 @@ contract TestPostQuantum is Test {
     function testInitialState() public {
         assertEq(wh.getAcceptedSchemes(), SECP_BIT);
         assertEq(wh.getRequiredSchemes(), 0);
+        assertEq(wh.getGovernanceRequiredSchemes(), SECP_BIT);
         assertEq(wh.getVerificationPolicyIndex(), 0);
         assertEq(wh.getSchemeVerifier(PQ), address(0));
         // The initial set predates GuardianSetUpgradeV2: secp256k1 addresses only
@@ -506,6 +523,7 @@ contract TestPostQuantum is Test {
 
         assertEq(wh.getAcceptedSchemes(), SECP_BIT | PQ_BIT);
         assertEq(wh.getRequiredSchemes(), 0);
+        assertEq(wh.getGovernanceRequiredSchemes(), SECP_BIT | PQ_BIT);
         assertEq(wh.getVerificationPolicyIndex(), 1);
         assertEq(wh.getSchemeVerifier(PQ), address(verifier));
         assertEq(wh.getSchemeVerifier(SECP), address(0));
@@ -531,17 +549,43 @@ contract TestPostQuantum is Test {
 
         bytes32[] memory highBits = new bytes32[](1);
         highBits[0] = bytes32(uint256(uint160(v)) | (1 << 160));
-        _expectPolicyRevert(_policyPayloadRaw(CHAINID, 1, SECP_BIT | PQ_BIT, 0, _schemes(PQ), highBits), "invalid verifier address");
+        _expectPolicyRevert(_policyPayloadRaw(CHAINID, 1, SECP_BIT | PQ_BIT, 0, SECP_BIT, _schemes(PQ), highBits), "invalid verifier address");
+
+        // Governance-required schemes must be accepted
+        _expectPolicyRevert(_policyPayloadGov(1, SECP_BIT, 0, PQ_BIT, new uint8[](0), new address[](0)), "governance-required schemes must be accepted");
+        _expectPolicyRevert(_policyPayloadGov(1, SECP_BIT, 0, SECP_BIT | 1, new uint8[](0), new address[](0)), "governance-required schemes must be accepted");
 
         // Chain-specific: 0 and other chains are refused
         bytes32[] memory none = new bytes32[](0);
-        _expectPolicyRevert(_policyPayloadRaw(0, 1, SECP_BIT, 0, new uint8[](0), none), "invalid Chain");
-        _expectPolicyRevert(_policyPayloadRaw(CHAINID + 1, 1, SECP_BIT, 0, new uint8[](0), none), "invalid Chain");
+        _expectPolicyRevert(_policyPayloadRaw(0, 1, SECP_BIT, 0, SECP_BIT, new uint8[](0), none), "invalid Chain");
+        _expectPolicyRevert(_policyPayloadRaw(CHAINID + 1, 1, SECP_BIT, 0, SECP_BIT, new uint8[](0), none), "invalid Chain");
 
         // Verifiers out of order, or repeated
         bytes32[] memory twoVerifiers = new bytes32[](2);
         vm.expectRevert("invalid SetVerificationPolicy");
-        wh.parseSetVerificationPolicy(_policyPayloadRaw(CHAINID, 1, 0, 0, _schemes(PQ, PQ), twoVerifiers));
+        wh.parseSetVerificationPolicy(_policyPayloadRaw(CHAINID, 1, 0, 0, 0, _schemes(PQ, PQ), twoVerifiers));
+
+        // A payload from before the governance-required schemes, or with trailing bytes
+        bytes memory full = _policyPayloadRaw(CHAINID, 1, SECP_BIT, 0, SECP_BIT, new uint8[](0), none);
+        bytes memory legacy = abi.encodePacked(MODULE, uint8(7), CHAINID, uint64(1), SECP_BIT, uint256(0), uint8(0));
+        vm.expectRevert();
+        wh.parseSetVerificationPolicy(legacy);
+        vm.expectRevert("invalid SetVerificationPolicy");
+        wh.parseSetVerificationPolicy(abi.encodePacked(full, uint8(0)));
+    }
+
+    function testPolicy_ParseRoundTrip() public {
+        IWormhole.SetVerificationPolicy memory p = IWormhole(address(wh)).parseSetVerificationPolicy(
+            _policyPayloadGov(4, SECP_BIT | PQ_BIT, PQ_BIT, SECP_BIT, _schemes(PQ), _addresses(address(verifier)))
+        );
+        assertEq(p.chain, CHAINID);
+        assertEq(p.policyIndex, 4);
+        assertEq(p.accepted, SECP_BIT | PQ_BIT);
+        assertEq(p.required, PQ_BIT);
+        assertEq(p.governanceRequired, SECP_BIT);
+        assertEq(p.verifiers.length, 1);
+        assertEq(p.verifiers[0].schemeId, PQ);
+        assertEq(p.verifiers[0].verifier, bytes32(uint256(uint160(address(verifier)))));
     }
 
     function _expectPolicyRevert(bytes memory payload, string memory reason) internal {
@@ -705,8 +749,8 @@ contract TestPostQuantum is Test {
         _assertInvalid(_signedV2(1, false, true, _body("")), "VM signature invalid");
         _assertValid(_signedV2(1, true, true, _body("")));
 
-        // Governance needs quorum in every accepted scheme, so a verifier that rejects everything
-        // also blocks the governance VAA that would replace it.
+        // PQ is governance-required, so a verifier that rejects everything also blocks the
+        // governance VAA that would replace it.
         bytes memory swap = _govV2(_policyPayload(2, SECP_BIT | PQ_BIT, 0, _schemes(PQ), _addresses(badReturn)));
         vm.expectRevert("VM signature invalid");
         wh.submitSetVerificationPolicy(swap);
@@ -735,6 +779,102 @@ contract TestPostQuantum is Test {
         wh.submitSetVerificationPolicy(_govV2(_policyPayload(3, SECP_BIT | PQ_BIT, 0, _schemes(PQ), _addresses(address(replacement)))));
         assertEq(wh.getSchemeVerifier(PQ), address(replacement));
         _assertValid(_signedV2(1, false, true, _body("")));
+    }
+
+    // --- Governance-required schemes ---
+
+    event VerificationPolicySet(uint64 indexed policyIndex, uint256 acceptedSchemes, uint256 requiredSchemes, uint256 governanceRequiredSchemes);
+
+    function testGovernanceRequired_EmitsPolicy() public {
+        _installPqKeys();
+        bytes memory vaa = _govV1(_policyPayloadGov(1, SECP_BIT | PQ_BIT, 0, SECP_BIT, _schemes(PQ), _addresses(address(verifier))));
+        vm.expectEmit(true, true, true, true, address(wh));
+        emit VerificationPolicySet(1, SECP_BIT | PQ_BIT, 0, SECP_BIT);
+        wh.submitSetVerificationPolicy(vaa);
+        assertEq(wh.getGovernanceRequiredSchemes(), SECP_BIT);
+    }
+
+    function testGovernanceRequired_AcceptedPqNotNeededForGovernance() public {
+        _installPqKeys();
+        // Accept PQ without requiring it for governance. The policy itself only needs secp256k1.
+        wh.submitSetVerificationPolicy(_govV1(_policyPayloadGov(1, SECP_BIT | PQ_BIT, 0, SECP_BIT, _schemes(PQ), _addresses(address(verifier)))));
+
+        // Ordinary VAAs verify with either scheme
+        _assertValid(_signedV2(1, false, true, _body("")));
+
+        bytes memory payload = abi.encodePacked(MODULE, uint8(3), CHAINID, uint256(7));
+        // Governance with secp256k1 alone, as v1 or v2, works
+        wh.submitSetMessageFee(_govV1(payload));
+        assertEq(wh.messageFee(), 7);
+        payload = abi.encodePacked(MODULE, uint8(3), CHAINID, uint256(8));
+        wh.submitSetMessageFee(_signedV2(1, true, false, _govBody(payload)));
+        assertEq(wh.messageFee(), 8);
+
+        // Governance with PQ alone does not
+        payload = abi.encodePacked(MODULE, uint8(3), CHAINID, uint256(9));
+        bytes memory pqOnly = _signedV2(1, false, true, _govBody(payload));
+        vm.expectRevert("missing signatures for a required scheme");
+        wh.submitSetMessageFee(pqOnly);
+    }
+
+    function testGovernanceRequired_BrokenVerifierDoesNotLockGovernance() public {
+        _installPqKeys();
+        address badReturn = address(new BadReturnSchemeVerifier());
+
+        // Accept PQ with a verifier that rejects valid signatures, without requiring it for governance
+        wh.submitSetVerificationPolicy(_govV1(_policyPayloadGov(1, SECP_BIT | PQ_BIT, 0, SECP_BIT, _schemes(PQ), _addresses(badReturn))));
+        _assertInvalid(_signedV2(1, false, true, _body("")), "VM signature invalid");
+
+        // A secp256k1-only governance VAA replaces it, even though its PQ block would fail
+        wh.submitSetVerificationPolicy(_govV1(_policyPayloadGov(2, SECP_BIT | PQ_BIT, 0, SECP_BIT, _schemes(PQ), _addresses(address(verifier)))));
+        assertEq(wh.getSchemeVerifier(PQ), address(verifier));
+        _assertValid(_signedV2(1, false, true, _body("")));
+    }
+
+    function testGovernanceRequired_Rollout() public {
+        _installPqKeys();
+        bytes memory payload = abi.encodePacked(MODULE, uint8(3), CHAINID, uint256(7));
+
+        // 1. Accept PQ
+        wh.submitSetVerificationPolicy(_govV1(_policyPayloadGov(1, SECP_BIT | PQ_BIT, 0, SECP_BIT, _schemes(PQ), _addresses(address(verifier)))));
+
+        // 2. Require it for governance
+        wh.submitSetVerificationPolicy(_govV1(_policyPayloadGov(2, SECP_BIT | PQ_BIT, 0, SECP_BIT | PQ_BIT, _schemes(PQ), _addresses(address(verifier)))));
+        bytes memory v1 = _govV1(payload);
+        vm.expectRevert("missing signatures for a required scheme");
+        wh.submitSetMessageFee(v1);
+        // Ordinary VAAs are unaffected
+        _assertValid(_signedV1(1, _body("")));
+
+        // 3. Require it for everything
+        wh.submitSetVerificationPolicy(_govV2(_policyPayloadGov(3, SECP_BIT | PQ_BIT, PQ_BIT, SECP_BIT | PQ_BIT, _schemes(PQ), _addresses(address(verifier)))));
+        _assertInvalid(_signedV1(1, _body("")), "missing signatures for a required scheme");
+        wh.submitSetMessageFee(_govV2(payload));
+        assertEq(wh.messageFee(), 7);
+    }
+
+    function testGovernanceRequired_RequiredSchemesStillApply() public {
+        _installPqKeys();
+        // PQ is required for every VAA but not listed as governance-required: governance still needs it
+        wh.submitSetVerificationPolicy(_govV1(_policyPayloadGov(1, SECP_BIT | PQ_BIT, PQ_BIT, SECP_BIT, _schemes(PQ), _addresses(address(verifier)))));
+        bytes memory payload = abi.encodePacked(MODULE, uint8(3), CHAINID, uint256(7));
+        bytes memory secpOnly = _signedV2(1, true, false, _govBody(payload));
+        vm.expectRevert("missing signatures for a required scheme");
+        wh.submitSetMessageFee(secpOnly);
+        wh.submitSetMessageFee(_govV2(payload));
+        assertEq(wh.messageFee(), 7);
+    }
+
+    function testGovernanceRequired_EmptyMeansAnyAcceptedScheme() public {
+        _installPqKeys();
+        wh.submitSetVerificationPolicy(_govV1(_policyPayloadGov(1, SECP_BIT | PQ_BIT, 0, 0, _schemes(PQ), _addresses(address(verifier)))));
+        assertEq(wh.getGovernanceRequiredSchemes(), 0);
+
+        // Like an ordinary VAA, quorum in any accepted scheme suffices
+        wh.submitSetMessageFee(_signedV2(1, false, true, _govBody(abi.encodePacked(MODULE, uint8(3), CHAINID, uint256(7)))));
+        assertEq(wh.messageFee(), 7);
+        wh.submitSetMessageFee(_govV1(abi.encodePacked(MODULE, uint8(3), CHAINID, uint256(8))));
+        assertEq(wh.messageFee(), 8);
     }
 
     // --- Retiring secp256k1 ---

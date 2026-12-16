@@ -91,6 +91,17 @@ contract Getters is State {
         return SchemeState.data().requiredSchemes;
     }
 
+    /// @dev Bit n is set if governance VAAs must reach quorum in SchemeID n on this chain, in addition
+    /// to the required schemes.
+    function getGovernanceRequiredSchemes() public view returns (uint256) {
+        SchemeState.Layout storage s = SchemeState.data();
+        if (s.acceptedSchemes == 0) {
+            // The initial policy
+            return SCHEMES_SECP256K1;
+        }
+        return s.governanceRequiredSchemes;
+    }
+
     function getVerificationPolicyIndex() public view returns (uint64) {
         return SchemeState.data().verificationPolicyIndex;
     }

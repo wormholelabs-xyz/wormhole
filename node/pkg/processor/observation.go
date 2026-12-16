@@ -546,6 +546,11 @@ func (p *Processor) handleInboundSignedVAAWithQuorum(m *gossipv1.SignedVAAWithQu
 		return
 	}
 
+	if v.Version == vaa.VAAVersion2 {
+		p.handleInboundSignedVAAv2(v)
+		return
+	}
+
 	// Check if we already store this VAA
 	if p.haveSignedVAA(*db.VaaIDFromVAA(v)) {
 		if p.logger.Level().Enabled(zapcore.DebugLevel) {

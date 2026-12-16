@@ -102,13 +102,14 @@ interface IWormhole {
         uint64 policyIndex;
         uint256 accepted;
         uint256 required;
+        uint256 governanceRequired;
         SchemeVerifier[] verifiers;
     }
 
     event LogMessagePublished(address indexed sender, uint64 sequence, uint32 nonce, bytes payload, uint8 consistencyLevel);
     event ContractUpgraded(address indexed oldContract, address indexed newContract);
     event GuardianSetAdded(uint32 indexed index);
-    event VerificationPolicySet(uint64 indexed policyIndex, uint256 acceptedSchemes, uint256 requiredSchemes);
+    event VerificationPolicySet(uint64 indexed policyIndex, uint256 acceptedSchemes, uint256 requiredSchemes, uint256 governanceRequiredSchemes);
 
     function publishMessage(
         uint32 nonce,
@@ -163,6 +164,8 @@ interface IWormhole {
     function getAcceptedSchemes() external view returns (uint256);
 
     function getRequiredSchemes() external view returns (uint256);
+
+    function getGovernanceRequiredSchemes() external view returns (uint256);
 
     function getVerificationPolicyIndex() external view returns (uint64);
 

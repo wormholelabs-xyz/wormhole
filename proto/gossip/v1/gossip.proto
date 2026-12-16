@@ -18,6 +18,7 @@ message GossipMessage {
     SignedDelegateObservation signed_delegate_observation = 13;
     SignedManagerTransaction signed_manager_transaction = 14;
     SignedDelegateSignaturesBroadcast signed_delegate_signatures_broadcast = 15;
+    SignedSchemeObservationBatch signed_scheme_observation_batch = 16;
   }
 }
 
@@ -32,6 +33,20 @@ message SignedHeartbeat {
   // This is already contained in Heartbeat, however, we want to verify
   // the payload before we deserialize it.
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
+}
+
+// SchemeSignature is a guardian's signature with one signature scheme other
+// than secp256k1, whose signature is carried in the message's `signature`
+// field (see whitepaper 0018). It signs the same keccak256(prefix || data)
+// digest as the secp256k1 signature, or, in a SchemeObservation, the scheme's
+// signing digest of the VAA digest.
+message SchemeSignature {
+  // SchemeID of the signature, e.g. 2 for ML-DSA-44.
+  uint32 scheme_id = 1;
+  bytes signature = 2;
 }
 
 // P2P gossip heartbeats for network introspection purposes.
@@ -97,6 +112,9 @@ message SignedObservationRequest {
   // Signature
   bytes signature = 2;
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 message ObservationRequest {
@@ -115,6 +133,9 @@ message SignedChainGovernorConfig {
 
   // Guardian address that signed this payload (truncated Eth address).
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 message ChainGovernorConfig {
@@ -148,6 +169,9 @@ message SignedChainGovernorStatus {
 
   // Guardian address that signed this payload (truncated Eth address).
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 message ChainGovernorStatus {
@@ -204,6 +228,29 @@ message SignedObservationBatch {
   repeated Observation observations = 2;
 }
 
+// SignedSchemeObservationBatch carries a guardian's observation signatures with signature schemes other than
+// secp256k1 (see whitepaper 0018). It is sent on the VAA v2 topic, separately from the guardian's
+// SignedObservationBatch, which carries its secp256k1 signatures. Each signature is verified against the guardian's
+// key for its scheme, so the batch itself is not signed.
+message SignedSchemeObservationBatch {
+  // Guardian pubkey as truncated eth address.
+  bytes addr = 1;
+  // The set of scheme observations in this batch. Post-quantum signatures are large, so senders limit a batch's
+  // marshaled size to stay below libp2p's maximum message size.
+  repeated SchemeObservation observations = 2;
+}
+
+// SchemeObservation defines a guardian's signatures of one observation with its schemes other than secp256k1.
+message SchemeObservation {
+  // The observation's deterministic, unique hash: the VAA digest.
+  bytes hash = 1;
+  // Message ID (chain/emitter/seq) for this observation.
+  // Optional, included for observability.
+  string message_id = 2;
+  // One signature per scheme, each of the scheme's signing digest of the hash.
+  repeated SchemeSignature scheme_signatures = 3;
+}
+
 // Observation defines a single observation that is contained in SignedObservationBatch
 message Observation {
   // The observation's deterministic, unique hash.
@@ -227,6 +274,9 @@ message SignedDelegateObservation {
 
   // Guardian pubkey as truncated eth address.
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 // DelegateObservation contains all the fields necessary for a Guardian in the current Guardian Set to reconstruct the VAA body.
@@ -332,6 +382,9 @@ message DelegateSignature {
   // DelegateObservation from the common fields in DelegateSignaturesBroadcast plus the
   // per-signature guardian_addr and sent_timestamp.
   bytes signature = 3;
+
+  // Original signatures from the delegated guardian with its other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 // SignedDelegateSignaturesBroadcast wraps a DelegateSignaturesBroadcast with a Guardian's signature.
@@ -345,6 +398,9 @@ message SignedDelegateSignaturesBroadcast {
 
   // Guardian pubkey as truncated eth address.
   bytes guardian_addr = 3;
+
+  // Signatures of the same digest with the guardian's other schemes.
+  repeated SchemeSignature scheme_signatures = 4;
 }
 
 // A SignedManagerTransaction wraps a ManagerTransaction with guardian authentication.

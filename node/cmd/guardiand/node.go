@@ -2,6 +2,7 @@ package guardiand
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"net"
 	_ "net/http/pprof" // #nosec G108 we are using a custom router (`router := mux.NewRouter()`) and thus not automatically expose pprof.
@@ -75,6 +76,9 @@ var (
 
 	guardianKeyPath   *string
 	guardianSignerUri *string
+
+	guardianMLDSA44SignerUri *string
+	ethMLDSA44KeyRegistry    *string
 
 	ethRPC                        *string
 	ethContract                   *string
@@ -319,6 +323,8 @@ var (
 
 	subscribeToVAAs *bool
 
+	disablePostQuantumGossip *bool
+
 	// A list of chain IDs that should enable the Transfer Verifier. If empty, Transfer Verifier will not be enabled.
 	transferVerifierEnabledChainIDs *[]uint
 	// Global variable used to store enabled Chain IDs for Transfer Verification. Contents are parsed from
@@ -352,6 +358,8 @@ func init() {
 
 	guardianKeyPath = NodeCmd.Flags().String("guardianKey", "", "Path to guardian key")
 	guardianSignerUri = NodeCmd.Flags().String("guardianSignerUri", "", "Guardian signer URI")
+	guardianMLDSA44SignerUri = NodeCmd.Flags().String("guardianMLDSA44SignerUri", "", "Guardian ML-DSA-44 signer URI (file:// only). Optional: when set, the guardian also signs with ML-DSA-44 for guardian sets that include its key")
+	ethMLDSA44KeyRegistry = NodeCmd.Flags().String("ethMLDSA44KeyRegistry", "", "Ethereum MLDSA44KeyRegistry address, from which the guardian set's ML-DSA-44 public keys are read")
 	solanaContract = NodeCmd.Flags().String("solanaContract", "", "Address of the Solana program (required if solanaRpc is specified)")
 	solanaShimContract = NodeCmd.Flags().String("solanaShimContract", "", "Address of the Solana shim program")
 	fogoContract = NodeCmd.Flags().String("fogoContract", "", "Address of the Fogo program (required if fogoRpc is specified)")
@@ -589,6 +597,8 @@ func init() {
 	gatewayRelayerKeyPassPhrase = NodeCmd.Flags().String("gatewayRelayerKeyPassPhrase", "", "Pass phrase used to unarmor the gateway relayer key file")
 
 	subscribeToVAAs = NodeCmd.Flags().Bool("subscribeToVAAs", false, "Guardiand should subscribe to incoming signed VAAs, set to true if running a public RPC node")
+
+	disablePostQuantumGossip = NodeCmd.Flags().Bool("disablePostQuantumGossip", false, "Do not join the post-quantum gossip topic: do not sign observations with post-quantum schemes, aggregate them or produce VAA v2")
 
 	transferVerifierEnabledChainIDs = NodeCmd.Flags().UintSlice("transferVerifierEnabledChainIDs", make([]uint, 0), "Transfer Verifier will be enabled for these chain IDs (comma-separated)")
 
@@ -836,6 +846,27 @@ func runNode(cmd *cobra.Command, args []string) {
 
 	logger.Info("Created the guardian signer", zap.String(
 		"address", ethcrypto.PubkeyToAddress(guardianSigner.PublicKey(rootCtx)).String()))
+
+	// Create the optional ML-DSA-44 signer (whitepaper 0018).
+	if *guardianMLDSA44SignerUri != "" {
+		if env == common.UnsafeDevNet {
+			if st, path, _ := guardiansigner.ParseSignerUri(*guardianMLDSA44SignerUri); st == guardiansigner.FileSignerType {
+				if genErr := devnet.GenerateAndStoreDevnetMLDSA44Key(path); genErr != nil {
+					logger.Fatal("failed to generate devnet ML-DSA-44 key", zap.Error(genErr))
+				}
+			}
+		}
+		mldsaSigner, mldsaErr := guardiansigner.NewSchemeSignerFromUri(vaa.SchemeMLDSA44, *guardianMLDSA44SignerUri, env == common.UnsafeDevNet)
+		if mldsaErr != nil {
+			logger.Fatal("failed to create the ML-DSA-44 signer", zap.Error(mldsaErr))
+		}
+		commitment := mldsaSigner.Commitment()
+		logger.Info("Created the ML-DSA-44 signer", zap.String("commitment", hex.EncodeToString(commitment[:])))
+		guardianSigner, err = guardiansigner.WithSchemeSigners(guardianSigner, mldsaSigner)
+		if err != nil {
+			logger.Fatal("failed to add the ML-DSA-44 signer", zap.Error(err))
+		}
+	}
 
 	// Load p2p private key
 	var p2pKey libp2p_crypto.PrivKey
@@ -1365,6 +1396,7 @@ func runNode(cmd *cobra.Command, args []string) {
 			DelegatedGuardiansContract: dgContract,
 			CcqBackfillCache:           *ccqBackfillCache,
 			TxVerifierEnabled:          slices.Contains(txVerifierChains, vaa.ChainIDEthereum),
+			MLDSA44KeyRegistry:         *ethMLDSA44KeyRegistry,
 		}
 
 		watcherConfigs = append(watcherConfigs, wc)
@@ -2147,6 +2179,7 @@ func runNode(cmd *cobra.Command, args []string) {
 		node.GuardianOptionAdminService(*adminSocketPath, rpcMap),
 		node.GuardianOptionStatusServer(*statusAddr),
 		node.GuardianOptionAlternatePublisher(guardianAddrAsBytes, *additionalPublishers),
+		node.GuardianOptionPostQuantumGossip(!*disablePostQuantumGossip),
 		node.GuardianOptionProcessor(*p2pNetworkID, *ethDelegatedGuardiansContract != ""),
 
 		// Keep this last so that all of its dependencies are met.

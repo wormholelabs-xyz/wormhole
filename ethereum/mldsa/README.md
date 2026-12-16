@@ -83,8 +83,8 @@ That is over the 16,777,216 (2²⁴) gas cap per transaction of EIP-7825, before
 ## Caveats
 
 - **A precompile would remove the gas problem, but the current draft doesn't fit.** An ML-DSA precompile would cost thousands of gas per signature instead of ~1.2M. The [EIP-8051 draft](https://github.com/ethereum/EIPs/blob/097e4a9c8648aab13c15b417dbddb2c68a1155f7/EIPS/eip-8051.md) takes a 32-byte message, which `SchemeMLDSA44`'s prefixed digest is, but it computes μ without pure mode's `0x00 ‖ len(ctx) ‖ ctx` formatting (even for the empty context) and with a 32-byte `tr` where FIPS 204 has 64, so it cannot verify FIPS 204 pure-mode signatures. The EIP would have to change.
-- **Until ML-DSA is required, integrators can rely on secp256k1.** While `SchemeMLDSA44` is only accepted on an EVM chain, VAAs still verify there with secp256k1 alone, and the gas cost above only applies once a chain requires `SchemeMLDSA44`. That leaves ordinary VAAs on that chain without post-quantum protection. Governance VAAs are the exception: they must reach quorum in every accepted scheme, so they need `SchemeMLDSA44` verification as soon as it is accepted on the chain.
-- **A broken verifier locks governance** (see the whitepaper's Security Considerations). Governance VAAs must reach quorum in every accepted scheme, so if the verifier named for `SchemeMLDSA44` rejects valid signatures (a bug, a wrong deployment, or a broken Keccak helper), no governance VAA can pass on that chain: not the `SetVerificationPolicy` that would replace the verifier, and not a Core upgrade. Before a policy names a verifier, test the deployed registry independently on the target chain: publish the current Guardian Set's keys, check `publicKey` against Core's commitments, and verify real Guardian signatures over a test digest, and this repository's vectors, through `verify`.
+- **Until ML-DSA is required, integrators can rely on secp256k1.** While `SchemeMLDSA44` is only accepted on an EVM chain, VAAs still verify there with secp256k1 alone, and the gas cost above only applies once a chain requires `SchemeMLDSA44`. That leaves ordinary VAAs on that chain without post-quantum protection. Governance VAAs also need `SchemeMLDSA44` verification once the chain's policy makes it governance-required, which can happen separately from, and before, requiring it for every VAA.
+- **A broken verifier can lock governance** (see the whitepaper's Security Considerations). Once `SchemeMLDSA44` is governance-required or required on a chain, governance VAAs must reach quorum in it, so if the verifier named for it rejects valid signatures (a bug, a wrong deployment, or a broken Keccak helper), no governance VAA can pass on that chain: not the `SetVerificationPolicy` that would replace the verifier, and not a Core upgrade. While it is only accepted, a secp256k1 governance VAA can still replace a broken verifier. Before a policy names a verifier, test the deployed registry independently on the target chain: publish the current Guardian Set's keys, check `publicKey` against Core's commitments, and verify real Guardian signatures over a test digest, and this repository's vectors, through `verify`. Then confirm that real VAAs verify through Core while `SchemeMLDSA44` is only accepted, before making it governance-required.
 
 ## Safety requirements
 
@@ -135,7 +135,8 @@ The contracts need solc 0.8.30 with via-IR, and an EVM with Cancun support (the 
 2. Deploy `vendor/fireblocks/src/MLDSA44Verifier.sol` as `MLDSA44Verifier(helper)`.
 3. Deploy `MLDSA44KeyRegistry(verifier, helper)`.
 4. Publish the keys of the Guardian Set that commits to them, and test the registry (see [Caveats](#caveats)).
-5. Name the registry as the `SchemeMLDSA44` verifier in a `SetVerificationPolicy` that accepts `SchemeMLDSA44`.
+5. Name the registry as the `SchemeMLDSA44` verifier in a `SetVerificationPolicy` that accepts `SchemeMLDSA44` without making it governance-required.
+6. Once real VAAs verify through Core, make `SchemeMLDSA44` governance-required with another `SetVerificationPolicy`, and later required.
 
 `test/WormholeMLDSA44.t.sol` shows a raw deployment of the helper.
 

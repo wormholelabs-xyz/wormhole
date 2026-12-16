@@ -630,12 +630,17 @@ func (gov *ChainGovernor) publishConfig(ctx context.Context, hb *gossipv1.Heartb
 	if err != nil {
 		panic(err)
 	}
+	schemeSigs, err := guardiansigner.SignWithSchemes(ctx, guardianSigner, digest.Bytes())
+	if err != nil {
+		panic(err)
+	}
 
 	msg := gossipv1.GossipMessage{Message: &gossipv1.GossipMessage_SignedChainGovernorConfig{
 		SignedChainGovernorConfig: &gossipv1.SignedChainGovernorConfig{
-			Config:       b,
-			Signature:    sig,
-			GuardianAddr: ourAddr.Bytes(),
+			Config:           b,
+			Signature:        sig,
+			GuardianAddr:     ourAddr.Bytes(),
+			SchemeSignatures: schemeSigs,
 		}}}
 
 	b, err = proto.Marshal(&msg)
@@ -717,12 +722,17 @@ func (gov *ChainGovernor) publishStatus(ctx context.Context, hb *gossipv1.Heartb
 	if err != nil {
 		panic(err)
 	}
+	schemeSigs, err := guardiansigner.SignWithSchemes(ctx, guardianSigner, digest.Bytes())
+	if err != nil {
+		panic(err)
+	}
 
 	msg := gossipv1.GossipMessage{Message: &gossipv1.GossipMessage_SignedChainGovernorStatus{
 		SignedChainGovernorStatus: &gossipv1.SignedChainGovernorStatus{
-			Status:       b,
-			Signature:    sig,
-			GuardianAddr: ourAddr.Bytes(),
+			Status:           b,
+			Signature:        sig,
+			GuardianAddr:     ourAddr.Bytes(),
+			SchemeSignatures: schemeSigs,
 		}}}
 
 	b, err = proto.Marshal(&msg)

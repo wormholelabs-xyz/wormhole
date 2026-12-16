@@ -201,6 +201,7 @@ func mockGuardianRunnable(t testing.TB, gs []*mockGuardian, mockGuardianIndex ui
 			GuardianOptionAdminService(cfg.adminSocket, rpcMap),
 			GuardianOptionStatusServer(fmt.Sprintf("[::]:%d", cfg.statusPort)),
 			GuardianOptionAlternatePublisher([]byte{}, []string{}), // disable alternate publisher
+			GuardianOptionPostQuantumGossip(true),
 			GuardianOptionProcessor(networkID, false),
 
 			// Keep this last so that all of its dependencies are met.

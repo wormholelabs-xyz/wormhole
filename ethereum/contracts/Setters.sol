@@ -34,11 +34,12 @@ contract Setters is State {
         SchemeState.data().guardianSetCommitments[index][schemeId] = commitments;
     }
 
-    function setVerificationPolicy(uint64 policyIndex, uint256 accepted, uint256 required) internal {
+    function setVerificationPolicy(uint64 policyIndex, uint256 accepted, uint256 required, uint256 governanceRequired) internal {
         SchemeState.Layout storage s = SchemeState.data();
         s.verificationPolicyIndex = policyIndex;
         s.acceptedSchemes = accepted;
         s.requiredSchemes = required;
+        s.governanceRequiredSchemes = governanceRequired;
     }
 
     function setSchemeVerifier(uint8 schemeId, address verifier) internal {

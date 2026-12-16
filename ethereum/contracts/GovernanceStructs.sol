@@ -91,6 +91,7 @@ contract GovernanceStructs {
         // Bit n is SchemeID n
         uint256 accepted;
         uint256 required;
+        uint256 governanceRequired;
         // In strictly ascending SchemeID order
         SchemeVerifier[] verifiers;
     }
@@ -283,6 +284,9 @@ contract GovernanceStructs {
         index += 32;
 
         svp.required = encodedPolicy.toUint256(index);
+        index += 32;
+
+        svp.governanceRequired = encodedPolicy.toUint256(index);
         index += 32;
 
         svp.verifiers = new SchemeVerifier[](encodedPolicy.toUint8(index));
