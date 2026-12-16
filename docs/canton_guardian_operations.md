@@ -1245,15 +1245,28 @@ Do not add a removed participant again without a new replication (Section 4.3).
 
 ### 7.8 Fee increase gate
 
-NTT paths where `gg` pays a fee fail when the fee is above 0 (Section 10.1, "Fee custody").
-Keep the message fee at 0 until each NTT path has a fee payer that is not `gg`.
+The core refuses `gg` as a fee payer (Section 10.1, "Fee custody").
 The registration fee and the claim fee are always above 0. The `wormhole-core` registries enforce a floor of 1.
-In the NTT registration (`RegisterManager`, `RegisterManagerByVaa`), the registering admin pays both fees, not `gg`.
 
-1. Do not sign a `SetMessageFee` VAA for chain 75 with a fee above 0.
+Each NTT path that charges a core fee has a fee payer that is not `gg`:
+
+| NTT path | Fee payer | Daml test at a fee above 0 |
+| --- | --- | --- |
+| `RegisterManager`, `RegisterManagerByVaa` (registration fee, claim fee, `TransceiverInit` message) | The registering admin | Each test that registers a manager through `deploy` |
+| `SetPeer` | The admin | `testSetPeerFeeRequired` |
+| `SetPeerByVaa` | The executor that submits the VAA | `testSetPeerByVaaFeeExecutorSelfFunds` |
+| `Transfer`, lock/unlock | The sender | `testNttSend`, `testNttTransferByDifferentUser` |
+| `Transfer`, burn/mint | The sender | `testNttSendBurnMintFee` |
+
+The tests are in `canton/test/daml/Test/TestNtt.daml` of `native-token-transfers`.
+
+1. Do not sign a `SetMessageFee` VAA for chain 75 with a fee above 0 until the clients of each path can pay the fee.
+   The NTT TypeScript client pays it through `CantonNttOptions.feeRegistry`.
+   The `ntt private send` CLI command does not pay it yet.
 2. Accept a genesis offer only with the agreed `registrationFee` and `replayRootClaimFee`.
 3. Make sure that the onboarding fee admin sets the registration fee and the claim fee to the agreed values.
-4. Make sure that the fee payer of each NTT path is not `gg`. Record the result before the message fee goes above 0.
+4. Before the message fee goes above 0, run the NTT Daml suite at the deployed NTT commit.
+   Make sure that each test in the table passes. Record the result with the commit.
 
 ### 7.9 Onboarding fee admin replacement
 
