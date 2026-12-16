@@ -230,6 +230,9 @@ pub use api::{
 };
 
 pub mod error;
+pub mod scheme_governance_payloads;
+pub mod scheme_policy;
+pub mod scheme_types;
 pub mod types;
 pub mod vaa;
 
