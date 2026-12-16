@@ -222,6 +222,7 @@ A guardian that serves contract disclosure or the CIP-0056 registry API does so 
 The gateway has its own public IP and reaches the JSON Ledger API through a private link or mutual TLS.
 Its Ledger API user has only `CanReadAs`.
 For the gateway, refer to `canton/disclosure/README.md` in the native-token-transfers repository.
+The indexer proxy uses the same gateway and its own read-only ledger user (Section 7.13).
 
 ## 4. Party hosting
 
@@ -1481,6 +1482,138 @@ The service calculates the gauges when Prometheus reads `/metrics`. Thus the led
 The service reads its state one time for each read of `/metrics`. Thus the gauges of one read agree.
 `/metrics` on `--statusAddr` gives only the disclosure metrics and the Go process metrics. `guardiand node` does not give the disclosure metrics.
 
+### 7.13 Indexer proxy
+
+The command `guardiand canton-indexer-proxy` gives an indexer, such as Wormholescan, read access to your participant as `gg`.
+A participant receives only the transactions of the parties that it hosts.
+The indexer does not host `gg`, so a guardian serves this access.
+The proxy stores nothing. It serves four endpoints of the JSON Ledger API and `GET /healthz`:
+
+| Endpoint | Use |
+| - | - |
+| `GET /v2/state/ledger-end` | The ledger end of your participant. |
+| `GET /v2/parties/participant-id` | The participant ID. Offsets are local to one participant (`canton/README.md` §7.2), so the indexer keeps the ID with its cursor. |
+| `POST /v2/updates?limit=N` | The updates of one offset range. |
+| `POST /v2/updates/update-by-id` | One transaction, by update ID. |
+
+Each other path gives 404. Each other method on these paths gives 405.
+
+Request rules:
+
+- The proxy does not forward a client request. It reads the offsets or the update ID from the client body, and it writes the upstream request itself.
+- Each upstream request reads as `gg` only: transactions in the ledger-effects shape, with record labels (`verbose`), without created event blobs.
+- Each upstream request reads only the events of the `Emitter`, `CoreState` and `NttManager` templates (Section 7.13.3). The template filter of the client body has no effect.
+- A client body that reads as another party, as two parties or as any party gives 403. The clients send `gg`, so a 403 shows a client misconfiguration.
+- A body with an unknown field, a body above 64 KiB, a range without `endInclusive` or a query parameter other than `limit` and `stream_idle_timeout_ms` gives 400.
+- `limit` is 1 to `--maxPageLimit`. A request without `limit` gets `--maxPageLimit`. Thus the list limit of the participant does not set the page size, also on a participant with the 100 000 limit of the NTT disclosure service.
+- The proxy returns each participant answer unchanged: the status, a JSON or text content type and the body.
+- Exception: a participant 401, 403 or redirect gives 502. These answers show a fault of the proxy configuration, not of the client request.
+- An unknown update ID and an update that `gg` does not see give the same answer: 404 `UPDATE_NOT_FOUND` (LocalNet, 2026-12-15).
+- The error bodies of the proxy have the fields `code`, `cause` and `correlationId`. The codes start with `PROXY_`. `correlationId` is equal to the `X-Request-Id` header and to the `requestId` of the log line.
+
+The proxy serves only the history that your participant keeps: 96 hours (Section 8.1).
+An offset or an update ID before the pruned offset gives the participant error.
+
+#### 7.13.1 Ledger user and placement
+
+1. Create a ledger user for the proxy with only `CanReadAs` for `gg`. Do not share the user of the watcher or of the disclosure service. Then you can revoke the proxy alone.
+2. Do not give this user `CanActAs`, `CanReadAsAnyParty` or an admin right.
+3. Run the proxy on the gateway host of Section 3.5. It reaches the JSON Ledger API through a private link or mutual TLS.
+4. Put an edge proxy in front of it. The edge ends TLS and checks the client addresses again. Its request timeout must be at least two times `--upstreamTimeout`: a request and its retry after a refused token.
+5. Do not send requests to `--statusAddr` through the edge.
+6. Set `--clientAllowlist` to the egress addresses of the indexer.
+7. Set `--trustedProxies` to the addresses of the edge. The proxy reads `X-Forwarded-For` only from these addresses.
+8. Set `--behindEdgeProxy` only when the proxy listens on an address that is not loopback.
+
+A compromise of the gateway host gives a read of each event that `gg` witnesses. The credentials of the proxy user cannot submit a command.
+
+The proxy admits a client by its address only. It does not check a client token.
+If you need token authentication of the clients, configure it on the edge proxy.
+
+#### 7.13.2 Flags
+
+<!-- cspell:ignore JSONAPICA -->
+
+| Flag | Value |
+| - | - |
+| `--cantonJSONAPI` | Mandatory. Base URL of the JSON Ledger API v2 of your participant. Use `https`. `http` works only to a loopback IP address. A path prefix is kept. |
+| `--cantonJSONAPICAFile` | Optional. PEM CA bundle of the participant server certificate. It replaces the system roots. |
+| `--cantonJSONAPIClientCertFile`, `--cantonJSONAPIClientKeyFile` | Optional. PEM client certificate and key for mutual TLS. Give both or none. |
+| `--cantonReadAsParty` | Mandatory. The `gg` party ID. |
+| `--cantonAuthTokenURL`, `--cantonAuthClientID`, `--cantonAuthAudience` | OAuth2 client credentials of the proxy ledger user, as for the watcher (Section 8). Put the secret in the `GUARDIAND_CANTONAUTHCLIENTSECRET` environment variable. |
+| `--listenAddress` | HTTP listen address. The default is `127.0.0.1:7601`. |
+| `--behindEdgeProxy` | Admit a `--listenAddress` that is not loopback. |
+| `--statusAddr` | Listen address of `/metrics`. The default is `127.0.0.1:6062`. An empty value disables it. |
+| `--clientAllowlist` | Mandatory. Comma-separated CIDR prefixes or addresses of the indexer clients. |
+| `--trustedProxies` | Comma-separated CIDR prefixes or addresses of the edge proxies. |
+| `--maxPageLimit` | Largest `limit` of one `POST /v2/updates`, 1 to 1000. The default is 200. |
+| `--rateLimitPerMinute` | Requests per minute of each client address, 1 to 6000. The default is 120. The burst is 10 seconds of this rate. Above it, the answer is 429 with `Retry-After`. |
+| `--maxResponseBytes` | Largest participant answer, 1 MiB to 128 MiB. The default is 16 MiB. Above it, the answer is 502 `PROXY_RESPONSE_TOO_LARGE`. |
+| `--maxConcurrentRequests` | Upstream requests in progress, 1 to 64. The default is 8. Above it, the answer is 503 with `Retry-After: 1`. The buffered answers use up to this count times `--maxResponseBytes`. |
+| `--upstreamTimeout` | Time limit of one upstream request, 1 second to 1 minute. The default is 10 seconds. Above it, the answer is 504. |
+| `--logLevel` | Log level of zap. The default is `info`. |
+
+The command refuses to start if a flag is not valid.
+It writes one log line for each request: the request ID, the method, the path, the status, the duration and the client address.
+A log line never holds a token or a body.
+
+#### 7.13.3 Template filter
+
+The proxy reads only the events of the `Emitter`, `CoreState` and `NttManager` templates. You cannot change this filter.
+`gg` also witnesses events that are not Wormhole events: Canton Coin transfers to and from NTT custody, `DepositPreapproval` and `TransferPreapproval` contracts, CIP-0056 holdings and the replay nodes. The indexer does not get these events.
+
+The filter uses package-name references (`#wormhole-core:...`, `#ntt:...`), so a package upgrade does not change it.
+A new Wormhole template that the indexer must read needs a change of the proxy.
+
+LocalNet rehearsal on 2026-12-15 (core 0.15.0, NTT 0.14.0), with the filter and without it:
+
+- An NTT transfer kept `NttManager` `Transfer` and the nested `Emitter` `PublishMessage`, with their `nodeId` and `lastDescendantNodeId`. The answer went from 25 489 bytes to 10 037 bytes.
+- An NTT mint kept `NttManager` `Mint` and the nested `CoreState` `VerifyAndConsumeGuardianGovernanceVAA`. The answer went from 14 554 bytes to 7 827 bytes.
+- Without the filter, the answers also held Amulet transfers, preapprovals and coin creates.
+
+`canton/localnet/indexer_proxy_check.sh` runs the proxy against LocalNet and checks these results again (`canton/localnet/README.md`, "Indexer proxy check").
+All its checks passed on 2026-12-16.
+
+#### 7.13.4 Offset checkpoints
+
+LocalNet rehearsal on 2026-12-15, Canton 3.7.3:
+
+- A `POST /v2/updates` with `endInclusive` gave no `OffsetCheckpoint`. When `gg` saw no transaction in the range, the answer was `[]`.
+- Without `endInclusive`, the participant gave an `OffsetCheckpoint` after the stream idle timeout. The proxy refuses this form.
+
+Thus an indexer cannot move its cursor on a checkpoint of a bounded read.
+An answer with fewer than `limit` updates can end at `endInclusive`.
+It can also end early, when no update arrives within the idle wait of the participant (`http-list-wait-time`, 1 second by default, or `stream_idle_timeout_ms`).
+The answer does not show which of the two occurred. `canton/tools/publish_message_scan.sh` has the same limit.
+Tell the indexer operator. **Open item** (Section 10.2).
+
+#### 7.13.5 Handover to the indexer operator
+
+1. The proxy base URL, behind the edge, with `https`.
+2. The confirmation of the address allowlist.
+3. The `gg` party ID.
+4. The approved core package IDs (`node/pkg/cantonclient/approved_core_packages.json`), and notice before each package change (Section 6.7).
+5. The participant ID, and notice before a move to another participant. The new participant has other offsets.
+6. The retention: 96 hours.
+7. The Canton version, and notice before each upgrade.
+8. `--maxPageLimit`.
+9. The template filter: only `Emitter`, `CoreState` and `NttManager` events (Section 7.13.3).
+
+#### 7.13.6 Monitoring
+
+| Metric | Alert condition |
+| - | - |
+| `wormhole_canton_indexer_proxy_upstream_failures_total` | The value increases with the `reason` label `unauthorized`, `forbidden`, `redirect` or `token`. The proxy configuration or the ledger user has a fault. |
+| `wormhole_canton_indexer_proxy_upstream_failures_total` | The value increases with the `reason` label `transport` or `timeout` for 5 minutes. |
+| `wormhole_canton_indexer_proxy_upstream_failures_total` | The value increases with the `reason` label `response_too_large`. Lower the page size of the indexer or raise `--maxResponseBytes`. |
+| `wormhole_canton_indexer_proxy_rejected_requests_total` | The value increases with the `reason` label `party`. The indexer reads as another party. |
+| `wormhole_canton_indexer_proxy_rejected_requests_total` | The value increases with the `reason` label `rate_limited` or `busy` for 5 minutes. |
+| `wormhole_canton_indexer_proxy_requests_total` | Requests by `route` and `status`. |
+| `wormhole_canton_indexer_proxy_upstream_request_duration_seconds` | The 99th percentile nears `--upstreamTimeout`. |
+
+`GET /healthz` gives 200 when the participant answers a ledger end read. It reads the ledger end at most once each 2 seconds.
+It has no client policy and gives no ledger data. Use it for the health check of the edge.
+
 ## 8. Watcher configuration
 
 The Canton watcher in `guardiand` reads the Ledger API of your participant.
@@ -1571,7 +1704,8 @@ A request in the first seconds after a restart can reach only the bootstrap peer
 Then the other guardians observe the message again only at the processor resubmission, after 5 minutes.
 
 Participant pruning removes old updates. A reobservation of a pruned update fails.
-Keep updates longer than the agreed reobservation period.
+Keep updates for 96 hours. On the Splice validator chart, set `participantPruningSchedule.retention` to `96h`.
+The reobservation period, the maximum canary time of Section 6.7 (example: 72 hours) and the history of the indexer proxy (Section 7.13) are all shorter than this retention.
 
 The watcher keeps its stream resume cursor in memory only.
 After a `guardiand` restart, the watcher starts at the ledger end.
@@ -1867,7 +2001,8 @@ Use the one-id procedure, and do not set the retiring flags, unless all guardian
 | Rehearsals with the current `wormhole-core` version | 7.5 |
 | Mapping from the 32-byte `recipient` to a Canton party | 7.6 |
 | Procedure for a participant key or OAuth2 client secret compromise | 7.7 |
-| Reobservation period and participant pruning | 8.1 |
+| Reobservation period, shorter than the 96-hour retention | 8.1 |
+| Cursor of the indexer without offset checkpoints in bounded reads | 7.13.4 |
 | Alert values for the traffic balance and the number of `gg` hosts | 8.3 |
 | Persistent offset for the watcher | 8.4 |
 | Check of the inbound rate limits of each peer chain | 9.1 |
@@ -1892,6 +2027,11 @@ Use the one-id procedure, and do not set the retiring flags, unless all guardian
 | Custody of third-party token registries | NTT uses the dedicated party `nttCustody`. `gg` never owns a reserve. A vetted registry can move each holding of the shared custody pool (Section 10.1). |
 | Emitter address uniqueness | `gg` is the only signatory of `EmitterRegistry` and a signatory of each `Emitter` (Section 7.2). |
 | Operation with the operator participant offline | Each Wormhole function runs with the operator participant disconnected. LocalNet, `gg_operator_independence.sh` (Section 7.10). |
+| Participant pruning retention | 96 hours, above the 72-hour canary example (Section 8.1). |
+| Read access of an indexer without a `gg` host | A guardian runs the indexer proxy (Section 7.13). |
+| Client authentication of the indexer proxy | Address allowlist in the proxy. Token checks, if necessary, on the edge proxy, not in `guardiand` (Section 7.13.1). |
+| Template filter of the indexer proxy | Always `Emitter`, `CoreState` and `NttManager`. No flag (Section 7.13.3). |
+| Nested Wormhole exercises with the template filter | Kept, with their node IDs. LocalNet (Section 7.13.3). |
 | Confirmation threshold of a multi-host `gg` | The devnet setup script requires a majority of the hosts (Section 4.1). |
 | Contracts of the old core version after the unvet | They work under the new version. LocalNet rehearsal (Section 6.7). |
 | One-id core package upgrade on LocalNet | Passed for a non-breaking upgrade. The maximum canary time and the abort procedure have no LocalNet run (Section 6.7). |
