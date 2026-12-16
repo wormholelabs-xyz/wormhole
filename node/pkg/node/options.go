@@ -189,6 +189,8 @@ func GuardianOptionAccountant(
 	wormchainConn *wormconn.ClientConn,
 	nttContract string,
 	nttWormchainConn *wormconn.ClientConn,
+	solanaCfg accountant.AccountantSolanaConfig,
+	activeLedgers accountant.ActiveLedgers,
 	submitObservationBatchSize int,
 ) *GuardianOption {
 	return &GuardianOption{
@@ -203,12 +205,22 @@ func GuardianOptionAccountant(
 			// will be passed to it for processing. It will forward all token bridge transfers to the accountant contract.
 			// If accountantCheckEnabled is set to true, token bridge transfers will not be signed and published until they
 			// are approved by the accountant smart contract.
-			if contract == "" && nttContract == "" {
+			startup, err := accountant.DecideAccountantStartup(activeLedgers, accountant.ConfiguredBackends{
+				WormchainWTT:     contract != "",
+				WormchainNTT:     nttContract != "",
+				SolanaWTT:        !solanaCfg.Program.IsZero(),
+				SolanaNTT:        !solanaCfg.NttProgram.IsZero(),
+				SolanaConnection: solanaCfg.Conn != nil,
+			})
+			if err != nil {
+				return err
+			}
+			if startup == accountant.AccountantStartupDisabled {
 				logger.Info("accountant is disabled", zap.String("component", "gacct"))
 				return nil
 			}
 
-			if websocket == "" {
+			if (contract != "" || nttContract != "") && websocket == "" {
 				return errors.New("if either accountantContract or accountantNttContract is specified, accountantWS is required")
 			}
 			if contract != "" {
@@ -239,6 +251,8 @@ func GuardianOptionAccountant(
 				enforcing,
 				nttContract,
 				nttWormchainConn,
+				solanaCfg,
+				activeLedgers,
 				g.guardianSigner,
 				g.gst,
 				g.acctC.writeC,

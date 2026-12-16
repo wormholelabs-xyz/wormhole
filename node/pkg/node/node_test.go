@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/certusone/wormhole/node/pkg/accountant"
 	"github.com/certusone/wormhole/node/pkg/adminrpc"
 	"github.com/certusone/wormhole/node/pkg/common"
 	guardianDB "github.com/certusone/wormhole/node/pkg/db"
@@ -927,13 +928,15 @@ func TestGuardianConfigs(t *testing.T) {
 			name: "unfulfilled-dependency",
 			opts: []*GuardianOption{
 				GuardianOptionAccountant(
-					"",    // websocket
-					"",    // contract
-					false, // enforcing
-					nil,   // wormchainConn
-					"",    // nttContract
-					nil,   // nttWormchainConn
-					100,   // submitObservationBatchSize
+					"",                                  // websocket
+					"",                                  // contract
+					false,                               // enforcing
+					nil,                                 // wormchainConn
+					"",                                  // nttContract
+					nil,                                 // nttWormchainConn
+					accountant.AccountantSolanaConfig{}, // solanaCfg
+					accountant.ActiveLedgers{},          // activeLedgers
+					100,                                 // submitObservationBatchSize
 				),
 			},
 			err: ComponentDependencyError{componentName: "accountant", dependencyName: "db"}.Error(),
@@ -943,16 +946,36 @@ func TestGuardianConfigs(t *testing.T) {
 			opts: []*GuardianOption{
 				GuardianOptionDatabase(nil),
 				GuardianOptionAccountant(
-					"",    // websocket
-					"",    // contract
-					false, // enforcing
-					nil,   // wormchainConn
-					"",    // nttContract
-					nil,   // nttWormchainConn
-					0,     // submitObservationBatchSize
+					"",                                  // websocket
+					"",                                  // contract
+					false,                               // enforcing
+					nil,                                 // wormchainConn
+					"",                                  // nttContract
+					nil,                                 // nttWormchainConn
+					accountant.AccountantSolanaConfig{}, // solanaCfg
+					accountant.ActiveLedgers{},          // activeLedgers
+					0,                                   // submitObservationBatchSize
 				),
 			},
 			err: "accountantSubmitObservationBatchSize must be greater than zero",
+		},
+		{
+			name: "active-ledger-without-accountant-backend",
+			opts: []*GuardianOption{
+				GuardianOptionDatabase(nil),
+				GuardianOptionAccountant(
+					"",                                  // websocket
+					"",                                  // contract
+					false,                               // enforcing
+					nil,                                 // wormchainConn
+					"",                                  // nttContract
+					nil,                                 // nttWormchainConn
+					accountant.AccountantSolanaConfig{}, // solanaCfg
+					accountant.ActiveLedgers{NTT: accountant.LedgerSolana}, // activeLedgers
+					100, // submitObservationBatchSize
+				),
+			},
+			err: "the active NTT ledger is solana, but the solana NTT accountant is not enabled",
 		},
 		{
 			name: "double-configuration",
