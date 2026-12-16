@@ -1,4 +1,4 @@
-//! Tag 14, governance action 7: replaces the verification policy.
+//! Tag 13, governance action 7: replaces the verification policy.
 
 use borsh::{
     BorshDeserialize,

@@ -1,4 +1,4 @@
-//! Tag 13, governance action 6: a guardian set with key commitments per scheme.
+//! Tag 12, governance action 6: a guardian set with key commitments per scheme.
 
 use borsh::{
     BorshDeserialize,
