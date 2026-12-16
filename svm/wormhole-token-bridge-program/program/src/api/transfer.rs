@@ -7,14 +7,21 @@ use crate::{
         CustodyAccountDerivationData,
         CustodySigner,
         EmitterAccount,
+        MintSigner,
         WrappedDerivationData,
         WrappedMetaDerivationData,
         WrappedMint,
         WrappedTokenMeta,
     },
-    messages::PayloadTransferWithPayload,
+    messages::PayloadTransfer,
+    spl_token,
     types::*,
-    TokenBridgeError::InvalidChain,
+    TokenBridgeError,
+    TokenBridgeError::{
+        InvalidChain,
+        InvalidFee,
+        WrongAccountOwner,
+    },
 };
 use bridge::{
     api::PostMessageData,
@@ -29,106 +36,33 @@ use solana_program::{
         AccountMeta,
         Instruction,
     },
-    pubkey::Pubkey,
+    program::{
+        invoke,
+        invoke_signed,
+    },
+    program_option::COption,
     sysvar::clock::Clock,
 };
 use solitaire::{
-    processors::seeded::invoke_seeded,
+    processors::seeded::{
+        invoke_seeded,
+        CreatableWithOwner,
+        Seeded,
+    },
+    CreationLamports::Exempt,
     *,
 };
 
-use super::{
-    verify_and_execute_native_transfers,
-    verify_and_execute_wrapped_transfers,
-};
-
-////////////////////////////////////////////////////////////////////////////////
-// Sender
-
-#[repr(transparent)]
-pub struct SenderAccount<'b>(pub MaybeMut<Signer<Info<'b>>>);
-
-impl<'a, 'b: 'a> Peel<'a, 'b> for SenderAccount<'b> {
-    fn peel<I>(ctx: &mut Context<'a, 'b, I>) -> Result<Self>
-    where
-        Self: Sized,
-    {
-        Ok(SenderAccount(MaybeMut::peel(ctx)?))
-    }
-
-    fn persist(&self, program_id: &Pubkey) -> Result<()> {
-        MaybeMut::persist(&self.0, program_id)
-    }
-}
-
-// May or may not be a PDA, so we don't use [`Derive`], instead implement
-// [`Seeded`] directly.
-impl<'b> Seeded<()> for SenderAccount<'b> {
-    fn seeds(_accs: ()) -> Vec<Vec<u8>> {
-        vec![String::from("sender").as_bytes().to_vec()]
-    }
-}
-
-impl<'a, 'b: 'a> Keyed<'a, 'b> for SenderAccount<'b> {
-    fn info(&'a self) -> &Info<'b> {
-        &self.0
-    }
-}
-
-impl<'b> SenderAccount<'b> {
-    /// Transfers with payload also include the address of the account or contract
-    /// that sent the transfer. Semantically this is identical to "msg.sender" on
-    /// EVM chains, i.e. it is the address of the immediate caller of the token
-    /// bridge transaction.
-    /// Since on Solana, a transaction can have multiple different signers, getting
-    /// this information is not so straightforward.
-    /// The strategy we use to figure out the sender of the transaction is to
-    /// require an additional signer ([`SenderAccount`]) for the transaction.
-    /// If the transaction was sent by a user wallet directly, then this may just be
-    /// the wallet's pubkey. If, however, the transaction was initiated by a
-    /// program, then we require this to be a PDA derived from the sender program's
-    /// id and the string "sender". In this case, the sender program must also
-    /// attach its program id to the instruction data. If the PDA verification
-    /// succeeds (thereby proving that [[`cpi_program_id`]] indeed signed the
-    /// transaction), then the program's id is attached to the VAA as the sender,
-    /// otherwise the transaction is rejected.
-    ///
-    /// Note that a program may opt to forego the PDA derivation and instead just
-    /// pass on the original wallet as the wallet account (or any other signer, as
-    /// long as they don't provide their program_id in the instruction data). The
-    /// sender address is provided as a means for protocols to verify on the
-    /// receiving end that the message was emitted by a contract they trust, so
-    /// foregoing this check is not advised. If the receiving contract needs to know
-    /// the sender wallet's address too, then that information can be included in
-    /// the additional payload, along with any other data that the protocol needs to
-    /// send across. The legitimacy of the attached data can be verified by checking
-    /// that the sender contract is a trusted one.
-    ///
-    /// Also note that attaching the correct PDA as [[`SenderAccount`]] but missing the
-    /// [[`cpi_program_id`]] field will result in a successful transaction, but in
-    /// that case the PDA's address will directly be encoded into the payload
-    /// instead of the sender program's id.
-    fn derive_sender_address(&self, cpi_program_id: &Option<Pubkey>) -> Result<Address> {
-        match cpi_program_id {
-            Some(cpi_program_id) => {
-                self.verify_derivation(cpi_program_id, ())?;
-                Ok(cpi_program_id.to_bytes())
-            }
-            None => Ok(self.info().key.to_bytes()),
-        }
-    }
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// Transfer wrapped with payload
-
 #[derive(FromAccounts)]
-pub struct TransferNativeWithPayload<'b> {
+pub struct TransferNative<'b> {
     pub payer: Mut<Signer<AccountInfo<'b>>>,
+
     pub config: ConfigAccount<'b, { AccountState::Initialized }>,
 
     pub from: Mut<Data<'b, SplAccount, { AccountState::Initialized }>>,
+
     pub mint: Mut<Data<'b, SplMint, { AccountState::Initialized }>>,
+
     pub custody: Mut<CustodyAccount<'b, { AccountState::MaybeInitialized }>>,
 
     // This could allow someone to race someone else's tx if they do the approval in a separate tx.
@@ -153,13 +87,10 @@ pub struct TransferNativeWithPayload<'b> {
     pub fee_collector: Mut<Info<'b>>,
 
     pub clock: Sysvar<'b, Clock>,
-
-    /// See [`derive_sender_address`]
-    pub sender: SenderAccount<'b>,
 }
 
-impl<'a> From<&TransferNativeWithPayload<'a>> for CustodyAccountDerivationData {
-    fn from(accs: &TransferNativeWithPayload<'a>) -> Self {
+impl<'a> From<&TransferNative<'a>> for CustodyAccountDerivationData {
+    fn from(accs: &TransferNative<'a>) -> Self {
         CustodyAccountDerivationData {
             mint: *accs.mint.info().key,
         }
@@ -167,20 +98,18 @@ impl<'a> From<&TransferNativeWithPayload<'a>> for CustodyAccountDerivationData {
 }
 
 #[derive(BorshDeserialize, BorshSerialize, Default)]
-pub struct TransferNativeWithPayloadData {
+pub struct TransferNativeData {
     pub nonce: u32,
     pub amount: u64,
+    pub fee: u64,
     pub target_address: Address,
     pub target_chain: ChainID,
-    pub payload: Vec<u8>,
-    /// See [`derive_sender_address`]
-    pub cpi_program_id: Option<Pubkey>,
 }
 
-pub fn transfer_native_with_payload(
+pub fn transfer_native(
     ctx: &ExecutionContext,
-    accs: &mut TransferNativeWithPayload,
-    data: TransferNativeWithPayloadData,
+    accs: &mut TransferNative,
+    data: TransferNativeData,
 ) -> Result<()> {
     require_not_paused(accs.config.info())?;
 
@@ -190,7 +119,7 @@ pub fn transfer_native_with_payload(
     }
 
     let derivation_data: CustodyAccountDerivationData = (&*accs).into();
-    let (amount, _fee) = verify_and_execute_native_transfers(
+    let (amount, fee) = verify_and_execute_native_transfers(
         ctx,
         &derivation_data,
         &accs.payer,
@@ -202,18 +131,17 @@ pub fn transfer_native_with_payload(
         &accs.bridge,
         &accs.fee_collector,
         data.amount,
-        0,
+        data.fee,
     )?;
 
     // Post message
-    let payload = PayloadTransferWithPayload {
+    let payload = PayloadTransfer {
         amount: U256::from(amount),
         token_address: accs.mint.info().key.to_bytes(),
         token_chain: OUR_CHAIN_ID,
         to: data.target_address,
         to_chain: data.target_chain,
-        from_address: accs.sender.derive_sender_address(&data.cpi_program_id)?,
-        payload: data.payload,
+        fee: U256::from(fee),
     };
     let params = (
         bridge::instruction::Instruction::PostMessage,
@@ -226,7 +154,7 @@ pub fn transfer_native_with_payload(
 
     let ix = Instruction::new_with_bytes(
         accs.config.wormhole_bridge,
-        params.try_to_vec()?.as_slice(),
+        borsh::to_vec(&params)?.as_slice(),
         vec![
             AccountMeta::new(*accs.bridge.info().key, false),
             AccountMeta::new(*accs.message.key, true),
@@ -235,7 +163,7 @@ pub fn transfer_native_with_payload(
             AccountMeta::new(*accs.payer.key, true),
             AccountMeta::new(*accs.fee_collector.key, false),
             AccountMeta::new_readonly(*accs.clock.info().key, false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             AccountMeta::new_readonly(solana_program::sysvar::rent::ID, false),
         ],
     );
@@ -244,11 +172,89 @@ pub fn transfer_native_with_payload(
     Ok(())
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// Transfer wrapped with payload
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_execute_native_transfers(
+    ctx: &ExecutionContext,
+    derivation_data: &CustodyAccountDerivationData,
+    payer: &Mut<Signer<AccountInfo>>,
+    from: &Mut<Data<SplAccount, { AccountState::Initialized }>>,
+    mint: &Mut<Data<SplMint, { AccountState::Initialized }>>,
+    custody: &Mut<CustodyAccount<{ AccountState::MaybeInitialized }>>,
+    authority_signer: &AuthoritySigner,
+    custody_signer: &CustodySigner,
+    bridge: &Mut<CoreBridge<{ AccountState::Initialized }>>,
+    fee_collector: &Mut<Info>,
+    raw_amount: u64,
+    raw_fee: u64,
+) -> Result<(u64, u64)> {
+    // Verify that the custody account is derived correctly
+    custody.verify_derivation(ctx.program_id, derivation_data)?;
+
+    // Verify mints
+    if from.mint != *mint.info().key {
+        return Err(TokenBridgeError::InvalidMint.into());
+    }
+
+    // Fee must be less than amount
+    if raw_fee > raw_amount {
+        return Err(InvalidFee.into());
+    }
+
+    // Verify that the token is not a wrapped token
+    if let COption::Some(mint_authority) = mint.mint_authority {
+        if mint_authority == MintSigner::key(None, ctx.program_id) {
+            return Err(TokenBridgeError::TokenNotNative.into());
+        }
+    }
+
+    let token_program = mint.info().owner;
+
+    if !custody.is_initialized() {
+        custody.create_with_owner(token_program, derivation_data, ctx, payer.key, Exempt)?;
+
+        let init_ix = spl_token::instruction::initialize_account(
+            token_program,
+            custody.info().key,
+            mint.info().key,
+            custody_signer.key,
+        )?;
+        invoke_signed(&init_ix, ctx.accounts, &[])?;
+    }
+
+    let trunc_divisor = 10u64.pow(8.max(mint.decimals as u32) - 8);
+    // Truncate to 8 decimals
+    let amount: u64 = raw_amount / trunc_divisor;
+    let fee: u64 = raw_fee / trunc_divisor;
+    // Untruncate the amount to drop the remainder so we don't  "burn" user's funds.
+    let amount_trunc: u64 = amount * trunc_divisor;
+
+    // the token program is the owner of the mint account (either spl or token2022)
+    let token_program = mint.info().owner;
+
+    // Transfer tokens
+    let transfer_ix = spl_token::instruction::transfer(
+        token_program,
+        from.info().key,
+        custody.info().key,
+        authority_signer.key,
+        &[],
+        amount_trunc,
+    )?;
+    invoke_seeded(&transfer_ix, ctx, authority_signer, None)?;
+
+    // Pay fee
+    let transfer_ix = solana_system_interface::instruction::transfer(
+        payer.key,
+        fee_collector.key,
+        bridge.config.fee,
+    );
+    invoke(&transfer_ix, ctx.accounts)?;
+
+    Ok((amount, fee))
+}
 
 #[derive(FromAccounts)]
-pub struct TransferWrappedWithPayload<'b> {
+pub struct TransferWrapped<'b> {
     pub payer: Mut<Signer<AccountInfo<'b>>>,
     pub config: ConfigAccount<'b, { AccountState::Initialized }>,
 
@@ -275,13 +281,10 @@ pub struct TransferWrappedWithPayload<'b> {
     pub fee_collector: Mut<Info<'b>>,
 
     pub clock: Sysvar<'b, Clock>,
-
-    /// See [`derive_sender_address`]
-    pub sender: SenderAccount<'b>,
 }
 
-impl<'a> From<&TransferWrappedWithPayload<'a>> for WrappedDerivationData {
-    fn from(accs: &TransferWrappedWithPayload<'a>) -> Self {
+impl<'a> From<&TransferWrapped<'a>> for WrappedDerivationData {
+    fn from(accs: &TransferWrapped<'a>) -> Self {
         WrappedDerivationData {
             token_chain: OUR_CHAIN_ID,
             token_address: accs.mint.info().key.to_bytes(),
@@ -289,8 +292,8 @@ impl<'a> From<&TransferWrappedWithPayload<'a>> for WrappedDerivationData {
     }
 }
 
-impl<'a> From<&TransferWrappedWithPayload<'a>> for WrappedMetaDerivationData {
-    fn from(accs: &TransferWrappedWithPayload<'a>) -> Self {
+impl<'a> From<&TransferWrapped<'a>> for WrappedMetaDerivationData {
+    fn from(accs: &TransferWrapped<'a>) -> Self {
         WrappedMetaDerivationData {
             mint_key: *accs.mint.info().key,
         }
@@ -298,20 +301,18 @@ impl<'a> From<&TransferWrappedWithPayload<'a>> for WrappedMetaDerivationData {
 }
 
 #[derive(BorshDeserialize, BorshSerialize, Default)]
-pub struct TransferWrappedWithPayloadData {
+pub struct TransferWrappedData {
     pub nonce: u32,
     pub amount: u64,
+    pub fee: u64,
     pub target_address: Address,
     pub target_chain: ChainID,
-    pub payload: Vec<u8>,
-    /// See [`derive_sender_address`]
-    pub cpi_program_id: Option<Pubkey>,
 }
 
-pub fn transfer_wrapped_with_payload(
+pub fn transfer_wrapped(
     ctx: &ExecutionContext,
-    accs: &mut TransferWrappedWithPayload,
-    data: TransferWrappedWithPayloadData,
+    accs: &mut TransferWrapped,
+    data: TransferWrappedData,
 ) -> Result<()> {
     require_not_paused(accs.config.info())?;
 
@@ -333,18 +334,17 @@ pub fn transfer_wrapped_with_payload(
         &accs.bridge,
         &accs.fee_collector,
         data.amount,
-        0,
+        data.fee,
     )?;
 
     // Post message
-    let payload = PayloadTransferWithPayload {
+    let payload = PayloadTransfer {
         amount: U256::from(data.amount),
         token_address: accs.wrapped_meta.token_address,
         token_chain: accs.wrapped_meta.chain,
         to: data.target_address,
         to_chain: data.target_chain,
-        from_address: accs.sender.derive_sender_address(&data.cpi_program_id)?,
-        payload: data.payload,
+        fee: U256::from(data.fee),
     };
     let params = (
         bridge::instruction::Instruction::PostMessage,
@@ -357,7 +357,7 @@ pub fn transfer_wrapped_with_payload(
 
     let ix = Instruction::new_with_bytes(
         accs.config.wormhole_bridge,
-        params.try_to_vec()?.as_slice(),
+        borsh::to_vec(&params)?.as_slice(),
         vec![
             AccountMeta::new(*accs.bridge.info().key, false),
             AccountMeta::new(*accs.message.key, true),
@@ -366,11 +366,69 @@ pub fn transfer_wrapped_with_payload(
             AccountMeta::new(*accs.payer.key, true),
             AccountMeta::new(*accs.fee_collector.key, false),
             AccountMeta::new_readonly(*accs.clock.info().key, false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             AccountMeta::new_readonly(solana_program::sysvar::rent::ID, false),
         ],
     );
     invoke_seeded(&ix, ctx, &accs.emitter, None)?;
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_execute_wrapped_transfers(
+    ctx: &ExecutionContext,
+    derivation_data: &WrappedMetaDerivationData,
+    payer: &Mut<Signer<AccountInfo>>,
+    from: &Mut<Data<SplAccount, { AccountState::Initialized }>>,
+    from_owner: &MaybeMut<Signer<Info>>,
+    mint: &Mut<WrappedMint<{ AccountState::Initialized }>>,
+    wrapped_meta: &WrappedTokenMeta<{ AccountState::Initialized }>,
+    authority_signer: &AuthoritySigner,
+    bridge: &Mut<CoreBridge<{ AccountState::Initialized }>>,
+    fee_collector: &Mut<Info>,
+    amount: u64,
+    fee: u64,
+) -> Result<()> {
+    // Verify that the from account is owned by the from_owner
+    if &from.owner != from_owner.key {
+        return Err(WrongAccountOwner.into());
+    }
+
+    // Verify mints
+    if mint.info().key != &from.mint {
+        return Err(TokenBridgeError::InvalidMint.into());
+    }
+
+    // Fee must be less than amount
+    if fee > amount {
+        return Err(InvalidFee.into());
+    }
+
+    // Verify that meta is correct
+    wrapped_meta.verify_derivation(ctx.program_id, derivation_data)?;
+
+    let token_program = mint.info().owner;
+
+    // Burn tokens
+    let burn_ix = spl_token::instruction::burn(
+        token_program,
+        from.info().key,
+        mint.info().key,
+        authority_signer.key,
+        &[],
+        amount,
+    )?;
+    invoke_seeded(&burn_ix, ctx, authority_signer, None)?;
+
+    // Pay fee
+    let transfer_ix = solana_system_interface::instruction::transfer(
+        payer.key,
+        fee_collector.key,
+        bridge.config.fee,
+    );
+
+    invoke(&transfer_ix, ctx.accounts)?;
 
     Ok(())
 }

@@ -6,10 +6,6 @@ members = [
     "migration",
     "modules/nft_bridge/program",
     "modules/token_bridge/client",
-    "modules/token_bridge/program",
-]
-exclude = [
-    "modules/token_bridge/token_metadata_parser",
 ]
 
 [patch.crates-io]

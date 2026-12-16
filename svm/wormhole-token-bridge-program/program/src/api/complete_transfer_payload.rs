@@ -13,6 +13,7 @@ use crate::{
         WrappedTokenMeta,
     },
     messages::PayloadTransferWithPayload,
+    spl_token,
     types::*,
     TokenBridgeError::*,
 };
@@ -63,7 +64,7 @@ impl<'b> Seeded<()> for RedeemerAccount<'b> {
 }
 
 impl<'a, 'b: 'a> Keyed<'a, 'b> for RedeemerAccount<'b> {
-    fn info(&'a self) -> &Info<'b> {
+    fn info(&'a self) -> &'a Info<'b> {
         &self.0
     }
 }

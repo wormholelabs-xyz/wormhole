@@ -1,3 +1,10 @@
+use crate::spl_token::{
+    self,
+    state::{
+        Account,
+        Mint,
+    },
+};
 use borsh::{
     BorshDeserialize,
     BorshSerialize,
@@ -25,10 +32,6 @@ use solitaire::{
         SingleOwned,
     },
 };
-use spl_token::state::{
-    Account,
-    Mint,
-};
 use std::io;
 
 pub type Address = [u8; 32];
@@ -40,14 +43,14 @@ pub struct Config {
 }
 
 // Hand-rolled `BorshDeserialize` so `try_from_slice` tolerates the pauser tail (bytes
-// CONFIG_BORSH_LEN..CONFIG_WITH_PAUSER_LEN, i.e. 32..137) that the realloc'd Config carries after
+// CONFIG_BORSH_LEN..CONFIG_WITH_PAUSER_LEN, i.e. 32..137) that the resized Config carries after
 // the first `SetPauserAddresses` governance VAA.
 // The derived `try_from_slice` rejects any trailing bytes, which would break every handler
 // that peels `ConfigAccount` (transfer, complete, attest, …) on a migrated bridge.
 impl BorshDeserialize for Config {
-    fn deserialize(buf: &mut &[u8]) -> io::Result<Self> {
+    fn deserialize_reader<R: io::Read>(reader: &mut R) -> io::Result<Self> {
         Ok(Config {
-            wormhole_bridge: <Pubkey as BorshDeserialize>::deserialize(buf)?,
+            wormhole_bridge: <Pubkey as BorshDeserialize>::deserialize_reader(reader)?,
         })
     }
 
@@ -80,7 +83,7 @@ impl Owned for Config {
 /// the tail untouched.
 ///
 /// Lazy migration: legacy 32-byte accounts are treated as "unpaused, no pauser configured".
-/// The first `SetPauserAddresses` governance VAA realloc's the account to
+/// The first `SetPauserAddresses` governance VAA resizes the account to
 /// `CONFIG_BORSH_LEN + PAUSER_TAIL_LEN` bytes and writes the tail. After migration, both
 /// `pauser` and `unpauser` may still be set to `Pubkey::default()` via governance — this is
 /// the canonical "role unassigned" encoding, and `api::pause` reverts before comparing the
@@ -94,9 +97,9 @@ impl Owned for Config {
 ///   bytes  97 .. 129 : `unpauser`     (Pubkey)
 ///   bytes 129 .. 137 : `pause_expiry` (i64 LE, unix seconds — matches Clock.unix_timestamp)
 ///
-/// The first `SetPauserAddresses` realloc's straight to the full 137-byte size (see
+/// The first `SetPauserAddresses` resizes straight to the full 137-byte size (see
 /// `api::governance`). See whitepapers/0003_token_bridge.md Pausing.
-
+//
 // Account-size sentinels. A Config account is either CONFIG_BORSH_LEN (legacy / un-migrated, the
 // size at which the bridge `initialize` creates it) or CONFIG_WITH_PAUSER_LEN (post-migration).
 // Any other length on a successfully-deserialized account would indicate corruption.
@@ -157,7 +160,7 @@ pub fn pauser(config_data: &[u8]) -> Pubkey {
     if config_data.len() < CONFIG_WITH_PAUSER_LEN {
         return Pubkey::default();
     }
-    Pubkey::new(&config_data[PAUSER_OFFSET..(PAUSER_OFFSET + PUBKEY_BYTES)])
+    pubkey_at_offset(config_data, PAUSER_OFFSET)
 }
 
 /// Read the configured unpauser. Same legacy / unassigned semantics as [`pauser`].
@@ -166,7 +169,7 @@ pub fn unpauser(config_data: &[u8]) -> Pubkey {
     if config_data.len() < CONFIG_WITH_PAUSER_LEN {
         return Pubkey::default();
     }
-    Pubkey::new(&config_data[UNPAUSER_OFFSET..(UNPAUSER_OFFSET + PUBKEY_BYTES)])
+    pubkey_at_offset(config_data, UNPAUSER_OFFSET)
 }
 
 /// Read the configured freezer. Same legacy / unassigned semantics as [`pauser`].
@@ -175,7 +178,7 @@ pub fn freezer(config_data: &[u8]) -> Pubkey {
     if config_data.len() < CONFIG_WITH_PAUSER_LEN {
         return Pubkey::default();
     }
-    Pubkey::new(&config_data[FREEZER_OFFSET..(FREEZER_OFFSET + PUBKEY_BYTES)])
+    pubkey_at_offset(config_data, FREEZER_OFFSET)
 }
 
 /// Read the pause expiry (unix seconds): the point at which an active pause becomes eligible to
@@ -189,6 +192,12 @@ pub fn pause_expiry(config_data: &[u8]) -> i64 {
     let mut buf = [0u8; 8];
     buf.copy_from_slice(&config_data[PAUSE_EXPIRY_OFFSET..(PAUSE_EXPIRY_OFFSET + 8)]);
     i64::from_le_bytes(buf)
+}
+
+fn pubkey_at_offset(config_data: &[u8], offset: usize) -> Pubkey {
+    let mut pubkey_bytes = [0u8; PUBKEY_BYTES];
+    pubkey_bytes.copy_from_slice(&config_data[offset..(offset + PUBKEY_BYTES)]);
+    Pubkey::new_from_array(pubkey_bytes)
 }
 
 pub(crate) fn write_paused(config_data: &mut [u8], paused: bool) {
@@ -278,14 +287,15 @@ impl Owned for WrappedMeta {
 
 pub mod spl_token_2022 {
     use solana_program::pubkey::Pubkey;
-    use std::str::FromStr;
+
+    pub const ID: Pubkey = Pubkey::from_str_const("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 
     pub fn id() -> Pubkey {
-        Pubkey::from_str("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb").unwrap()
+        ID
     }
 }
 
-trait MintExtensionPack: Pack {
+pub(crate) trait MintExtensionPack: Pack {
     fn unpack(input: &[u8]) -> Result<Self, ProgramError>;
 }
 
@@ -332,6 +342,32 @@ pack_type!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn config_account_data(account_len: usize) -> Vec<u8> {
+        (0..account_len).map(|index| index as u8 ^ 0xa5).collect()
+    }
+
+    #[test]
+    fn config_decodes_from_the_legacy_32_byte_account() {
+        let account_data = config_account_data(CONFIG_BORSH_LEN);
+        let config = Config::try_from_slice(&account_data).unwrap();
+        assert_eq!(config.wormhole_bridge.to_bytes()[..], account_data[..]);
+    }
+
+    #[test]
+    fn config_decodes_from_the_account_with_pauser_tail() {
+        let account_data = config_account_data(CONFIG_WITH_PAUSER_LEN);
+        let config = Config::try_from_slice(&account_data).unwrap();
+        assert_eq!(
+            config.wormhole_bridge.to_bytes()[..],
+            account_data[..CONFIG_BORSH_LEN]
+        );
+    }
+
+    #[test]
+    fn config_rejects_an_account_shorter_than_32_bytes() {
+        assert!(Config::try_from_slice(&config_account_data(CONFIG_BORSH_LEN - 1)).is_err());
+    }
 
     #[test]
     fn test_mint_unpack_from_slice_old_token() {

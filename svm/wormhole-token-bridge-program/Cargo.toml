@@ -1,0 +1,4 @@
+[workspace]
+members = ["program"]
+exclude = ["token_metadata_parser"]
+resolver = "2"

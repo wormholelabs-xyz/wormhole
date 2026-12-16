@@ -95,7 +95,7 @@ pub fn attest_token(
     require_not_paused(accs.config.info())?;
 
     // Pay fee
-    let transfer_ix = solana_program::system_instruction::transfer(
+    let transfer_ix = solana_system_interface::instruction::transfer(
         accs.payer.key,
         accs.fee_collector.key,
         accs.bridge.config.fee,
@@ -136,7 +136,7 @@ pub fn attest_token(
 
     let ix = Instruction::new_with_bytes(
         accs.config.wormhole_bridge,
-        params.try_to_vec()?.as_slice(),
+        borsh::to_vec(&params)?.as_slice(),
         vec![
             AccountMeta::new(*accs.bridge.info().key, false),
             AccountMeta::new(*accs.message.key, true),
@@ -145,7 +145,7 @@ pub fn attest_token(
             AccountMeta::new(*accs.payer.key, true),
             AccountMeta::new(*accs.fee_collector.key, false),
             AccountMeta::new_readonly(*accs.clock.info().key, false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             AccountMeta::new_readonly(solana_program::sysvar::rent::ID, false),
         ],
     );

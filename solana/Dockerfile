@@ -30,9 +30,11 @@ RUN --mount=type=cache,target=target,id=build \
     --mount=type=cache,target=/usr/local/cargo/registry,id=cargo_registry \
     CORE_BRIDGE_MANIFEST="$(cargo metadata --format-version 1 --locked | grep -o '"manifest_path":"[^"]*/solana/bridge/program/Cargo.toml"' | sort -u | cut -d'"' -f4)" && \
     [ -n "${CORE_BRIDGE_MANIFEST}" ] && \
+    TOKEN_BRIDGE_MANIFEST="$(cargo metadata --format-version 1 --locked | grep -o '"manifest_path":"[^"]*/solana/modules/token_bridge/program/Cargo.toml"' | sort -u | cut -d'"' -f4)" && \
+    [ -n "${TOKEN_BRIDGE_MANIFEST}" ] && \
     cargo build-bpf --manifest-path "${CORE_BRIDGE_MANIFEST}" --bpf-out-dir /usr/src/bridge/target/deploy -- --locked && \
     cargo build-bpf --manifest-path "bridge/cpi_poster/Cargo.toml" -- --locked && \
-    cargo build-bpf --manifest-path "modules/token_bridge/program/Cargo.toml" -- --locked && \
+    cargo build-bpf --manifest-path "${TOKEN_BRIDGE_MANIFEST}" --bpf-out-dir /usr/src/bridge/target/deploy -- --locked && \
     cargo build-bpf --manifest-path "modules/nft_bridge/program/Cargo.toml" -- --locked && \
     cargo build-bpf --manifest-path "migration/Cargo.toml" -- --locked && \
     cp target/deploy/bridge.so /opt/solana/deps/bridge.so && \

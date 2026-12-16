@@ -13,6 +13,16 @@ use crate::{
         WrappedTokenMeta,
     },
     messages::PayloadAssetMeta,
+    spl_token,
+    spl_token_metadata::{
+        self,
+        instruction::{
+            CreateMetadataAccountArgsV3,
+            CreateMetadataAccountsV3Accounts,
+            UpdateMetadataAccountArgsV2,
+        },
+        state::DataV2,
+    },
     types::require_not_paused,
     TokenBridgeError::{
         InvalidChain,
@@ -174,21 +184,27 @@ pub fn create_accounts(
 
     let spl_token_metadata_ix = spl_token_metadata::instruction::create_metadata_accounts_v3(
         spl_token_metadata::id(),
-        *accs.spl_metadata.key,
-        *accs.mint.info().key,
-        *accs.mint_authority.info().key,
-        *accs.payer.info().key,
-        *accs.mint_authority.info().key,
-        name,
-        symbol,
-        String::from(""),
-        None,
-        0,
-        false,
-        true,
-        None,
-        None,
-        None,
+        CreateMetadataAccountsV3Accounts {
+            metadata_account: *accs.spl_metadata.key,
+            mint: *accs.mint.info().key,
+            mint_authority: *accs.mint_authority.info().key,
+            payer: *accs.payer.info().key,
+            update_authority: *accs.mint_authority.info().key,
+            update_authority_is_signer: false,
+        },
+        CreateMetadataAccountArgsV3 {
+            data: DataV2 {
+                name,
+                symbol,
+                uri: String::from(""),
+                seller_fee_basis_points: 0,
+                creators: None,
+                collection: None,
+                uses: None,
+            },
+            is_mutable: true,
+            collection_details: None,
+        },
     );
     invoke_seeded(&spl_token_metadata_ix, ctx, &accs.mint_authority, None)?;
 
@@ -217,7 +233,7 @@ pub fn update_accounts(
     .unwrap();
 
     // Normalize token metadata's name and symbol.
-    let new_data_v2 = spl_token_metadata::state::DataV2 {
+    let new_data_v2 = DataV2 {
         name: truncate_utf8(&accs.vaa.name, 32 - 11) + " (Wormhole)",
         symbol: truncate_utf8(&accs.vaa.symbol, 10),
         uri: metadata.data.uri,
@@ -232,10 +248,12 @@ pub fn update_accounts(
         spl_token_metadata::id(),
         *accs.spl_metadata.key,
         *accs.mint_authority.info().key,
-        None,
-        Some(new_data_v2),
-        None,
-        None,
+        UpdateMetadataAccountArgsV2 {
+            data: Some(new_data_v2),
+            update_authority: None,
+            primary_sale_happened: None,
+            is_mutable: None,
+        },
     );
     invoke_seeded(&spl_token_metadata_ix, ctx, &accs.mint_authority, None)?;
 
@@ -245,12 +263,8 @@ pub fn update_accounts(
 // Byte-truncates potentially invalid UTF-8 encoded strings by converting to Unicode codepoints and
 // stripping unrecognised characters.
 pub fn truncate_utf8(data: impl AsRef<[u8]>, len: usize) -> String {
-    use bstr::ByteSlice;
-    let mut data = data.as_ref().to_vec();
-    data.truncate(len);
-    let mut data: Vec<char> = data.chars().collect();
-    data.retain(|&c| c != '\u{FFFD}');
-    data.iter().collect()
+    let data = data.as_ref();
+    crate::messages::decode_utf8_dropping_replacement_chars(&data[..len.min(data.len())])
 }
 
 #[cfg(test)]

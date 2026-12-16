@@ -1,4 +1,8 @@
 use crate::{
+    spl_token_metadata::{
+        self,
+        state::Key::MetadataV1,
+    },
     types::*,
     TokenBridgeError,
 };
@@ -11,7 +15,6 @@ use solitaire::{
     processors::seeded::Seeded,
     *,
 };
-use spl_token_metadata::state::Key::MetadataV1;
 
 pub type AuthoritySigner<'b> = Derive<Info<'b>, "authority_signer">;
 pub type CustodySigner<'b> = Derive<Info<'b>, "custody_signer">;
@@ -136,9 +139,9 @@ fn convert_token2022_to_metaplex_metadata(
         key: Key::MetadataV1,
         update_authority: token_metadata
             .update_authority
-            .map(|pubkey| Pubkey::new(&pubkey.0))
+            .map(|pubkey| Pubkey::new_from_array(pubkey.0))
             .unwrap_or_default(),
-        mint: Pubkey::new(&token_metadata.mint.0),
+        mint: Pubkey::new_from_array(token_metadata.mint.0),
         data,
         primary_sale_happened: false, // Default for Token-2022
         is_mutable: token_metadata.update_authority.is_some(),
@@ -146,8 +149,6 @@ fn convert_token2022_to_metaplex_metadata(
         token_standard: None,
         collection: None,
         uses: None,
-        collection_details: None,
-        programmable_config: None,
     }
 }
 
@@ -241,7 +242,7 @@ fn deserialize_metaplex_formatted_metadata_account(
     let mut data: &[u8] = &metadata.data.borrow_mut();
 
     // Unfortunately we cannot use `map_err` easily, so we will match certain deserialization conditions.
-    match spl_token_metadata::utils::meta_deser_unchecked(&mut data) {
+    match spl_token_metadata::state::deserialize_metadata_unchecked(&mut data) {
         Ok(deserialized) => {
             if deserialized.key == MetadataV1 {
                 Ok(Some(deserialized))
@@ -250,5 +251,89 @@ fn deserialize_metaplex_formatted_metadata_account(
             }
         }
         _ => Err(TokenBridgeError::InvalidMetadata.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solana_program::account_info::AccountInfo;
+
+    const METADATA_V1_KEY: u8 = 4;
+    const EDITION_V1_KEY: u8 = 1;
+
+    fn metadata_account_bytes(key: u8, account_len: usize) -> Vec<u8> {
+        let mut account_bytes = vec![key];
+        account_bytes.extend_from_slice(&[0x11; 32]);
+        account_bytes.extend_from_slice(&[0x22; 32]);
+        for text in ["Name", "SYM", ""] {
+            account_bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            account_bytes.extend_from_slice(text.as_bytes());
+        }
+        account_bytes.extend_from_slice(&[0, 0, 0, 0, 1, 0]);
+        account_bytes.resize(account_len, 0);
+        account_bytes
+    }
+
+    fn deserialize_metadata_account_bytes(
+        account_bytes: &mut [u8],
+    ) -> Result<Option<spl_token_metadata::state::Metadata>> {
+        let key = Pubkey::new_from_array([0x33; 32]);
+        let owner = spl_token_metadata::id();
+        let mut lamports = 0;
+        let account_info = AccountInfo::new(
+            &key,
+            false,
+            false,
+            &mut lamports,
+            account_bytes,
+            &owner,
+            false,
+        );
+        deserialize_metaplex_formatted_metadata_account(&account_info)
+    }
+
+    fn error_debug(error: TokenBridgeError) -> String {
+        format!("{:?}", SolitaireError::from(error))
+    }
+
+    #[test]
+    fn metadata_account_length_must_be_679_or_607() {
+        for account_len in [606, 608, 678, 680] {
+            let mut account_bytes = metadata_account_bytes(METADATA_V1_KEY, account_len);
+            let error = deserialize_metadata_account_bytes(&mut account_bytes).unwrap_err();
+            assert_eq!(
+                format!("{error:?}"),
+                error_debug(TokenBridgeError::InvalidMetadata)
+            );
+        }
+        for account_len in [
+            spl_token_metadata::state::MAX_METADATA_LEN,
+            NEW_MAX_METADATA_LEN,
+        ] {
+            let mut account_bytes = metadata_account_bytes(METADATA_V1_KEY, account_len);
+            let metadata = deserialize_metadata_account_bytes(&mut account_bytes)
+                .unwrap()
+                .expect("metadata present");
+            assert_eq!(metadata.data.name, "Name");
+            assert_eq!(metadata.data.symbol, "SYM");
+        }
+    }
+
+    #[test]
+    fn metadata_account_with_another_key_is_rejected() {
+        let mut account_bytes = metadata_account_bytes(EDITION_V1_KEY, NEW_MAX_METADATA_LEN);
+        let error = deserialize_metadata_account_bytes(&mut account_bytes).unwrap_err();
+        assert_eq!(
+            format!("{error:?}"),
+            error_debug(TokenBridgeError::NotMetadataV1Account)
+        );
+    }
+
+    #[test]
+    fn empty_metadata_account_means_no_metadata() {
+        assert!(deserialize_metadata_account_bytes(&mut [])
+            .unwrap()
+            .is_none());
     }
 }

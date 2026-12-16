@@ -40,12 +40,13 @@ use crate::{
         PayloadTransfer,
         PayloadTransferWithPayload,
     },
+    spl_token,
+    spl_token_metadata,
     CompleteNativeWithPayloadData,
     CompleteWrappedWithPayloadData,
     TransferNativeWithPayloadData,
     TransferWrappedWithPayloadData,
 };
-use borsh::BorshSerialize;
 use bridge::{
     accounts::{
         Bridge,
@@ -84,9 +85,9 @@ pub fn initialize(
             AccountMeta::new(config_key, false),
             // Dependencies
             AccountMeta::new(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new(solana_program::system_program::id(), false),
+            AccountMeta::new(solana_sdk_ids::system_program::id(), false),
         ],
-        data: (crate::instruction::Instruction::Initialize, bridge).try_to_vec()?,
+        data: borsh::to_vec(&(crate::instruction::Instruction::Initialize, bridge))?,
     })
 }
 
@@ -136,12 +137,12 @@ pub fn complete_native(
             AccountMeta::new_readonly(custody_signer_key, false),
             // Dependencies
             AccountMeta::new_readonly(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             // Program
             AccountMeta::new_readonly(bridge_id, false),
             AccountMeta::new_readonly(spl_token::id(), false),
         ],
-        data: (crate::instruction::Instruction::CompleteNative, data).try_to_vec()?,
+        data: borsh::to_vec(&(crate::instruction::Instruction::CompleteNative, data))?,
     })
 }
 
@@ -193,16 +194,15 @@ pub fn complete_native_with_payload(
             AccountMeta::new_readonly(custody_signer_key, false),
             // Dependencies
             AccountMeta::new_readonly(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             // Program
             AccountMeta::new_readonly(bridge_id, false),
             AccountMeta::new_readonly(spl_token::id(), false),
         ],
-        data: (
+        data: borsh::to_vec(&(
             crate::instruction::Instruction::CompleteNativeWithPayload,
             data,
-        )
-            .try_to_vec()?,
+        ))?,
     })
 }
 
@@ -259,12 +259,12 @@ pub fn complete_wrapped(
             AccountMeta::new_readonly(mint_authority_key, false),
             // Dependencies
             AccountMeta::new_readonly(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             // Program
             AccountMeta::new_readonly(bridge_id, false),
             AccountMeta::new_readonly(spl_token::id(), false),
         ],
-        data: (crate::instruction::Instruction::CompleteWrapped, data).try_to_vec()?,
+        data: borsh::to_vec(&(crate::instruction::Instruction::CompleteWrapped, data))?,
     })
 }
 
@@ -323,16 +323,15 @@ pub fn complete_wrapped_with_payload(
             AccountMeta::new_readonly(mint_authority_key, false),
             // Dependencies
             AccountMeta::new_readonly(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             // Program
             AccountMeta::new_readonly(bridge_id, false),
             AccountMeta::new_readonly(spl_token::id(), false),
         ],
-        data: (
+        data: borsh::to_vec(&(
             crate::instruction::Instruction::CompleteWrappedWithPayload,
             data,
-        )
-            .try_to_vec()?,
+        ))?,
     })
 }
 
@@ -386,13 +385,13 @@ pub fn create_wrapped(
             AccountMeta::new_readonly(mint_authority_key, false),
             // Dependencies
             AccountMeta::new_readonly(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             // Program
             AccountMeta::new_readonly(bridge_id, false),
             AccountMeta::new_readonly(spl_token::id(), false),
             AccountMeta::new_readonly(spl_token_metadata::id(), false),
         ],
-        data: (crate::instruction::Instruction::CreateWrapped, data).try_to_vec()?,
+        data: borsh::to_vec(&(crate::instruction::Instruction::CreateWrapped, data))?,
     })
 }
 
@@ -425,11 +424,11 @@ pub fn register_chain(
             claim_acc,
             // Dependencies
             AccountMeta::new(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new(solana_program::system_program::id(), false),
+            AccountMeta::new(solana_sdk_ids::system_program::id(), false),
             // Program
             AccountMeta::new_readonly(bridge_id, false),
         ],
-        data: (crate::instruction::Instruction::RegisterChain, data).try_to_vec()?,
+        data: borsh::to_vec(&(crate::instruction::Instruction::RegisterChain, data))?,
     })
 }
 
@@ -522,12 +521,12 @@ pub fn transfer_native(
             AccountMeta::new_readonly(solana_program::sysvar::clock::id(), false),
             // Dependencies
             AccountMeta::new_readonly(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             // Program
             AccountMeta::new_readonly(bridge_id, false),
             AccountMeta::new_readonly(spl_token::id(), false),
         ],
-        data: (instruction, data).try_to_vec()?,
+        data: borsh::to_vec(&(instruction, data))?,
     })
 }
 
@@ -608,12 +607,12 @@ pub fn transfer_native_with_payload(
             AccountMeta::new(sender, true),
             // Dependencies
             AccountMeta::new_readonly(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             // Program
             AccountMeta::new_readonly(bridge_id, false),
             AccountMeta::new_readonly(spl_token::id(), false),
         ],
-        data: (instruction, data).try_to_vec()?,
+        data: borsh::to_vec(&(instruction, data))?,
     })
 }
 
@@ -699,12 +698,12 @@ pub fn transfer_wrapped(
             AccountMeta::new_readonly(solana_program::sysvar::clock::id(), false),
             // Dependencies
             AccountMeta::new_readonly(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             // Program
             AccountMeta::new_readonly(bridge_id, false),
             AccountMeta::new_readonly(spl_token::id(), false),
         ],
-        data: (instruction, data).try_to_vec()?,
+        data: borsh::to_vec(&(instruction, data))?,
     })
 }
 
@@ -797,12 +796,12 @@ pub fn transfer_wrapped_with_payload(
             AccountMeta::new(sender, true),
             // Dependencies
             AccountMeta::new_readonly(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             // Program
             AccountMeta::new_readonly(bridge_id, false),
             AccountMeta::new_readonly(spl_token::id(), false),
         ],
-        data: (instruction, data).try_to_vec()?,
+        data: borsh::to_vec(&(instruction, data))?,
     })
 }
 
@@ -856,15 +855,14 @@ pub fn attest(
             AccountMeta::new_readonly(solana_program::sysvar::clock::id(), false),
             // Dependencies
             AccountMeta::new(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new(solana_program::system_program::id(), false),
+            AccountMeta::new(solana_sdk_ids::system_program::id(), false),
             // Program
             AccountMeta::new_readonly(bridge_id, false),
         ],
-        data: (
+        data: borsh::to_vec(&(
             crate::instruction::Instruction::AttestToken,
             AttestTokenData { nonce },
-        )
-            .try_to_vec()?,
+        ))?,
     })
 }
 
@@ -890,7 +888,7 @@ pub fn upgrade_contract(
 
     let (program_data, _) = Pubkey::find_program_address(
         &[program_id.as_ref()],
-        &solana_program::bpf_loader_upgradeable::id(),
+        &solana_sdk_ids::bpf_loader_upgradeable::id(),
     );
 
     Instruction {
@@ -907,16 +905,15 @@ pub fn upgrade_contract(
             AccountMeta::new(program_id, false),
             AccountMeta::new_readonly(solana_program::sysvar::rent::id(), false),
             AccountMeta::new_readonly(solana_program::sysvar::clock::id(), false),
-            AccountMeta::new_readonly(solana_program::bpf_loader_upgradeable::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::bpf_loader_upgradeable::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
         ],
 
-        data: (
+        data: borsh::to_vec(&(
             crate::instruction::Instruction::UpgradeContract,
             UpgradeContractData {},
-        )
-            .try_to_vec()
-            .unwrap(),
+        ))
+        .unwrap(),
     }
 }
 
@@ -952,13 +949,12 @@ pub fn set_pauser_addresses(
             AccountMeta::new_readonly(program_id, false),
             // Dependencies
             AccountMeta::new_readonly(solana_program::sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
         ],
-        data: (
+        data: borsh::to_vec(&(
             crate::instruction::Instruction::SetPauserAddresses,
             SetPauserAddressesData {},
-        )
-            .try_to_vec()?,
+        ))?,
     })
 }
 
@@ -979,7 +975,7 @@ pub fn pause(program_id: Pubkey, pauser: Pubkey) -> solitaire::Result<Instructio
             AccountMeta::new_readonly(event_authority, false),
             AccountMeta::new_readonly(program_id, false),
         ],
-        data: (crate::instruction::Instruction::Pause, PauseData {}).try_to_vec()?,
+        data: borsh::to_vec(&(crate::instruction::Instruction::Pause, PauseData {}))?,
     })
 }
 
@@ -999,7 +995,7 @@ pub fn freeze(program_id: Pubkey, freezer: Pubkey) -> solitaire::Result<Instruct
             AccountMeta::new_readonly(event_authority, false),
             AccountMeta::new_readonly(program_id, false),
         ],
-        data: (crate::instruction::Instruction::Freeze, FreezeData {}).try_to_vec()?,
+        data: borsh::to_vec(&(crate::instruction::Instruction::Freeze, FreezeData {}))?,
     })
 }
 
@@ -1021,7 +1017,7 @@ pub fn unpause(program_id: Pubkey, unpauser: Pubkey) -> solitaire::Result<Instru
             AccountMeta::new_readonly(event_authority, false),
             AccountMeta::new_readonly(program_id, false),
         ],
-        data: (crate::instruction::Instruction::Unpause, UnpauseData {}).try_to_vec()?,
+        data: borsh::to_vec(&(crate::instruction::Instruction::Unpause, UnpauseData {}))?,
     })
 }
 
@@ -1042,10 +1038,9 @@ pub fn unpause_expired(program_id: Pubkey, payer: Pubkey) -> solitaire::Result<I
             AccountMeta::new_readonly(event_authority, false),
             AccountMeta::new_readonly(program_id, false),
         ],
-        data: (
+        data: borsh::to_vec(&(
             crate::instruction::Instruction::UnpauseExpired,
             UnpauseExpiredData {},
-        )
-            .try_to_vec()?,
+        ))?,
     })
 }

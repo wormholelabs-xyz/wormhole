@@ -196,10 +196,12 @@ jobs:
 
           CORE_BRIDGE_MANIFEST="$(cargo metadata --format-version 1 --locked | grep -o '"manifest_path":"[^"]*/solana/bridge/program/Cargo.toml"' | sort -u | cut -d'"' -f4)"
           [ -n "${CORE_BRIDGE_MANIFEST}" ]
+          TOKEN_BRIDGE_MANIFEST="$(cargo metadata --format-version 1 --locked | grep -o '"manifest_path":"[^"]*/solana/modules/token_bridge/program/Cargo.toml"' | sort -u | cut -d'"' -f4)"
+          [ -n "${TOKEN_BRIDGE_MANIFEST}" ]
 
           BPF_PACKAGES=(
             "${CORE_BRIDGE_MANIFEST}"
-            modules/token_bridge/program/Cargo.toml
+            "${TOKEN_BRIDGE_MANIFEST}"
             modules/nft_bridge/program/Cargo.toml
           )
           for p in "${BPF_PACKAGES[@]}"; do
@@ -423,7 +425,7 @@ jobs:
             args: "--workspace"
             test_args: "--lib" # Skip doctests; anchor interfaces lack solana_program dependency
           # Token Metadata parser for SVM token bridge
-          - path: solana/modules/token_bridge/token_metadata_parser/Cargo.toml
+          - path: svm/wormhole-token-bridge-program/token_metadata_parser/Cargo.toml
             args: "--workspace"
             test_args: ""
     name: rust-lint-and-tests (${{ matrix.manifest.path }})
@@ -524,6 +526,51 @@ jobs:
           CHAIN_ID: "1"
           EMITTER_ADDRESS: "11111111111111111111111111111115"
         run: cargo-build-sbf --tools-version v1.57 --arch v3 --manifest-path svm/wormhole-core-program/bridge/Cargo.toml -- --locked
+
+  svm-token-bridge-sbpf-v3:
+    runs-on: ubuntu-latest
+    env:
+      AGAVE_VERSION: v4.4.0
+      AGAVE_RELEASE_SHA256: 3363f4728fe786ac7036e342a20df928aa2e3e43f807fbdce67814840538c574
+      RUSTUP_TOOLCHAIN: "1.99.1"
+      BRIDGE_ADDRESS: worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth
+      CHAIN_ID: "1"
+      EMITTER_ADDRESS: "11111111111111111111111111111115"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Agave build tools
+        run: |
+          curl -sSfL -o "${RUNNER_TEMP}/agave.tar.bz2" "https://github.com/anza-xyz/agave/releases/download/${AGAVE_VERSION}/solana-release-x86_64-unknown-linux-gnu.tar.bz2"
+          echo "${AGAVE_RELEASE_SHA256}  ${RUNNER_TEMP}/agave.tar.bz2" | sha256sum --check
+          tar -xjf "${RUNNER_TEMP}/agave.tar.bz2" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/solana-release/bin" >> "${GITHUB_PATH}"
+
+      - name: Install rust toolchains
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup toolchain install nightly-2026-08-17 --profile minimal --component clippy,rustfmt
+
+      - name: Build the Token Bridge for SBPF v3
+        run: cargo-build-sbf --tools-version v1.57 --arch v3 --manifest-path svm/wormhole-token-bridge-program/program/Cargo.toml -- --locked
+
+      - name: Check the SBPF v3 ELF flags
+        run: |
+          E_FLAGS="$(od -An -tu4 -j48 -N4 svm/wormhole-token-bridge-program/target/deploy/token_bridge.so | tr -d ' ')"
+          [ "${E_FLAGS}" = "3" ]
+
+      - name: Run host checks and unit tests
+        env:
+          RUSTUP_TOOLCHAIN: nightly-2026-08-17
+        working-directory: svm/wormhole-token-bridge-program
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features no-entrypoint -- -D warnings
+          TOKEN_BRIDGE_ADDRESS=wormDTUJ6AWPNvk59vGQbDvGJmqbDTdgWgAqcLBCgUb cargo clippy --locked --all-targets --features cpi -- -D warnings
+          cargo test --locked
 
   docker:
     runs-on: ubuntu-latest
