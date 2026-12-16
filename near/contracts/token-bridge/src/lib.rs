@@ -680,10 +680,6 @@ impl TokenBridge {
             serde_json::to_string(&env::prepaid_gas()).unwrap()
         ));
 
-        if pvaa.version != 1 {
-            env::panic_str("invalidVersion");
-        }
-
         let data: &[u8] = &pvaa.payload;
 
         let governance = data[0..32]
@@ -1191,12 +1187,11 @@ impl TokenBridge {
             env::panic_str("StorageDepositUnderflow");
         }
 
+        // A VAA v1 or v2. Core verifies either under its verification policy,
+        // and a message has the same hash, and so the same entry in dups,
+        // whatever its version.
         let h = hex::decode(&vaa).unwrap();
         let pvaa = state::ParsedVAA::parse(&h);
-
-        if pvaa.version != 1 {
-            env::panic_str("invalidVersion");
-        }
 
         // Check if VAA with this hash was already accepted
         if self.dups.contains_key(&pvaa.hash) {
