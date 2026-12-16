@@ -33,10 +33,13 @@ module wormhole::guardian_set {
     }
 
     /// Create new `GuardianSet`.
+    ///
+    /// A set created by `GuardianSetUpgradeV2` without secp256k1 keys has no
+    /// guardians here (see `wormhole::guardian_set_keys`).
     public fun new(index: u32, guardians: vector<Guardian>): GuardianSet {
         // Ensure that there are no duplicate guardians.
         let (i, n) = (0, vector::length(&guardians));
-        while (i < n - 1) {
+        while (i + 1 < n) {
             let left = guardian::pubkey(vector::borrow(&guardians, i));
             let j = i + 1;
             while (j < n) {

@@ -10,6 +10,7 @@ module wormhole::state {
     use std::vector::{Self};
     use sui::balance::{Balance};
     use sui::clock::{Clock};
+    use sui::dynamic_field::{Self};
     use sui::object::{Self, ID, UID};
     use sui::package::{UpgradeCap, UpgradeReceipt, UpgradeTicket};
     use sui::sui::{SUI};
@@ -22,17 +23,22 @@ module wormhole::state {
     use wormhole::fee_collector::{Self, FeeCollector};
     use wormhole::guardian::{Guardian};
     use wormhole::guardian_set::{Self, GuardianSet};
+    use wormhole::guardian_set_keys::{Self, GuardianSetKeys};
     use wormhole::package_utils::{Self};
+    use wormhole::verification_policy::{Self, VerificationPolicy};
     use wormhole::version_control::{Self};
 
     friend wormhole::emitter;
     friend wormhole::governance_message;
     friend wormhole::migrate;
     friend wormhole::publish_message;
+    friend wormhole::public_keys;
     friend wormhole::set_fee;
+    friend wormhole::set_verification_policy;
     friend wormhole::setup;
     friend wormhole::transfer_fee;
     friend wormhole::update_guardian_set;
+    friend wormhole::update_guardian_set_v2;
     friend wormhole::upgrade_contract;
     friend wormhole::vaa;
 
@@ -47,6 +53,25 @@ module wormhole::state {
     /// Capability reflecting that the current build version is used to invoke
     /// state methods.
     struct LatestOnly has drop {}
+
+    // Dynamic fields of `State` for VAA v2 and post-quantum signatures, which
+    // cannot be fields of `State` since an upgrade cannot change its layout
+    // (see whitepapers/0018_post_quantum_cryptography.md).
+
+    /// Key of the `VerificationPolicy`.
+    struct VerificationPolicyKey has store, copy, drop {}
+
+    /// Key of the `GuardianSetKeys` of a guardian set created by
+    /// `GuardianSetUpgradeV2`.
+    struct GuardianSetKeysKey has store, copy, drop {
+        index: u32
+    }
+
+    /// Key of a published ML-DSA-65 public key, by its commitment,
+    /// keccak256(public key).
+    struct PublicKeyKey has store, copy, drop {
+        commitment: Bytes32
+    }
 
     /// Container for all state variables for Wormhole.
     struct State has key, store {
@@ -115,6 +140,12 @@ module wormhole::state {
             &mut state.id,
             version_control::current_version(),
             upgrade_cap
+        );
+
+        dynamic_field::add(
+            &mut state.id,
+            VerificationPolicyKey {},
+            verification_policy::initial()
         );
 
         // Store the initial guardian set.
@@ -186,6 +217,59 @@ module wormhole::state {
     /// Retrieve current fee to send Wormhole message.
     public fun message_fee(self: &State): u64 {
         fee_collector::fee_amount(&self.fee_collector)
+    }
+
+    /// Retrieve this chain's verification policy.
+    public fun verification_policy(self: &State): VerificationPolicy {
+        // Before `migrate`, the policy of the build before VAA v2.
+        if (dynamic_field::exists_(&self.id, VerificationPolicyKey {})) {
+            *dynamic_field::borrow(&self.id, VerificationPolicyKey {})
+        } else {
+            verification_policy::initial()
+        }
+    }
+
+    /// Whether a guardian set was created by `GuardianSetUpgradeV2`, and so
+    /// has `GuardianSetKeys`.
+    public fun has_guardian_set_keys(self: &State, index: u32): bool {
+        dynamic_field::exists_(&self.id, GuardianSetKeysKey { index })
+    }
+
+    /// Retrieve the key commitments of a guardian set created by
+    /// `GuardianSetUpgradeV2`.
+    public fun guardian_set_keys_at(self: &State, index: u32): &GuardianSetKeys {
+        dynamic_field::borrow(&self.id, GuardianSetKeysKey { index })
+    }
+
+    /// Retrieve the schemes with keys in a guardian set. A set without
+    /// `GuardianSetKeys` only has secp256k1 keys.
+    public fun guardian_set_schemes(self: &State, index: u32): u256 {
+        if (has_guardian_set_keys(self, index)) {
+            guardian_set_keys::schemes(guardian_set_keys_at(self, index))
+        } else if (guardian_set::num_guardians(guardian_set_at(self, index)) > 0) {
+            verification_policy::of(verification_policy::scheme_secp256k1())
+        } else {
+            0
+        }
+    }
+
+    /// Retrieve the number of guardians in a guardian set, in every scheme.
+    public fun guardian_set_size(self: &State, index: u32): u64 {
+        if (has_guardian_set_keys(self, index)) {
+            guardian_set_keys::num_guardians(guardian_set_keys_at(self, index))
+        } else {
+            guardian_set::num_guardians(guardian_set_at(self, index))
+        }
+    }
+
+    /// Whether the ML-DSA-65 public key with this commitment is published.
+    public fun has_public_key(self: &State, commitment: Bytes32): bool {
+        dynamic_field::exists_(&self.id, PublicKeyKey { commitment })
+    }
+
+    /// Retrieve the published ML-DSA-65 public key with this commitment.
+    public fun public_key(self: &State, commitment: Bytes32): &vector<u8> {
+        dynamic_field::borrow(&self.id, PublicKeyKey { commitment })
     }
 
     #[test_only]
@@ -347,6 +431,45 @@ module wormhole::state {
         );
     }
 
+    /// Store the key commitments of a guardian set created by
+    /// `GuardianSetUpgradeV2`.
+    ///
+    /// See `wormhole::update_guardian_set_v2` for more info.
+    public(friend) fun add_guardian_set_keys(
+        _: &LatestOnly,
+        self: &mut State,
+        index: u32,
+        keys: GuardianSetKeys
+    ) {
+        dynamic_field::add(&mut self.id, GuardianSetKeysKey { index }, keys);
+    }
+
+    /// Replace this chain's verification policy.
+    ///
+    /// See `wormhole::set_verification_policy` for more info.
+    public(friend) fun set_verification_policy(
+        _: &LatestOnly,
+        self: &mut State,
+        policy: VerificationPolicy
+    ) {
+        *dynamic_field::borrow_mut(&mut self.id, VerificationPolicyKey {}) = policy;
+    }
+
+    /// Store a published ML-DSA-65 public key by its commitment, unless it is
+    /// already stored.
+    ///
+    /// See `wormhole::public_keys` for more info.
+    public(friend) fun add_public_key(
+        _: &LatestOnly,
+        self: &mut State,
+        commitment: Bytes32,
+        public_key: vector<u8>
+    ) {
+        if (!has_public_key(self, commitment)) {
+            dynamic_field::add(&mut self.id, PublicKeyKey { commitment }, public_key);
+        }
+    }
+
     /// Modify the cost to send a Wormhole message via governance.
     ///
     /// See `wormhole::set_fee` for more info.
@@ -443,8 +566,17 @@ module wormhole::state {
     ///
     /// NOTE: Please keep this method as public(friend) because we never want
     /// to expose this method as a public method.
-    public(friend) fun migrate__v__0_2_0(_self: &mut State) {
-        // Intentionally do nothing.
+    public(friend) fun migrate__v__0_3_0(self: &mut State) {
+        // Add the initial verification policy, which matches the behavior of
+        // the build before VAA v2. `migrate` may run again (and abort later),
+        // so add it only once.
+        if (!dynamic_field::exists_(&self.id, VerificationPolicyKey {})) {
+            dynamic_field::add(
+                &mut self.id,
+                VerificationPolicyKey {},
+                verification_policy::initial()
+            );
+        }
     }
 
     #[test_only]
@@ -453,8 +585,15 @@ module wormhole::state {
     /// This method is used to set up tests where we migrate to a new version,
     /// which is meant to test that modules protected by version control will
     /// break.
-    public fun reverse_migrate__v__dummy(_self: &mut State) {
-        // Intentionally do nothing.
+    public fun reverse_migrate__v__dummy(self: &mut State) {
+        // Remove what `migrate__v__0_3_0` adds.
+        let _: VerificationPolicy =
+            dynamic_field::remove(&mut self.id, VerificationPolicyKey {});
+    }
+
+    #[test_only]
+    public fun has_verification_policy_test_only(self: &State): bool {
+        dynamic_field::exists_(&self.id, VerificationPolicyKey {})
     }
 
     ////////////////////////////////////////////////////////////////////////////

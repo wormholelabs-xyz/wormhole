@@ -19,11 +19,26 @@
 ///
 /// A good example of how this methodology is implemented is how the Token
 /// Bridge contract redeems its VAAs.
+///
+/// VAA v1 and v2 are both accepted (see
+/// whitepapers/0018_post_quantum_cryptography.md). A VAA v2 carries a block of
+/// signatures per signature scheme, and is valid if every scheme required by
+/// this chain's verification policy, and at least one scheme it accepts, reaches
+/// quorum. A VAA from the governance emitter must also reach quorum in every
+/// governance-required scheme: `VAA` does not record which schemes verified it,
+/// so `parse_and_verify` applies these for every module's governance. A VAA v1
+/// is treated as a VAA v2 with only a secp256k1 block. Both versions have the
+/// same digest, so replay protection covers every encoding of a message.
+///
+/// Sui caps each pure argument of a transaction at 16 KiB, and a VAA v2 with a
+/// quorum of ML-DSA-65 signatures (3,310 bytes each) exceeds it. Pass such a VAA
+/// in chunks: `MakeMoveVec` of the chunks, then `0x1::vector::flatten<u8>`, and
+/// pass the result to `parse_and_verify`. A transaction is capped at 128 KiB.
 module wormhole::vaa {
-    use std::option::{Self};
     use std::vector::{Self};
     use sui::clock::{Clock};
     use sui::hash::{keccak256};
+    use sui::mldsa::{Self};
 
     use wormhole::bytes::{Self};
     use wormhole::bytes32::{Self, Bytes32};
@@ -31,9 +46,11 @@ module wormhole::vaa {
     use wormhole::cursor::{Self};
     use wormhole::external_address::{Self, ExternalAddress};
     use wormhole::guardian::{Self};
-    use wormhole::guardian_set::{Self, GuardianSet};
+    use wormhole::guardian_set::{Self};
+    use wormhole::guardian_set_keys::{Self};
     use wormhole::guardian_signature::{Self, GuardianSignature};
     use wormhole::state::{Self, State};
+    use wormhole::verification_policy::{Self, contains, is_subset};
 
     /// Incorrect VAA version.
     const E_WRONG_VERSION: u64 = 0;
@@ -45,8 +62,52 @@ module wormhole::vaa {
     const E_GUARDIAN_SET_EXPIRED: u64 = 3;
     /// Guardian signature is encoded out of sequence.
     const E_NON_INCREASING_SIGNERS: u64 = 4;
+    /// A VAA v2 signature block is malformed.
+    const E_INVALID_SIGNATURE_BLOCK: u64 = 5;
+    /// VAA v2 signature blocks are not in strictly ascending SchemeID order.
+    const E_INVALID_SIGNATURE_BLOCK_ORDER: u64 = 6;
+    /// A required scheme is not accepted on this chain.
+    const E_REQUIRED_SCHEME_NOT_ACCEPTED: u64 = 7;
+    /// secp256k1 is not accepted on this chain, so no VAA v1 is valid.
+    const E_SECP256K1_NOT_ACCEPTED: u64 = 8;
+    /// A required scheme did not reach quorum.
+    const E_MISSING_SIGNATURES_FOR_REQUIRED_SCHEME: u64 = 9;
+    /// The guardian set has no keys for a scheme.
+    const E_SCHEME_HAS_NO_KEYS: u64 = 10;
+    /// A guardian index is beyond the guardian set.
+    const E_GUARDIAN_INDEX_OUT_OF_BOUNDS: u64 = 11;
+    /// A guardian's ML-DSA-65 public key is not published (see
+    /// `wormhole::public_keys`).
+    const E_PUBLIC_KEY_NOT_PUBLISHED: u64 = 12;
+    /// The guardian set has no guardians.
+    const E_EMPTY_GUARDIAN_SET: u64 = 13;
+    /// A signature has the wrong length for its scheme.
+    const E_INVALID_SIGNATURE_LENGTH: u64 = 14;
+    /// A scheme is accepted that Sui cannot verify. A policy cannot accept one,
+    /// so this cannot happen.
+    const E_UNKNOWN_SCHEME: u64 = 15;
 
     const VERSION_VAA: u8 = 1;
+    const VERSION_VAA_V2: u8 = 2;
+
+    const SECP256K1_SIGNATURE_LEN: u64 = 65;
+    const MLDSA65_SIGNATURE_LEN: u64 = 3309;
+
+    /// The prefix of a SchemeMLDSA65 VAA signature: Guardians sign
+    /// keccak256(VAA_DIGEST_PREFIX || digest), with the empty context string
+    /// (see whitepapers 0009 and 0018).
+    const VAA_DIGEST_PREFIX: vector<u8> = b"vaa_digest_00000000000000000000000|";
+
+    /// The signatures of one scheme: a VAA v2 signature block, or the
+    /// signatures of a VAA v1.
+    struct SignatureBlock has drop {
+        scheme_id: u8,
+        /// Length of each signature, excluding its guardian index.
+        signature_length: u64,
+        /// Guardian index of each signature.
+        guardian_indices: vector<u8>,
+        signatures: vector<vector<u8>>
+    }
 
     /// Container storing verified Wormhole message info. This struct also
     /// caches the digest, which is a double Keccak256 hash of the message body.
@@ -192,30 +253,71 @@ module wormhole::vaa {
         vaa
     }
 
-    /// Parses and verifies the signatures of a VAA.
+    /// Parses a VAA v1 or v2 and verifies it under this chain's verification
+    /// policy.
     ///
-    /// NOTE: This is the only public function that returns a VAA, and it should
-    /// be kept that way. This ensures that if an external module receives a
-    /// `VAA`, it has been verified.
+    /// NOTE: This and `parse_and_verify_with_required_schemes` are the only
+    /// public functions that return a VAA, and it should be kept that way. This
+    /// ensures that if an external module receives a `VAA`, it has been
+    /// verified.
     public fun parse_and_verify(
         wormhole_state: &State,
         buf: vector<u8>,
         the_clock: &Clock
     ): VAA {
+        parse_and_verify_with(wormhole_state, buf, 0, the_clock)
+    }
+
+    /// Like `parse_and_verify`, but also requires quorum in
+    /// `required_scheme_ids`, beyond this chain's required schemes, so that an
+    /// integrator can require hybrid verification. Each must be accepted on
+    /// this chain.
+    public fun parse_and_verify_with_required_schemes(
+        wormhole_state: &State,
+        buf: vector<u8>,
+        required_scheme_ids: vector<u8>,
+        the_clock: &Clock
+    ): VAA {
+        parse_and_verify_with(
+            wormhole_state,
+            buf,
+            verification_policy::from_ids(required_scheme_ids),
+            the_clock
+        )
+    }
+
+    fun parse_and_verify_with(
+        wormhole_state: &State,
+        buf: vector<u8>,
+        additional_required: u256,
+        the_clock: &Clock
+    ): VAA {
         state::assert_latest_only(wormhole_state);
 
         // Deserialize VAA buffer (and return `VAA` after verifying signatures).
-        let (signatures, vaa) = parse(buf);
+        let (version, blocks, vaa) = parse(buf);
 
-        // Fetch the guardian set which this VAA was supposedly signed with and
-        // verify signatures using guardian set.
-        verify_signatures(
-            state::guardian_set_at(
-                wormhole_state,
-                vaa.guardian_set_index
-            ),
-            signatures,
-            bytes32::to_bytes(compute_message_hash(&vaa)),
+        let policy = state::verification_policy(wormhole_state);
+        let required =
+            verification_policy::required(&policy) | additional_required;
+
+        // Governance VAAs must also reach quorum in the governance-required
+        // schemes, whichever module's governance they are.
+        if (
+            vaa.emitter_chain == state::governance_chain(wormhole_state) &&
+            vaa.emitter_address == state::governance_contract(wormhole_state)
+        ) {
+            required =
+                required | verification_policy::governance_required(&policy);
+        };
+
+        verify(
+            wormhole_state,
+            version,
+            &blocks,
+            &vaa,
+            verification_policy::accepted(&policy),
+            required,
             the_clock
         );
 
@@ -245,41 +347,129 @@ module wormhole::vaa {
         bytes32::new(keccak256(&buf))
     }
 
-    /// Parses a VAA.
+    /// Parses a VAA v1 or v2, returning its version and one signature block per
+    /// scheme (a single secp256k1 block for a VAA v1).
+    ///
+    /// VAA v1: version (1) | guardian set index (u32) | number of signatures
+    /// (u8) | per signature: guardian index (u8) and 65-byte signature | body
+    ///
+    /// VAA v2: version (2) | guardian set index (u32) | number of blocks (u8) |
+    /// per block, in strictly ascending SchemeID order: SchemeID (u8), block
+    /// length (u32, of the rest of the block), number of signatures (u8), and
+    /// per signature, in strictly ascending guardian index order: guardian
+    /// index (u8) and signature (of the same length within a block) | body
+    ///
+    /// Aborts unless every VAA v2 block is well-formed, whatever its scheme:
+    /// its length must be 1 + number of signatures * (1 + signature length),
+    /// with a non-empty signature length that is 65 for secp256k1. Other
+    /// schemes' signature lengths are checked when they are verified.
     ///
     /// NOTE: This method does NOT perform any verification. This ensures the
     /// invariant that if an external module receives a `VAA` object, its
-    /// signatures must have been verified, because the only public function
-    /// that returns a `VAA` is `parse_and_verify`.
-    fun parse(buf: vector<u8>): (vector<GuardianSignature>, VAA) {
-        let cur = cursor::new(buf);
+    /// signatures must have been verified, because the only public functions
+    /// that return a `VAA` are `parse_and_verify` and
+    /// `parse_and_verify_with_required_schemes`.
+    fun parse(buf: vector<u8>): (u8, vector<SignatureBlock>, VAA) {
+        let len = vector::length(&buf);
 
         // Check VAA version.
+        let version = u8_at(&buf, 0);
         assert!(
-            bytes::take_u8(&mut cur) == VERSION_VAA,
+            version == VERSION_VAA || version == VERSION_VAA_V2,
             E_WRONG_VERSION
         );
 
-        let guardian_set_index = bytes::take_u32_be(&mut cur);
+        let guardian_set_index = u32_at(&buf, 1);
+        let count = (u8_at(&buf, 5) as u64);
+        let pos = 6;
 
         // Deserialize guardian signatures.
-        let num_signatures = bytes::take_u8(&mut cur);
-        let signatures = vector::empty();
-        let i = 0;
-        while (i < num_signatures) {
-            let guardian_index = bytes::take_u8(&mut cur);
-            let r = bytes32::take_bytes(&mut cur);
-            let s = bytes32::take_bytes(&mut cur);
-            let recovery_id = bytes::take_u8(&mut cur);
-            vector::push_back(
-                &mut signatures,
-                guardian_signature::new(r, s, recovery_id, guardian_index)
-            );
-            i = i + 1;
+        let blocks = vector::empty();
+        if (version == VERSION_VAA) {
+            let block = SignatureBlock {
+                scheme_id: verification_policy::scheme_secp256k1(),
+                signature_length: SECP256K1_SIGNATURE_LEN,
+                guardian_indices: vector::empty(),
+                signatures: vector::empty()
+            };
+            let i = 0;
+            while (i < count) {
+                push_signature(&mut block, &buf, pos);
+                pos = pos + 1 + SECP256K1_SIGNATURE_LEN;
+                i = i + 1;
+            };
+            vector::push_back(&mut blocks, block);
+        } else {
+            let last_scheme_id = 0;
+            let i = 0;
+            while (i < count) {
+                // Strictly ascending, which also excludes SchemeID 0.
+                let scheme_id = u8_at(&buf, pos);
+                assert!(
+                    scheme_id > last_scheme_id,
+                    E_INVALID_SIGNATURE_BLOCK_ORDER
+                );
+                last_scheme_id = scheme_id;
+
+                let block_len = (u32_at(&buf, pos + 1) as u64);
+                pos = pos + 5;
+                assert!(
+                    block_len > 0 && pos + block_len <= len,
+                    E_INVALID_SIGNATURE_BLOCK
+                );
+
+                let num_signatures = (u8_at(&buf, pos) as u64);
+                let signature_length = if (num_signatures == 0) {
+                    assert!(block_len == 1, E_INVALID_SIGNATURE_BLOCK);
+                    0
+                } else {
+                    assert!(
+                        (block_len - 1) % num_signatures == 0 &&
+                            (block_len - 1) / num_signatures > 1,
+                        E_INVALID_SIGNATURE_BLOCK
+                    );
+                    (block_len - 1) / num_signatures - 1
+                };
+                assert!(
+                    (
+                        scheme_id != verification_policy::scheme_secp256k1() ||
+                        num_signatures == 0 ||
+                        signature_length == SECP256K1_SIGNATURE_LEN
+                    ),
+                    E_INVALID_SIGNATURE_BLOCK
+                );
+
+                let block = SignatureBlock {
+                    scheme_id,
+                    signature_length,
+                    guardian_indices: vector::empty(),
+                    signatures: vector::empty()
+                };
+                let sig_pos = pos + 1;
+                let j = 0;
+                while (j < num_signatures) {
+                    let guardian_index = u8_at(&buf, sig_pos);
+                    assert!(
+                        j == 0 ||
+                            guardian_index > *vector::borrow(
+                                &block.guardian_indices,
+                                j - 1
+                            ),
+                        E_NON_INCREASING_SIGNERS
+                    );
+                    push_signature(&mut block, &buf, sig_pos);
+                    sig_pos = sig_pos + 1 + signature_length;
+                    j = j + 1;
+                };
+                vector::push_back(&mut blocks, block);
+
+                pos = pos + block_len;
+                i = i + 1;
+            };
         };
 
         // Deserialize message body.
-        let body_buf = cursor::take_rest(cur);
+        let body_buf = vector::copy_range(&buf, pos, len);
 
         let cur = cursor::new(body_buf);
         let timestamp = bytes::take_u32_be(&mut cur);
@@ -302,7 +492,31 @@ module wormhole::vaa {
             payload,
         };
 
-        (signatures, parsed)
+        (version, blocks, parsed)
+    }
+
+    /// Adds the signature at `pos` (its guardian index, then the signature) to
+    /// `block`.
+    fun push_signature(block: &mut SignatureBlock, buf: &vector<u8>, pos: u64) {
+        vector::push_back(&mut block.guardian_indices, u8_at(buf, pos));
+        vector::push_back(
+            &mut block.signatures,
+            vector::copy_range(buf, pos + 1, pos + 1 + block.signature_length)
+        );
+    }
+
+    fun u8_at(buf: &vector<u8>, pos: u64): u8 {
+        *vector::borrow(buf, pos)
+    }
+
+    fun u32_at(buf: &vector<u8>, pos: u64): u32 {
+        let value = 0;
+        let i = 0;
+        while (i < 4) {
+            value = (value << 8) | (u8_at(buf, pos + i) as u32);
+            i = i + 1;
+        };
+        value
     }
 
     fun double_keccak256(buf: vector<u8>): Bytes32 {
@@ -311,76 +525,271 @@ module wormhole::vaa {
         bytes32::new(keccak256(&keccak256(&buf)))
     }
 
-    /// Using the Guardian signatures deserialized from VAA, verify that all of
-    /// the Guardian public keys are recovered using these signatures and the
-    /// VAA message body as the message used to produce these signatures.
-    ///
-    /// We are careful to only allow `wormhole:vaa` to control the hash that
-    /// gets used in the `ecdsa_k1` module by computing the hash after
-    /// deserializing the VAA message body. Even though `ecdsa_k1` hashes a
-    /// raw message (as of version 0.28), the "raw message" in this case is a
-    /// single keccak256 hash of the VAA message body.
-    fun verify_signatures(
-        set: &GuardianSet,
-        signatures: vector<GuardianSignature>,
-        message_hash: vector<u8>,
+    /// Aborts unless the VAA is valid: every scheme in `required`, and at least
+    /// one scheme in `accepted`, must reach quorum against the VAA's guardian
+    /// set. Blocks of schemes that are not accepted are never verified and
+    /// never count. A VAA v1 is treated as a VAA v2 with only a secp256k1
+    /// block.
+    fun verify(
+        wormhole_state: &State,
+        version: u8,
+        blocks: &vector<SignatureBlock>,
+        vaa: &VAA,
+        accepted: u256,
+        required: u256,
         the_clock: &Clock
     ) {
+        assert!(is_subset(required, accepted), E_REQUIRED_SCHEME_NOT_ACCEPTED);
+
         // Guardian set must be active (not expired).
+        let index = vaa.guardian_set_index;
+        let set = state::guardian_set_at(wormhole_state, index);
         assert!(
             guardian_set::is_active(set, the_clock),
             E_GUARDIAN_SET_EXPIRED
         );
 
-        // Number of signatures must be at least quorum.
-        assert!(
-            vector::length(&signatures) >= guardian_set::quorum(set),
-            E_NO_QUORUM
-        );
+        // An empty guardian set must never allow quorum with no signatures.
+        let num_guardians = state::guardian_set_size(wormhole_state, index);
+        assert!(num_guardians > 0, E_EMPTY_GUARDIAN_SET);
 
-        // Drain `Cursor` by checking each signature.
-        let cur = cursor::new(signatures);
-        let last_guardian_index = option::none();
-        while (!cursor::is_empty(&cur)) {
-            let signature = cursor::poke(&mut cur);
-            let guardian_index = guardian_signature::index_as_u64(&signature);
-
-            // Ensure that the provided signatures are strictly increasing.
-            // This check makes sure that no duplicate signers occur. The
-            // increasing order is guaranteed by the guardians, or can always be
-            // reordered by the client.
+        let secp256k1 = verification_policy::scheme_secp256k1();
+        if (version == VERSION_VAA) {
+            assert!(contains(accepted, secp256k1), E_SECP256K1_NOT_ACCEPTED);
             assert!(
-                (
-                    option::is_none(&last_guardian_index) ||
-                    guardian_index > *option::borrow(&last_guardian_index)
-                ),
-                E_NON_INCREASING_SIGNERS
+                is_subset(required, verification_policy::of(secp256k1)),
+                E_MISSING_SIGNATURES_FOR_REQUIRED_SCHEME
             );
-
-            // If the guardian pubkey cannot be recovered using the signature
-            // and message hash, revert.
-            assert!(
-                guardian::verify(
-                    guardian_set::guardian_at(set, guardian_index),
-                    signature,
-                    message_hash
-                ),
-                E_INVALID_SIGNATURE
+            let err = verify_block(
+                wormhole_state,
+                vaa,
+                num_guardians,
+                vector::borrow(blocks, 0)
             );
-
-            // Continue.
-            option::swap_or_fill(&mut last_guardian_index, guardian_index);
+            assert!(err == 0, err);
+            return
         };
 
-        // Done.
-        cursor::destroy_empty(cur);
+        let verified = 0;
+        let reason = E_NO_QUORUM;
+        let (i, n) = (0, vector::length(blocks));
+        while (i < n) {
+            let block = vector::borrow(blocks, i);
+            let scheme_id = block.scheme_id;
+            i = i + 1;
+
+            // With required schemes, verify exactly those. Without, one
+            // accepted scheme suffices, so stop at the first that reaches
+            // quorum (blocks are in ascending order, so secp256k1 first).
+            let skip = !contains(accepted, scheme_id) || (
+                if (required == 0) {
+                    verified != 0
+                } else {
+                    !contains(required, scheme_id)
+                }
+            );
+            if (!skip) {
+                let err =
+                    verify_block(wormhole_state, vaa, num_guardians, block);
+                if (err == 0) {
+                    verified = verified | verification_policy::of(scheme_id);
+                } else {
+                    assert!(!contains(required, scheme_id), err);
+                    reason = err;
+                };
+            };
+        };
+
+        if (required != 0) {
+            assert!(
+                is_subset(required, verified),
+                E_MISSING_SIGNATURES_FOR_REQUIRED_SCHEME
+            );
+        } else {
+            assert!(verified != 0, reason);
+        };
     }
 
+    /// Verifies that one scheme's signatures reach quorum against the VAA's
+    /// guardian set. Returns 0 if they do, or else the reason, so that a
+    /// scheme that is accepted but not required can fail without aborting.
+    fun verify_block(
+        wormhole_state: &State,
+        vaa: &VAA,
+        num_guardians: u64,
+        block: &SignatureBlock
+    ): u64 {
+        let index = vaa.guardian_set_index;
+        let scheme_id = block.scheme_id;
+        if (
+            !contains(state::guardian_set_schemes(wormhole_state, index), scheme_id)
+        ) {
+            return E_SCHEME_HAS_NO_KEYS
+        };
+
+        // Number of signatures must be at least quorum.
+        let n = vector::length(&block.signatures);
+        if (n < quorum(num_guardians)) {
+            return E_NO_QUORUM
+        };
+
+        // Ensure that the provided signatures are strictly increasing. This
+        // check makes sure that no duplicate signers occur. VAA v2 blocks were
+        // checked when parsed, VAA v1 signatures are checked here.
+        let i = 0;
+        while (i < n) {
+            let guardian_index = *vector::borrow(&block.guardian_indices, i);
+            if (
+                i > 0 &&
+                guardian_index <= *vector::borrow(&block.guardian_indices, i - 1)
+            ) {
+                return E_NON_INCREASING_SIGNERS
+            };
+            if ((guardian_index as u64) >= num_guardians) {
+                return E_GUARDIAN_INDEX_OUT_OF_BOUNDS
+            };
+            i = i + 1;
+        };
+
+        if (scheme_id == verification_policy::scheme_secp256k1()) {
+            // We are careful to only allow `wormhole:vaa` to control the hash
+            // that gets used in the `ecdsa_k1` module by computing the hash
+            // after deserializing the VAA message body. Even though `ecdsa_k1`
+            // hashes a raw message (as of version 0.28), the "raw message" in
+            // this case is a single keccak256 hash of the VAA message body.
+            let message_hash = bytes32::to_bytes(compute_message_hash(vaa));
+            let set = state::guardian_set_at(wormhole_state, index);
+            let i = 0;
+            while (i < n) {
+                let guardian_index = *vector::borrow(&block.guardian_indices, i);
+                let signature = to_guardian_signature(
+                    guardian_index,
+                    vector::borrow(&block.signatures, i)
+                );
+                // If the guardian pubkey cannot be recovered using the
+                // signature and message hash, it is invalid.
+                if (
+                    !guardian::verify(
+                        guardian_set::guardian_at(set, (guardian_index as u64)),
+                        signature,
+                        message_hash
+                    )
+                ) {
+                    return E_INVALID_SIGNATURE
+                };
+                i = i + 1;
+            };
+            0
+        } else if (scheme_id == verification_policy::scheme_mldsa65()) {
+            // `mldsa65_verify` rejects a signature of the wrong length, but
+            // report it as such.
+            if (block.signature_length != MLDSA65_SIGNATURE_LEN) {
+                return E_INVALID_SIGNATURE_LENGTH
+            };
+            let commitments = guardian_set_keys::commitments(
+                state::guardian_set_keys_at(wormhole_state, index),
+                scheme_id
+            );
+            let message = mldsa65_vaa_message(vaa.digest);
+            let i = 0;
+            while (i < n) {
+                let guardian_index = *vector::borrow(&block.guardian_indices, i);
+                let commitment =
+                    *vector::borrow(commitments, (guardian_index as u64));
+                if (!state::has_public_key(wormhole_state, commitment)) {
+                    return E_PUBLIC_KEY_NOT_PUBLISHED
+                };
+                if (
+                    !mldsa::mldsa65_verify(
+                        vector::borrow(&block.signatures, i),
+                        state::public_key(wormhole_state, commitment),
+                        &message
+                    )
+                ) {
+                    return E_INVALID_SIGNATURE
+                };
+                i = i + 1;
+            };
+            0
+        } else {
+            // Every accepted scheme is native, so this is defensive.
+            E_UNKNOWN_SCHEME
+        }
+    }
+
+    /// Returns the minimum number of signatures, in each scheme, for a VAA to
+    /// be valid.
+    fun quorum(num_guardians: u64): u64 {
+        (num_guardians * 2) / 3 + 1
+    }
+
+    /// The message SchemeMLDSA65 signs for a VAA digest:
+    /// keccak256(VAA_DIGEST_PREFIX || digest).
+    fun mldsa65_vaa_message(digest: Bytes32): vector<u8> {
+        let message = VAA_DIGEST_PREFIX;
+        vector::append(&mut message, bytes32::to_bytes(digest));
+        keccak256(&message)
+    }
+
+    fun to_guardian_signature(
+        guardian_index: u8,
+        signature: &vector<u8>
+    ): GuardianSignature {
+        guardian_signature::new(
+            bytes32::new(vector::copy_range(signature, 0, 32)),
+            bytes32::new(vector::copy_range(signature, 32, 64)),
+            *vector::borrow(signature, 64),
+            guardian_index
+        )
+    }
+
+    /// Parses a VAA and returns its secp256k1 signatures.
     #[test_only]
     public fun parse_test_only(
         buf: vector<u8>
     ): (vector<GuardianSignature>, VAA) {
-        parse(buf)
+        let (_, blocks, vaa) = parse(buf);
+        let signatures = vector::empty();
+        let (i, n) = (0, vector::length(&blocks));
+        while (i < n) {
+            let block = vector::borrow(&blocks, i);
+            if (block.scheme_id == verification_policy::scheme_secp256k1()) {
+                let j = 0;
+                while (j < vector::length(&block.signatures)) {
+                    vector::push_back(
+                        &mut signatures,
+                        to_guardian_signature(
+                            *vector::borrow(&block.guardian_indices, j),
+                            vector::borrow(&block.signatures, j)
+                        )
+                    );
+                    j = j + 1;
+                };
+            };
+            i = i + 1;
+        };
+        (signatures, vaa)
+    }
+
+    /// The SchemeID and the guardian indices of each signature block of a VAA.
+    #[test_only]
+    public fun parse_blocks_test_only(
+        buf: vector<u8>
+    ): (u8, vector<u8>, vector<vector<u8>>) {
+        let (version, blocks, vaa) = parse(buf);
+        destroy(vaa);
+        let (scheme_ids, indices) = (vector::empty(), vector::empty());
+        while (!vector::is_empty(&blocks)) {
+            let SignatureBlock {
+                scheme_id,
+                signature_length: _,
+                guardian_indices,
+                signatures: _
+            } = vector::remove(&mut blocks, 0);
+            vector::push_back(&mut scheme_ids, scheme_id);
+            vector::push_back(&mut indices, guardian_indices);
+        };
+        (version, scheme_ids, indices)
     }
 
     #[test_only]

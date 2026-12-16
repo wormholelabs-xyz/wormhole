@@ -28,7 +28,7 @@ module wormhole::migrate {
         upgrade_vaa_buf: vector<u8>,
         the_clock: &Clock
     ) {
-        state::migrate__v__0_2_0(wormhole_state);
+        state::migrate__v__0_3_0(wormhole_state);
 
         // Perform standard migrate.
         handle_migrate(wormhole_state, upgrade_vaa_buf, the_clock);
@@ -149,6 +149,15 @@ module wormhole::migrate_tests {
         // a previous release).
         wormhole::migrate::set_up_migrate(&mut worm_state);
 
+        // Before VAA v2, there is no verification policy, which behaves as
+        // the initial one.
+        assert!(!state::has_verification_policy_test_only(&worm_state), 0);
+        assert!(
+            state::verification_policy(&worm_state) ==
+                wormhole::verification_policy::initial(),
+            0
+        );
+
         // Conveniently roll version back.
         state::reverse_migrate_version(&mut worm_state);
 
@@ -160,6 +169,14 @@ module wormhole::migrate_tests {
         // Make sure we emitted an event.
         let effects = test_scenario::next_tx(scenario, user);
         assert!(test_scenario::num_user_events(&effects) == 1, 0);
+
+        // Migrating added the initial verification policy.
+        assert!(state::has_verification_policy_test_only(&worm_state), 0);
+        assert!(
+            state::verification_policy(&worm_state) ==
+                wormhole::verification_policy::initial(),
+            0
+        );
 
         // Clean up.
         return_state(worm_state);
