@@ -45,7 +45,7 @@ Solana [has proposed](https://solana.com/news/solana-is-going-post-quantum) supp
 
 This design aims for the minimally invasive change that can most rapidly reach production, adapt to future signature schemes, and provide flexibility to integrators. Effectively, it represents what the protocol might have implemented if the original design had considered alternate signature schemes.
 
-The proposed initial PQ scheme is ML-DSA-44 (FIPS 204). Of the finalized FIPS post-quantum signature standards, it has the smallest signatures (2,420 bytes, versus 7,856 for SLH-DSA-128s). It is supported by AWS KMS and is among the schemes Solana plans to support. Other schemes, such as FN-DSA once FIPS 206 is final, can be added later as new SchemeIDs without breaking changes.
+The proposed initial PQ schemes are ML-DSA-65 and ML-DSA-44 (FIPS 204). Of the finalized FIPS post-quantum signature standards, ML-DSA has the smallest signatures (3,309 bytes for ML-DSA-65 and 2,420 for ML-DSA-44, versus 7,856 for SLH-DSA-128s). ML-DSA-65 targets NIST security category 3. ML-DSA-44, which targets category 2 with smaller keys and signatures, is for chains that cannot efficiently verify ML-DSA-65, and is among the schemes Solana plans to support. Both are supported by AWS KMS. Other schemes, such as FN-DSA once FIPS 206 is final, can be added later as new SchemeIDs without breaking changes.
 
 ## Detailed Design
 
@@ -109,7 +109,7 @@ Only interfaces that apply the chain's policy (e.g. `parseAndVerifyVM` and posti
 
 #### Keys
 
-Each Guardian MUST hold one key for every scheme in the current Guardian Set; initially `SchemeSecp256k1` and `SchemeMLDSA44`. Keys are held by the Guardian's signer, optionally using a KMS where the scheme is supported and local keys otherwise (see KMS support). A new key is introduced through `GuardianSetUpgradeV2`. Before signing an upgrade, Guardians SHOULD check that every new key is held by its owner by verifying a signature from that key.
+Each Guardian MUST hold one key for every scheme in the current Guardian Set; initially `SchemeSecp256k1`, `SchemeMLDSA44` and `SchemeMLDSA65`. Keys are held by the Guardian's signer, optionally using a KMS where the scheme is supported and local keys otherwise (see KMS support). A new key is introduced through `GuardianSetUpgradeV2`. Before signing an upgrade, Guardians SHOULD check that every new key is held by its owner by verifying a signature from that key.
 
 #### Guardian Set information
 
@@ -119,7 +119,7 @@ Until a Guardian holds verified keys for every PQ scheme of a new Guardian Set, 
 
 #### Signing
 
-For each observation, a Guardian signs the same digest as VAA v1, the double-keccak256 of the body, once per scheme, as each scheme defines. `SchemeSecp256k1` signs the digest itself, exactly as in VAA v1. `SchemeMLDSA44` signs `keccak256(prefix ‖ digest)` with the VAA prefix of the [Guardian Signer](./0009_guardian_signer.md) whitepaper, in FIPS 204 pure mode with the empty context string. Initially every message is signed with `SchemeSecp256k1` and `SchemeMLDSA44`. Each scheme's signatures are computed independently, so a slower scheme does not delay the others. ML-DSA signing is randomized, so a Guardian's signature bytes for a message are not deterministic. TBD for future schemes: whether a scheme is signed for every message or only on request (e.g. SLH-DSA).
+For each observation, a Guardian signs the same digest as VAA v1, the double-keccak256 of the body, once per scheme, as each scheme defines. `SchemeSecp256k1` signs the digest itself, exactly as in VAA v1. `SchemeMLDSA44` and `SchemeMLDSA65` sign `keccak256(prefix ‖ digest)` with the VAA prefix of the [Guardian Signer](./0009_guardian_signer.md) whitepaper, in FIPS 204 pure mode with the empty context string. Initially every message is signed with `SchemeSecp256k1`, `SchemeMLDSA44` and `SchemeMLDSA65`; `SchemeMLDSA44`, with smaller keys and signatures, is for chains that cannot efficiently verify ML-DSA-65. Each scheme's signatures are computed independently, so a slower scheme does not delay the others. ML-DSA signing is randomized, so a Guardian's signature bytes for a message are not deterministic. TBD for future schemes: whether a scheme is signed for every message or only on request (e.g. SLH-DSA).
 
 Internal gossip messages (heartbeats, governor configuration and status, observation requests, etc) and delegated guardian observations MUST be signed with both `SchemeSecp256k1` and `SchemeMLDSA44` for post-quantum protection. For `SchemeSecp256k1`, signing is unchanged: the signature is over `keccak256(prefix ‖ data)`, using the message type's prefix (see the [Guardian Signer](./0009_guardian_signer.md) whitepaper). For `SchemeMLDSA44`, the same digest is signed in FIPS 204 pure mode with the empty context string. Every message a Guardian signs with `SchemeMLDSA44`, VAAs included, is therefore `keccak256(prefix ‖ data)` with a prefix from the Guardian Signer whitepaper, and a Guardian's ML-DSA key MUST NOT sign anything else. Receivers verify the signature for every scheme in the current Guardian Set.
 
@@ -222,9 +222,15 @@ const (
     // Commitment: keccak256(pk).
     SchemeMLDSA44 SchemeID = 2
 
+    // ML-DSA-65 per FIPS 204, exactly as SchemeMLDSA44 but with the ML-DSA-65
+    // parameter set, over the same 32-byte message M.
+    // Public key: 1,952 bytes (pkEncode). Signature: 3,309 bytes (sigEncode).
+    // Commitment: keccak256(pk).
+    SchemeMLDSA65 SchemeID = 3
+
     // Further schemes are defined as they are adopted, for example:
-    // SchemeFNDSA512      SchemeID = 3 // FIPS 206 FN-DSA-512, padded encoding
-    // SchemeSLHDSA128s    SchemeID = 4 // FIPS 205 SLH-DSA-SHA2-128s
+    // SchemeFNDSA512      SchemeID = 4 // FIPS 206 FN-DSA-512, padded encoding
+    // SchemeSLHDSA128s    SchemeID = 5 // FIPS 205 SLH-DSA-SHA2-128s
 )
 
 // SignatureBlock contains the signatures of one scheme.
@@ -294,6 +300,7 @@ SchemeKeys struct {
     //                    point without the 0x04 prefix. The guardian's
     //                    20-byte address is commitment[12:].
     //   SchemeMLDSA44    keccak256(1,312-byte pk, FIPS 204 pkEncode)
+    //   SchemeMLDSA65    keccak256(1,952-byte pk, FIPS 204 pkEncode)
     //   SchemeFNDSA512   e.g. keccak256(897-byte pk, FIPS 206, not finalized)
     //   SchemeSLHDSA128s e.g. the 32-byte pk itself, PK.seed(16) || PK.root(16)
     //                    per FIPS 205
@@ -445,9 +452,9 @@ A new Core bridge deployment starts with the initial guardian set of the single 
 
 Disabling a compromised scheme requires Guardian governance - a `SetVerificationPolicy` VAA for each chain - and relaying the resulting governance VAA to every chain. In the event of an actionable compromise, an attacker may move faster than that. To mitigate such attacks, high-value integrations should consider hybrid verification that requires more than one signature scheme.
 
-### Single PQ scheme
+### Single PQ scheme family
 
-Initially ML-DSA-44 is the only PQ scheme. If it is disabled, governance falls back to the remaining governance-required schemes, i.e. secp256k1 alone. Adopting a second PQ scheme, at least for governance, removes this single point of failure.
+Initially ML-DSA-65 and ML-DSA-44 are the only PQ schemes. They are parameter sets of the same construction, so a break of one is likely a break of both. If they are disabled, governance falls back to the remaining governance-required schemes, i.e. secp256k1 alone. Adopting a PQ scheme of another family (e.g. SLH-DSA), at least for governance, removes this single point of failure.
 
 ### KMS support
 

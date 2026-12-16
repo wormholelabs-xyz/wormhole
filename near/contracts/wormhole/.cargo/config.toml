@@ -1,0 +1,6 @@
+# near-sdk 5 uses NEAR's host functions only under `cfg(near)`, which
+# cargo-near normally sets. Without it, it compiles off-chain fallbacks into
+# the contract, e.g. panics trap without their message. `-s` strips symbols,
+# as cargo-near does.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "near", "-C", "link-arg=-s"]

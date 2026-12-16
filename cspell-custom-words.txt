@@ -161,6 +161,7 @@ Monad
 moonscan
 moretags
 multichecker
+nearcore
 Neodyme
 nhooyr
 nolint
@@ -250,6 +251,7 @@ Subdenoms
 suitypes
 supermajority
 superminority
+Tgas
 tendermint
 Tendermint
 terrad
