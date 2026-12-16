@@ -6,6 +6,7 @@ use borsh::{
 };
 use solana_program::{
     self,
+    pubkey::Pubkey,
     sysvar::clock::Clock,
 };
 
@@ -18,12 +19,22 @@ use crate::{
         PostedVAADerivationData,
         SignatureSet,
     },
+    api::{
+        post_vaa_with_scheme_accounts::{
+            has_scheme_accounts,
+            post_vaa_with_scheme_accounts,
+        },
+        scheme_account_loading::load_verification_policy_from_account_list,
+    },
     error::Error::{
         GuardianSetMismatch,
+        NoSignatureSetGiven,
         PostVAAConsensusFailed,
         PostVAAGuardianSetExpired,
         VAAInvalid,
     },
+    scheme_policy::check_vaa_satisfies_policy,
+    scheme_types::SchemeSet,
 };
 use byteorder::{
     BigEndian,
@@ -60,8 +71,8 @@ pub struct PostVAA<'b> {
     /// Bridge Info
     pub bridge_info: Bridge<'b, { AccountState::Initialized }>,
 
-    /// Signature Info
-    pub signature_set: SignatureSet<'b, { AccountState::Initialized }>,
+    /// Signature Info. The system program ID means no secp256k1 signature set.
+    pub signature_set: Option<SignatureSet<'b, { AccountState::Initialized }>>,
 
     /// Message the VAA is associated with.
     pub message: Mut<PostedVAA<'b, { AccountState::MaybeInitialized }>>,
@@ -100,8 +111,12 @@ pub struct PostVAAData {
 }
 
 pub fn post_vaa(ctx: &ExecutionContext, accs: &mut PostVAA, vaa: PostVAAData) -> Result<()> {
+    if has_scheme_accounts(ctx) {
+        return post_vaa_with_scheme_accounts(ctx, accs, vaa);
+    }
+    let signature_set = accs.signature_set.as_ref().ok_or(NoSignatureSetGiven)?;
     let msg_derivation = PostedVAADerivationData {
-        payload_hash: accs.signature_set.hash.to_vec(),
+        payload_hash: signature_set.hash.to_vec(),
     };
 
     accs.message
@@ -115,11 +130,13 @@ pub fn post_vaa(ctx: &ExecutionContext, accs: &mut PostVAA, vaa: PostVAAData) ->
 
     // Verify any required invariants before we process the instruction.
     check_active(&accs.guardian_set, &accs.clock)?;
-    check_valid_sigs(&accs.guardian_set, &accs.signature_set)?;
-    check_integrity(&vaa, &accs.signature_set)?;
+    check_valid_sigs(&accs.guardian_set, signature_set)?;
+    check_integrity(&vaa, signature_set)?;
+    let verification_policy = load_verification_policy_from_account_list(ctx)?;
+    check_vaa_satisfies_policy(SchemeSet::SECP256K1, &verification_policy)?;
 
     // Count the number of signatures currently present.
-    let signature_count: usize = accs.signature_set.signatures.iter().filter(|v| **v).count();
+    let signature_count: usize = signature_set.signatures.iter().filter(|v| **v).count();
 
     // Calculate how many signatures are required to reach consensus. This calculation is in
     // expanded form to ease auditing.
@@ -146,7 +163,7 @@ pub fn post_vaa(ctx: &ExecutionContext, accs: &mut PostVAA, vaa: PostVAAData) ->
     accs.message.consistency_level = vaa.consistency_level;
     accs.message.vaa_version = vaa.version;
     accs.message.vaa_time = vaa.timestamp;
-    accs.message.vaa_signature_account = *accs.signature_set.info().key;
+    accs.message.vaa_signature_account = *signature_set.info().key;
     accs.message.submission_time = accs.clock.unix_timestamp as u32;
     accs.message
         .create(&msg_derivation, ctx, accs.payer.key, Exempt)?;
@@ -193,9 +210,13 @@ static INVALID_SIGNATURES: &[&str; 16] = &[
     "FixSiDfTxvoy5Zgjp5KdFU8U23ChwCxPWY3WTkmMW2fU",
 ];
 
+pub(crate) fn is_blocked_signature_account(signature_account: &Pubkey) -> bool {
+    INVALID_SIGNATURES.contains(&&*signature_account.to_string())
+}
+
 /// The signatures in this instruction must be from the right guardian set.
 #[inline(always)]
-fn check_valid_sigs<'r>(
+pub(crate) fn check_valid_sigs<'r>(
     guardian_set: &GuardianSet<'r, { AccountState::Initialized }>,
     signatures: &SignatureSet<'r, { AccountState::Initialized }>,
 ) -> Result<()> {
@@ -204,11 +225,24 @@ fn check_valid_sigs<'r>(
     }
 
     // Reject blacklisted signature accounts.
-    if INVALID_SIGNATURES.contains(&&*signatures.info().key.to_string()) {
+    if is_blocked_signature_account(signatures.info().key) {
         return Err(VAAInvalid.into());
     }
 
     Ok(())
+}
+
+/// The bytes the guardians hash: the VAA body, big-endian.
+pub(crate) fn vaa_body_bytes(vaa: &PostVAAData) -> Result<Vec<u8>> {
+    let mut v = Cursor::new(Vec::new());
+    v.write_u32::<BigEndian>(vaa.timestamp)?;
+    v.write_u32::<BigEndian>(vaa.nonce)?;
+    v.write_u16::<BigEndian>(vaa.emitter_chain)?;
+    v.write_all(&vaa.emitter_address)?;
+    v.write_u64::<BigEndian>(vaa.sequence)?;
+    v.write_u8(vaa.consistency_level)?;
+    v.write_all(&vaa.payload)?;
+    Ok(v.into_inner())
 }
 
 #[inline(always)]
@@ -217,17 +251,7 @@ fn check_integrity<'r>(
     signatures: &SignatureSet<'r, { AccountState::Initialized }>,
 ) -> Result<()> {
     // Serialize the VAA body into an array of bytes.
-    let body = {
-        let mut v = Cursor::new(Vec::new());
-        v.write_u32::<BigEndian>(vaa.timestamp)?;
-        v.write_u32::<BigEndian>(vaa.nonce)?;
-        v.write_u16::<BigEndian>(vaa.emitter_chain)?;
-        v.write_all(&vaa.emitter_address)?;
-        v.write_u64::<BigEndian>(vaa.sequence)?;
-        v.write_u8(vaa.consistency_level)?;
-        v.write_all(&vaa.payload)?;
-        v.into_inner()
-    };
+    let body = vaa_body_bytes(vaa)?;
 
     // Hash this body, which is expected to be the same as the hash currently stored in the
     // signature account, binding that set of signatures to this VAA.
