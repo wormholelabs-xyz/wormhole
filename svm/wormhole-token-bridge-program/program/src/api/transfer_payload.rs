@@ -70,7 +70,7 @@ impl<'b> Seeded<()> for SenderAccount<'b> {
 }
 
 impl<'a, 'b: 'a> Keyed<'a, 'b> for SenderAccount<'b> {
-    fn info(&'a self) -> &Info<'b> {
+    fn info(&'a self) -> &'a Info<'b> {
         &self.0
     }
 }
@@ -226,7 +226,7 @@ pub fn transfer_native_with_payload(
 
     let ix = Instruction::new_with_bytes(
         accs.config.wormhole_bridge,
-        params.try_to_vec()?.as_slice(),
+        borsh::to_vec(&params)?.as_slice(),
         vec![
             AccountMeta::new(*accs.bridge.info().key, false),
             AccountMeta::new(*accs.message.key, true),
@@ -235,7 +235,7 @@ pub fn transfer_native_with_payload(
             AccountMeta::new(*accs.payer.key, true),
             AccountMeta::new(*accs.fee_collector.key, false),
             AccountMeta::new_readonly(*accs.clock.info().key, false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             AccountMeta::new_readonly(solana_program::sysvar::rent::ID, false),
         ],
     );
@@ -357,7 +357,7 @@ pub fn transfer_wrapped_with_payload(
 
     let ix = Instruction::new_with_bytes(
         accs.config.wormhole_bridge,
-        params.try_to_vec()?.as_slice(),
+        borsh::to_vec(&params)?.as_slice(),
         vec![
             AccountMeta::new(*accs.bridge.info().key, false),
             AccountMeta::new(*accs.message.key, true),
@@ -366,7 +366,7 @@ pub fn transfer_wrapped_with_payload(
             AccountMeta::new(*accs.payer.key, true),
             AccountMeta::new(*accs.fee_collector.key, false),
             AccountMeta::new_readonly(*accs.clock.info().key, false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             AccountMeta::new_readonly(solana_program::sysvar::rent::ID, false),
         ],
     );

@@ -13,6 +13,7 @@ use crate::{
         WrappedTokenMeta,
     },
     messages::PayloadTransfer,
+    spl_token,
     types::*,
     TokenBridgeError::*,
     INVALID_VAAS,

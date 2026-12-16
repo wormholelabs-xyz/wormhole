@@ -14,6 +14,7 @@ use crate::{
         WrappedTokenMeta,
     },
     messages::PayloadTransfer,
+    spl_token,
     types::*,
     TokenBridgeError,
     TokenBridgeError::{
@@ -153,7 +154,7 @@ pub fn transfer_native(
 
     let ix = Instruction::new_with_bytes(
         accs.config.wormhole_bridge,
-        params.try_to_vec()?.as_slice(),
+        borsh::to_vec(&params)?.as_slice(),
         vec![
             AccountMeta::new(*accs.bridge.info().key, false),
             AccountMeta::new(*accs.message.key, true),
@@ -162,7 +163,7 @@ pub fn transfer_native(
             AccountMeta::new(*accs.payer.key, true),
             AccountMeta::new(*accs.fee_collector.key, false),
             AccountMeta::new_readonly(*accs.clock.info().key, false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             AccountMeta::new_readonly(solana_program::sysvar::rent::ID, false),
         ],
     );
@@ -242,7 +243,7 @@ pub fn verify_and_execute_native_transfers(
     invoke_seeded(&transfer_ix, ctx, authority_signer, None)?;
 
     // Pay fee
-    let transfer_ix = solana_program::system_instruction::transfer(
+    let transfer_ix = solana_system_interface::instruction::transfer(
         payer.key,
         fee_collector.key,
         bridge.config.fee,
@@ -356,7 +357,7 @@ pub fn transfer_wrapped(
 
     let ix = Instruction::new_with_bytes(
         accs.config.wormhole_bridge,
-        params.try_to_vec()?.as_slice(),
+        borsh::to_vec(&params)?.as_slice(),
         vec![
             AccountMeta::new(*accs.bridge.info().key, false),
             AccountMeta::new(*accs.message.key, true),
@@ -365,7 +366,7 @@ pub fn transfer_wrapped(
             AccountMeta::new(*accs.payer.key, true),
             AccountMeta::new(*accs.fee_collector.key, false),
             AccountMeta::new_readonly(*accs.clock.info().key, false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
             AccountMeta::new_readonly(solana_program::sysvar::rent::ID, false),
         ],
     );
@@ -421,7 +422,7 @@ pub fn verify_and_execute_wrapped_transfers(
     invoke_seeded(&burn_ix, ctx, authority_signer, None)?;
 
     // Pay fee
-    let transfer_ix = solana_program::system_instruction::transfer(
+    let transfer_ix = solana_system_interface::instruction::transfer(
         payer.key,
         fee_collector.key,
         bridge.config.fee,

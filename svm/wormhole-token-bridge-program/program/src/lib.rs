@@ -1,4 +1,4 @@
-#![feature(adt_const_params)]
+#![feature(adt_const_params, unsized_const_params)]
 #![allow(incomplete_features)]
 #![deny(unused_must_use)]
 
@@ -7,18 +7,15 @@
 #[cfg(feature = "instructions")]
 pub mod instructions;
 
-#[cfg(feature = "wasm")]
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-extern crate wasm_bindgen;
-
-#[cfg(feature = "wasm")]
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub mod wasm;
-
 pub mod accounts;
 pub mod api;
 pub mod messages;
+pub mod spl_token;
+pub mod spl_token_metadata;
 pub mod types;
+
+#[cfg(test)]
+mod legacy_encoding_tests;
 
 pub use api::{
     attest_token,

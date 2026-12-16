@@ -33,6 +33,14 @@ use std::{
     },
 };
 
+/// Lossy UTF-8 decode (substitution of maximal subparts), then removes every U+FFFD.
+pub fn decode_utf8_dropping_replacement_chars(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .filter(|&decoded_char| decoded_char != '\u{FFFD}')
+        .collect()
+}
+
 #[derive(PartialEq, Debug, Clone)]
 pub struct PayloadTransfer {
     /// Amount being transferred (big-endian uint256)
@@ -208,8 +216,6 @@ pub struct PayloadAssetMeta {
 
 impl DeserializePayload for PayloadAssetMeta {
     fn deserialize(buf: &mut &[u8]) -> Result<Self, SolitaireError> {
-        use bstr::ByteSlice;
-
         let mut v = Cursor::new(buf);
 
         if v.read_u8()? != 2 {
@@ -225,16 +231,12 @@ impl DeserializePayload for PayloadAssetMeta {
         let mut symbol_data = vec![0u8; 32];
         v.read_exact(&mut symbol_data)?;
         symbol_data.retain(|&c| c != 0);
-        let mut symbol: Vec<char> = symbol_data.chars().collect();
-        symbol.retain(|&c| c != '\u{FFFD}');
-        let symbol: String = symbol.iter().collect();
+        let symbol = decode_utf8_dropping_replacement_chars(&symbol_data);
 
         let mut name_data = vec![0u8; 32];
         v.read_exact(&mut name_data)?;
         name_data.retain(|&c| c != 0);
-        let mut name: Vec<char> = name_data.chars().collect();
-        name.retain(|&c| c != '\u{FFFD}');
-        let name: String = name.iter().collect();
+        let name = decode_utf8_dropping_replacement_chars(&name_data);
 
         if v.position() != v.into_inner().len() as u64 {
             return Err(InvalidAccountData.into());
@@ -251,6 +253,8 @@ impl DeserializePayload for PayloadAssetMeta {
 }
 
 impl SerializePayload for PayloadAssetMeta {
+    // Slicing the `str` panics on a non-char boundary, as the legacy program does.
+    #[allow(clippy::sliced_string_as_bytes)]
     fn serialize<W: Write>(&self, writer: &mut W) -> Result<(), SolitaireError> {
         // Payload ID
         writer.write_u8(2)?;
@@ -359,7 +363,7 @@ where
         }
 
         Ok(GovernancePayloadUpgrade {
-            new_contract: Pubkey::new(&addr[..]),
+            new_contract: Pubkey::new_from_array(addr),
         })
     }
 }
@@ -453,7 +457,7 @@ fn read_length_prefixed_pubkey(
     }
     let mut bytes = [0u8; PUBKEY_BYTES];
     c.read_exact(&mut bytes)?;
-    Ok(Pubkey::new(&bytes[..]))
+    Ok(Pubkey::new_from_array(bytes))
 }
 
 #[cfg(test)]
@@ -472,15 +476,12 @@ mod tests {
         SerializePayload,
     };
     use primitive_types::U256;
-    use rand::RngCore;
     use solana_program::pubkey::Pubkey;
 
     #[test]
     pub fn test_serde_transfer() {
-        let mut token_address = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut token_address);
-        let mut to = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut to);
+        let token_address = [0x11u8; 32];
+        let to = [0x22u8; 32];
 
         let transfer_original = PayloadTransfer {
             amount: U256::from(1003),
@@ -499,8 +500,7 @@ mod tests {
 
     #[test]
     pub fn test_serde_asset_meta() {
-        let mut token_address = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut token_address);
+        let token_address = [0x11u8; 32];
 
         let am_original = PayloadAssetMeta {
             token_address,
@@ -530,8 +530,7 @@ mod tests {
 
     #[test]
     pub fn test_serde_gov_register_chain() {
-        let mut endpoint_address = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut endpoint_address);
+        let endpoint_address = [0x33u8; 32];
 
         let original = PayloadGovernanceRegisterChain {
             chain: 8,
@@ -560,12 +559,9 @@ mod tests {
 
     #[test]
     pub fn test_serde_transfer_with_payload() {
-        let mut token_address = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut token_address);
-        let mut from_address = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut from_address);
-        let mut to = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut to);
+        let token_address = [0x11u8; 32];
+        let from_address = [0x44u8; 32];
+        let to = [0x22u8; 32];
         let payload = vec![0u8; 10];
 
         let transfer_original = PayloadTransferWithPayload {

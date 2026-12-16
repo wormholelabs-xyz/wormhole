@@ -105,7 +105,7 @@ pub fn upgrade_contract(
     verify_governance(&accs.vaa)?;
     claim::consume(ctx, accs.payer.key, &mut accs.claim, &accs.vaa)?;
 
-    let upgrade_ix = solana_program::bpf_loader_upgradeable::upgrade(
+    let upgrade_ix = solana_loader_v3_interface::instruction::upgrade(
         ctx.program_id,
         &accs.vaa.new_contract,
         accs.upgrade_authority.key,
@@ -230,26 +230,25 @@ pub fn set_pauser_addresses(
     let config_info = accs.config.info();
     if config_info.data_len() < CONFIG_WITH_PAUSER_LEN {
         // Top up the lamport balance so the account remains rent-exempt at the new size, then
-        // realloc. `zero_init = true` zeroes the new tail bytes — that's the desired
+        // resize. `resize` zeroes the new tail bytes — that's the desired
         // initial state for `paused = false`.
-        use solana_program::sysvar::Sysvar;
-        let rent = solana_program::sysvar::rent::Rent::get()?;
+        let rent = <Rent as solana_program::sysvar::Sysvar>::get()?;
         let required = rent.minimum_balance(CONFIG_WITH_PAUSER_LEN);
         let current = config_info.lamports();
         if current < required {
             let topup = required - current;
-            let topup_ix = solana_program::system_instruction::transfer(
+            let topup_ix = solana_system_interface::instruction::transfer(
                 accs.payer.key,
                 config_info.key,
                 topup,
             );
             invoke_signed(&topup_ix, ctx.accounts, &[])?;
         }
-        config_info.realloc(CONFIG_WITH_PAUSER_LEN, true)?;
+        config_info.resize(CONFIG_WITH_PAUSER_LEN)?;
     }
 
     // Invariant the tail writers rely on: the account is now exactly the full pauser layout. The
-    // only legitimate sizes reaching this point are the 32-byte legacy account (just realloc'd
+    // only legitimate sizes reaching this point are the 32-byte legacy account (just resized
     // above) and an already-migrated 137-byte account. Assert it explicitly so a corrupted /
     // unexpected intermediate size reverts cleanly here instead of panicking on an out-of-bounds
     // slice inside `write_pause_authorities`.
