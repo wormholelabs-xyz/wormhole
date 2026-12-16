@@ -74,9 +74,42 @@ interface IWormhole {
         uint16 newChainId;
     }
 
+    struct SchemeKeys {
+        uint8 schemeId;
+        bytes32[] keyCommitments;
+    }
+
+    struct GuardianSetUpgradeV2 {
+        bytes32 module;
+        uint8 action;
+        uint16 chain;
+
+        uint32 newGuardianSetIndex;
+        uint8 numGuardians;
+        SchemeKeys[] schemes;
+    }
+
+    struct SchemeVerifier {
+        uint8 schemeId;
+        bytes32 verifier;
+    }
+
+    struct SetVerificationPolicy {
+        bytes32 module;
+        uint8 action;
+        uint16 chain;
+
+        uint64 policyIndex;
+        uint256 accepted;
+        uint256 required;
+        uint256 governanceRequired;
+        SchemeVerifier[] verifiers;
+    }
+
     event LogMessagePublished(address indexed sender, uint64 sequence, uint32 nonce, bytes payload, uint8 consistencyLevel);
     event ContractUpgraded(address indexed oldContract, address indexed newContract);
     event GuardianSetAdded(uint32 indexed index);
+    event VerificationPolicySet(uint64 indexed policyIndex, uint256 acceptedSchemes, uint256 requiredSchemes, uint256 governanceRequiredSchemes);
 
     function publishMessage(
         uint32 nonce,
@@ -87,6 +120,8 @@ interface IWormhole {
     function initialize() external;
 
     function parseAndVerifyVM(bytes calldata encodedVM) external view returns (VM memory vm, bool valid, string memory reason);
+
+    function parseAndVerifyVMWithRequiredSchemes(bytes calldata encodedVM, uint256 additionalRequiredSchemes) external view returns (VM memory vm, bool valid, string memory reason);
 
     function verifyVM(VM memory vm) external view returns (bool valid, string memory reason);
 
@@ -120,6 +155,22 @@ interface IWormhole {
 
     function nextSequence(address emitter) external view returns (uint64);
 
+    function getGuardianSetSchemes(uint32 index) external view returns (uint256 schemes);
+
+    function getGuardianSetSize(uint32 index) external view returns (uint256 numGuardians);
+
+    function getGuardianSetCommitments(uint32 index, uint8 schemeId) external view returns (bytes32[] memory);
+
+    function getAcceptedSchemes() external view returns (uint256);
+
+    function getRequiredSchemes() external view returns (uint256);
+
+    function getGovernanceRequiredSchemes() external view returns (uint256);
+
+    function getVerificationPolicyIndex() external view returns (uint64);
+
+    function getSchemeVerifier(uint8 schemeId) external view returns (address);
+
     function parseContractUpgrade(bytes memory encodedUpgrade) external pure returns (ContractUpgrade memory cu);
 
     function parseGuardianSetUpgrade(bytes memory encodedUpgrade) external pure returns (GuardianSetUpgrade memory gsu);
@@ -130,6 +181,10 @@ interface IWormhole {
 
     function parseRecoverChainId(bytes memory encodedRecoverChainId) external pure returns (RecoverChainId memory rci);
 
+    function parseGuardianSetUpgradeV2(bytes memory encodedUpgrade) external pure returns (GuardianSetUpgradeV2 memory gsu);
+
+    function parseSetVerificationPolicy(bytes memory encodedPolicy) external pure returns (SetVerificationPolicy memory svp);
+
     function submitContractUpgrade(bytes memory _vm) external;
 
     function submitSetMessageFee(bytes memory _vm) external;
@@ -139,4 +194,8 @@ interface IWormhole {
     function submitTransferFees(bytes memory _vm) external;
 
     function submitRecoverChainId(bytes memory _vm) external;
+
+    function submitNewGuardianSetV2(bytes memory _vm) external;
+
+    function submitSetVerificationPolicy(bytes memory _vm) external;
 }

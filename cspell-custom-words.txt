@@ -1,6 +1,8 @@
 acala
 Acala
 Acks
+ACVP
+Ahat
 Alertmanager
 algod
 Algorand
@@ -41,6 +43,7 @@ Chainlink
 chainlock
 channelcheck
 channellint
+CODEHASH
 Coinspect
 collateralization
 colour
@@ -141,6 +144,7 @@ localterra
 lockfiles
 logonly
 marshal
+mcopy
 megaETH
 MegaETH
 merkle
@@ -306,6 +310,7 @@ wormchaind
 Wormholescan
 wormscan
 wormscanurl
+Wycheproof
 xack
 XFER
 xlayer
