@@ -199,9 +199,12 @@ pub use api::{
     post_message_unreliable,
     post_vaa,
     set_fees,
+    set_verification_policy,
     transfer_fees,
     upgrade_contract,
     upgrade_guardian_set,
+    upgrade_guardian_set_v2,
+    verify_scheme_signature,
     verify_signatures,
     ClosePostedMessage,
     ClosePostedMessageData,
@@ -216,6 +219,8 @@ pub use api::{
     PostVAAData,
     SetFees,
     SetFeesData,
+    SetVerificationPolicy,
+    SetVerificationPolicyData,
     Signature,
     TransferFees,
     TransferFeesData,
@@ -224,12 +229,19 @@ pub use api::{
     UpgradeContractData,
     UpgradeGuardianSet,
     UpgradeGuardianSetData,
+    UpgradeGuardianSetV2,
+    UpgradeGuardianSetV2Data,
+    VerifySchemeSignature,
+    VerifySchemeSignatureData,
     VerifySignatures,
     VerifySignaturesData,
     MESSAGE_ACCOUNT_CLOSED_DISCRIMINATOR,
 };
 
 pub mod error;
+pub mod scheme_governance_payloads;
+pub mod scheme_policy;
+pub mod scheme_types;
 pub mod types;
 pub mod vaa;
 
@@ -254,4 +266,7 @@ solitaire! {
     PostMessageUnreliable         => post_message_unreliable,
     ClosePostedMessage            => close_posted_message,
     CloseSignatureSetAndPostedVAA => close_signature_set_and_posted_vaa,
+    VerifySchemeSignature         => verify_scheme_signature,
+    UpgradeGuardianSetV2          => upgrade_guardian_set_v2,
+    SetVerificationPolicy         => set_verification_policy,
 }

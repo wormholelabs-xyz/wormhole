@@ -23,6 +23,10 @@ use std::io::{
 
 use crate::{
     accounts::{
+        guardian_set_schemes::guardian_set_schemes_seeds,
+        posted_vaa_schemes::posted_vaa_schemes_seeds,
+        scheme_signature_set::scheme_signature_set_seeds,
+        verification_policy::verification_policy_seeds,
         Bridge,
         Claim,
         ClaimDerivationData,
@@ -41,12 +45,232 @@ use crate::{
     PostMessageData,
     PostVAAData,
     SetFeesData,
+    SetVerificationPolicyData,
     TransferFeesData,
     UpgradeContractData,
     UpgradeGuardianSetData,
+    UpgradeGuardianSetV2Data,
+    VerifySchemeSignatureData,
     VerifySignaturesData,
     CHAIN_ID_GOVERNANCE,
 };
+
+pub fn verification_policy_address(program_id: &Pubkey) -> Pubkey {
+    verification_policy_seeds().find_address(program_id).0
+}
+
+pub fn posted_vaa_schemes_address(program_id: &Pubkey, posted_vaa: &Pubkey) -> Pubkey {
+    posted_vaa_schemes_seeds(posted_vaa)
+        .find_address(program_id)
+        .0
+}
+
+pub fn guardian_set_schemes_address(program_id: &Pubkey, guardian_set_index: u32) -> Pubkey {
+    guardian_set_schemes_seeds(guardian_set_index)
+        .find_address(program_id)
+        .0
+}
+
+fn guardian_set_address(program_id: &Pubkey, guardian_set_index: u32) -> Pubkey {
+    GuardianSet::<'_, { AccountState::Uninitialized }>::key(
+        &GuardianSetDerivationData {
+            index: guardian_set_index,
+        },
+        program_id,
+    )
+}
+
+fn governance_claim_address(program_id: &Pubkey, emitter: &Pubkey, sequence: u64) -> Pubkey {
+    Claim::<'_>::key(
+        &ClaimDerivationData {
+            emitter_address: emitter.to_bytes(),
+            emitter_chain: CHAIN_ID_GOVERNANCE,
+            sequence,
+        },
+        program_id,
+    )
+}
+
+/// `verifier_accounts` are passed to the verifier read-only, after the core accounts.
+pub fn verify_scheme_signature(
+    program_id: Pubkey,
+    payer: Pubkey,
+    verifier_program: Pubkey,
+    verifier_accounts: &[Pubkey],
+    data: VerifySchemeSignatureData,
+) -> Instruction {
+    let scheme_signature_set = scheme_signature_set_seeds(
+        &data.body_hash,
+        data.guardian_set_index,
+        data.scheme_id,
+    )
+    .find_address(&program_id)
+    .0;
+    let mut accounts = vec![
+        AccountMeta::new(payer, true),
+        AccountMeta::new_readonly(
+            guardian_set_schemes_address(&program_id, data.guardian_set_index),
+            false,
+        ),
+        AccountMeta::new_readonly(verification_policy_address(&program_id), false),
+        AccountMeta::new(scheme_signature_set, false),
+        AccountMeta::new_readonly(verifier_program, false),
+        AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+    ];
+    accounts.extend(
+        verifier_accounts
+            .iter()
+            .map(|verifier_account| AccountMeta::new_readonly(*verifier_account, false)),
+    );
+    Instruction {
+        program_id,
+        accounts,
+        data: borsh::to_vec(&(
+            crate::instruction::Instruction::VerifySchemeSignature,
+            data,
+        ))
+        .unwrap(),
+    }
+}
+
+/// `post_vaa` with the scheme accounts. `secp256k1_signature_set` `None` puts the system program ID in
+/// the `SignatureSet` slot. `scheme_signature_sets` in strictly ascending scheme order.
+pub fn post_vaa_with_scheme_accounts(
+    program_id: Pubkey,
+    payer: Pubkey,
+    secp256k1_signature_set: Option<Pubkey>,
+    scheme_signature_sets: &[Pubkey],
+    vaa: PostVAAData,
+) -> Instruction {
+    let bridge = Bridge::<'_, { AccountState::Uninitialized }>::key(None, &program_id);
+    let posted_vaa = PostedVAA::<'_, { AccountState::MaybeInitialized }>::key(
+        &PostedVAADerivationData {
+            payload_hash: hash_vaa(&vaa).to_vec(),
+        },
+        &program_id,
+    );
+    let mut accounts = vec![
+        AccountMeta::new_readonly(
+            guardian_set_address(&program_id, vaa.guardian_set_index),
+            false,
+        ),
+        AccountMeta::new_readonly(bridge, false),
+        AccountMeta::new_readonly(
+            secp256k1_signature_set.unwrap_or(solana_sdk_ids::system_program::id()),
+            false,
+        ),
+        AccountMeta::new(posted_vaa, false),
+        AccountMeta::new(payer, true),
+        AccountMeta::new_readonly(sysvar::clock::id(), false),
+        AccountMeta::new_readonly(sysvar::rent::id(), false),
+        AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+        AccountMeta::new_readonly(verification_policy_address(&program_id), false),
+        AccountMeta::new_readonly(
+            guardian_set_schemes_address(&program_id, vaa.guardian_set_index),
+            false,
+        ),
+        AccountMeta::new(posted_vaa_schemes_address(&program_id, &posted_vaa), false),
+    ];
+    accounts.extend(
+        scheme_signature_sets
+            .iter()
+            .map(|signature_set| AccountMeta::new_readonly(*signature_set, false)),
+    );
+    Instruction {
+        program_id,
+        accounts,
+        data: borsh::to_vec(&(crate::instruction::Instruction::PostVAA, vaa)).unwrap(),
+    }
+}
+
+pub fn upgrade_guardian_set_v2(
+    program_id: Pubkey,
+    payer: Pubkey,
+    payload_message: Pubkey,
+    emitter: Pubkey,
+    old_index: u32,
+    new_index: u32,
+    sequence: u64,
+) -> Instruction {
+    let bridge = Bridge::<'_, { AccountState::Initialized }>::key(None, &program_id);
+    Instruction {
+        program_id,
+        accounts: vec![
+            AccountMeta::new(payer, true),
+            AccountMeta::new(bridge, false),
+            AccountMeta::new_readonly(payload_message, false),
+            AccountMeta::new_readonly(
+                posted_vaa_schemes_address(&program_id, &payload_message),
+                false,
+            ),
+            AccountMeta::new_readonly(verification_policy_address(&program_id), false),
+            AccountMeta::new(
+                governance_claim_address(&program_id, &emitter, sequence),
+                false,
+            ),
+            AccountMeta::new(guardian_set_address(&program_id, old_index), false),
+            AccountMeta::new(guardian_set_address(&program_id, new_index), false),
+            AccountMeta::new(guardian_set_schemes_address(&program_id, new_index), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+        ],
+        data: borsh::to_vec(&(
+            crate::instruction::Instruction::UpgradeGuardianSetV2,
+            UpgradeGuardianSetV2Data {},
+        ))
+        .unwrap(),
+    }
+}
+
+/// `verifier_programs` in the payload's verifier order.
+#[allow(clippy::too_many_arguments)]
+pub fn set_verification_policy(
+    program_id: Pubkey,
+    payer: Pubkey,
+    payload_message: Pubkey,
+    emitter: Pubkey,
+    current_guardian_set_index: u32,
+    verifier_programs: &[Pubkey],
+    sequence: u64,
+) -> Instruction {
+    let bridge = Bridge::<'_, { AccountState::Initialized }>::key(None, &program_id);
+    let mut accounts = vec![
+        AccountMeta::new(payer, true),
+        AccountMeta::new_readonly(bridge, false),
+        AccountMeta::new_readonly(payload_message, false),
+        AccountMeta::new_readonly(
+            posted_vaa_schemes_address(&program_id, &payload_message),
+            false,
+        ),
+        AccountMeta::new(verification_policy_address(&program_id), false),
+        AccountMeta::new_readonly(
+            guardian_set_address(&program_id, current_guardian_set_index),
+            false,
+        ),
+        AccountMeta::new_readonly(
+            guardian_set_schemes_address(&program_id, current_guardian_set_index),
+            false,
+        ),
+        AccountMeta::new(
+            governance_claim_address(&program_id, &emitter, sequence),
+            false,
+        ),
+        AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+    ];
+    accounts.extend(
+        verifier_programs
+            .iter()
+            .map(|verifier_program| AccountMeta::new_readonly(*verifier_program, false)),
+    );
+    Instruction {
+        program_id,
+        accounts,
+        data: borsh::to_vec(&(
+            crate::instruction::Instruction::SetVerificationPolicy,
+            SetVerificationPolicyData {},
+        ))
+        .unwrap(),
+    }
+}
 
 pub fn initialize(
     program_id: Pubkey,
@@ -231,6 +455,7 @@ pub fn post_vaa(
             AccountMeta::new_readonly(sysvar::clock::id(), false),
             AccountMeta::new_readonly(sysvar::rent::id(), false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+            AccountMeta::new_readonly(verification_policy_address(&program_id), false),
         ],
 
         data: borsh::to_vec(&(crate::instruction::Instruction::PostVAA, vaa))
@@ -281,6 +506,8 @@ pub fn upgrade_contract(
             AccountMeta::new_readonly(sysvar::clock::id(), false),
             AccountMeta::new_readonly(solana_sdk_ids::bpf_loader_upgradeable::id(), false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+            AccountMeta::new_readonly(verification_policy_address(&program_id), false),
+            AccountMeta::new_readonly(posted_vaa_schemes_address(&program_id, &payload_message), false),
         ],
 
         data: borsh::to_vec(&(
@@ -331,6 +558,8 @@ pub fn upgrade_guardian_set(
             AccountMeta::new(guardian_set_old, false),
             AccountMeta::new(guardian_set_new, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+            AccountMeta::new_readonly(verification_policy_address(&program_id), false),
+            AccountMeta::new_readonly(posted_vaa_schemes_address(&program_id, &payload_message), false),
         ],
 
         data: borsh::to_vec(&(
@@ -367,6 +596,8 @@ pub fn set_fees(
             AccountMeta::new_readonly(message, false),
             AccountMeta::new(claim, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+            AccountMeta::new_readonly(verification_policy_address(&program_id), false),
+            AccountMeta::new_readonly(posted_vaa_schemes_address(&program_id, &message), false),
         ],
 
         data: borsh::to_vec(&(crate::instruction::Instruction::SetFees, SetFeesData {}))
@@ -406,6 +637,8 @@ pub fn transfer_fees(
             AccountMeta::new(recipient, false),
             AccountMeta::new_readonly(sysvar::rent::id(), false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+            AccountMeta::new_readonly(verification_policy_address(&program_id), false),
+            AccountMeta::new_readonly(posted_vaa_schemes_address(&program_id, &message), false),
         ],
 
         data: borsh::to_vec(&(

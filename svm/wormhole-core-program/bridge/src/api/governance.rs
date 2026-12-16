@@ -22,12 +22,14 @@ use crate::{
         GuardianSet,
         GuardianSetDerivationData,
     },
+    api::scheme_account_loading::check_governance_vaa_from_account_list,
     error::Error::{
         InvalidFeeRecipient,
         InvalidGovernanceKey,
         InvalidGovernanceWithdrawal,
         InvalidGuardianSetUpgrade,
     },
+    scheme_policy::check_policy_accepts_only_secp256k1,
     types::{
         GovernancePayloadGuardianSetChange,
         GovernancePayloadSetMessageFee,
@@ -40,7 +42,7 @@ use crate::{
 };
 
 /// Fail if the emitter is not the known governance key, or the emitting chain is not Solana.
-fn verify_governance<T>(vaa: &PayloadMessage<T>) -> Result<()>
+pub(crate) fn verify_governance<T>(vaa: &PayloadMessage<T>) -> Result<()>
 where
     T: DeserializePayload,
 {
@@ -98,6 +100,7 @@ pub fn upgrade_contract(
     _data: UpgradeContractData,
 ) -> Result<()> {
     verify_governance(&accs.vaa)?;
+    check_governance_vaa_from_account_list(ctx, accs.vaa.info().key)?;
     claim::consume(ctx, accs.payer.key, &mut accs.claim, &accs.vaa)?;
 
     let upgrade_ix = solana_loader_v3_interface::instruction::upgrade(
@@ -147,6 +150,8 @@ pub fn upgrade_guardian_set(
     _data: UpgradeGuardianSetData,
 ) -> Result<()> {
     verify_governance(&accs.vaa)?;
+    let verification_policy = check_governance_vaa_from_account_list(ctx, accs.vaa.info().key)?;
+    check_policy_accepts_only_secp256k1(&verification_policy)?;
     claim::consume(ctx, accs.payer.key, &mut accs.claim, &accs.vaa)?;
 
     // Enforce single increments when upgrading.
@@ -218,6 +223,7 @@ pub struct SetFeesData {}
 
 pub fn set_fees(ctx: &ExecutionContext, accs: &mut SetFees, _data: SetFeesData) -> Result<()> {
     verify_governance(&accs.vaa)?;
+    check_governance_vaa_from_account_list(ctx, accs.vaa.info().key)?;
     claim::consume(ctx, accs.payer.key, &mut accs.claim, &accs.vaa)?;
     accs.bridge.config.fee = accs.vaa.fee.as_u64();
     Ok(())
@@ -256,6 +262,7 @@ pub fn transfer_fees(
     _data: TransferFeesData,
 ) -> Result<()> {
     verify_governance(&accs.vaa)?;
+    check_governance_vaa_from_account_list(ctx, accs.vaa.info().key)?;
     claim::consume(ctx, accs.payer.key, &mut accs.claim, &accs.vaa)?;
 
     // Make sure the account loaded to receive funds is equal to the one the VAA requested.

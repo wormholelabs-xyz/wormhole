@@ -4,6 +4,11 @@ pub mod governance;
 pub mod initialize;
 pub mod post_message;
 pub mod post_vaa;
+pub mod post_vaa_with_scheme_accounts;
+pub mod scheme_account_loading;
+pub mod set_verification_policy;
+pub mod upgrade_guardian_set_v2;
+pub mod verify_scheme_signature;
 pub mod verify_signature;
 
 pub use close_posted_message::*;
@@ -12,6 +17,9 @@ pub use governance::*;
 pub use initialize::*;
 pub use post_message::*;
 pub use post_vaa::*;
+pub use set_verification_policy::*;
+pub use upgrade_guardian_set_v2::*;
+pub use verify_scheme_signature::*;
 pub use verify_signature::*;
 
 /// Retention window (in seconds) for closing `PostedMessage` / `PostedVAA`
