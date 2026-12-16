@@ -196,10 +196,12 @@ jobs:
 
           CORE_BRIDGE_MANIFEST="$(cargo metadata --format-version 1 --locked | grep -o '"manifest_path":"[^"]*/solana/bridge/program/Cargo.toml"' | sort -u | cut -d'"' -f4)"
           [ -n "${CORE_BRIDGE_MANIFEST}" ]
+          TOKEN_BRIDGE_MANIFEST="$(cargo metadata --format-version 1 --locked | grep -o '"manifest_path":"[^"]*/solana/modules/token_bridge/program/Cargo.toml"' | sort -u | cut -d'"' -f4)"
+          [ -n "${TOKEN_BRIDGE_MANIFEST}" ]
 
           BPF_PACKAGES=(
             "${CORE_BRIDGE_MANIFEST}"
-            modules/token_bridge/program/Cargo.toml
+            "${TOKEN_BRIDGE_MANIFEST}"
             modules/nft_bridge/program/Cargo.toml
           )
           for p in "${BPF_PACKAGES[@]}"; do
@@ -423,7 +425,7 @@ jobs:
             args: "--workspace"
             test_args: "--lib" # Skip doctests; anchor interfaces lack solana_program dependency
           # Token Metadata parser for SVM token bridge
-          - path: solana/modules/token_bridge/token_metadata_parser/Cargo.toml
+          - path: svm/wormhole-token-bridge-program/token_metadata_parser/Cargo.toml
             args: "--workspace"
             test_args: ""
     name: rust-lint-and-tests (${{ matrix.manifest.path }})

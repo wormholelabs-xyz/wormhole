@@ -4267,32 +4267,27 @@ checksum = "cda74da7e1a664f795bb1f8a87ec406fb89a02522cf6e50620d016add6dbbf5c"
 [[package]]
 name = "token-bridge"
 version = "0.1.0"
+source = "git+https://github.com/wormhole-foundation/wormhole?rev=6c77a63b2cbc16b645f5a4398df3299392755b1f#6c77a63b2cbc16b645f5a4398df3299392755b1f"
 dependencies = [
  "borsh",
  "bstr",
  "byteorder",
- "hex",
- "hex-literal",
- "libsecp256k1",
  "mpl-token-metadata",
  "primitive-types",
- "rand 0.7.3",
  "rocksalt",
  "serde",
  "sha3 0.9.1",
  "solana-program",
- "solana-program-test",
- "solana-sdk",
  "solitaire",
  "spl-token",
  "token-metadata-parser",
- "wasm-bindgen",
  "wormhole-bridge-solana",
 ]
 
 [[package]]
 name = "token-metadata-parser"
 version = "0.1.0"
+source = "git+https://github.com/wormhole-foundation/wormhole?rev=6c77a63b2cbc16b645f5a4398df3299392755b1f#6c77a63b2cbc16b645f5a4398df3299392755b1f"
 
 [[package]]
 name = "token_bridge_client"
