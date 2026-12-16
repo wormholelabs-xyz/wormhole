@@ -2305,8 +2305,9 @@ makes it a `guardianGovernance` host.
    - The `CoreState` reference on each publish adds the `guardianGovernance` and
      `feeCustody` participants to the publish informee set. The
      throughput and liveness cost of this is not sized yet.
-   - The message fee stays 0 until each NTT path has a fee payer that is not
-     `guardianGovernance` (`docs/canton_guardian_operations.md` §7.8).
+   - Each NTT path has a fee payer that is not `guardianGovernance`
+     (`docs/canton_guardian_operations.md` §7.8). The message fee stays 0
+     until the clients of each path can pay it.
    - A receiver-preapproval transfer (`TransferPreapproval`) gives no custody
      authority at charge time. It needs Token Standard V2.
    - Token Standard V2 (CIP-0112) support when it reaches mainnet
