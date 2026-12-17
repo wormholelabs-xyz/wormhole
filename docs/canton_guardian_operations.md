@@ -1504,7 +1504,9 @@ Request rules:
 - Each upstream request reads as `gg` only: transactions in the ledger-effects shape, with record labels (`verbose`), without created event blobs.
 - Each upstream request reads only the events of the `Emitter`, `CoreState` and `NttManager` templates (Section 7.13.3). The template filter of the client body has no effect.
 - A client body that reads as another party, as two parties or as any party gives 403. The clients send `gg`, so a 403 shows a client misconfiguration.
-- A body with an unknown field, a body above 64 KiB, a range without `endInclusive` or a query parameter other than `limit` and `stream_idle_timeout_ms` gives 400.
+- A body with an unknown field, a body above 64 KiB, a range without `endInclusive`, a range with `endInclusive` below `beginExclusive` or a query parameter other than `limit` and `stream_idle_timeout_ms` gives 400.
+- A range with `endInclusive` equal to `beginExclusive` is valid. The participant answers `[]` (LocalNet, 2026-12-17). An indexer at the ledger end sends this range.
+- `stream_idle_timeout_ms` is 1 to half of `--upstreamTimeout` in milliseconds (5000 with the default). A higher value gives 400. The participant answers an idle read only after this wait, so a wait near `--upstreamTimeout` would always give 504.
 - `limit` is 1 to `--maxPageLimit`. A request without `limit` gets `--maxPageLimit`. Thus the list limit of the participant does not set the page size, also on a participant with the 100 000 limit of the NTT disclosure service.
 - The proxy returns each participant answer unchanged: the status, a JSON or text content type and the body.
 - Exception: a participant 401, 403 or redirect gives 502. These answers show a fault of the proxy configuration, not of the client request.
@@ -1540,21 +1542,23 @@ If you need token authentication of the clients, configure it on the edge proxy.
 | `--cantonJSONAPICAFile` | Optional. PEM CA bundle of the participant server certificate. It replaces the system roots. |
 | `--cantonJSONAPIClientCertFile`, `--cantonJSONAPIClientKeyFile` | Optional. PEM client certificate and key for mutual TLS. Give both or none. |
 | `--cantonReadAsParty` | Mandatory. The `gg` party ID. |
-| `--cantonAuthTokenURL`, `--cantonAuthClientID`, `--cantonAuthAudience` | OAuth2 client credentials of the proxy ledger user, as for the watcher (Section 8). Put the secret in the `GUARDIAND_CANTONAUTHCLIENTSECRET` environment variable. |
+| `--cantonAuthTokenURL`, `--cantonAuthClientID`, `--cantonAuthAudience` | OAuth2 client credentials of the proxy ledger user, as for the watcher (Section 8). Put the secret in the `GUARDIAND_CANTONAUTHCLIENTSECRET` environment variable. The proxy keeps a token until the token expires or the participant refuses it. After a refused token, it requests a new token at most one time each minute. |
 | `--listenAddress` | HTTP listen address. The default is `127.0.0.1:7601`. |
 | `--behindEdgeProxy` | Admit a `--listenAddress` that is not loopback. |
 | `--statusAddr` | Listen address of `/metrics`. The default is `127.0.0.1:6062`. An empty value disables it. |
-| `--clientAllowlist` | Mandatory. Comma-separated CIDR prefixes or addresses of the indexer clients. |
-| `--trustedProxies` | Comma-separated CIDR prefixes or addresses of the edge proxies. |
+| `--clientAllowlist` | Mandatory. Comma-separated CIDR prefixes or addresses of the indexer clients. The proxy reads an IPv4-mapped entry (`::ffff:203.0.113.0/124`) as its IPv4 form (`203.0.113.0/28`). |
+| `--trustedProxies` | Comma-separated CIDR prefixes or addresses of the edge proxies. The proxy reads an IPv4-mapped entry as for `--clientAllowlist`. |
 | `--maxPageLimit` | Largest `limit` of one `POST /v2/updates`, 1 to 1000. The default is 200. |
 | `--rateLimitPerMinute` | Requests per minute of each client address, 1 to 6000. The default is 120. The burst is 10 seconds of this rate. Above it, the answer is 429 with `Retry-After`. |
 | `--maxResponseBytes` | Largest participant answer, 1 MiB to 128 MiB. The default is 16 MiB. Above it, the answer is 502 `PROXY_RESPONSE_TOO_LARGE`. |
 | `--maxConcurrentRequests` | Upstream requests in progress, 1 to 64. The default is 8. Above it, the answer is 503 with `Retry-After: 1`. The buffered answers use up to this count times `--maxResponseBytes`. |
-| `--upstreamTimeout` | Time limit of one upstream request, 1 second to 1 minute. The default is 10 seconds. Above it, the answer is 504. |
+| `--upstreamTimeout` | Time limit of one upstream request, 1 second to 1 minute. The default is 10 seconds. Above it, the answer is 504. The wait for an OAuth2 token is a part of this time: a token endpoint that does not answer also gives 504. |
 | `--logLevel` | Log level of zap. The default is `info`. |
 
 The command refuses to start if a flag is not valid.
 It writes one log line for each request: the request ID, the method, the path, the status, the duration and the client address.
+The logger does not sample these lines. A request to a path that the proxy does not serve also has its client address.
+If the `X-Forwarded-For` header of an edge proxy is malformed, the line holds the address of that edge proxy.
 A log line never holds a token or a body.
 
 #### 7.13.3 Template filter
@@ -1572,7 +1576,7 @@ LocalNet rehearsal on 2026-12-15 (core 0.15.0, NTT 0.14.0), with the filter and 
 - Without the filter, the answers also held Amulet transfers, preapprovals and coin creates.
 
 `canton/localnet/indexer_proxy_check.sh` runs the proxy against LocalNet and checks these results again (`canton/localnet/README.md`, "Indexer proxy check").
-All its checks passed on 2026-12-16.
+All its checks passed on 2026-12-17.
 
 #### 7.13.4 Offset checkpoints
 
@@ -1612,6 +1616,7 @@ Tell the indexer operator. **Open item** (Section 10.2).
 | `wormhole_canton_indexer_proxy_upstream_request_duration_seconds` | The 99th percentile nears `--upstreamTimeout`. |
 
 `GET /healthz` gives 200 when the participant answers a ledger end read. It reads the ledger end at most once each 2 seconds.
+Each read has a time limit of 3 seconds, which includes the wait for an OAuth2 token.
 It has no client policy and gives no ledger data. Use it for the health check of the edge.
 
 ## 8. Watcher configuration
