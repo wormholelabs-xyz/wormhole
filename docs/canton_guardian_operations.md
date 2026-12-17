@@ -570,7 +570,7 @@ Do not set the retiring flags (Section 8) in this procedure.
 
 The coordinator announces the time of step 10 and the maximum canary time.
 The maximum canary time starts at step 5.
-It must be shorter than the pruning retention of each guardian participant.
+Guardian participants do not prune (Section 8.1), so the updates of the canary time stay readable.
 Example: a maximum canary time of 72 hours.
 
 Do these steps on your guardian:
@@ -610,8 +610,7 @@ These messages get VAAs only after step 16.
 The two-id window removes this outage (Section 10.1).
 
 Step 16 reads each update from your participant.
-Participant pruning removes old updates, and then the reobservation request fails.
-Make sure that the retention of your participant is longer than the time from step 2 to step 16.
+Your participant does not prune (Section 8.1), so each update from step 2 to step 16 stays readable.
 
 After the unvet, contracts that the old version created work under the new version.
 A LocalNet rehearsal of a non-breaking upgrade shows this for `CoreState` and `Emitter`.
@@ -1513,8 +1512,8 @@ Request rules:
 - An unknown update ID and an update that `gg` does not see give the same answer: 404 `UPDATE_NOT_FOUND` (LocalNet).
 - The error bodies of the proxy have the fields `code`, `cause` and `correlationId`. The codes start with `PROXY_`. `correlationId` is equal to the `X-Request-Id` header and to the `requestId` of the log line.
 
-The proxy serves only the history that your participant keeps: 96 hours (Section 8.1).
-An offset or an update ID before the pruned offset gives the participant error.
+The proxy serves the full history of your participant, because guardian participants do not prune (Section 8.1).
+If a participant pruned a range anyway, an offset or an update ID in that range gives the participant error.
 
 #### 7.13.1 Ledger user and placement
 
@@ -1598,7 +1597,7 @@ Tell the indexer operator. **Open item** (Section 10.2).
 3. The `gg` party ID.
 4. The approved core package IDs (`node/pkg/cantonclient/approved_core_packages.json`), and notice before each package change (Section 6.7).
 5. The participant ID, and notice before a move to another participant. The new participant has other offsets.
-6. The retention: 96 hours.
+6. The retention: no pruning (Section 8.1).
 7. The Canton version, and notice before each upgrade.
 8. `--maxPageLimit`.
 9. The template filter: only `Emitter`, `CoreState` and `NttManager` events (Section 7.13.3).
@@ -1708,9 +1707,11 @@ The row of your own guardian does not count.
 A request in the first seconds after a restart can reach only the bootstrap peer.
 Then the other guardians observe the message again only at the processor resubmission, after 5 minutes.
 
-Participant pruning removes old updates. A reobservation of a pruned update fails.
-Keep updates for 96 hours. On the Splice validator chart, set `participantPruningSchedule.retention` to `96h`.
-The reobservation period, the maximum canary time of Section 6.7 (example: 72 hours) and the history of the indexer proxy (Section 7.13) are all shorter than this retention.
+Do not prune your participant.
+Reobservation, the canary window of Section 6.7 and the indexer proxy (Section 7.13) read old updates.
+A participant cannot read a pruned update again, so a message in a pruned range can lose its VAA for good.
+On the Splice validator chart, do not set `participantPruningSchedule`.
+Plan the participant database for the full ledger history.
 
 The watcher keeps its stream resume cursor in memory only.
 After a `guardiand` restart, the watcher starts at the ledger end.
@@ -2006,7 +2007,7 @@ Use the one-id procedure, and do not set the retiring flags, unless all guardian
 | Rehearsals with the current `wormhole-core` version | 7.5 |
 | Mapping from the 32-byte `recipient` to a Canton party | 7.6 |
 | Procedure for a participant key or OAuth2 client secret compromise | 7.7 |
-| Reobservation period, shorter than the 96-hour retention | 8.1 |
+| Reobservation of any past update: no participant pruning | 8.1 |
 | Cursor of the indexer without offset checkpoints in bounded reads | 7.13.4 |
 | Alert values for the traffic balance and the number of `gg` hosts | 8.3 |
 | Persistent offset for the watcher | 8.4 |
@@ -2032,7 +2033,7 @@ Use the one-id procedure, and do not set the retiring flags, unless all guardian
 | Custody of third-party token registries | NTT uses the dedicated party `nttCustody`. `gg` never owns a reserve. A vetted registry can move each holding of the shared custody pool (Section 10.1). |
 | Emitter address uniqueness | `gg` is the only signatory of `EmitterRegistry` and a signatory of each `Emitter` (Section 7.2). |
 | Operation with the operator participant offline | Each Wormhole function runs with the operator participant disconnected. LocalNet, `gg_operator_independence.sh` (Section 7.10). |
-| Participant pruning retention | 96 hours, above the 72-hour canary example (Section 8.1). |
+| Participant pruning | None. Each guardian participant keeps its full history (Section 8.1). |
 | Read access of an indexer without a `gg` host | A guardian runs the indexer proxy (Section 7.13). |
 | Client authentication of the indexer proxy | Address allowlist in the proxy. Token checks, if necessary, on the edge proxy, not in `guardiand` (Section 7.13.1). |
 | Template filter of the indexer proxy | Always `Emitter`, `CoreState` and `NttManager`. No flag (Section 7.13.3). |
