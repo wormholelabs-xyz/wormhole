@@ -82,8 +82,8 @@ the_offer() {
   offers="$(gg_contracts "$GENESIS_OFFER_TEMPLATE")"
   offer="$(jq -ec 'if length == 1 then .[0] else error("found \(length)") end' <<<"$offers")" ||
     die "your participant does not show exactly one WormholeGenesisOffer for guardianGovernance"
-  [[ "$(jq -r '.templateId | split(":")[0]' <<<"$offer")" == "$(allowlist_package_id wormhole-genesis)" ]] ||
-    die "the offer is of the package $(jq -r .templateId <<<"$offer"), not of the allowlist wormhole-genesis"
+  [[ "$(jq -r '.templateId | split(":")[0]' <<<"$offer")" == "$(allowlist_package_id wormhole-core-genesis)" ]] ||
+    die "the offer is of the package $(jq -r .templateId <<<"$offer"), not of the allowlist wormhole-core-genesis"
   check_offer_carries_parameters "$offer" "$1"
   printf '%s\n' "$offer"
 }
@@ -282,7 +282,7 @@ case "$step" in
     echo "NttGovernance rootIdentity: $root_identity"
     echo "  Compare it with the other guardians. You need it for each later NTT registration request."
     [[ -x "$EMITTER_ID_SCAN" ]] || die "$EMITTER_ID_SCAN is missing"
-    scan_summary="$(EXPECT_ACTIVE_REGISTRIES=1 EXPECTED_CORE_PACKAGE_ID="$(allowlist_package_id wormhole-core)" \
+    scan_summary="$(EXPECT_ACTIVE_REGISTRIES=1 EXPECTED_CORE_PACKAGE_ID="$(allowlist_package_id wormhole-core-bridge)" \
       "$EMITTER_ID_SCAN" "$PARTICIPANT_JSON_API_URL" "$(token_file watcher)" "$GG_PARTY" 0)" || die "the emitter id scan failed"
     [[ "$(jq -r .firstId <<<"$scan_summary")" == "0" ]] || die "the emitter id scan gives firstId $(jq -r .firstId <<<"$scan_summary"), expected 0"
     echo "PASS: the emitter id scan from offset 0 passes with firstId 0"

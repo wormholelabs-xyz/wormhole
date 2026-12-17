@@ -78,7 +78,7 @@ Do not run the party setup, the vetting or the genesis in a synchronizer upgrade
 | 12 | You | `./genesis.sh sign <parameters.json> <request.json>` | `genesis-response.json`: your owner signature. Send it before the execution time. |
 | 13 | Coordinator | `./genesis_coordinator.sh execute <request.json> <response.json>...` | Genesis is committed. Needs `k` responses or more, from any of the guardians. |
 | 14 | You | `./genesis.sh verify <parameters.json>` | The eight bridge root contracts, the `rootIdentity` record and the emitter id scan. |
-| 15 | You | `./vet_packages.sh unvet-genesis` | `wormhole-genesis` is not vetted any more. |
+| 15 | You | `./vet_packages.sh unvet-genesis` | `wormhole-core-genesis` is not vetted any more. |
 | 16 | You | `./watcher_user.sh flags` | The `guardiand` flags of the Canton watcher for your participant. |
 
 Before step 10 the coordinator also runs `genesis_coordinator.sh offer` and `genesis_coordinator.sh rights`.

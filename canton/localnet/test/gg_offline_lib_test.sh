@@ -177,7 +177,7 @@ for relay_case in "${RELAY_GOVERNANCE_CASES[@]}"; do
   expected_stdout="-"
   if [[ "$expected_status" == 0 ]]; then
     expected_stdout="$(jq -cn --arg cid "$core_state_cid" --arg submitter "$submitter" --arg vaa "$vaa_hex" --arg node "$governance_node_cid" \
-      '{ExerciseCommand: {templateId: "#wormhole-core:Wormhole.Core.State:CoreState", contractId: $cid, choice: "SubmitGovernanceVAA",
+      '{ExerciseCommand: {templateId: "#wormhole-core-bridge:Wormhole.Core.State:CoreState", contractId: $cid, choice: "SubmitGovernanceVAA",
         choiceArgument: {submitter: $submitter, encodedVAA: {tag: "EncodedVaa", value: $vaa}, governanceReplayNodeCid: $node}}}')"
   fi
   check_case "relay_governance_vaa_command: $case_name" "$expected_status" "$expected_stdout" "$stderr_fragment" \
@@ -275,7 +275,7 @@ for attach_case in "${ATTACH_GUARDIAN_PUBLIC_KEYS_CASES[@]}"; do
   if [[ "$expected_status" == 0 ]]; then
     expected_stdout="$(jq -cn --arg cid "$core_state_cid" --arg submitter "$submitter" --arg index "$guardian_set_index" \
       --argjson keys "$public_keys" \
-      '{ExerciseCommand: {templateId: "#wormhole-core:Wormhole.Core.State:CoreState", contractId: $cid, choice: "AttachGuardianPublicKeys",
+      '{ExerciseCommand: {templateId: "#wormhole-core-bridge:Wormhole.Core.State:CoreState", contractId: $cid, choice: "AttachGuardianPublicKeys",
         choiceArgument: {submitter: $submitter, targetGuardianSetIndex: $index,
           guardianPublicKeys: [$keys[] | {tag: "GuardianPublicKey", value: .}]}}}')"
   fi

@@ -28,7 +28,7 @@ printf 'unused-token\n' > "$work_dir/token"
 
 # emitter_event <contract-id> <owner> <emitter-id> [<guardian-governance>] [<package-name>]: a CreatedEvent of a 0.9.0 Emitter.
 emitter_event() {
-  jq -nc --arg cid "$1" --arg owner "$2" --arg id "$3" --arg gg "${4:-$GG}" --arg packageName "${5:-wormhole-core}" \
+  jq -nc --arg cid "$1" --arg owner "$2" --arg id "$3" --arg gg "${4:-$GG}" --arg packageName "${5:-wormhole-core-bridge}" \
     --arg template "$CORE_V8:Wormhole.Core.State:Emitter" \
     '{CreatedEvent: {contractId: $cid, templateId: $template, packageName: $packageName,
       createArgument: {guardianGovernance: $gg, owner: $owner, emitterId: $id, sequence: "0"}}}'
@@ -37,7 +37,7 @@ emitter_event() {
 # emitter_event_with_operator <contract-id> <owner> <emitter-id>: a CreatedEvent of a 0.8.x Emitter.
 emitter_event_with_operator() {
   jq -nc --arg cid "$1" --arg owner "$2" --arg id "$3" --arg gg "$GG" --arg template "$CORE_V7:Wormhole.Core.State:Emitter" \
-    '{CreatedEvent: {contractId: $cid, templateId: $template, packageName: "wormhole-core",
+    '{CreatedEvent: {contractId: $cid, templateId: $template, packageName: "wormhole-core-bridge",
       createArgument: {operator: "Operator::1220ab", guardianGovernance: $gg, owner: $owner, emitterId: $id, sequence: "0"}}}'
 }
 
@@ -45,7 +45,7 @@ emitter_event_with_operator() {
 registry_event() {
   jq -nc --arg cid "$1" --arg next "$2" --arg gg "${3:-$GG}" --arg feeAdmin "$FEE_ADMIN" \
     --arg template "$CORE_V8:Wormhole.Core.State:EmitterRegistry" \
-    '{CreatedEvent: {contractId: $cid, templateId: $template, packageName: "wormhole-core",
+    '{CreatedEvent: {contractId: $cid, templateId: $template, packageName: "wormhole-core-bridge",
       createArgument: {guardianGovernance: $gg, onboardingFeeAdmin: $feeAdmin, registrationFee: "0", nextId: $next}}}'
 }
 
@@ -53,7 +53,7 @@ registry_event() {
 vetted_package() {
   jq -nc --arg packageId "$1" --arg packageName "$2" '{packageId: $packageId, packageName: $packageName, packageVersion: "0.0.0"}'
 }
-only_core_v8_vetted="[$(vetted_package "$CORE_V8" wormhole-core)]"
+only_core_v8_vetted="[$(vetted_package "$CORE_V8" wormhole-core-bridge)]"
 
 # write_fixture <name> <rights-json> <updates-json> <active-events-json> [<response-delay-seconds>] [<vetted-packages-json>]
 write_fixture() {
@@ -125,7 +125,7 @@ write_history_emitter_fixture emitter_id_above_max 9007199254740992
 write_history_emitter_fixture emitter_id_int64_max 9223372036854775807
 write_history_emitter_fixture emitter_id_leading_zero 01
 write_history_emitter_fixture emitter_id_negative -1
-emitter_lookalike_package="$(emitter_event lookalike "$OWNER_A" 50 "$GG" wormhole-core-lookalike)"
+emitter_lookalike_package="$(emitter_event lookalike "$OWNER_A" 50 "$GG" wormhole-core-bridge-lookalike)"
 write_fixture lookalike_package_ignored "$read_only_rights" \
   "$(jq -c --argjson extra "$(update_at 4 "$emitter_lookalike_package")" '. + [$extra]' <<< "$base_history")" \
   "[$emitter_a0_successor,$emitter_b1,$registry_next_2,$emitter_lookalike_package]"
@@ -137,12 +137,12 @@ write_fixture two_registries "$read_only_rights" "$base_history" \
   "[$emitter_a0_successor,$emitter_b1,$registry_next_2,$registry_next_2_second]"
 write_fixture slow_api "$read_only_rights" "$base_history" "[$emitter_a0_successor,$emitter_b1,$registry_next_2]" 3
 write_fixture core_v6_also_vetted "$read_only_rights" "$base_history" "[$emitter_a0_successor,$emitter_b1,$registry_next_2]" 0 \
-  "[$(vetted_package "$CORE_V8" wormhole-core),$(vetted_package "$CORE_V6" wormhole-core)]"
+  "[$(vetted_package "$CORE_V8" wormhole-core-bridge),$(vetted_package "$CORE_V6" wormhole-core-bridge)]"
 write_fixture core_v7_vetted "$read_only_rights" "$base_history" "[$emitter_a0_successor,$emitter_b1,$registry_next_2]" 0 \
-  "[$(vetted_package "$CORE_V7" wormhole-core)]"
+  "[$(vetted_package "$CORE_V7" wormhole-core-bridge)]"
 write_fixture core_not_vetted "$read_only_rights" "$base_history" "[$emitter_a0_successor,$emitter_b1,$registry_next_2]" 0 "[]"
 write_fixture core_test_package_vetted "$read_only_rights" "$base_history" "[$emitter_a0_successor,$emitter_b1,$registry_next_2]" 0 \
-  "[$(vetted_package "$CORE_V8" wormhole-core),$(vetted_package "$CORE_TEST_PACKAGE" wormhole-core-test)]"
+  "[$(vetted_package "$CORE_V8" wormhole-core-bridge),$(vetted_package "$CORE_TEST_PACKAGE" wormhole-core-bridge-test)]"
 write_fixture rogue_gg_ignored "$read_only_rights" \
   "$(jq -c --argjson extra "$(update_at 4 "$emitter_rogue_gg" "$registry_rogue_gg")" '. + [$extra]' <<< "$base_history")" \
   "[$emitter_a0_successor,$emitter_b1,$registry_next_2,$emitter_rogue_gg,$registry_rogue_gg]"
@@ -195,10 +195,10 @@ test_cases=(
   "baseline above maxEmitterId is refused|clean|200|3|9007199254740992|1|2|baseline"
   "look-alike package emitter is ignored|lookalike_package_ignored|200|0||1|0|\"firstId\":2"
   "a Ledger API response slower than the curl timeout fails|slow_api|200|0||1|1|timed out|1"
-  "an older wormhole-core vetted next to the expected one fails|core_v6_also_vetted|200|0||1|1|unexpected vetted wormhole-core"
-  "only an older wormhole-core vetted fails|core_v7_vetted|200|0||1|1|unexpected vetted wormhole-core"
-  "expected wormhole-core not vetted fails|core_not_vetted|200|0||1|1|is not vetted"
-  "a vetted wormhole-core-test package is ignored|core_test_package_vetted|200|0||1|0|\"firstId\":2"
+  "an older wormhole-core-bridge vetted next to the expected one fails|core_v6_also_vetted|200|0||1|1|unexpected vetted wormhole-core-bridge"
+  "only an older wormhole-core-bridge vetted fails|core_v7_vetted|200|0||1|1|unexpected vetted wormhole-core-bridge"
+  "expected wormhole-core-bridge not vetted fails|core_not_vetted|200|0||1|1|is not vetted"
+  "a vetted wormhole-core-bridge-test package is ignored|core_test_package_vetted|200|0||1|0|\"firstId\":2"
   "EXPECTED_CORE_PACKAGE_ID is required|clean|200|0||1|2|EXPECTED_CORE_PACKAGE_ID||unset"
   "EXPECTED_CORE_PACKAGE_ID must be a package id|clean|200|0||1|2|EXPECTED_CORE_PACKAGE_ID||0b0b"
 )

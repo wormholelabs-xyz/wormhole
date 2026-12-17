@@ -101,10 +101,10 @@ func checkFiltersTheDisclosedCoreTemplates(t *testing.T, eventFormat *apiv2.Even
 	filters, found := eventFormat.GetFiltersByParty()[governanceParty]
 	require.True(t, found)
 	wantTemplates := []string{
-		"#wormhole-core:Wormhole.Core.State:CoreState",
-		"#wormhole-core:Wormhole.Core.State:EmitterRegistry",
-		"#wormhole-core:Wormhole.Core.State:ReplayRootRegistry",
-		"#wormhole-core:Wormhole.Core.Replay:GuardianGovernanceReplayNode",
+		"#wormhole-core-bridge:Wormhole.Core.State:CoreState",
+		"#wormhole-core-bridge:Wormhole.Core.State:EmitterRegistry",
+		"#wormhole-core-bridge:Wormhole.Core.State:ReplayRootRegistry",
+		"#wormhole-core-bridge:Wormhole.Core.Replay:GuardianGovernanceReplayNode",
 	}
 	gotTemplates := []string{}
 	for _, cumulativeFilter := range filters.GetCumulative() {
@@ -115,7 +115,7 @@ func checkFiltersTheDisclosedCoreTemplates(t *testing.T, eventFormat *apiv2.Even
 		gotTemplates = append(gotTemplates, identifier.GetPackageId()+":"+identifier.GetModuleName()+":"+identifier.GetEntityName())
 	}
 	assert.Equal(t, wantTemplates, gotTemplates)
-	assert.NotContains(t, gotTemplates, "#wormhole-core:Wormhole.Core.Replay:ReplayNode")
+	assert.NotContains(t, gotTemplates, "#wormhole-core-bridge:Wormhole.Core.Replay:ReplayNode")
 }
 
 func TestReadActiveCoreContractsReturnsEveryEntry(t *testing.T) {
@@ -396,9 +396,9 @@ func TestReadActiveCoreContractsKeepsCollectedGovernanceNodesAtTheEntryCeiling(t
 			}
 			assert.Empty(t, service.singletonStream.responses)
 			checkFiltersTemplates(t, service.requests[1].GetEventFormat(), []string{
-				"#wormhole-core:Wormhole.Core.State:CoreState",
-				"#wormhole-core:Wormhole.Core.State:EmitterRegistry",
-				"#wormhole-core:Wormhole.Core.State:ReplayRootRegistry",
+				"#wormhole-core-bridge:Wormhole.Core.State:CoreState",
+				"#wormhole-core-bridge:Wormhole.Core.State:EmitterRegistry",
+				"#wormhole-core-bridge:Wormhole.Core.State:ReplayRootRegistry",
 			})
 		})
 	}

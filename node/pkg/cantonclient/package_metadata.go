@@ -6,12 +6,12 @@ import (
 )
 
 // CorePackageName is the Daml package name of the core bridge.
-const CorePackageName = "wormhole-core"
+const CorePackageName = "wormhole-core-bridge"
 
 // corePackageVersionPattern is MAJOR.MINOR.PATCH, each part at most 9 digits without leading zeros.
 var corePackageVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
 
-// CorePackageVersion is a wormhole-core package version; the zero value, "not configured", is for unsafe dev mode only.
+// CorePackageVersion is a wormhole-core-bridge package version; the zero value, "not configured", is for unsafe dev mode only.
 type CorePackageVersion struct {
 	versionText string
 }

@@ -33,7 +33,7 @@ func TestBuiltCoreDARMatchesThePins(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(inspectJSON, &inspected))
 	require.Len(t, inspected.MainPackageID, 64)
-	t.Logf("built wormhole-core %s main package id %s", coreVersion, inspected.MainPackageID)
+	t.Logf("built wormhole-core-bridge %s main package id %s", coreVersion, inspected.MainPackageID)
 
 	require.NoError(t, checkRepositoryCorePackagePins(t, cantonDir, inspected.MainPackageID))
 }

@@ -96,9 +96,9 @@ func TestParsePinnedDamlSDKVersion(t *testing.T) {
 		wantVersion string
 		wantErr     string
 	}{
-		{name: "one pin", damlYAML: "sdk-version: 3.7.3\nname: wormhole-core\n", wantVersion: "3.7.3"},
+		{name: "one pin", damlYAML: "sdk-version: 3.7.3\nname: wormhole-core-bridge\n", wantVersion: "3.7.3"},
 		{name: "pin with trailing spaces", damlYAML: "sdk-version: 3.7.3  \n", wantVersion: "3.7.3"},
-		{name: "no pin", damlYAML: "name: wormhole-core\n", wantErr: "0 sdk-version lines"},
+		{name: "no pin", damlYAML: "name: wormhole-core-bridge\n", wantErr: "0 sdk-version lines"},
 		{name: "two pins", damlYAML: "sdk-version: 3.7.3\nsdk-version: 3.7.4\n", wantErr: "2 sdk-version lines"},
 		{name: "commented pin is ignored", damlYAML: "# sdk-version: 3.7.4\n", wantErr: "0 sdk-version lines"},
 		{name: "empty pin", damlYAML: "sdk-version:\n", wantErr: "not MAJOR.MINOR.PATCH"},

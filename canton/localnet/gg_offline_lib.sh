@@ -2,15 +2,15 @@
 # source this file; do not run it. Needs bash and jq.
 # shellcheck shell=bash
 
-readonly CORE_STATE_TEMPLATE="#wormhole-core:Wormhole.Core.State:CoreState"
+readonly CORE_STATE_TEMPLATE="#wormhole-core-bridge:Wormhole.Core.State:CoreState"
 # shellcheck disable=SC2034 # used by the scripts that source this file
-readonly EMITTER_REGISTRY_TEMPLATE="#wormhole-core:Wormhole.Core.State:EmitterRegistry"
+readonly EMITTER_REGISTRY_TEMPLATE="#wormhole-core-bridge:Wormhole.Core.State:EmitterRegistry"
 # shellcheck disable=SC2034
-readonly REPLAY_ROOT_REGISTRY_TEMPLATE="#wormhole-core:Wormhole.Core.State:ReplayRootRegistry"
+readonly REPLAY_ROOT_REGISTRY_TEMPLATE="#wormhole-core-bridge:Wormhole.Core.State:ReplayRootRegistry"
 # shellcheck disable=SC2034
-readonly EMITTER_TEMPLATE="#wormhole-core:Wormhole.Core.State:Emitter"
+readonly EMITTER_TEMPLATE="#wormhole-core-bridge:Wormhole.Core.State:Emitter"
 # shellcheck disable=SC2034
-readonly GENESIS_OFFER_TEMPLATE="#wormhole-genesis:Wormhole.Genesis:WormholeGenesisOffer"
+readonly GENESIS_OFFER_TEMPLATE="#wormhole-core-genesis:Wormhole.Genesis:WormholeGenesisOffer"
 # Governance emitter of the devnet guardian set (sdk/vaa GovernanceChain and GovernanceEmitter).
 readonly GOVERNANCE_CHAIN_ID="1"
 readonly GOVERNANCE_CONTRACT="0000000000000000000000000000000000000000000000000000000000000004"
@@ -28,7 +28,7 @@ readonly FEE_ALLOCATION_SETTLE_WINDOW_SECONDS=7200
 # Integrator replay tries (consumer /= guardianGovernance).
 # shellcheck disable=SC2034
 readonly REPLAY_NODE_TEMPLATE_SUFFIX=":Wormhole.Core.Replay:ReplayNode"
-# The claimed-roots tree, the core and NTT governance tries and the NTT manager tries (wormhole-core 0.15.0).
+# The claimed-roots tree, the core and NTT governance tries and the NTT manager tries (wormhole-core-bridge 0.15.0).
 # shellcheck disable=SC2034
 readonly GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE_SUFFIX=":Wormhole.Core.Replay:GuardianGovernanceReplayNode"
 # Wormhole.Core.Replay.claimedRootsNamespace: the namespace of the gg claimed-roots tree.
@@ -67,7 +67,7 @@ exercise_command() {
 # first_genesis_parameters <guardian-governance> <fee-custody> <ntt-custody> <onboarding-fee-admin>
 # <fee-instrument-admin> <fee-instrument-id> <guardian-set-index> <guardians: address:public-key, comma-separated>
 # Genesis requires each guardian public key. The core checks that each key derives its address.
-# The GenesisParameters JSON (wormhole-genesis 0.6.0 and later) of a first genesis: message fee 0, onboarding fees at the core
+# The GenesisParameters JSON (wormhole-core-genesis 0.6.0 and later) of a first genesis: message fee 0, onboarding fees at the core
 # floor of 1, id floors 0. The JSON API returns a None field as null when a later field follows it:
 # messageFeeGovernanceTimestampSeconds is null.
 first_genesis_parameters() {

@@ -1,7 +1,7 @@
 //go:build integration
 
 // Upgrade window (canton/README.md section 7.5, proposal U3): a watcher with a
-// current and a retiring wormhole-core package id emits publishes executed
+// current and a retiring wormhole-core-bridge package id emits publishes executed
 // under either version while the retiring deadline is in the future, including
 // a current-core publish on an emitter the retiring core created and a
 // retiring-core publish on the emitter the current core wrote last, and drops
@@ -38,7 +38,7 @@ import (
 const (
 	upgradeWindowNonce      = uint32(43)
 	upgradeWindowPayloadHex = "55667788"
-	currentTestPackageName  = "wormhole-core-test-upgrade-window"
+	currentTestPackageName  = "wormhole-core-bridge-test-upgrade-window"
 )
 
 // upgradeWindowPublishInput is the input of Test.WatcherUpgradeWindow:integrationUpgradeWindowPublish.
@@ -87,7 +87,7 @@ func nextPatchVersion(t *testing.T, version string) string {
 	return versionParts[0] + "." + versionParts[1] + "." + strconv.FormatUint(patch+1, 10)
 }
 
-// buildCurrentCoreVersion builds an upgrade-compatible copy of wormhole-core with
+// buildCurrentCoreVersion builds an upgrade-compatible copy of wormhole-core-bridge with
 // a higher version, and a copy of the test package against it. It returns the
 // current core DAR and the current test DAR.
 func buildCurrentCoreVersion(t *testing.T, dpm, cantonDir string) (retiringCoreVersion, currentCoreVersion, currentCoreDar, currentTestDar string) {
@@ -109,7 +109,7 @@ func buildCurrentCoreVersion(t *testing.T, dpm, cantonDir string) (retiringCoreV
 
 	nextTestDir := filepath.Join(t.TempDir(), "test")
 	copyDamlProject(t, filepath.Join(cantonDir, "test"), nextTestDir, func(damlYAML string) string {
-		damlYAML = replaceExactlyOnce(t, damlYAML, regexp.MustCompile(`(?m)^name: wormhole-core-test$`), "name: "+currentTestPackageName)
+		damlYAML = replaceExactlyOnce(t, damlYAML, regexp.MustCompile(`(?m)^name: wormhole-core-bridge-test$`), "name: "+currentTestPackageName)
 		damlYAML = replaceExactlyOnce(t, damlYAML, regexp.MustCompile(`(?m)^  - \.\./core/\.daml/dist/\S+\.dar$`), "  - "+currentCoreDar)
 		return strings.ReplaceAll(damlYAML, "../dars/", vendoredDarsDir)
 	})
@@ -154,7 +154,7 @@ func TestCantonWatcherUpgradeWindow(t *testing.T) {
 	retiringCorePackageID := readDarMainPackageID(t, dpm, coreDarPath(t, cantonDir))
 	retiringCoreVersion, currentCoreVersion, currentCoreDar, currentTestDar := buildCurrentCoreVersion(t, dpm, cantonDir)
 	currentCorePackageID := readDarMainPackageID(t, dpm, currentCoreDar)
-	lookalikeDar := filepath.Join(cantonDir, "test-lookalike", ".daml", "dist", "wormhole-core-lookalike-0.1.0.dar")
+	lookalikeDar := filepath.Join(cantonDir, "test-lookalike", ".daml", "dist", "wormhole-core-bridge-lookalike-0.1.0.dar")
 	lookalikePackageID := readDarMainPackageID(t, dpm, lookalikeDar)
 	require.NotEqual(t, retiringCorePackageID, currentCorePackageID)
 	// The core built from this tree is the one guardiand approves.

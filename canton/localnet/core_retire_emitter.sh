@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Retire an Emitter with RetireEmitter (wormhole-core 0.14.0). A new local owner on sv registers an Emitter, publishes
+# Retire an Emitter with RetireEmitter (wormhole-core-bridge 0.14.0). A new local owner on sv registers an Emitter, publishes
 # one message and retires the Emitter. A publish on the retired cid fails. A second registration of the same owner
 # gets a new emitter id and a new address.
 # The "== N." lines of the output name the steps. README.md "Emitter retirement" describes them.
