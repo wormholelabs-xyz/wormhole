@@ -856,7 +856,7 @@ Thus the script also runs on a ledger that another tool made, for example the `l
    canton/localnet/indexer_proxy_check.sh run <guardianGovernance party ID> app-provider
    ```
 
-   The second argument is the validator that hosts the party: `app-provider` (the default), `sv` or `app-user`.
+   The second argument is the validator that hosts the party: `app-provider` (the default), `sv`, `app-user` or `guardian4`.
 
 2. Make sure that the last line of the output is `all checks passed`.
 
@@ -874,7 +874,7 @@ Thus the script also runs on a ledger that another tool made, for example the `l
 | T1 | `GET /v2/state/ledger-end` gives 200 and an offset at or after the offset of the participant. |
 | T2 | `GET /v2/parties/participant-id` gives the same ID two times, after a restart of the proxy, and from the participant. |
 | T3 | Pages of `POST /v2/updates` from offset 0 to the ledger end find an `Emitter` `PublishMessage` with labelled fields. |
-| T4 | A range after the last Wormhole transaction has no transaction. The row records the number of `OffsetCheckpoint` items (Section 7.13.4 of the operations guide). |
+| T4 | A range after the last Wormhole transaction has no transaction. The row records the number of `OffsetCheckpoint` items (Section 7.13.4 of the operations guide). An empty range at the ledger end gives 200 and `[]`. |
 | T5 | `update-by-id` of the T3 update gives the same bytes as the participant answer to the request of the proxy. |
 | T6 | `update-by-id` of an unknown update ID gives 404. |
 | T7 | 8 paths outside the allowlist give 404. 3 wrong methods give 405. The proxy sends no upstream request for them. |

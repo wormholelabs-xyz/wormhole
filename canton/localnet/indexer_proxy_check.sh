@@ -8,7 +8,7 @@
 #         indexer proxy, runs the checks, and then stops the proxy and removes the container. Exits non-zero if a check
 #         fails.
 #   down  Stops the indexer proxy and removes the auth proxy container that an interrupted run left.
-# <validator> hosts <gg-party>: app-provider (the default), sv or app-user.
+# <validator> hosts <gg-party>: app-provider (the default), sv, app-user or guardian4.
 #
 # The script does not read $LOCALNET_STATE_DIR/gg-artifacts.json, so it also runs against a ledger that another tool
 # set up (for example the localnet-ui sandbox).
@@ -21,7 +21,8 @@
 # Checks (the acceptance tests of the requirements, section 7.13 of the operations guide):
 #   T1  ledger end                        T2  participant id: twice, and after a restart of the proxy
 #   T3  scan of (0, ledger end] finds an Emitter PublishMessage, with labelled fields
-#   T4  a range after the last Wormhole transaction has no transaction (records the OffsetCheckpoint count)
+#   T4  a range after the last Wormhole transaction has no transaction (records the OffsetCheckpoint count); an empty
+#       range gives []
 #   T5  update-by-id of the T3 update: the same bytes as the participant answer for the proxy request
 #   T6  update-by-id of an unknown id gives 404
 #   T7  paths and methods outside the allowlist give 404 or 405, and the proxy sends no upstream request for them
@@ -72,7 +73,6 @@ readonly NOT_LOOPBACK_PORT=7684
 readonly PROXY_URL="http://127.0.0.1:$PROXY_PORT"
 readonly STATUS_URL="http://127.0.0.1:$STATUS_PORT"
 readonly UPSTREAM_URL="http://127.0.0.1:$AUTH_PROXY_PORT"
-readonly PARTICIPANT_HOST="canton"
 readonly PARTICIPANT_JSON_API_CONTAINER_PORT_SUFFIX=975
 # The defaults of node/pkg/cantonindexerproxy.
 readonly MAX_PAGE_LIMIT=200
@@ -196,11 +196,22 @@ ensure_ledger_user() {
   echo "ledger user $LEDGER_USER on $validator_name: CanReadAs $gg_party only"
 }
 
+# participant_json_api_target_of <validator>: host:port of the JSON Ledger API on the localnet network. guardian4 runs
+# in its own container (guardian4.sh); the other participants run in the canton container.
+participant_json_api_target_of() {
+  local json_api_port
+  json_api_port="$(validator_port_prefix "$1")$PARTICIPANT_JSON_API_CONTAINER_PORT_SUFFIX" || return 1
+  case "$1" in
+    guardian4) echo "guardian4:$json_api_port" ;;
+    *) echo "canton:$json_api_port" ;;
+  esac
+}
+
 # start_auth_proxy <validator>: nginx on the localnet network that adds the JWT of LEDGER_USER to each JSON Ledger API
 # request, published on 127.0.0.1:AUTH_PROXY_PORT.
 start_auth_proxy() {
-  local validator_name="$1" reader_token waited_seconds json_api_port
-  json_api_port="$(validator_port_prefix "$validator_name")$PARTICIPANT_JSON_API_CONTAINER_PORT_SUFFIX"
+  local validator_name="$1" reader_token waited_seconds json_api_target
+  json_api_target="$(participant_json_api_target_of "$validator_name")"
   ! container_exists "$AUTH_PROXY_CONTAINER" || fail "$AUTH_PROXY_CONTAINER exists; run '$0 down' first"
   reader_token="$("$LOCALNET_SCRIPT_DIR/token.sh" "$LEDGER_USER")"
   (umask 077 && printf '%s\n' "$reader_token" > "$work_dir/reader.jwt")
@@ -209,7 +220,7 @@ server {
   listen $AUTH_PROXY_PORT;
   client_max_body_size 1m;
   location / {
-    proxy_pass http://$PARTICIPANT_HOST:$json_api_port;
+    proxy_pass http://$json_api_target;
     proxy_http_version 1.1;
     proxy_set_header Authorization "Bearer $reader_token";
     proxy_connect_timeout 5s;
@@ -223,7 +234,7 @@ EOF
     -p "$HOST_BIND_IP:$AUTH_PROXY_PORT:$AUTH_PROXY_PORT" -v "$AUTH_PROXY_CONFIG:/etc/nginx/conf.d/default.conf:ro" "$NGINX_IMAGE" > /dev/null
   for ((waited_seconds = 0; waited_seconds < AUTH_PROXY_READY_SECONDS; waited_seconds++)); do
     if curl_bounded -sSf -o /dev/null "$UPSTREAM_URL/v2/state/ledger-end" 2> /dev/null; then
-      echo "auth proxy $AUTH_PROXY_CONTAINER: $UPSTREAM_URL -> $PARTICIPANT_HOST:$json_api_port as $LEDGER_USER"
+      echo "auth proxy $AUTH_PROXY_CONTAINER: $UPSTREAM_URL -> $json_api_target as $LEDGER_USER"
       return 0
     fi
     sleep 1
@@ -312,8 +323,10 @@ scan_transactions() {
 }
 
 # first_update_id_with <jq-condition on a transaction>: the update id of the first scanned transaction that matches.
+# jq stops at the first match itself. A pipe into `head -n 1` ends jq with SIGPIPE when many transactions match, and
+# `set -o pipefail` then ends the script without a result.
 first_update_id_with() {
-  jq -r "select($1) | .updateId" "$run_dir/scan.jsonl" | head -n 1
+  jq -rn "first(inputs | select($1) | .updateId)" "$run_dir/scan.jsonl"
 }
 
 readonly JQ_EXERCISES='[.events[] | .ExercisedEvent // empty]'
@@ -386,6 +399,11 @@ run_checks() {
   else
     record T4 skip "no offset after the last Wormhole transaction ($last_offset)"
   fi
+  # An indexer at the ledger end sends an empty range. The participant answers [], and the proxy returns that answer.
+  write_updates_body "$work_dir/t4-empty-body.json" "$proxy_end" "$proxy_end"
+  http_status="$(call "$PROXY_URL" POST "/v2/updates?limit=$MAX_PAGE_LIMIT" "$run_dir/t4-empty-range.json" "$work_dir/t4-empty-body.json")"
+  expect T4 "empty range ($proxy_end, $proxy_end]: HTTP $http_status, no item" \
+    test "$http_status" == 200 -a "$(jq -c . "$run_dir/t4-empty-range.json" 2> /dev/null)" == "[]"
 
   # T5
   if [[ -n "$publish_update_id" ]]; then
