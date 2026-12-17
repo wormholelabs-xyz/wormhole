@@ -1505,12 +1505,12 @@ Request rules:
 - Each upstream request reads only the events of the `Emitter`, `CoreState` and `NttManager` templates (Section 7.13.3). The template filter of the client body has no effect.
 - A client body that reads as another party, as two parties or as any party gives 403. The clients send `gg`, so a 403 shows a client misconfiguration.
 - A body with an unknown field, a body above 64 KiB, a range without `endInclusive`, a range with `endInclusive` below `beginExclusive` or a query parameter other than `limit` and `stream_idle_timeout_ms` gives 400.
-- A range with `endInclusive` equal to `beginExclusive` is valid. The participant answers `[]` (LocalNet, 2026-12-17). An indexer at the ledger end sends this range.
+- A range with `endInclusive` equal to `beginExclusive` is valid. The participant answers `[]` (LocalNet). An indexer at the ledger end sends this range.
 - `stream_idle_timeout_ms` is 1 to half of `--upstreamTimeout` in milliseconds (5000 with the default). A higher value gives 400. The participant answers an idle read only after this wait, so a wait near `--upstreamTimeout` would always give 504.
 - `limit` is 1 to `--maxPageLimit`. A request without `limit` gets `--maxPageLimit`. Thus the list limit of the participant does not set the page size, also on a participant with the 100 000 limit of the NTT disclosure service.
 - The proxy returns each participant answer unchanged: the status, a JSON or text content type and the body.
 - Exception: a participant 401, 403 or redirect gives 502. These answers show a fault of the proxy configuration, not of the client request.
-- An unknown update ID and an update that `gg` does not see give the same answer: 404 `UPDATE_NOT_FOUND` (LocalNet, 2026-12-15).
+- An unknown update ID and an update that `gg` does not see give the same answer: 404 `UPDATE_NOT_FOUND` (LocalNet).
 - The error bodies of the proxy have the fields `code`, `cause` and `correlationId`. The codes start with `PROXY_`. `correlationId` is equal to the `X-Request-Id` header and to the `requestId` of the log line.
 
 The proxy serves only the history that your participant keeps: 96 hours (Section 8.1).
@@ -1569,18 +1569,18 @@ The proxy reads only the events of the `Emitter`, `CoreState` and `NttManager` t
 The filter uses package-name references (`#wormhole-core:...`, `#ntt:...`), so a package upgrade does not change it.
 A new Wormhole template that the indexer must read needs a change of the proxy.
 
-LocalNet rehearsal on 2026-12-15 (core 0.15.0, NTT 0.14.0), with the filter and without it:
+LocalNet rehearsal (core 0.15.0, NTT 0.14.0), with the filter and without it:
 
 - An NTT transfer kept `NttManager` `Transfer` and the nested `Emitter` `PublishMessage`, with their `nodeId` and `lastDescendantNodeId`. The answer went from 25 489 bytes to 10 037 bytes.
 - An NTT mint kept `NttManager` `Mint` and the nested `CoreState` `VerifyAndConsumeGuardianGovernanceVAA`. The answer went from 14 554 bytes to 7 827 bytes.
 - Without the filter, the answers also held Amulet transfers, preapprovals and coin creates.
 
 `canton/localnet/indexer_proxy_check.sh` runs the proxy against LocalNet and checks these results again (`canton/localnet/README.md`, "Indexer proxy check").
-All its checks passed on 2026-12-17.
+All its checks passed on LocalNet.
 
 #### 7.13.4 Offset checkpoints
 
-LocalNet rehearsal on 2026-12-15, Canton 3.7.3:
+LocalNet rehearsal with Canton 3.7.3:
 
 - A `POST /v2/updates` with `endInclusive` gave no `OffsetCheckpoint`. When `gg` saw no transaction in the range, the answer was `[]`.
 - Without `endInclusive`, the participant gave an `OffsetCheckpoint` after the stream idle timeout. The proxy refuses this form.
