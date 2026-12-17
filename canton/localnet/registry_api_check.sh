@@ -45,7 +45,7 @@ readonly DIRECT_AMOUNT="0.5"
 readonly TRANSFER_WINDOW_SECONDS=3600
 readonly TRANSFER_FACTORY_INTERFACE="#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory"
 readonly TRANSFER_INSTRUCTION_INTERFACE="#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction"
-readonly TRANSFER_PREAPPROVAL_TEMPLATE="#token-cip0056:Token.CIP0056.CoinTransfer:TransferPreapproval"
+readonly TRANSFER_PREAPPROVAL_TEMPLATE="#wormhole-ntt-token:Token.CIP0056.CoinTransfer:TransferPreapproval"
 readonly PREAPPROVAL_CONTEXT_KEY="token-cip0056.transferPreapprovalCid"
 
 ntt_requires_custody_party "$NTT_VERSION" || fail "ntt $NTT_VERSION has no nttCustody; the registry API reads as guardianGovernance and nttCustody"

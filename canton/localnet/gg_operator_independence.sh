@@ -2,7 +2,7 @@
 # Operator independence rehearsal. The operator deploys and offers genesis alone, the guardians accept once, and then
 # each Wormhole function runs with app-provider, the participant of the operator, disconnected.
 #   Phase 1, setup by the operator alone:
-#     1   LabsOperator is a local party of app-provider. The DARs (core, token-cip0056, ntt, wormhole-genesis) are vetted.
+#     1   LabsOperator is a local party of app-provider. The DARs (core, wormhole-ntt-token, ntt, wormhole-core-genesis) are vetted.
 #     2   Each guardian participant vets the same DARs. The gg ceremony count stays the same.
 #     3-4 gg_genesis.sh: LabsOperator offers genesis; gg, feeCustody and nttCustody accept once.
 #   Phase 2, app-provider disconnected. Local parties submit on sv or app-user, with disclosures read as gg on sv:
@@ -19,7 +19,7 @@
 #       the gg stream on sv. Each is exactly 1.
 # Usage: gg_operator_independence.sh [<current-set-key-indices> [<new-set-key-indices>]]   (default 0 1)
 # Precondition: reset LocalNet; gg_host.sh ran; custody_host.sh ran for feeCustody and nttCustody; NTT_REPO_DIR has the
-# pinned ntt and wormhole-genesis DARs. The EXIT trap stops the watcher harness and reconnects each participant.
+# pinned ntt and wormhole-core-genesis DARs. The EXIT trap stops the watcher harness and reconnects each participant.
 set -euo pipefail
 # shellcheck source=ntt_lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_lib.sh"
@@ -179,7 +179,7 @@ for validator_name in "${GUARDIAN_HOSTS[@]}"; do
     "$TOKEN_CIP0056_PACKAGE_ID"
 done
 [[ "$(gg_ceremony_count)" == "$ceremonies_before_step_1" ]] || fail "step 2: a gg ceremony ran during the DAR upload"
-pass 2 "core, ntt, wormhole-genesis and token-cip0056 vetted on ${GUARDIAN_HOSTS[*]}; gg ceremony count unchanged"
+pass 2 "core, ntt, wormhole-core-genesis and wormhole-ntt-token vetted on ${GUARDIAN_HOSTS[*]}; gg ceremony count unchanged"
 
 step "3-4" "LabsOperator offers genesis; gg accepts once (gg_genesis.sh)"
 "$LOCALNET_SCRIPT_DIR/gg_genesis.sh"

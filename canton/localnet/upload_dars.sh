@@ -9,7 +9,7 @@ readonly CANTON_PROJECT_DIR="${CANTON_PROJECT_DIR:-$REPO_ROOT/canton}"
 core_dar_path="$(localnet_core_dar_path)"
 readonly DAR_PATHS=(
   "$core_dar_path"
-  "$CANTON_PROJECT_DIR/test/.daml/dist/wormhole-core-test-0.1.0.dar"
+  "$CANTON_PROJECT_DIR/test/.daml/dist/wormhole-core-bridge-test-0.1.0.dar"
 )
 
 validator_name="${1:-app-provider}"

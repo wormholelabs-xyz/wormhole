@@ -78,7 +78,7 @@ func startSandbox(t *testing.T, ctx context.Context) (dpm, dar, port string) {
 	require.NoError(t, err)
 	// The test DAR carries the integration scripts and packs the core DALFs
 	// (data-dependency), so --upload-dar uploads+vets core too.
-	dar = filepath.Join(cantonDir, "test", ".daml", "dist", "wormhole-core-test-0.1.0.dar")
+	dar = filepath.Join(cantonDir, "test", ".daml", "dist", "wormhole-core-bridge-test-0.1.0.dar")
 	port = sandboxLedgerAPIPort()
 
 	runCmd(t, cantonDir, dpm, "build", "--all")

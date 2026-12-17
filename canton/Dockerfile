@@ -4,7 +4,7 @@
 #
 # Uses the Canton Network `dpm` toolchain (https://docs.canton.network/sdks-tools/cli-tools/dpm),
 # not the legacy `daml` assistant. Stage 1 installs dpm + the SDK pinned in
-# daml.yaml and builds the `wormhole-core` DAR; stage 2 runs a Canton sandbox
+# daml.yaml and builds the `wormhole-core-bridge` DAR; stage 2 runs a Canton sandbox
 # (Ledger API v2 on :6865) with the DAR preloaded, and a companion bootstrap step
 # (see devnet/canton-devnet.yaml) allocates the guardianGovernance party and creates the
 # CoreState via Test.TestCore:setup.
@@ -76,8 +76,8 @@ COPY localnet/daml ./localnet/daml
 RUN test "$(sed -n 's/^sdk-version: //p' core/daml.yaml)" = "$DAML_SDK_VERSION" \
     || { echo "core/daml.yaml sdk-version differs from DAML_SDK_VERSION $DAML_SDK_VERSION" >&2; exit 1; }
 # Multi-package build: core (templates) then test (scripts, data-dep on core
-# + the interface DARs). Produces core/.daml/dist/wormhole-core-<version>.dar and
-# test/.daml/dist/wormhole-core-test-0.1.0.dar (which packs core's DALFs).
+# + the interface DARs). Produces core/.daml/dist/wormhole-core-bridge-<version>.dar and
+# test/.daml/dist/wormhole-core-bridge-test-0.1.0.dar (which packs core's DALFs).
 RUN dpm build --all
 # LocalNet vetting probes: one package name in two versions, which multi-package.yaml cannot hold.
 # Build each outside /canton-build, so dpm does not resolve them against multi-package.yaml.
@@ -101,8 +101,8 @@ WORKDIR /canton
 # core's DALFs and the setup/integration scripts. The bootstrap uploads the test
 # DAR (bundling core) and runs Test.TestCore:setup against the devnet sandbox.
 # Fresh build stage: the glob matches exactly the version in core/daml.yaml.
-COPY --from=build /canton-build/core/.daml/dist/wormhole-core-*.dar /canton/wormhole-core.dar
-COPY --from=build /canton-build/test/.daml/dist/wormhole-core-test-0.1.0.dar /canton/wormhole-core-test.dar
+COPY --from=build /canton-build/core/.daml/dist/wormhole-core-bridge-*.dar /canton/wormhole-core-bridge.dar
+COPY --from=build /canton-build/test/.daml/dist/wormhole-core-bridge-test-0.1.0.dar /canton/wormhole-core-bridge-test.dar
 COPY devnet/ /canton/devnet/
 RUN chmod +x /canton/devnet/*.sh
 # Ledger API v2 (gRPC).

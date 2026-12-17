@@ -42,7 +42,7 @@ var (
 // (canton/README.md section 7.5).
 var AdminClientCantonListPublishesCmd = &cobra.Command{
 	Use:   "canton-list-publishes",
-	Short: "List PublishMessage exercises of one wormhole-core package id after an offset, as JSON lines",
+	Short: "List PublishMessage exercises of one wormhole-core-bridge package id after an offset, as JSON lines",
 	RunE:  runCantonListPublishes,
 	Args:  cobra.NoArgs,
 }
@@ -53,7 +53,7 @@ func init() {
 	cantonListPublishesReadAsParty = flags.String("cantonReadAsParty", "", "guardianGovernance party id to read as (<hint>::1220<64 lowercase hex>)")
 	cantonListPublishesFromOffset = flags.Int64("fromOffset", -1, "Exclusive participant offset to start after (the offset recorded at step 1 of the upgrade)")
 	cantonListPublishesToOffset = flags.Int64("toOffset", 0, "Optional inclusive participant offset to end at, at most the ledger end (default: the ledger end at the start)")
-	cantonListPublishesExecutingPackageID = flags.String("executingPackageID", "", "wormhole-core package id (64 lowercase hex) whose publishes to list")
+	cantonListPublishesExecutingPackageID = flags.String("executingPackageID", "", "wormhole-core-bridge package id (64 lowercase hex) whose publishes to list")
 	cantonListPublishesAuthTokenURL = flags.String("cantonAuthTokenURL", "", "OAuth2 token endpoint (https only); the client secret is read from GUARDIAND_CANTONAUTHCLIENTSECRET")
 	cantonListPublishesAuthClientID = flags.String("cantonAuthClientID", "", "OAuth2 client id")
 	cantonListPublishesAuthAudience = flags.String("cantonAuthAudience", "", "Optional OAuth2 audience: the Ledger API target audience of the participant")
