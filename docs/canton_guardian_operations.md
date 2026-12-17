@@ -1566,7 +1566,7 @@ A log line never holds a token or a body.
 The proxy reads only the events of the `Emitter`, `CoreState` and `NttManager` templates. You cannot change this filter.
 `gg` also witnesses events that are not Wormhole events: Canton Coin transfers to and from NTT custody, `DepositPreapproval` and `TransferPreapproval` contracts, CIP-0056 holdings and the replay nodes. The indexer does not get these events.
 
-The filter uses package-name references (`#wormhole-core:...`, `#ntt:...`), so a package upgrade does not change it.
+The filter uses package-name references (`#wormhole-core-bridge:...`, `#wormhole-ntt-manager:...`), so a package upgrade does not change it.
 A new Wormhole template that the indexer must read needs a change of the proxy.
 
 LocalNet rehearsal (core 0.15.0, NTT 0.14.0), with the filter and without it:
