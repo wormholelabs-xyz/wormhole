@@ -1593,8 +1593,9 @@ removes old updates, and then a reobservation request fails.
 - A Splice validator prunes only when its operator sets the Helm value
   `participantPruningSchedule`. The Canton Network documentation recommends
   pruning. Its example has a retention of 30 days.
-- The retention of each guardian participant must be longer than the time from
-  the start offset to the last reobservation request.
+- Guardian participants do not set it. Each update stays on the participant
+  ledger, so a reobservation request can read any past update
+  (`docs/canton_guardian_operations.md` §8.1).
 
 **Drain gate.** A request with a sequencing time before the unvet can commit
 after the unvet. The participant gives it an offset after the unvet. The
@@ -1953,8 +1954,8 @@ would host an informee of each Wormhole transaction, and each host of an
 informee must vet each package (§10). Thus the indexer could stop `gg`
 transactions. The design does not use it.
 
-The indexer trusts the proxy guardian for completeness, and the participant
-pruning retention bounds its history. A message from the proxy can be checked
+The indexer trusts the proxy guardian for completeness. The participant does
+not prune, so the proxy serves the full history. A message from the proxy can be checked
 against its VAA: the fields hash to the VAA digest. A consume has no such
 check. `docs/canton_guardian_operations.md` §7.13 gives the operation.
 
