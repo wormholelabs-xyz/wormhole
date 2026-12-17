@@ -5176,6 +5176,7 @@ dependencies = [
  "solana-commitment-config",
  "solana-pubkey 4.2.0",
  "solana-rpc-client",
+ "solana-sdk-ids",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use anyhow::{ensure, Result};
 use solana_client::nonblocking::rpc_client::RpcClient;
 use solana_pubkey::Pubkey;
+use solana_sdk_ids::system_program;
 
 use global_accountant_definitions::{
     NoReplayBitmapAccount, NoReplayNamespace, NOREPLAY_AUTHORITY_SEED_PREFIX,
@@ -59,6 +60,7 @@ pub fn derive_bucket_pda(
 /// State of one bucket PDA.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BucketState {
+    /// Absent, or system-owned: the programs read either as no bits set.
     Missing,
     /// Owned by a program other than NoReplay.
     Foreign(Pubkey),
@@ -72,6 +74,7 @@ impl BucketState {
     pub fn from_account(noreplay_program: &Pubkey, account: FetchedAccount) -> Self {
         match account {
             None => Self::Missing,
+            Some((owner, _)) if owner == system_program::ID => Self::Missing,
             Some((owner, _)) if owner != *noreplay_program => Self::Foreign(owner),
             Some((_, data)) => match NoReplayBitmapAccount::from_bytes(&data) {
                 Some(bitmap) => Self::Bitmap(*bitmap),

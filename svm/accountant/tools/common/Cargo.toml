@@ -25,6 +25,7 @@ sha2.workspace = true
 solana-client.workspace = true
 solana-commitment-config.workspace = true
 solana-pubkey.workspace = true
+solana-sdk-ids.workspace = true
 solana-rpc-client.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
