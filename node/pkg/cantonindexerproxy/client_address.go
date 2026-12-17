@@ -13,6 +13,8 @@ const (
 	maxPrefixListEntries   = 256
 	maxForwardedForEntries = 32
 	forwardedForHeaderName = "X-Forwarded-For"
+	// ipv4MappedPrefixBits is the length of ::ffff:0:0/96, the prefix of the IPv4-mapped IPv6 addresses.
+	ipv4MappedPrefixBits = 96
 )
 
 // ClientAddressPolicy finds the address of a client and admits only the addresses of the allowlist.
@@ -33,6 +35,7 @@ func (policy ClientAddressPolicy) Check() error {
 
 // ParsePrefixList parses a comma-separated list of CIDR prefixes or single addresses. An empty text gives no prefixes.
 // A prefix with host bits set, such as 10.0.0.1/8, is refused: it is a typing error more often than an intent.
+// An IPv4-mapped entry, such as ::ffff:10.0.0.0/120, becomes its IPv4 form (10.0.0.0/24).
 func ParsePrefixList(text string) ([]netip.Prefix, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, nil
@@ -75,6 +78,11 @@ func parsePrefixEntry(entry string) (netip.Prefix, error) {
 	if prefix != prefix.Masked() {
 		return netip.Prefix{}, fmt.Errorf("prefix %q has host bits set; use %s", entry, prefix.Masked())
 	}
+	if prefix.Addr().Is4In6() {
+		// clientAddress compares IPv4 addresses in their IPv4 form, which an IPv6 prefix never contains.
+		// The prefix has at least ipv4MappedPrefixBits bits: with fewer bits, the ffff of the address would be host bits.
+		return netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-ipv4MappedPrefixBits), nil
+	}
 	return prefix, nil
 }
 
@@ -90,6 +98,15 @@ func prefixesContain(prefixes []netip.Prefix, address netip.Addr) bool {
 // errMalformedClientAddress is the error of a request whose client address cannot be found.
 var errMalformedClientAddress = errors.New("malformed client address")
 
+// peerAddress returns the address of the TCP peer of request: the client itself or the nearest proxy.
+func peerAddress(request *http.Request) (netip.Addr, error) {
+	peerAddressPort, err := netip.ParseAddrPort(request.RemoteAddr)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("%w: peer %q: %w", errMalformedClientAddress, request.RemoteAddr, err)
+	}
+	return peerAddressPort.Addr().Unmap().WithZone(""), nil
+}
+
 // clientAddress returns the address of the client of request.
 //
 // A peer outside TrustedProxies is the client; its X-Forwarded-For is ignored, because a client writes that header
@@ -97,11 +114,10 @@ var errMalformedClientAddress = errors.New("malformed client address")
 // trusted proxy appends the address of its own peer, so the first untrusted address from the right is the client.
 // The entries to the left of it are not read. A trusted peer without X-Forwarded-For is the client itself.
 func (policy ClientAddressPolicy) clientAddress(request *http.Request) (netip.Addr, error) {
-	peerAddressPort, err := netip.ParseAddrPort(request.RemoteAddr)
+	peer, err := peerAddress(request)
 	if err != nil {
-		return netip.Addr{}, fmt.Errorf("%w: peer %q: %w", errMalformedClientAddress, request.RemoteAddr, err)
+		return netip.Addr{}, err
 	}
-	peer := peerAddressPort.Addr().Unmap().WithZone("")
 	if !prefixesContain(policy.TrustedProxies, peer) {
 		return peer, nil
 	}

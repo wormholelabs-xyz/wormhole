@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
+	"golang.org/x/oauth2"
 
 	"github.com/certusone/wormhole/node/pkg/cantonclient"
 	"github.com/certusone/wormhole/node/pkg/common"
@@ -106,11 +108,13 @@ func answerLikeAParticipant(writer http.ResponseWriter, request *http.Request) {
 }
 
 // fakeTokens returns tokens in order; a discard of the current token moves to the next one.
+// With keepToken, a discard keeps the current token, as a source inside tokenReplaceMinInterval does.
 type fakeTokens struct {
 	mutex     sync.Mutex
 	tokens    []string
 	index     int
 	discarded []string
+	keepToken bool
 }
 
 func (tokens *fakeTokens) BearerToken(context.Context) (string, error) {
@@ -122,13 +126,17 @@ func (tokens *fakeTokens) BearerToken(context.Context) (string, error) {
 	return tokens.tokens[tokens.index], nil
 }
 
-func (tokens *fakeTokens) DiscardToken(token string) {
+func (tokens *fakeTokens) DiscardToken(token string) bool {
 	tokens.mutex.Lock()
 	defer tokens.mutex.Unlock()
 	tokens.discarded = append(tokens.discarded, token)
+	if tokens.keepToken {
+		return false
+	}
 	if tokens.index < len(tokens.tokens) && tokens.tokens[tokens.index] == token {
 		tokens.index++
 	}
+	return true
 }
 
 func testConfig(t *testing.T) Config {
@@ -256,6 +264,8 @@ func TestUpdatesRequestIsWrittenByTheProxy(t *testing.T) {
 		{name: "client limit and idle timeout", target: RoutePathUpdates + "?limit=50&stream_idle_timeout_ms=2000",
 			expectedQuery: url.Values{"limit": {"50"}, "stream_idle_timeout_ms": {"2000"}}},
 		{name: "largest limit", target: RoutePathUpdates + "?limit=200", expectedQuery: url.Values{"limit": {"200"}}},
+		{name: "largest idle timeout", target: RoutePathUpdates + "?stream_idle_timeout_ms=5000",
+			expectedQuery: url.Values{"limit": {"200"}, "stream_idle_timeout_ms": {"5000"}}},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -275,6 +285,49 @@ func TestUpdatesRequestIsWrittenByTheProxy(t *testing.T) {
 			require.JSONEq(t, `{"beginExclusive":1000,"endInclusive":1500,"updateFormat":`+expectedUpdateFormat+`}`, requests[0].body)
 		})
 	}
+}
+
+// The participant answers an empty range with [] (LocalNet, 2026-12-17). An indexer at the ledger end sends this range.
+func TestAnEmptyRangeReachesTheParticipant(t *testing.T) {
+	proxy := newTestProxy(t, nil, func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, "[]")
+	})
+	recorder := proxy.call(http.MethodPost, RoutePathUpdates, clientUpdatesBody(1500, 1500))
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.Equal(t, "[]", recorder.Body.String())
+	requests := proxy.participant.recorded()
+	require.Len(t, requests, 1)
+	require.JSONEq(t, `{"beginExclusive":1500,"endInclusive":1500,"updateFormat":`+expectedUpdateFormat+`}`, requests[0].body)
+}
+
+// A wait of the participant at the largest idle timeout must end before the upstream timeout.
+func TestTheLargestIdleTimeoutIsBelowTheUpstreamTimeout(t *testing.T) {
+	for _, upstreamTimeout := range []time.Duration{minUpstreamTimeout, DefaultUpstreamTimeout, maxUpstreamTimeout} {
+		limits := DefaultLimits()
+		limits.UpstreamTimeout = upstreamTimeout
+		require.NoError(t, limits.Check())
+		require.Equal(t, upstreamTimeout/2, limits.maxStreamIdleTimeout())
+		require.Positive(t, limits.maxStreamIdleTimeout().Milliseconds())
+	}
+	// The participant answers only after the idle wait that the client asked for.
+	proxy := newTestProxy(t, func(config *Config) { config.Limits.UpstreamTimeout = minUpstreamTimeout }, func(writer http.ResponseWriter, request *http.Request) {
+		idleWait, err := time.ParseDuration(request.URL.Query().Get("stream_idle_timeout_ms") + "ms")
+		if err != nil {
+			writer.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		select {
+		case <-request.Context().Done():
+			return
+		case <-time.After(idleWait):
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, "[]")
+	})
+	recorder := proxy.call(http.MethodPost, RoutePathUpdates+"?stream_idle_timeout_ms=500", clientUpdatesBody(1500, 1600))
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.Equal(t, http.StatusBadRequest, proxy.call(http.MethodPost, RoutePathUpdates+"?stream_idle_timeout_ms=501", clientUpdatesBody(1500, 1600)).Code)
 }
 
 func TestUpdateByIDRequestIsWrittenByTheProxy(t *testing.T) {
@@ -331,7 +384,7 @@ func TestMalformedRequestsAreRefused(t *testing.T) {
 		{name: "reassignments", method: http.MethodPost, target: RoutePathUpdates, body: `{"beginExclusive": 0, "endInclusive": 10, "updateFormat": {"includeReassignments": {}}}`},
 		{name: "trailing data", method: http.MethodPost, target: RoutePathUpdates, body: clientUpdatesBody(0, 10) + `{}`},
 		{name: "no end offset", method: http.MethodPost, target: RoutePathUpdates, body: `{"beginExclusive": 0, "updateFormat": ` + validFormat + `}`},
-		{name: "empty range", method: http.MethodPost, target: RoutePathUpdates, body: clientUpdatesBody(10, 10)},
+		{name: "end before begin", method: http.MethodPost, target: RoutePathUpdates, body: clientUpdatesBody(10, 9)},
 		{name: "negative begin", method: http.MethodPost, target: RoutePathUpdates, body: clientUpdatesBody(-1, 10)},
 		{name: "offset above int64", method: http.MethodPost, target: RoutePathUpdates, body: `{"beginExclusive": 0, "endInclusive": 9223372036854775808, "updateFormat": ` + validFormat + `}`},
 		{name: "ACS delta shape", method: http.MethodPost, target: RoutePathUpdates, body: `{"beginExclusive": 0, "endInclusive": 10, "updateFormat": ` + acsDeltaFormat + `}`},
@@ -342,7 +395,8 @@ func TestMalformedRequestsAreRefused(t *testing.T) {
 		{name: "limit not a number", method: http.MethodPost, target: RoutePathUpdates + "?limit=ten", body: clientUpdatesBody(0, 10)},
 		{name: "repeated limit", method: http.MethodPost, target: RoutePathUpdates + "?limit=10&limit=20", body: clientUpdatesBody(0, 10)},
 		{name: "unknown query parameter", method: http.MethodPost, target: RoutePathUpdates + "?verbose=true", body: clientUpdatesBody(0, 10)},
-		{name: "idle timeout above the upstream timeout", method: http.MethodPost, target: RoutePathUpdates + "?stream_idle_timeout_ms=10001", body: clientUpdatesBody(0, 10)},
+		{name: "idle timeout above half of the upstream timeout", method: http.MethodPost, target: RoutePathUpdates + "?stream_idle_timeout_ms=5001", body: clientUpdatesBody(0, 10)},
+		{name: "idle timeout zero", method: http.MethodPost, target: RoutePathUpdates + "?stream_idle_timeout_ms=0", body: clientUpdatesBody(0, 10)},
 		{name: "empty body", method: http.MethodPost, target: RoutePathUpdates, body: ""},
 		{name: "body above 64 KiB", method: http.MethodPost, target: RoutePathUpdates, body: `{"beginExclusive": 0, "endInclusive": 10, "pad": "` + strings.Repeat("a", maxRequestBodyBytes) + `"}`},
 		{name: "not JSON content", method: http.MethodPost, target: RoutePathUpdates, body: clientUpdatesBody(0, 10), contentType: "text/plain", expectedStatus: http.StatusUnsupportedMediaType},
@@ -540,6 +594,66 @@ func TestARefusedTokenIsReplacedOnce(t *testing.T) {
 	require.Equal(t, []string{testProxyToken}, proxy.tokens.discarded)
 }
 
+// A token source that keeps a refused token gives the same 401 again, so the proxy does not send the request twice.
+func TestARefusedTokenThatIsNotReplacedIsNotSentAgain(t *testing.T) {
+	proxy := newTestProxy(t, nil, func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusUnauthorized)
+	})
+	proxy.tokens.keepToken = true
+	recorder := proxy.call(http.MethodGet, RoutePathLedgerEnd, "")
+	require.Equal(t, http.StatusBadGateway, recorder.Code)
+	require.Equal(t, errorCodeUpstreamUnavailable, decodeProxyError(t, recorder).Code)
+	require.Len(t, proxy.participant.recorded(), 1)
+	require.Equal(t, []string{testProxyToken}, proxy.tokens.discarded)
+	require.InDelta(t, 1, testutil.ToFloat64(proxy.handler.metrics.upstreamFailures.WithLabelValues(string(routeLedgerEnd), string(upstreamFailureUnauthorized))), 0)
+}
+
+// blockingTokenSource is a token endpoint that answers only after release closes.
+type blockingTokenSource struct {
+	release  chan struct{}
+	requests atomic.Int32
+}
+
+func (source *blockingTokenSource) Token() (*oauth2.Token, error) {
+	source.requests.Add(1)
+	<-source.release
+	return &oauth2.Token{AccessToken: testProxyToken, Expiry: time.Now().Add(time.Hour)}, nil
+}
+
+// A token endpoint that does not answer holds a request for the upstream timeout only, and the health check for
+// healthCheckTimeout only. The token request of oauth2 has its own, longer timeout (30 s).
+func TestASlowTokenEndpointGets504WithinTheUpstreamTimeout(t *testing.T) {
+	participant := newFakeParticipant(t, nil)
+	baseURL, err := ParseUpstreamBaseURL(participant.server.URL)
+	require.NoError(t, err)
+	tokenEndpoint := &blockingTokenSource{release: make(chan struct{})}
+	tokens := NewOAuthBearerTokenSource(func() oauth2.TokenSource { return tokenEndpoint })
+	config := testConfig(t)
+	config.Limits.UpstreamTimeout = minUpstreamTimeout
+	handler, err := NewHandler(config, UpstreamConfig{BaseURL: baseURL, Tokens: tokens}, zap.NewNop())
+	require.NoError(t, err)
+	proxy := testProxy{handler: handler, participant: participant}
+
+	startedAt := time.Now()
+	recorder := proxy.call(http.MethodGet, RoutePathLedgerEnd, "")
+	require.Equal(t, http.StatusGatewayTimeout, recorder.Code)
+	require.Equal(t, errorCodeUpstreamTimeout, decodeProxyError(t, recorder).Code)
+	require.Less(t, time.Since(startedAt), 5*minUpstreamTimeout)
+
+	startedAt = time.Now()
+	require.Equal(t, http.StatusServiceUnavailable, proxy.call(http.MethodGet, RoutePathHealthz, "").Code)
+	require.Less(t, time.Since(startedAt), 3*healthCheckTimeout)
+	require.Empty(t, participant.recorded(), "no request leaves without a token")
+	require.Equal(t, int32(1), tokenEndpoint.requests.Load(), "the waiting requests share one token request")
+
+	// The token request goes on after its callers left. Its token serves the next request.
+	close(tokenEndpoint.release)
+	require.Eventually(t, func() bool {
+		return proxy.callFrom("10.0.0.6:1", http.MethodGet, RoutePathLedgerEnd, "", nil).Code == http.StatusOK
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, int32(1), tokenEndpoint.requests.Load())
+}
+
 func TestASlowParticipantGets504(t *testing.T) {
 	proxy := newTestProxy(t, func(config *Config) { config.Limits.UpstreamTimeout = minUpstreamTimeout }, func(_ http.ResponseWriter, request *http.Request) {
 		select {
@@ -603,6 +717,42 @@ func TestLogsHoldNoTokenOrBody(t *testing.T) {
 	require.Equal(t, string(rejectionParty), entries[1].ContextMap()["rejection"])
 	require.InDelta(t, 1, testutil.ToFloat64(proxy.handler.metrics.requests.WithLabelValues(string(routeUpdates), "200")), 0)
 	require.InDelta(t, 1, testutil.ToFloat64(proxy.handler.metrics.rejections.WithLabelValues(string(rejectionParty))), 0)
+}
+
+// The log line of a request that the proxy refuses before the client policy also holds the client address.
+func TestEachLogLineHoldsTheClientAddress(t *testing.T) {
+	proxy := newTestProxy(t, nil, nil)
+	viaEdge := http.Header{forwardedForHeaderName: {"192.0.2.44"}}
+	testCases := []struct {
+		name           string
+		remoteAddress  string
+		method         string
+		target         string
+		header         http.Header
+		expectedStatus int
+		expectedClient string
+	}{
+		{name: "unknown path", remoteAddress: "192.0.2.1:5000", method: http.MethodGet, target: "/v2/users", expectedStatus: http.StatusNotFound, expectedClient: "192.0.2.1"},
+		{name: "unknown path through the edge", remoteAddress: "127.0.0.1:5000", method: http.MethodPost, target: "/v2/commands/submit-and-wait", header: viaEdge, expectedStatus: http.StatusNotFound, expectedClient: "192.0.2.44"},
+		{name: "wrong method", remoteAddress: "192.0.2.1:5000", method: http.MethodDelete, target: RoutePathUpdates, expectedStatus: http.StatusMethodNotAllowed, expectedClient: "192.0.2.1"},
+		{name: "long request URI", remoteAddress: "192.0.2.1:5000", method: http.MethodGet, target: "/" + strings.Repeat("a", maxRequestURIBytes), expectedStatus: http.StatusRequestURITooLong, expectedClient: "192.0.2.1"},
+		{name: "health check of the edge", remoteAddress: "127.0.0.1:5000", method: http.MethodGet, target: RoutePathHealthz, expectedStatus: http.StatusOK, expectedClient: "127.0.0.1"},
+		{name: "client outside the allowlist", remoteAddress: "192.0.2.1:5000", method: http.MethodGet, target: RoutePathLedgerEnd, expectedStatus: http.StatusForbidden, expectedClient: "192.0.2.1"},
+		// The client address cannot be found, so the line holds the peer: the edge that sent the header.
+		{name: "malformed forwarded address", remoteAddress: "127.0.0.1:5000", method: http.MethodGet, target: RoutePathLedgerEnd, header: http.Header{forwardedForHeaderName: {"not-an-address"}}, expectedStatus: http.StatusBadRequest, expectedClient: "127.0.0.1"},
+		{name: "malformed forwarded address on an unknown path", remoteAddress: "127.0.0.1:5000", method: http.MethodGet, target: "/v2/users", header: http.Header{forwardedForHeaderName: {"not-an-address"}}, expectedStatus: http.StatusNotFound, expectedClient: "127.0.0.1"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			proxy.logs.TakeAll()
+			recorder := proxy.callFrom(testCase.remoteAddress, testCase.method, testCase.target, "", testCase.header)
+			require.Equal(t, testCase.expectedStatus, recorder.Code)
+			entries := proxy.logs.TakeAll()
+			require.Len(t, entries, 1)
+			require.Equal(t, testCase.expectedClient, entries[0].ContextMap()["client"])
+			require.Equal(t, int64(testCase.expectedStatus), entries[0].ContextMap()["status"])
+		})
+	}
 }
 
 func TestNewHandlerRefusesAnInvalidConfiguration(t *testing.T) {

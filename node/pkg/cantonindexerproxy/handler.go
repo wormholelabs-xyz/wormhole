@@ -10,6 +10,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"sync"
@@ -152,14 +153,17 @@ func (handler *Handler) MetricsRegistry() *prometheus.Registry {
 
 // requestExchange is the state of one request.
 type requestExchange struct {
-	writer         *statusRecordingWriter
-	request        *http.Request
-	requestID      string
-	route          routeID
-	client         string
-	rejection      rejectionReason
-	upstreamStatus int
-	internalErr    error
+	writer    *statusRecordingWriter
+	request   *http.Request
+	requestID string
+	route     routeID
+	// client is the client address of the log line: clientAddress, or the peer address if clientAddressErr is set.
+	client           string
+	clientAddress    netip.Addr
+	clientAddressErr error
+	rejection        rejectionReason
+	upstreamStatus   int
+	internalErr      error
 }
 
 // statusRecordingWriter records the status of the answer for the metrics and the log.
@@ -191,6 +195,7 @@ func (handler *Handler) ServeHTTP(rawWriter http.ResponseWriter, request *http.R
 		route:     routeOther,
 	}
 	defer handler.finish(exchange, startedAt)
+	handler.findClient(exchange)
 	header := exchange.writer.Header()
 	header.Set("Cache-Control", "no-store")
 	header.Set("X-Content-Type-Options", "nosniff")
@@ -229,16 +234,28 @@ func (handler *Handler) ServeHTTP(rawWriter http.ResponseWriter, request *http.R
 	route.serve(handler, exchange)
 }
 
+// findClient finds the client address before each refusal, so that the log line of a request outside the routes also
+// holds it. If the X-Forwarded-For of a trusted peer is malformed, the log line holds the peer; admitClient refuses
+// that request.
+func (handler *Handler) findClient(exchange *requestExchange) {
+	exchange.clientAddress, exchange.clientAddressErr = handler.config.ClientAddresses.clientAddress(exchange.request)
+	if exchange.clientAddressErr == nil {
+		exchange.client = exchange.clientAddress.String()
+		return
+	}
+	if peer, err := peerAddress(exchange.request); err == nil {
+		exchange.client = peer.String()
+	}
+}
+
 // admitClient applies the client address policy and the rate limit. It writes the answer of a refused client.
 func (handler *Handler) admitClient(exchange *requestExchange) bool {
-	client, err := handler.config.ClientAddresses.clientAddress(exchange.request)
-	if err != nil {
-		exchange.internalErr = err
+	if exchange.clientAddressErr != nil {
+		exchange.internalErr = exchange.clientAddressErr
 		handler.reject(exchange, rejectionClientAddress, badRequest("the client address could not be found"))
 		return false
 	}
-	exchange.client = client.String()
-	if !handler.config.ClientAddresses.admits(client) {
+	if !handler.config.ClientAddresses.admits(exchange.clientAddress) {
 		handler.reject(exchange, rejectionAllowlist, &requestRejection{statusCode: http.StatusForbidden, code: errorCodeForbidden, cause: "the client address is not allowed"})
 		return false
 	}
@@ -269,7 +286,7 @@ func (handler *Handler) serveParticipantID(exchange *requestExchange) {
 }
 
 func (handler *Handler) serveUpdates(exchange *requestExchange) {
-	query, rejection := parseUpdatesQuery(exchange.request.URL.RawQuery, handler.config.Limits.MaxPageLimit, handler.config.Limits.UpstreamTimeout.Milliseconds())
+	query, rejection := parseUpdatesQuery(exchange.request.URL.RawQuery, handler.config.Limits.MaxPageLimit, handler.config.Limits.maxStreamIdleTimeout().Milliseconds())
 	if rejection != nil {
 		handler.rejectRequest(exchange, rejection)
 		return

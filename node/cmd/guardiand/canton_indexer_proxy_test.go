@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/certusone/wormhole/node/pkg/cantonindexerproxy"
 	"github.com/certusone/wormhole/node/pkg/common"
@@ -89,6 +90,16 @@ func TestParseCantonIndexerProxyFlags(t *testing.T) {
 			require.Equal(t, config.upstreamBaseURL.Scheme == "https", config.upstreamTLS != nil)
 		})
 	}
+}
+
+// Each request line has the same message, so a sampler would drop request lines above 100 per second.
+func TestCantonIndexerProxyLoggerWritesEachRequestLine(t *testing.T) {
+	loggerConfig := newCantonIndexerProxyLoggerConfig(zapcore.WarnLevel)
+	require.Nil(t, loggerConfig.Sampling)
+	require.Equal(t, zapcore.WarnLevel, loggerConfig.Level.Level())
+	require.Equal(t, "json", loggerConfig.Encoding)
+	_, err := loggerConfig.Build()
+	require.NoError(t, err)
 }
 
 func TestServeCantonIndexerProxy(t *testing.T) {

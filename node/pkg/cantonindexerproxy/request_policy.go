@@ -137,8 +137,8 @@ func decodeStrictJSON(body []byte, target any) error {
 }
 
 // parseUpdatesQuery checks the query of POST /v2/updates. A missing limit is maxPageLimit: the participant's own list
-// limit can be much higher, so the proxy always sends one.
-func parseUpdatesQuery(rawQuery string, maxPageLimit int, upstreamTimeoutMillis int64) (updatesQuery, *requestRejection) {
+// limit can be much higher, so the proxy always sends one. maxStreamIdleTimeoutMillis is Limits.maxStreamIdleTimeout.
+func parseUpdatesQuery(rawQuery string, maxPageLimit int, maxStreamIdleTimeoutMillis int64) (updatesQuery, *requestRejection) {
 	values, err := url.ParseQuery(rawQuery)
 	if err != nil {
 		return updatesQuery{}, badRequest("the query does not parse")
@@ -158,8 +158,8 @@ func parseUpdatesQuery(rawQuery string, maxPageLimit int, upstreamTimeoutMillis 
 			query.limit = int(limit)
 		case queryParameterStreamIdleTimeout:
 			timeoutMillis, parseErr := strconv.ParseInt(value, 10, 64)
-			if parseErr != nil || timeoutMillis < 1 || timeoutMillis > upstreamTimeoutMillis {
-				return updatesQuery{}, badRequest(fmt.Sprintf("stream_idle_timeout_ms must be an integer in [1, %d]", upstreamTimeoutMillis))
+			if parseErr != nil || timeoutMillis < 1 || timeoutMillis > maxStreamIdleTimeoutMillis {
+				return updatesQuery{}, badRequest(fmt.Sprintf("stream_idle_timeout_ms must be an integer in [1, %d]", maxStreamIdleTimeoutMillis))
 			}
 			query.streamIdleTimeoutMillis = timeoutMillis
 		default:
@@ -187,8 +187,10 @@ func parseUpdatesRequest(body []byte, readAsParty cantonclient.PartyID) (offsetR
 	if request.BeginExclusive == nil || request.EndInclusive == nil {
 		return offsetRange{}, badRequest("beginExclusive and endInclusive are required")
 	}
-	if *request.BeginExclusive < 0 || *request.EndInclusive <= *request.BeginExclusive {
-		return offsetRange{}, badRequest("the offsets must satisfy 0 <= beginExclusive < endInclusive")
+	// An empty range (endInclusive equal to beginExclusive) is valid: the participant answers [] (LocalNet, 2026-12-17).
+	// An indexer at the ledger end sends it.
+	if *request.BeginExclusive < 0 || *request.EndInclusive < *request.BeginExclusive {
+		return offsetRange{}, badRequest("the offsets must satisfy 0 <= beginExclusive <= endInclusive")
 	}
 	if rejection := checkClientUpdateFormat(request.UpdateFormat, readAsParty); rejection != nil {
 		return offsetRange{}, rejection

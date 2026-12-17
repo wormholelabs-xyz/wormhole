@@ -106,3 +106,13 @@ func (config Config) Check() error {
 	}
 	return config.ClientAddresses.Check()
 }
+
+// streamIdleTimeoutShare is the share of UpstreamTimeout that a client can ask the participant to wait idle.
+const streamIdleTimeoutShare = 2
+
+// maxStreamIdleTimeout is the largest stream_idle_timeout_ms of a client: half of UpstreamTimeout.
+// The participant answers an idle read only after this wait. A wait near UpstreamTimeout would thus always end in the
+// upstream timeout; the other half is for the read itself.
+func (limits Limits) maxStreamIdleTimeout() time.Duration {
+	return limits.UpstreamTimeout / streamIdleTimeoutShare
+}

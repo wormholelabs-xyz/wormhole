@@ -1,6 +1,7 @@
 package cantonindexerproxy
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -36,7 +37,27 @@ func TestParsePrefixList(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, prefixes)
 
-	for _, invalid := range []string{"10.0.0.1/8", "10.0.0.0/33", "host.example", "10.0.0.0/24,,10.0.1.0/24", "fe80::1%eth0", "10.0.0.0/24,"} {
+	// An IPv4-mapped prefix becomes its IPv4 form. As an IPv6 prefix, it would contain no client address, because
+	// clientAddress gives an IPv4 client in its IPv4 form.
+	prefixes, err = ParsePrefixList("::ffff:203.0.113.0/124,::ffff:10.0.0.0/104,::ffff:192.0.2.7/128,::ffff:0.0.0.0/96")
+	require.NoError(t, err)
+	require.Equal(t, []netip.Prefix{
+		netip.MustParsePrefix("203.0.113.0/28"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("192.0.2.7/32"),
+		netip.MustParsePrefix("0.0.0.0/0"),
+	}, prefixes)
+	mappedPolicy := ClientAddressPolicy{Allowlist: prefixes[:1], TrustedProxies: prefixes[1:2]}
+	viaMappedEdge := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	viaMappedEdge.RemoteAddr = "[::ffff:10.1.2.3]:1"
+	viaMappedEdge.Header.Set(forwardedForHeaderName, "::ffff:203.0.113.9")
+	client, err := mappedPolicy.clientAddress(viaMappedEdge)
+	require.NoError(t, err)
+	require.Equal(t, netip.MustParseAddr("203.0.113.9"), client)
+	require.True(t, mappedPolicy.admits(client))
+	require.False(t, mappedPolicy.admits(netip.MustParseAddr("203.0.113.16")))
+
+	for _, invalid := range []string{"10.0.0.1/8", "10.0.0.0/33", "host.example", "10.0.0.0/24,,10.0.1.0/24", "fe80::1%eth0", "10.0.0.0/24,", "::ffff:203.0.113.1/124", "::ffff:0.0.0.0/95"} {
 		_, err := ParsePrefixList(invalid)
 		require.Error(t, err, invalid)
 	}
@@ -182,14 +203,16 @@ func TestOAuthBearerTokenSourceReplacesARefusedToken(t *testing.T) {
 	token, err := tokens.BearerToken(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "token-1", token)
-	tokens.DiscardToken("another-token")
+	require.True(t, tokens.DiscardToken("another-token"), "the cached token is another token already")
 	token, err = tokens.BearerToken(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "token-1", token, "a stale discard does not replace the source")
-	tokens.DiscardToken("token-1")
+	require.False(t, tokens.DiscardToken(""))
+	require.True(t, tokens.DiscardToken("token-1"))
 	token, err = tokens.BearerToken(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "token-2", token)
+	require.Equal(t, 2, issued)
 
 	failing := NewOAuthBearerTokenSource(func() oauth2.TokenSource { return &countingTokenSource{err: errors.New("idp down")} })
 	_, err = failing.BearerToken(t.Context())
@@ -197,6 +220,89 @@ func TestOAuthBearerTokenSourceReplacesARefusedToken(t *testing.T) {
 	empty := NewOAuthBearerTokenSource(func() oauth2.TokenSource { return &countingTokenSource{} })
 	_, err = empty.BearerToken(t.Context())
 	require.Error(t, err)
+}
+
+// A participant that refuses each token costs the token endpoint one request per tokenReplaceMinInterval.
+func TestOAuthBearerTokenSourceReplacesARefusedTokenOncePerInterval(t *testing.T) {
+	issued := 0
+	tokens := NewOAuthBearerTokenSource(func() oauth2.TokenSource {
+		issued++
+		return &countingTokenSource{token: fmt.Sprintf("token-%d", issued)}
+	})
+	now := time.Unix(1_000_000, 0)
+	tokens.now = func() time.Time { return now }
+	nextToken := func() string {
+		token, err := tokens.BearerToken(t.Context())
+		require.NoError(t, err)
+		return token
+	}
+	require.Equal(t, "token-1", nextToken())
+	require.True(t, tokens.DiscardToken("token-1"), "the first refusal replaces the token")
+	require.Equal(t, "token-2", nextToken())
+	// Each later request and health check in the interval gets the same refusal.
+	for range 100 {
+		require.False(t, tokens.DiscardToken("token-2"))
+		require.Equal(t, "token-2", nextToken())
+		now = now.Add(tokenReplaceMinInterval / 200)
+	}
+	// A request that still holds the replaced token can send again with the newer one.
+	require.True(t, tokens.DiscardToken("token-1"))
+	require.Equal(t, 2, issued)
+
+	now = now.Add(tokenReplaceMinInterval)
+	require.True(t, tokens.DiscardToken("token-2"))
+	require.Equal(t, "token-3", nextToken())
+	require.False(t, tokens.DiscardToken("token-3"))
+	require.Equal(t, 3, issued)
+}
+
+// gatedTokenSource is a token endpoint that answers after release closes.
+type gatedTokenSource struct {
+	release  chan struct{}
+	requests chan struct{}
+}
+
+func (source *gatedTokenSource) Token() (*oauth2.Token, error) {
+	source.requests <- struct{}{}
+	<-source.release
+	return &oauth2.Token{AccessToken: "slow-token", Expiry: time.Now().Add(time.Hour)}, nil
+}
+
+func TestOAuthBearerTokenSourceWaitsOnlyForTheContextOfTheCaller(t *testing.T) {
+	const callerCount = 4
+	source := &gatedTokenSource{release: make(chan struct{}), requests: make(chan struct{}, callerCount+1)}
+	tokens := NewOAuthBearerTokenSource(func() oauth2.TokenSource { return source })
+
+	callerCtx, cancelCaller := context.WithCancel(t.Context())
+	callerErrors := make(chan error, callerCount)
+	for range callerCount {
+		go func() {
+			_, err := tokens.BearerToken(callerCtx)
+			callerErrors <- err
+		}()
+	}
+	<-source.requests
+	cancelCaller()
+	for range callerCount {
+		require.ErrorIs(t, <-callerErrors, context.Canceled)
+	}
+	require.Empty(t, source.requests, "the callers shared one token request")
+
+	// The token request goes on. A later caller waits for it and gets its token.
+	later := make(chan string, 1)
+	go func() {
+		token, err := tokens.BearerToken(t.Context())
+		if err != nil {
+			token = err.Error()
+		}
+		later <- token
+	}()
+	close(source.release)
+	require.Equal(t, "slow-token", <-later)
+	token, err := tokens.BearerToken(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "slow-token", token)
+	require.Empty(t, source.requests, "the token is cached")
 }
 
 func TestNewUpstreamTLSConfig(t *testing.T) {

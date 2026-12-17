@@ -208,6 +208,16 @@ func checkCantonIndexerProxyListenAddress(listenAddress string, behindEdgeProxy 
 	return nil
 }
 
+// newCantonIndexerProxyLoggerConfig is the production configuration of zap without sampling.
+// Each request line has the same message, so the sampler of the production configuration would drop all but the first
+// 100 lines of each second and each 100th line after them. The operations guide promises one line for each request.
+func newCantonIndexerProxyLoggerConfig(logLevel zapcore.Level) zap.Config {
+	loggerConfig := zap.NewProductionConfig()
+	loggerConfig.Level = zap.NewAtomicLevelAt(logLevel)
+	loggerConfig.Sampling = nil
+	return loggerConfig
+}
+
 func runCantonIndexerProxy(cmd *cobra.Command, _ []string) error {
 	config, err := parseCantonIndexerProxyFlags(cantonIndexerProxyFlags{
 		jsonAPI:               *cantonIndexerProxyJSONAPI,
@@ -238,9 +248,7 @@ func runCantonIndexerProxy(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	loggerConfig := zap.NewProductionConfig()
-	loggerConfig.Level = zap.NewAtomicLevelAt(config.logLevel)
-	logger, err := loggerConfig.Build()
+	logger, err := newCantonIndexerProxyLoggerConfig(config.logLevel).Build()
 	if err != nil {
 		return err
 	}

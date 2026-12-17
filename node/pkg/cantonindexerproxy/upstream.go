@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/oauth2"
 
@@ -25,10 +26,12 @@ const maxUpstreamFileBytes = 1 << 20
 
 // BearerTokenSource supplies the bearer token of the proxy's own Ledger API user.
 type BearerTokenSource interface {
-	// BearerToken returns a token that is valid now.
+	// BearerToken returns a token that is valid now. It returns the error of ctx when ctx ends before a token is
+	// available.
 	BearerToken(ctx context.Context) (string, error)
-	// DiscardToken drops token if it is the cached token, after the participant refused it.
-	DiscardToken(token string)
+	// DiscardToken is called after the participant refused token. It reports whether the next BearerToken can return
+	// another token; if not, a second request with a token of this source gets the same refusal.
+	DiscardToken(token string) bool
 }
 
 // UpstreamConfig is the connection to the JSON Ledger API of the participant.
@@ -204,12 +207,12 @@ func newUpstreamClient(config UpstreamConfig, limits Limits) (*upstreamClient, e
 	}, nil
 }
 
-// do sends one request. After a 401, it discards the token and sends the request once more with a new token.
+// do sends one request. After a 401, it discards the token and, if the token source can give another token, sends the
+// request once more.
 // A 401, a 403 or a 3xx answer is a fault of the proxy configuration, not an answer for the client.
 func (client *upstreamClient) do(ctx context.Context, method string, path string, query url.Values, body []byte) (upstreamResponse, error) {
 	response, sentToken, err := client.doOnce(ctx, method, path, query, body)
-	if err == nil && response.statusCode == http.StatusUnauthorized && client.tokens != nil {
-		client.tokens.DiscardToken(sentToken)
+	if err == nil && response.statusCode == http.StatusUnauthorized && client.tokens != nil && client.tokens.DiscardToken(sentToken) {
 		response, _, err = client.doOnce(ctx, method, path, query, body)
 	}
 	if err != nil {
@@ -279,48 +282,109 @@ func (client *upstreamClient) failureOf(clientCtx context.Context, requestCtx co
 	}
 }
 
-// OAuthBearerTokenSource returns the tokens of a client-credentials token source. After the participant refuses a
-// token, it replaces the source, so that the next request fetches a new token instead of the cached one.
+// tokenReplaceMinInterval is the shortest time between two replacements of a refused token. A participant that refuses
+// each token (for example with a wrong audience) thus costs the token endpoint one request per interval, not one
+// request per client request and per health check.
+const tokenReplaceMinInterval = time.Minute
+
+// OAuthBearerTokenSource returns the tokens of a client-credentials token source.
+//
+// It keeps the token until the token expires or the participant refuses it. At most one token request is in progress:
+// the callers that need a token wait for that request, each within its own context. After the participant refuses a
+// token, it replaces the source, so that the next request fetches a new token instead of the cached one, but at most
+// once per tokenReplaceMinInterval.
 type OAuthBearerTokenSource struct {
 	newSource func() oauth2.TokenSource
+	now       func() time.Time
 	mutex     sync.Mutex
 	source    oauth2.TokenSource
-	lastToken string
+	// cached is the last token of source; nil before the first token and after a replacement.
+	cached *oauth2.Token
+	// fetch is the token request in progress, or nil.
+	fetch *oauthTokenFetch
+	// replacedAt is the time of the last replacement; the zero time before the first one.
+	replacedAt time.Time
 }
 
-// NewOAuthBearerTokenSource calls newSource now and after each discarded token.
+// oauthTokenFetch is one token request. token and err are set before done closes.
+type oauthTokenFetch struct {
+	done  chan struct{}
+	token *oauth2.Token
+	err   error
+}
+
+// NewOAuthBearerTokenSource calls newSource now and after each replaced token.
 func NewOAuthBearerTokenSource(newSource func() oauth2.TokenSource) *OAuthBearerTokenSource {
 	if newSource == nil {
 		panic("cantonindexerproxy: OAuth bearer token source without a token source")
 	}
-	return &OAuthBearerTokenSource{newSource: newSource, source: newSource()}
+	return &OAuthBearerTokenSource{newSource: newSource, now: time.Now, source: newSource()}
 }
 
-// BearerToken returns the cached token, or fetches one. The fetch is bounded by the timeout of the token client.
-func (tokens *OAuthBearerTokenSource) BearerToken(_ context.Context) (string, error) {
+// BearerToken returns the cached token, or waits for a token request until ctx ends.
+//
+// The token request itself does not end with ctx: the timeout of the token client bounds it (30 s for
+// cantonclient.NewOAuthTokenSource), and a later caller gets its token. Thus a slow token endpoint holds a caller only
+// for the time of its own context.
+func (tokens *OAuthBearerTokenSource) BearerToken(ctx context.Context) (string, error) {
 	tokens.mutex.Lock()
-	source := tokens.source
+	if tokens.cached.Valid() {
+		accessToken := tokens.cached.AccessToken
+		tokens.mutex.Unlock()
+		return accessToken, nil
+	}
+	fetch := tokens.fetch
+	if fetch == nil {
+		fetch = &oauthTokenFetch{done: make(chan struct{})}
+		tokens.fetch = fetch
+		go tokens.runFetch(fetch, tokens.source)
+	}
 	tokens.mutex.Unlock()
+	select {
+	case <-fetch.done:
+	case <-ctx.Done():
+		return "", fmt.Errorf("no answer of the token endpoint yet: %w", ctx.Err())
+	}
+	if fetch.err != nil {
+		return "", fetch.err
+	}
+	return fetch.token.AccessToken, nil
+}
+
+// runFetch requests one token from source and gives the result to each caller that waits for fetch.
+func (tokens *OAuthBearerTokenSource) runFetch(fetch *oauthTokenFetch, source oauth2.TokenSource) {
 	token, err := source.Token()
-	if err != nil {
-		return "", err
-	}
-	if token == nil || token.AccessToken == "" || !token.Valid() {
-		return "", errors.New("the token endpoint returned no valid access token")
+	if err == nil && !token.Valid() {
+		err = errors.New("the token endpoint returned no valid access token")
 	}
 	tokens.mutex.Lock()
-	tokens.lastToken = token.AccessToken
+	fetch.token, fetch.err = token, err
+	if err == nil {
+		tokens.cached = token
+	}
+	tokens.fetch = nil
 	tokens.mutex.Unlock()
-	return token.AccessToken, nil
+	close(fetch.done)
 }
 
-// DiscardToken replaces the token source if token is the last token that it returned.
-func (tokens *OAuthBearerTokenSource) DiscardToken(token string) {
+// DiscardToken replaces the token source if token is the cached token and the last replacement is at least
+// tokenReplaceMinInterval ago. It reports whether the next BearerToken can return another token than token.
+func (tokens *OAuthBearerTokenSource) DiscardToken(token string) bool {
 	tokens.mutex.Lock()
 	defer tokens.mutex.Unlock()
-	if token == "" || token != tokens.lastToken {
-		return
+	if token == "" {
+		return false
+	}
+	if tokens.cached == nil || tokens.cached.AccessToken != token {
+		// Another request already replaced this token.
+		return true
+	}
+	now := tokens.now()
+	if !tokens.replacedAt.IsZero() && now.Sub(tokens.replacedAt) < tokenReplaceMinInterval {
+		return false
 	}
 	tokens.source = tokens.newSource()
-	tokens.lastToken = ""
+	tokens.cached = nil
+	tokens.replacedAt = now
+	return true
 }
