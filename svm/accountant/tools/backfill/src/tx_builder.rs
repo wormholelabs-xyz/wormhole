@@ -11,6 +11,7 @@ use bytemuck::Pod;
 use sha2::{Digest, Sha256};
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
+use solana_sdk_ids::sysvar;
 
 use accountant_backfill_core::noreplay_log_budget::NOREPLAY_LOG_BUDGET;
 use global_accountant_definitions::{
@@ -30,7 +31,7 @@ use svm_accountant_tools_common::snapshot::{
     TransferRow,
 };
 
-use crate::batcher::TxBatch;
+use crate::batcher::{TxBatch, NOREPLAY_FIXED_ACCOUNTS};
 use crate::target::BackfillTarget;
 use crate::wire::{legacy_wire_size, PACKET_DATA_SIZE};
 
@@ -102,7 +103,7 @@ fn verify_ix(target: &BackfillTarget, batch: &TxBatch, ix: &Instruction) -> Resu
         batch.len()
     );
     let want_accounts = match batch {
-        TxBatch::BackfillNoReplay(e) => 4 + noreplay_buckets(e).len(),
+        TxBatch::BackfillNoReplay(e) => NOREPLAY_FIXED_ACCOUNTS + noreplay_buckets(e).len(),
         TxBatch::BackfillChainRegistration(e) => 2 + 2 * e.len(),
         _ => 2 + batch.len(),
     };
@@ -159,8 +160,8 @@ fn build_batch<T, E: Pod, const N: usize>(
 }
 
 /// `BackfillNoReplay`: each `(chain, emitter)` run becomes one group.
-/// Accounts: payer, NoReplay program, NoReplay authority, system program, then
-/// one bucket PDA per distinct bucket in order.
+/// Accounts: payer, NoReplay program, NoReplay authority, system program,
+/// instructions sysvar, then one bucket PDA per distinct bucket in order.
 pub fn build_backfill_noreplay_ix(
     target: &BackfillTarget,
     transfers: &[TransferRow],
@@ -188,6 +189,7 @@ pub fn build_backfill_noreplay_ix(
         AccountMeta::new_readonly(target.noreplay_program(), false),
         AccountMeta::new_readonly(target.noreplay_authority(), false),
         AccountMeta::new_readonly(target.system_program(), false),
+        AccountMeta::new_readonly(sysvar::instructions::ID, false),
     ];
     accounts.extend(noreplay_buckets(transfers).iter().map(|bucket| {
         let pda = derive_bucket_pda(

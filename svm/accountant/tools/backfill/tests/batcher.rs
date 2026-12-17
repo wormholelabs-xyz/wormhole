@@ -623,7 +623,7 @@ fn eighteen_entries_in_eighteen_buckets_split_below_packet_limit() {
     );
     let unified_wire_size = bincode::serialize(&unified_tx).expect("serialize tx").len();
     assert_eq!(
-        unified_wire_size, 1621,
+        unified_wire_size, 1654,
         "if this changes, the wire-size math changed — re-verify against \
          PACKET_DATA_SIZE (1232) and update this pinned reference value"
     );

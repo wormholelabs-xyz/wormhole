@@ -265,7 +265,7 @@ fn backfill_noreplay_groups_by_emitter() {
 
 #[test]
 fn backfill_noreplay_account_list_shape() {
-    // 3 transfers in 1 bucket → fixed 4 + 1 bucket pda = 5 accounts
+    // 3 transfers in 1 bucket → fixed 5 + 1 bucket pda = 6 accounts
     let target = wtt_target();
     let transfers = vec![
         make_transfer(1, 0xAA, 5),
@@ -273,7 +273,7 @@ fn backfill_noreplay_account_list_shape() {
         make_transfer(1, 0xAA, 7),
     ];
     let ix = build_backfill_noreplay_ix(&target, &transfers);
-    assert_eq!(ix.accounts.len(), 5);
+    assert_eq!(ix.accounts.len(), 6);
 
     // [0] payer — signer + writable
     assert_eq!(ix.accounts[0].pubkey, target.payer());
@@ -290,8 +290,15 @@ fn backfill_noreplay_account_list_shape() {
     assert!(!ix.accounts[2].is_writable);
     // [3] system_program
     assert_eq!(ix.accounts[3].pubkey, target.system_program());
-    // [4] bucket pda — writable
-    assert!(ix.accounts[4].is_writable);
+    // [4] instructions sysvar — readonly
+    assert_eq!(
+        ix.accounts[4].pubkey,
+        solana_sdk_ids::sysvar::instructions::ID
+    );
+    assert!(!ix.accounts[4].is_signer);
+    assert!(!ix.accounts[4].is_writable);
+    // [5] bucket pda — writable
+    assert!(ix.accounts[5].is_writable);
 }
 
 #[test]
@@ -305,8 +312,8 @@ fn backfill_noreplay_buckets_span_1024_boundary() {
         make_transfer(1, 0xAA, 1025),
     ];
     let ix = build_backfill_noreplay_ix(&target, &transfers);
-    // 4 fixed + 2 buckets = 6 accounts
-    assert_eq!(ix.accounts.len(), 6);
+    // 5 fixed + 2 buckets = 7 accounts
+    assert_eq!(ix.accounts.len(), 7);
 }
 
 // ============================================================================

@@ -5128,6 +5128,7 @@ dependencies = [
  "solana-keypair",
  "solana-message",
  "solana-pubkey 4.2.0",
+ "solana-sdk-ids",
  "solana-signature",
  "solana-signer",
  "solana-transaction",

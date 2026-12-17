@@ -7,7 +7,7 @@
 //!
 //! - **BackfillNoReplay**: bucket-aware. A flat entry-count cap alone is NOT
 //!   a safe bound — an 18-entry same-emitter batch that happens to straddle
-//!   18 distinct 1024-sequence buckets serializes to 1621 bytes, 389 over
+//!   18 distinct 1024-sequence buckets serializes to 1654 bytes, 422 over
 //!   the limit (each additional unique bucket costs one more 32-byte account
 //!   meta). `collect_transfers` therefore tracks the running unique-bucket
 //!   count as it packs and, before accepting each candidate entry, measures
@@ -64,8 +64,8 @@ pub const MAX_NOREPLAY_ENTRIES_PER_BATCH: usize = 18;
 
 /// Fixed accounts every `BackfillNoReplay` ix carries regardless of entry or
 /// bucket count: payer, noreplay program, noreplay-authority PDA, system
-/// program. Mirrors `tx_builder::build_backfill_noreplay_ix`'s account list.
-const NOREPLAY_FIXED_ACCOUNTS: usize = 4;
+/// program, instructions sysvar. Mirrors `tx_builder::build_backfill_noreplay_ix`'s account list.
+pub(crate) const NOREPLAY_FIXED_ACCOUNTS: usize = 5;
 
 /// Top-level fixed wire-data head: `disc(1) + group_count(1)`.
 const NOREPLAY_FIXED_DATA_HEADER_BYTES: usize = 1 + 1;

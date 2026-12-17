@@ -31,6 +31,7 @@ solana-keypair.workspace = true
 # Exact wire-size probing: the batcher measures a real serialized `Transaction`.
 solana-message.workspace = true
 solana-pubkey.workspace = true
+solana-sdk-ids.workspace = true
 solana-signer.workspace = true
 solana-transaction.workspace = true
 solana-transaction-error.workspace = true
