@@ -4,7 +4,7 @@
 
 Wormhole needs a unique message id on every runtime.
 The message id is the tuple (chain, emitter address, sequence).
-On Canton, `wormhole-core` enforces these properties:
+On Canton, `wormhole-core-bridge` enforces these properties:
 
 - Owner binding: the owner signs each `Emitter`, so no other party creates an `Emitter` of that owner.
 - No owner rewind: the owner and `guardianGovernance` sign each `Emitter`, so the owner alone cannot rewind it.
@@ -83,7 +83,7 @@ Thus the manager peer check on the destination is a second control against a for
   `TestMaxEmitterIDMatchesDaml` pins it to `maxEmitterId`.
 - `Test.TestCore:setup` creates `CoreState` and `EmitterRegistry` in one transaction.
   `guardianGovernance` and `feeCustody` sign that transaction.
-- `canton/devnet/genesis_guardian_governance.sh` and `canton/localnet/gg_genesis.sh` use the `wormhole-genesis` package.
+- `canton/devnet/genesis_guardian_governance.sh` and `canton/localnet/gg_genesis.sh` use the `wormhole-core-genesis` package.
   A local operator party creates one `WormholeGenesisOffer`.
   `guardianGovernance`, `feeCustody` and `nttCustody` accept it in one prepared transaction, each with the owner threshold.
   `AcceptGenesis` creates `CoreState`, `EmitterRegistry` with `nextId = 0`, `ReplayRootRegistry`, `NttGovernance` and the
@@ -178,10 +178,10 @@ Every emitter address includes the registrar, and the registrar is `guardianGove
 One `guardianGovernance` is one deployment.
 Thus two deployments never share an emitter address.
 
-1. Build the dependents on the current `wormhole-core` version. Build NTT first.
+1. Build the dependents on the current `wormhole-core-bridge` version. Build NTT first.
 2. Upload the current DAR and the dependent DARs to each guardian participant.
 3. Vet these DARs on each guardian participant.
-   Do not vet another `wormhole-core` version on a guardian participant.
+   Do not vet another `wormhole-core-bridge` version on a guardian participant.
 4. Allocate `feeCustody` and `nttCustody` in the `guardianGovernance` namespace, each with the hosts, the
    confirmation threshold and the signing keys of `guardianGovernance`.
 5. Select the onboarding fee admin party.
@@ -195,7 +195,7 @@ Thus two deployments never share an emitter address.
 8. Set `--cantonPackageID` to the current package id and `--cantonPackageVersion` to its version on each guardian.
 9. Announce `guardianGovernance`, the package id, and the registry to integrators (refer to [Integrator onboarding](#integrator-onboarding)).
 
-> **WARNING:** A guardian participant that vets another `wormhole-core` version lets a submitter run choices under that version.
+> **WARNING:** A guardian participant that vets another `wormhole-core-bridge` version lets a submitter run choices under that version.
 > The scan fails on such a participant.
 
 > **CAUTION:** The prepared-transaction check of the ceremony is not yet implemented.
@@ -204,7 +204,7 @@ Thus two deployments never share an emitter address.
 
 ## Integrator onboarding
 
-1. Integrators that depend on `wormhole-core` build on the current version. NTT is the first dependent.
+1. Integrators that depend on `wormhole-core-bridge` build on the current version. NTT is the first dependent.
 2. Each integrator registers an `Emitter` through the registry, with `expectedGuardianGovernance = gg` (a `Party`).
 3. Integrators register the emitter address with their peers on other chains.
 4. Integrators get the disclosure of the registry and `CoreState` from the disclosure service (README §4.7).
@@ -216,9 +216,9 @@ The token must belong to a user with exactly one right: `CanReadAs(guardianGover
 The script stops if the user has a different set of rights.
 Each Ledger API call has a time limit (`CURL_MAX_TIME_SECONDS`, default 60).
 
-The script reads the vetted packages of its participant with the name prefix `wormhole-core`.
+The script reads the vetted packages of its participant with the name prefix `wormhole-core-bridge`.
 It reads each update from a begin offset to the ledger end, with the ledger effects shape.
-It records each `Emitter` and `EmitterRegistry` create of `guardianGovernance`, archived or active, whose package name is exactly `wormhole-core`.
+It records each `Emitter` and `EmitterRegistry` create of `guardianGovernance`, archived or active, whose package name is exactly `wormhole-core-bridge`.
 It also reads the active contracts at the same ledger end, with the same filter.
 
 Use begin offset 0 to read from genesis.
@@ -229,7 +229,7 @@ The `nextId` of a history registry has no effect on `firstId`. The summary repor
 
 The script fails if one of these conditions occurs:
 
-- The participant vets a `wormhole-core` package other than `EXPECTED_CORE_PACKAGE_ID`, or does not vet `EXPECTED_CORE_PACKAGE_ID`.
+- The participant vets a `wormhole-core-bridge` package other than `EXPECTED_CORE_PACKAGE_ID`, or does not vet `EXPECTED_CORE_PACKAGE_ID`.
 - Two active `Emitter` contracts have the same (`guardianGovernance`, owner, emitterId).
 - An `emitterId` is not a canonical decimal integer in 0 to 2^53 - 1, or a registry `nextId` is not one in 0 to 2^53.
 - An active `Emitter` is not in the update history from genesis.

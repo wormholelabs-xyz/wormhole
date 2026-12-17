@@ -57,7 +57,7 @@ func TestCheckVettedPackageMatchesExpected(t *testing.T) {
 		{name: "matching entry", entries: []VettedPackageMetadata{matching}, want: PackageMetadataVerdictVerified},
 		{name: "matching entry on two synchronizers", entries: []VettedPackageMetadata{matching, matching}, want: PackageMetadataVerdictVerified},
 		{name: "matching entry and an entry without metadata", entries: []VettedPackageMetadata{withoutMetadata, matching}, want: PackageMetadataVerdictVerified},
-		{name: "look-alike name", entries: []VettedPackageMetadata{{PackageID: currentPackageIDHex, PackageName: "wormhole-core-lookalike", PackageVersion: "0.8.0"}}, want: PackageMetadataVerdictMismatched},
+		{name: "look-alike name", entries: []VettedPackageMetadata{{PackageID: currentPackageIDHex, PackageName: "wormhole-core-bridge-lookalike", PackageVersion: "0.8.0"}}, want: PackageMetadataVerdictMismatched},
 		{name: "other version", entries: []VettedPackageMetadata{{PackageID: currentPackageIDHex, PackageName: CorePackageName, PackageVersion: "0.8.1"}}, want: PackageMetadataVerdictMismatched},
 		{name: "name without version", entries: []VettedPackageMetadata{{PackageID: currentPackageIDHex, PackageName: CorePackageName}}, want: PackageMetadataVerdictMismatched},
 		{name: "version without name", entries: []VettedPackageMetadata{{PackageID: currentPackageIDHex, PackageVersion: "0.8.0"}}, want: PackageMetadataVerdictMismatched},

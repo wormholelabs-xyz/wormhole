@@ -49,7 +49,7 @@ To regenerate the fixtures, run step 3 with `CANTON_VECTORGEN=write`.
 | OI-2 | The operator participant goes offline after genesis. | Held on LocalNet. With `app-provider` disconnected, each core function and each NTT function commits. Only the onboarding fee change stops. | `canton/localnet/gg_operator_independence.sh` steps 5 to 20. | None. | None. |
 | G1 | Apply a governance VAA twice, also after a guardian set upgrade, a re-genesis or a trie split, or after more than 32 governance actions. | Held: the core governance trie keeps each digest. | `testConsumedGovernanceStaysRecordedAfterManyActions`; `testGovernanceReplayFailsOnTheTrie`; `testResignedGovernanceBodyIsRejected`; `testGovernanceTrieSplitsAndKeepsHistory`; `testRegenesisCoreStateKeepsGovernanceHistory`; `testTransferFeesReplayRejected`. | None. | None. |
 | G2 | Block a governance VAA: consume its digest into the core governance trie without applying it, give `SubmitGovernanceVAA` another trie, or claim a second root of the trie. | Held. The core rejects its own namespaces in `VerifyAndConsumeVAA` and `ClaimReplayRoot`. Genesis records the governance claim pair. The choice pins the node. | `testReservedCoreNamespacesAreRejected`; `testGovernanceReplayNodeMustBeTheCoreGovernanceTrie`; `testGovernanceReplayNodeMustCoverTheDigestAndBeActive`; `testFailedGovernanceActionConsumesNothing`; `testInitialClaimedRootsNodeRecordsGovernancePairs`. | None. | None. |
-| R3 | Vet a malicious upgrade of `wormhole-core`. | Not tested. | None. | High if it occurs. | Control package vetting. |
+| R3 | Vet a malicious upgrade of `wormhole-core-bridge`. | Not tested. | None. | High if it occurs. | Control package vetting. |
 
 ## Details
 
@@ -208,7 +208,7 @@ The NTT payers do not own the transceiver `Emitter`: `gg` owns it.
 
 ### R3: Upgrade package
 
-A package with the name `wormhole-core` and a higher version is a smart contract upgrade.
+A package with the name `wormhole-core-bridge` and a higher version is a smart contract upgrade.
 A submitter can select the upgrade to exercise a choice on an existing contract.
 The choice body runs with the authority of the contract signatories.
 On `CoreState`, the body can create a `CoreState` with a different guardian set.

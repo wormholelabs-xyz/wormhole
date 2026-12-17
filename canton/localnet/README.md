@@ -217,7 +217,7 @@ Run `Test.TestCore:setup` as this user:
 token_file="$(mktemp)"
 canton/localnet/token.sh wormhole-script > "$token_file"
 dpm script \
-  --dar canton/test/.daml/dist/wormhole-core-test-0.1.0.dar \
+  --dar canton/test/.daml/dist/wormhole-core-bridge-test-0.1.0.dar \
   --script-name Test.TestCore:setup \
   --ledger-host localhost \
   --ledger-port 3901 \
@@ -306,7 +306,7 @@ Keep the logs as the evidence of each run.
 
    Each participant shows `threshold=2`, three hosts at `Confirmation` and `signingKeys=2-of-3`.
 
-4. Upload the `ntt` DAR and the `wormhole-genesis` DAR to each participant. The script vets their packages:
+4. Upload the `wormhole-ntt-manager` DAR and the `wormhole-core-genesis` DAR to each participant. The script vets their packages:
 
    ```bash
    NTT_REPO_DIR=<NTT checkout> canton/localnet/ntt_upload_dars.sh
@@ -365,7 +365,7 @@ The script prints `PASS step <n>` for each of 21 steps:
 
 | Step | Action | Expected |
 | - | - | - |
-| 1, 2 | `LabsOperator` is local to `app-provider` only. Each participant vets `wormhole-core`, `ntt`, `wormhole-genesis` and `token-cip0056`. | No `gg` ceremony. |
+| 1, 2 | `LabsOperator` is local to `app-provider` only. Each participant vets `wormhole-core-bridge`, `wormhole-ntt-manager`, `wormhole-core-genesis` and `wormhole-ntt-token`. | No `gg` ceremony. |
 | 3, 4 | `gg_genesis.sh`. | One `gg` ceremony. `AcceptGenesis` archives the offer. No root names `LabsOperator`. `AcceptGenesis` creates the root of the `gg` claimed-roots tree. |
 | 5 | Disconnect `app-provider`. | Disconnected. |
 | 6, 7 | `CorePublisher` registers an `Emitter`. Then it publishes at fee 0. | Signatories `CorePublisher` and `gg`. |

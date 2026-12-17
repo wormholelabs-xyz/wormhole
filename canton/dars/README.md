@@ -1,6 +1,6 @@
 # Vendored Canton Network token-standard interface DARs
 
-CIP-0056 (Token Standard V1) interface packages consumed by `wormhole-core`
+CIP-0056 (Token Standard V1) interface packages consumed by `wormhole-core-bridge`
 for fee payments (see the main README §4.2). These are **interface-only**
 packages — small, stable (frozen at 1.0.0), and network-vetted: the
 package-ids must match what participants on the Canton Network have vetted,
@@ -24,15 +24,15 @@ A package of LF 2.3 can data-depend on lower LF 2.x versions. Token Standard V2 
 parallel `-v2` interface family — adopting it is additive, not a replacement
 (see README Open Questions).
 
-## `wormhole-core` DAR and upgrades
+## `wormhole-core-bridge` DAR and upgrades
 
-This directory holds no `wormhole-core` DAR.
+This directory holds no `wormhole-core-bridge` DAR.
 A deployment of the current version starts from a first genesis, so `core/daml.yaml` has no `upgrades:` line.
-The 0.15.0 main package id is `1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225` (Daml SDK 3.7.3).
+The 0.15.0 main package id is `eac4e3620b6f339bd3d0fe91729b39d434752b08e2af1c3a5b13afa04f1fff07` (Daml SDK 3.7.3).
 `node/pkg/cantonclient/approved_core_packages.json` approves only this package id.
 
 To check the package id, run
 `dpm damlc inspect-dar --json dars/<dar>` and read `main_package_id`.
 The DAR file hash is not reproducible across builds; the package id is reproducible.
-Before a release that is an SCU upgrade of a deployed `wormhole-core` version, vendor the DAR of the deployed version here.
+Before a release that is an SCU upgrade of a deployed `wormhole-core-bridge` version, vendor the DAR of the deployed version here.
 Then set `upgrades:` in `core/daml.yaml` to that DAR. `damlc` then checks that the new version is a valid smart contract upgrade (SCU).

@@ -7,7 +7,7 @@ import (
 	"fmt"
 )
 
-// approvedCorePackagesJSON lists every wormhole-core package id a guardian may pin outside unsafe dev mode.
+// approvedCorePackagesJSON lists every wormhole-core-bridge package id a guardian may pin outside unsafe dev mode.
 // Change it only through a reviewed guardiand release.
 //
 //go:embed approved_core_packages.json

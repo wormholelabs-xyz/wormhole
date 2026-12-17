@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read the updates of a party on one participant and print each wormhole-core PublishMessage exercise, of any package.
+# Read the updates of a party on one participant and print each wormhole-core-bridge PublishMessage exercise, of any package.
 # Usage: publish_message_scan.sh <json-api-url> <token-file> <read-as-party> <begin-exclusive-offset>
 #          <end-inclusive-offset> <required-update-id>
 # Output: one JSON line per PublishMessage event: {offset, recordTime, updateId, executingPackageId, sequence}.

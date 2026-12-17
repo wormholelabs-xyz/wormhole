@@ -51,7 +51,7 @@ func TestCantonWatcherIgnoresLookalikePackage(t *testing.T) {
 	cantonDir, err := filepath.Abs("../../../../canton")
 	require.NoError(t, err)
 	corePackageID := readDarMainPackageID(t, dpm, coreDarPath(t, cantonDir))
-	lookalikeDar := filepath.Join(cantonDir, "test-lookalike", ".daml", "dist", "wormhole-core-lookalike-0.1.0.dar")
+	lookalikeDar := filepath.Join(cantonDir, "test-lookalike", ".daml", "dist", "wormhole-core-bridge-lookalike-0.1.0.dar")
 	lookalikePackageID := readDarMainPackageID(t, dpm, lookalikeDar)
 	require.NotEqual(t, corePackageID, lookalikePackageID)
 

@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	errPackageMetadataMismatched = errors.New("canton: vetted package metadata does not match the expected wormhole-core name and version")
+	errPackageMetadataMismatched = errors.New("canton: vetted package metadata does not match the expected wormhole-core-bridge name and version")
 	// errPackageMetadataNeverVerifiedInDevMode refuses one publish; the watcher keeps running.
 	errPackageMetadataNeverVerifiedInDevMode = errors.New("canton: unsafe dev mode emits a core package role only after one vetting metadata match")
 )
@@ -21,7 +21,7 @@ var (
 var packageMetadataVerifiedGauge = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
 		Name: "wormhole_canton_package_metadata_verified",
-		Help: "1 when the participant's vetting metadata for the pinned core package id of this role shows wormhole-core at the expected version; 0 while the participant does not vet the id (not yet, or after the unvet)",
+		Help: "1 when the participant's vetting metadata for the pinned core package id of this role shows wormhole-core-bridge at the expected version; 0 while the participant does not vet the id (not yet, or after the unvet)",
 	}, []string{"role"})
 
 // acceptedPackageRoleCount is the number of AcceptedPackageRole values: current and retiring.

@@ -1,42 +1,42 @@
 #!/usr/bin/env bash
-# Upload the pinned ntt and wormhole-genesis DARs to all three LocalNet participants and vet their unvetted packages.
-# Stops if a DAR differs from the pins in ntt_lib.sh, or if a participant vets a wormhole-core other than the pin
-# as its newest core. Do not use this script to vet wormhole-core; upload_dars.sh vets it.
+# Upload the pinned ntt and wormhole-core-genesis DARs to all three LocalNet participants and vet their unvetted packages.
+# Stops if a DAR differs from the pins in ntt_lib.sh, or if a participant vets a wormhole-core-bridge other than the pin
+# as its newest core. Do not use this script to vet wormhole-core-bridge; upload_dars.sh vets it.
 # Usage: ntt_upload_dars.sh
-# Precondition: gg_host.sh ran; NTT_REPO_DIR (default ../ntt) has the built ntt and wormhole-genesis DARs.
+# Precondition: gg_host.sh ran; NTT_REPO_DIR (default ../ntt) has the built ntt and wormhole-core-genesis DARs.
 set -euo pipefail
 # shellcheck source=ntt_lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_lib.sh"
 
 localnet_core_dar="$(localnet_core_dar_path)"
 [[ -f "$localnet_core_dar" ]] || fail "DAR not found: $localnet_core_dar (build it with 'dpm build --all' in canton)"
-[[ "$(dar_main_package_name_and_version "$localnet_core_dar")" == "wormhole-core $WORMHOLE_CORE_VERSION" ]] \
-  || fail "$localnet_core_dar is not wormhole-core $WORMHOLE_CORE_VERSION"
+[[ "$(dar_main_package_name_and_version "$localnet_core_dar")" == "wormhole-core-bridge $WORMHOLE_CORE_VERSION" ]] \
+  || fail "$localnet_core_dar is not wormhole-core-bridge $WORMHOLE_CORE_VERSION"
 [[ "$(dar_main_package_id "$localnet_core_dar")" == "$WORMHOLE_CORE_PACKAGE_ID" ]] \
-  || fail "$localnet_core_dar is wormhole-core $(dar_main_package_id "$localnet_core_dar"), expected $WORMHOLE_CORE_PACKAGE_ID"
+  || fail "$localnet_core_dar is wormhole-core-bridge $(dar_main_package_id "$localnet_core_dar"), expected $WORMHOLE_CORE_PACKAGE_ID"
 
 [[ -f "$NTT_DAR" ]] || fail "DAR not found: $NTT_DAR (build it with 'dpm build --all' in $NTT_CANTON_DIR)"
 [[ "$(dar_main_package_name_and_version "$NTT_DAR")" == "ntt $NTT_VERSION" ]] \
   || fail "the main package of $NTT_DAR is not ntt $NTT_VERSION"
 [[ "$(dar_main_package_id "$NTT_DAR")" == "$NTT_PACKAGE_ID" ]] \
   || fail "$NTT_DAR is ntt $(dar_main_package_id "$NTT_DAR"), expected $NTT_PACKAGE_ID"
-check_core_package_id_of_dar "$NTT_DAR" "$WORMHOLE_CORE_PACKAGE_ID" || fail "$NTT_DAR does not call the pinned wormhole-core"
-[[ "$(dar_dependency_package_ids "$NTT_DAR" token-cip0056)" == "$TOKEN_CIP0056_PACKAGE_ID" ]] \
-  || fail "$NTT_DAR does not carry exactly token-cip0056 $TOKEN_CIP0056_PACKAGE_ID"
+check_core_package_id_of_dar "$NTT_DAR" "$WORMHOLE_CORE_PACKAGE_ID" || fail "$NTT_DAR does not call the pinned wormhole-core-bridge"
+[[ "$(dar_dependency_package_ids "$NTT_DAR" wormhole-ntt-token)" == "$TOKEN_CIP0056_PACKAGE_ID" ]] \
+  || fail "$NTT_DAR does not carry exactly wormhole-ntt-token $TOKEN_CIP0056_PACKAGE_ID"
 [[ -f "$WORMHOLE_GENESIS_DAR" ]] || fail "DAR not found: $WORMHOLE_GENESIS_DAR (build it with 'dpm build --all' in $NTT_CANTON_DIR)"
-[[ "$(dar_main_package_name_and_version "$WORMHOLE_GENESIS_DAR")" == "wormhole-genesis $WORMHOLE_GENESIS_VERSION" ]] \
-  || fail "the main package of $WORMHOLE_GENESIS_DAR is not wormhole-genesis $WORMHOLE_GENESIS_VERSION"
+[[ "$(dar_main_package_name_and_version "$WORMHOLE_GENESIS_DAR")" == "wormhole-core-genesis $WORMHOLE_GENESIS_VERSION" ]] \
+  || fail "the main package of $WORMHOLE_GENESIS_DAR is not wormhole-core-genesis $WORMHOLE_GENESIS_VERSION"
 [[ "$(dar_main_package_id "$WORMHOLE_GENESIS_DAR")" == "$WORMHOLE_GENESIS_PACKAGE_ID" ]] \
-  || fail "$WORMHOLE_GENESIS_DAR is wormhole-genesis $(dar_main_package_id "$WORMHOLE_GENESIS_DAR"), expected $WORMHOLE_GENESIS_PACKAGE_ID"
+  || fail "$WORMHOLE_GENESIS_DAR is wormhole-core-genesis $(dar_main_package_id "$WORMHOLE_GENESIS_DAR"), expected $WORMHOLE_GENESIS_PACKAGE_ID"
 check_core_package_id_of_dar "$WORMHOLE_GENESIS_DAR" "$WORMHOLE_CORE_PACKAGE_ID" \
-  || fail "$WORMHOLE_GENESIS_DAR does not call the pinned wormhole-core"
+  || fail "$WORMHOLE_GENESIS_DAR does not call the pinned wormhole-core-bridge"
 [[ "$(dar_dependency_package_ids "$WORMHOLE_GENESIS_DAR" ntt)" == "$NTT_PACKAGE_ID" ]] \
   || fail "$WORMHOLE_GENESIS_DAR does not carry exactly ntt $NTT_PACKAGE_ID"
-[[ "$(dar_dependency_package_ids "$WORMHOLE_GENESIS_DAR" token-cip0056)" == "$TOKEN_CIP0056_PACKAGE_ID" ]] \
-  || fail "$WORMHOLE_GENESIS_DAR does not carry exactly token-cip0056 $TOKEN_CIP0056_PACKAGE_ID"
+[[ "$(dar_dependency_package_ids "$WORMHOLE_GENESIS_DAR" wormhole-ntt-token)" == "$TOKEN_CIP0056_PACKAGE_ID" ]] \
+  || fail "$WORMHOLE_GENESIS_DAR does not carry exactly wormhole-ntt-token $TOKEN_CIP0056_PACKAGE_ID"
 readonly UPLOADED_DARS=("$NTT_DAR" "$WORMHOLE_GENESIS_DAR")
 dar_package_ids_json="$(for dar in "${UPLOADED_DARS[@]}"; do dar_package_ids "$dar"; done | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))')"
-echo "NTT DARs: ntt $NTT_VERSION $NTT_PACKAGE_ID, wormhole-genesis $WORMHOLE_GENESIS_VERSION $WORMHOLE_GENESIS_PACKAGE_ID, wormhole-core $WORMHOLE_CORE_VERSION ${WORMHOLE_CORE_PACKAGE_ID:0:12}, $(jq length <<<"$dar_package_ids_json") packages"
+echo "NTT DARs: ntt $NTT_VERSION $NTT_PACKAGE_ID, wormhole-core-genesis $WORMHOLE_GENESIS_VERSION $WORMHOLE_GENESIS_PACKAGE_ID, wormhole-core-bridge $WORMHOLE_CORE_VERSION ${WORMHOLE_CORE_PACKAGE_ID:0:12}, $(jq length <<<"$dar_package_ids_json") packages"
 
 # vetted_packages <validator>: packages that the participant of <validator> vets, as [{packageId, name, version}].
 vetted_packages() {
@@ -59,11 +59,11 @@ check_core_vetting() {
   local validator_name="$1" vetted newest_vetted_core_version
   vetted="$(vetted_packages "$validator_name")"
   jq -e --arg id "$WORMHOLE_CORE_PACKAGE_ID" 'any(.[]; .packageId == $id)' <<<"$vetted" > /dev/null \
-    || fail "$validator_name does not vet wormhole-core ${WORMHOLE_CORE_PACKAGE_ID:0:12}; run upload_dars.sh first"
-  newest_vetted_core_version="$(jq -r '.[] | select(.name == "wormhole-core") | .version' <<<"$vetted" | sort -V | tail -n 1)"
+    || fail "$validator_name does not vet wormhole-core-bridge ${WORMHOLE_CORE_PACKAGE_ID:0:12}; run upload_dars.sh first"
+  newest_vetted_core_version="$(jq -r '.[] | select(.name == "wormhole-core-bridge") | .version' <<<"$vetted" | sort -V | tail -n 1)"
   [[ "$newest_vetted_core_version" == "$WORMHOLE_CORE_VERSION" ]] \
-    || fail "$validator_name vets wormhole-core $newest_vetted_core_version; the NTT DAR calls $WORMHOLE_CORE_VERSION"
-  echo "$validator_name vets wormhole-core $(jq -c '[.[] | select(.name == "wormhole-core") | "\(.version) \(.packageId[0:12])"]' <<<"$vetted")"
+    || fail "$validator_name vets wormhole-core-bridge $newest_vetted_core_version; the NTT DAR calls $WORMHOLE_CORE_VERSION"
+  echo "$validator_name vets wormhole-core-bridge $(jq -c '[.[] | select(.name == "wormhole-core-bridge") | "\(.version) \(.packageId[0:12])"]' <<<"$vetted")"
 }
 
 # upload_without_vetting <validator> <dar>
@@ -105,7 +105,7 @@ for validator_name in "${GUARDIAN_HOSTS[@]}"; do
   done
   missing_package_ids="$(unvetted_dar_package_ids "$validator_name")"
   if jq -e --arg core "$WORMHOLE_CORE_PACKAGE_ID" 'index($core) != null' <<<"$missing_package_ids" > /dev/null; then
-    fail "$validator_name: the uploaded DARs need an unvetted wormhole-core package"
+    fail "$validator_name: the uploaded DARs need an unvetted wormhole-core-bridge package"
   fi
   if [[ "$(jq length <<<"$missing_package_ids")" -gt 0 ]]; then
     vet_packages "$validator_name" "$missing_package_ids"

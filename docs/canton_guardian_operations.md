@@ -21,7 +21,7 @@ For general guardian operation, refer to [`operations.md`](operations.md).
 | Hold one `guardianGovernance` owner key | 5 | Continuous |
 | Sign `guardianGovernance` ceremonies | 5.2, 7 | On request |
 | Apply the package vetting policy | 6 | On each new package version |
-| Do the core package upgrade procedure | 6.7 | On each new `wormhole-core` version |
+| Do the core package upgrade procedure | 6.7 | On each new `wormhole-core-bridge` version |
 | Check fee withdrawals | 7.6 | On request |
 | Respond to a key compromise or a guardian removal | 7.7 | On event |
 | Replace the onboarding fee admin | 7.9 | Emergency only |
@@ -451,21 +451,21 @@ To unvet a package is to remove the vetting of that package from your participan
 3. Record each vetting change with the package ID, the date and the reason.
 4. Do not vet or unvet a package in an LSU freeze window.
 5. Vet no package with `gg` authority that can create a `GuardianGovernanceReplayNode` or exercise `ClaimGuardianGovernanceReplayRoot`.
-   This rule applies to each package other than `wormhole-core`, `ntt` and `wormhole-genesis`.
+   This rule applies to each package other than `wormhole-core-bridge`, `wormhole-ntt-manager` and `wormhole-core-genesis`.
    The `gg` claimed-roots tree binds only the two root claims.
    Such code can create a `GuardianGovernanceReplayNode` in the namespace of a live deployment.
    That opens a second trie, so one inbound VAA can mint or release two times.
    Such code can also claim the pair of a future deployment first. Then that registration fails.
-6. Vet no package whose code runs with `gg` authority and exercises `ConsumeDigest` or `ConsumeGuardianGovernanceDigest`, except `wormhole-core`.
+6. Vet no package whose code runs with `gg` authority and exercises `ConsumeDigest` or `ConsumeGuardianGovernanceDigest`, except `wormhole-core-bridge`.
    Such code can grow the trie contracts of `gg` without a checked VAA or a claim fee.
-7. Vet no package whose code runs with `gg` authority and exercises `VerifyAndConsumeGuardianGovernanceVAA`, except `ntt`.
+7. Vet no package whose code runs with `gg` authority and exercises `VerifyAndConsumeGuardianGovernanceVAA`, except `wormhole-ntt-manager`.
    Such code can consume an inbound VAA into the trie of a live NTT deployment first. Then the redemption of that VAA fails.
 
 ### 6.2 Package classes
 
 | Class | Packages | Approval |
 | - | - | - |
-| Wormhole | `wormhole-core`, `ntt`, `token-cip0056` | Check the reproducible build. Then vet the exact package ID. |
+| Wormhole | `wormhole-core-bridge`, `wormhole-ntt-manager`, `wormhole-ntt-token` | Check the reproducible build. Then vet the exact package ID. |
 | Splice | Amulet and other Splice DARs | Follow the DSO schedule. The super validators set the minimum DAR versions. |
 | Splice token-standard interfaces | `splice-api-token-*` | Interface packages only. Vet the IDs that the Wormhole packages depend on. |
 | Third-party token registry | The registry of a lock/unlock deployment that the guardian quorum takes custody for. `nttCustody` owns the reserve. | Each guardian examines the registry code first. Its code runs with the authority of `nttCustody` (Section 10.1). |
@@ -495,9 +495,9 @@ Thus each host must vet a package, not only the threshold number of hosts.
 One guardian that does not vet a package stops all `gg` transactions on that package.
 This rehearsal passed live on LocalNet, with the two-of-three case (Section 7.5).
 
-### 6.4 New `wormhole-core` versions
+### 6.4 New `wormhole-core-bridge` versions
 
-Each new version of `wormhole-core` has a new package ID.
+Each new version of `wormhole-core-bridge` has a new package ID.
 Example: a change of the patch version gives a new package ID.
 A non-breaking version is a valid Daml upgrade (SCU) of the previous release.
 A breaking version is not a valid Daml upgrade of the previous release.
@@ -521,13 +521,13 @@ Each informee participant must vet the package that executes the choice.
 `gg` is an informee of each `PublishMessage`.
 Thus a package that no guardian participant vets cannot execute `PublishMessage`.
 
-A dependent package calls `wormhole-core` by package ID.
-Example: each `ntt` version calls one `wormhole-core` package ID.
+A dependent package calls `wormhole-core-bridge` by package ID.
+Example: each `wormhole-ntt-manager` version calls one `wormhole-core-bridge` package ID.
 Thus each dependent package needs a new build on the next core version.
 For a non-breaking core version, the new build must be a valid upgrade of the old build.
 For a breaking core version, refer to Section 6.8.
 
-Third-party packages can also call `wormhole-core` by package ID.
+Third-party packages can also call `wormhole-core-bridge` by package ID.
 You cannot list these packages.
 The counter `wormhole_canton_unpinned_publish_messages_total` shows their messages under the old package ID.
 
@@ -553,7 +553,7 @@ For the Canton Console commands, refer to <https://docs.canton.network/global-sy
 
 ### 6.7 Core package upgrade
 
-Use this procedure for each non-breaking `wormhole-core` version (Section 6.4).
+Use this procedure for each non-breaking `wormhole-core-bridge` version (Section 6.4).
 The sequence prevents a submitter from using the old version to bypass the checks of the new version.
 This is the one-id procedure. It is the default.
 The watcher accepts one core package ID during the procedure.
@@ -765,17 +765,17 @@ The coordinator tells each integrator about this risk before step 10.
 
 ### 6.8 Breaking core version: fee withdrawals before the unvet
 
-A breaking core version is a `wormhole-core` version that is not a valid Daml upgrade of the previous release (Section 6.4).
+A breaking core version is a `wormhole-core-bridge` version that is not a valid Daml upgrade of the previous release (Section 6.4).
 This section applies to a breaking core version that starts from a re-genesis (Section 7.2).
 The NTT repository (`canton/README.md`) gives the migration to a breaking core version.
 This section gives the fee withdrawal steps of that migration.
 
-A breaking version of `wormhole-core`, `ntt` or `wormhole-genesis` for a re-genesis uses a new package name.
+A breaking version of `wormhole-core-bridge`, `wormhole-ntt-manager` or `wormhole-core-genesis` for a re-genesis uses a new package name.
 The re-genesis needs the old and the new versions vetted on each `gg` host at the same time.
 Canton rejects some breaking changes under the same package name, but not all.
 Example: a change of the signatories of a template under the same name gives only a `damlc` warning.
 Do not vet a breaking version with a force flag.
-The Canton watcher accepts only the package name `wormhole-core`.
+The Canton watcher accepts only the package name `wormhole-core-bridge`.
 Thus a new core package name also needs a `guardiand` release.
 
 Only `SubmitGovernanceVAA` on the active `CoreState` creates a `FeeWithdrawalAuthorization` from a `TransferFees` VAA.
@@ -828,14 +828,14 @@ Use this procedure for each `gg` signing ceremony.
 
 ### 7.2 Genesis acceptance
 
-A deployment of `wormhole-core` starts from a first genesis or from a re-genesis.
+A deployment of `wormhole-core-bridge` starts from a first genesis or from a re-genesis.
 The current version is 0.15.0.
 A deployment of 0.15.0 starts from a first genesis.
 For the emitter registry steps and the scan, refer to [`EMITTER_ADDRESS_UNIQUENESS.md`](../canton/EMITTER_ADDRESS_UNIQUENESS.md).
 
 The operator does the deployment work.
 It uploads the DARs to its participant and allocates its party.
-Then it creates one `WormholeGenesisOffer` of the package `wormhole-genesis`. The offer holds each genesis parameter.
+Then it creates one `WormholeGenesisOffer` of the package `wormhole-core-genesis`. The offer holds each genesis parameter.
 
 The guardians sign one prepared transaction: `AcceptGenesis` on the offer.
 Its actors are `gg`, `feeCustody` and `nttCustody`. Each actor needs its owner key threshold.
@@ -849,8 +849,8 @@ Before the ceremony:
 2. Make sure that `feeCustody` and `nttCustody` exist in the `gg` namespace.
 3. Make sure that each of the two parties has the hosts, the confirmation threshold and the signing keys of `gg`.
 4. Make sure that `feeCustody` is not `nttCustody`.
-5. Make sure that each guardian participant vets the agreed package IDs of `wormhole-core`, `ntt`, `wormhole-genesis` and `token-cip0056`.
-6. Make sure that your participant vets no other `wormhole-core` package.
+5. Make sure that each guardian participant vets the agreed package IDs of `wormhole-core-bridge`, `wormhole-ntt-manager`, `wormhole-core-genesis` and `wormhole-ntt-token`.
+6. Make sure that your participant vets no other `wormhole-core-bridge` package.
 7. Get the agreed parameter file from the genesis coordinator. Compare each value with your own record.
 8. For a first genesis, make sure that your participant shows no active `CoreState`, `EmitterRegistry`, `NttGovernance` or `GuardianGovernanceReplayNode`.
    The ledger cannot detect a second first genesis. One `gg` has one `FirstGenesis`: this is a guardian rule.
@@ -867,7 +867,7 @@ Check the offer:
 7. Make sure that `feeInstrument` is the agreed instrument. Its admin is not `gg` and not `feeCustody`.
 8. Make sure that `initialMessageFee` is 0 (Section 7.8).
    Make sure that `registrationFee` and `replayRootClaimFee` are the agreed values, each from 1 to 10000000000000000.
-   The `wormhole-core` registries reject an onboarding fee of 0.
+   The `wormhole-core-bridge` registries reject an onboarding fee of 0.
 9. For a first genesis, make sure that `genesisKind` is `FirstGenesis`.
 10. For a first genesis, make sure that `firstEmitterId` and `firstNttManagerId` are 0.
 11. For a first genesis, make sure that `messageFeeGovernanceTimestampSeconds` is `null`.
@@ -900,10 +900,10 @@ After genesis:
    Record the `rootIdentity` of the `NttGovernance`. Compare it with the value that each other guardian records.
 6. Make sure that the operator is a signatory or an observer of none of these contracts.
 7. Run [`emitter_id_scan.sh`](../canton/tools/emitter_id_scan.sh) with begin offset 0 and `EXPECT_ACTIVE_REGISTRIES=1`.
-   Set `EXPECTED_CORE_PACKAGE_ID` to the agreed `wormhole-core` package ID.
+   Set `EXPECTED_CORE_PACKAGE_ID` to the agreed `wormhole-core-bridge` package ID.
    Use a Ledger API user that has only the right `CanReadAs` for `guardianGovernance`.
 8. Make sure that the scan passes with `firstId` 0.
-9. Unvet `wormhole-genesis` on your participant. No contract of that package stays active.
+9. Unvet `wormhole-core-genesis` on your participant. No contract of that package stays active.
 
 If `AcceptGenesis` fails, no root exists and the offer stays active. Do the ceremony again on the same offer.
 If the parameters are incorrect, ask the operator to withdraw the offer (`WithdrawGenesisOffer`) and to make a new offer.
@@ -1130,7 +1130,7 @@ The log is in `localnet-state/evidence/` next to the repository.
 The first line of the log shows the arguments and the Git commit.
 The evidence logs are on the rehearsal host. They are not in the repository.
 
-**Open item:** a LocalNet run of the rehearsals of Sections 2.3, 6.3, 7.3 and 7.4 with the current `wormhole-core` version.
+**Open item:** a LocalNet run of the rehearsals of Sections 2.3, 6.3, 7.3 and 7.4 with the current `wormhole-core-bridge` version.
 Include `gg_rotation_fault_check.sh` and `gg_rotation_safety_stop_check.sh` (Section 7.4).
 
 `canton/localnet/README.md` gives the limits of the LocalNet rehearsal.
@@ -1242,7 +1242,7 @@ Do not add a removed participant again without a new replication (Section 4.3).
 
 NTT paths where `gg` pays a fee fail when the fee is above 0 (Section 10.1, "Fee custody").
 Keep the message fee at 0 until each NTT path has a fee payer that is not `gg`.
-The registration fee and the claim fee are always above 0. The `wormhole-core` registries enforce a floor of 1.
+The registration fee and the claim fee are always above 0. The `wormhole-core-bridge` registries enforce a floor of 1.
 In the NTT registration (`RegisterManager`, `RegisterManagerByVaa`), the registering admin pays both fees, not `gg`.
 
 1. Do not sign a `SetMessageFee` VAA for chain 75 with a fee above 0.
@@ -1488,7 +1488,7 @@ The Canton watcher in `guardiand` reads the Ledger API of your participant.
 | Flag | Value |
 | - | - |
 | `--cantonRPC` | gRPC endpoint of the Ledger API v2 of your participant. |
-| `--cantonPackageID` | Package ID of `wormhole-core`. Mandatory outside unsafe dev mode. Change it on each new core version (Section 6.7). |
+| `--cantonPackageID` | Package ID of `wormhole-core-bridge`. Mandatory outside unsafe dev mode. Change it on each new core version (Section 6.7). |
 | `--cantonPackageVersion` | Version of `--cantonPackageID` (`MAJOR.MINOR.PATCH`). Mandatory with it outside unsafe dev mode. |
 | `--cantonRetiringPackageID` | Retiring core package ID of the two-id window (Section 10.1). Empty outside the window. |
 | `--cantonRetiringPackageVersion` | Version of `--cantonRetiringPackageID`. Mandatory with it outside unsafe dev mode. |
@@ -1864,7 +1864,7 @@ Use the one-id procedure, and do not set the retiring flags, unless all guardian
 | `ContractUpgrade` governance VAA before a core package upgrade | 6.0 |
 | Automatic vetting of Amulet on guardian participants | 6.2 |
 | LocalNet run of the core upgrade abort procedure | 6.7 |
-| Rehearsals with the current `wormhole-core` version | 7.5 |
+| Rehearsals with the current `wormhole-core-bridge` version | 7.5 |
 | Mapping from the 32-byte `recipient` to a Canton party | 7.6 |
 | Procedure for a participant key or OAuth2 client secret compromise | 7.7 |
 | Reobservation period and participant pruning | 8.1 |
