@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
+use accountant_backfill_core::noreplay_log_budget::NOREPLAY_LOG_BUDGET;
 use global_accountant_definitions::{
     BackfillBalanceEntry, BackfillChainRegistrationEntry, BackfillModifyBalanceEntry,
     BackfillNoReplayEntry, BackfillNoReplayGroupHeader, BackfillTransceiverHubEntry,
@@ -65,7 +66,8 @@ fn verify_ix(target: &BackfillTarget, batch: &TxBatch, ix: &Instruction) -> Resu
         match batch {
             TxBatch::BackfillNoReplay(_) => (
                 Some(d.noreplay),
-                NoReplayBatch::parse(body).map(|b| b.groups().map(|g| g.entries.len()).sum()),
+                NoReplayBatch::parse(body, &NOREPLAY_LOG_BUDGET)
+                    .map(|b| b.groups().map(|g| g.entries.len()).sum()),
             ),
             TxBatch::BackfillBalance(_) => (
                 Some(d.balance),

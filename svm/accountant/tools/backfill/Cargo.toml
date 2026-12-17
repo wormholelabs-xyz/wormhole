@@ -39,8 +39,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 svm-accountant-tools-common.workspace = true
-# Program crates for the instruction discriminators and the backfill authorities.
+# Program and shared crates: discriminators, backfill authorities, NoReplay log budget.
 global-accountant-definitions.workspace = true
+accountant-backfill-core.workspace = true
 global-accountant-backfill.workspace = true
 ntt-global-accountant-backfill.workspace = true
 

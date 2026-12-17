@@ -26,6 +26,7 @@ dependencies = [
  "accountant-operational-core",
  "anchor-lang",
  "bytemuck",
+ "const-crypto",
  "global-accountant-definitions",
 ]
 
@@ -5106,6 +5107,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "svm-accountant-backfill"
 version = "0.1.0"
 dependencies = [
+ "accountant-backfill-core",
  "anyhow",
  "base64 0.22.1",
  "bincode",

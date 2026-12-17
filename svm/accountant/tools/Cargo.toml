@@ -37,6 +37,7 @@ tracing = "=0.1.41"
 tracing-subscriber = { version = "=0.3.20", features = ["env-filter"] }
 
 global-accountant-definitions = { path = "../crates/definitions" }
+accountant-backfill-core = { path = "../crates/backfill-core" }
 global-accountant-backfill = { path = "../programs/global-accountant-backfill", default-features = false }
 ntt-global-accountant-backfill = { path = "../programs/ntt-global-accountant-backfill", default-features = false }
 svm-accountant-tools-common = { path = "common" }
