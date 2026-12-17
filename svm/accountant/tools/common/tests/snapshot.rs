@@ -338,3 +338,44 @@ fn streaming_reader_does_not_load_whole_file() {
     // handles + small line buffer, not 5 records' worth of memory.
     assert!(std::mem::size_of_val(&reader) < 1024);
 }
+
+fn parse_lines(lines: &[&str]) -> Vec<SnapshotRow> {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let path = tmp.path().join("rows.jsonl");
+    std::fs::write(&path, lines.join("\n") + "\n").expect("write");
+    SnapshotReader::open(&path)
+        .expect("open")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("all rows parse")
+}
+
+#[test]
+fn superseded_registration_kinds_parse_per_accountant() {
+    use svm_accountant_tools_common::accountant::Accountant;
+    let rows = parse_lines(&[
+        r#"{"kind":"superseded_registration","chain":2,"registered_emitter":"0x0000000000000000000000000000000000000000000000000000000000000085","sequence":7}"#,
+        r#"{"kind":"superseded_relayer_chain_registration","chain":4,"registered_emitter":"0x0000000000000000000000000000000000000000000000000000000000000086","sequence":9}"#,
+    ]);
+    let [token_bridge, relayer] = rows.as_slice() else {
+        panic!("want two rows, got {rows:?}");
+    };
+    let SnapshotRow::TokenBridgeSupersededRegistration(r) = token_bridge else {
+        panic!("want a Token Bridge superseded registration, got {token_bridge:?}");
+    };
+    assert_eq!(
+        (r.chain, r.sequence, r.registered_emitter.0[31]),
+        (ChainId(2), Sequence(7), 0x85)
+    );
+    let SnapshotRow::RelayerSupersededChainRegistration(r) = relayer else {
+        panic!("want a relayer superseded registration, got {relayer:?}");
+    };
+    assert_eq!(
+        (r.chain, r.sequence, r.registered_emitter.0[31]),
+        (ChainId(4), Sequence(9), 0x86)
+    );
+
+    assert!(Accountant::Wtt.accepts(token_bridge));
+    assert!(!Accountant::Ntt.accepts(token_bridge));
+    assert!(Accountant::Ntt.accepts(relayer));
+    assert!(!Accountant::Wtt.accepts(relayer));
+}

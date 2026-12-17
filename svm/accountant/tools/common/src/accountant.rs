@@ -29,15 +29,17 @@ impl Accountant {
 
     /// Whether `row` belongs to this accountant's snapshot. Token Bridge
     /// registrations are WTT only; relayer registrations and the transceiver
-    /// maps are NTT only.
+    /// maps are NTT only. Superseded registrations follow their kind.
     pub fn accepts(self, row: &SnapshotRow) -> bool {
         match row {
             SnapshotRow::Transfer(_)
             | SnapshotRow::Balance(_)
             | SnapshotRow::ModifyBalance(_)
             | SnapshotRow::Governance(_) => true,
-            SnapshotRow::TokenBridgeRegistration(_) => self == Self::Wtt,
+            SnapshotRow::TokenBridgeRegistration(_)
+            | SnapshotRow::TokenBridgeSupersededRegistration(_) => self == Self::Wtt,
             SnapshotRow::RelayerChainRegistration(_)
+            | SnapshotRow::RelayerSupersededChainRegistration(_)
             | SnapshotRow::TransceiverHub(_)
             | SnapshotRow::TransceiverPeer(_) => self == Self::Ntt,
         }

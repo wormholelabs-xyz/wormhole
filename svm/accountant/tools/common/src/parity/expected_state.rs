@@ -43,6 +43,10 @@ pub fn from_snapshot(
                 state.insert_account(&chain_registration_layout(r))?;
                 state.insert_account(&register_chain_layout(r))?;
             }
+            SnapshotRow::TokenBridgeSupersededRegistration(r)
+            | SnapshotRow::RelayerSupersededChainRegistration(r) => {
+                state.insert_account(&register_chain_layout(r))?;
+            }
             SnapshotRow::TransceiverHub(h) => state.insert_account(&transceiver_hub_layout(h))?,
             SnapshotRow::TransceiverPeer(p) => state.insert_account(&transceiver_peer_layout(p))?,
         }
@@ -68,7 +72,7 @@ mod tests {
     use super::*;
     use crate::ids::{Address, ChainId, EmitterKey, MessageId, Sequence};
     use crate::parity::state::KeyedKind;
-    use crate::snapshot::{BalanceRow, TransferRow};
+    use crate::snapshot::{BalanceRow, ChainRegistrationRow, TransferRow};
     use global_accountant_definitions::Uint256;
 
     fn balance() -> SnapshotRow {
@@ -111,6 +115,27 @@ mod tests {
             sequence: Sequence(5),
         };
         assert_eq!(state.replay_marks.iter().collect::<Vec<_>>(), vec![want]);
+    }
+
+    #[test]
+    fn superseded_registration_expects_only_the_register_chain_record() {
+        let superseded = SnapshotRow::TokenBridgeSupersededRegistration(ChainRegistrationRow {
+            chain: ChainId(2),
+            registered_emitter: Address([0x85; 32]),
+            sequence: Sequence(7),
+        });
+        let (state, _) = from_snapshot(&[superseded], Accountant::Wtt).unwrap();
+        assert_eq!(
+            state.len_of(StateKind::Keyed(KeyedKind::RegisterChainRecords)),
+            1
+        );
+        assert_eq!(
+            state.len_of(StateKind::Keyed(KeyedKind::ChainRegistrations)),
+            0
+        );
+        assert!(state
+            .rows(KeyedKind::RegisterChainRecords)
+            .contains_key(&7u64.to_be_bytes()[..]));
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub struct Discriminators {
     pub balance: u8,
     pub modify_balance: u8,
     pub chain_registration: u8,
+    pub register_chain_record: u8,
     /// `Some` on NTT only: the transceiver maps are NTT state.
     pub transceiver_hub: Option<u8>,
     pub transceiver_peer: Option<u8>,
@@ -45,6 +46,7 @@ impl AccountantProgram for Accountant {
                 balance: WttIx::BackfillBalance as u8,
                 modify_balance: WttIx::BackfillModifyBalance as u8,
                 chain_registration: WttIx::BackfillChainRegistration as u8,
+                register_chain_record: WttIx::BackfillRegisterChainRecord as u8,
                 transceiver_hub: None,
                 transceiver_peer: None,
             },
@@ -53,6 +55,7 @@ impl AccountantProgram for Accountant {
                 balance: NttIx::BackfillBalance as u8,
                 modify_balance: NttIx::BackfillModifyBalance as u8,
                 chain_registration: NttIx::BackfillRelayerChainRegistration as u8,
+                register_chain_record: NttIx::BackfillRelayerRegisterChainRecord as u8,
                 transceiver_hub: Some(NttIx::BackfillTransceiverHub as u8),
                 transceiver_peer: Some(NttIx::BackfillTransceiverPeer as u8),
             },

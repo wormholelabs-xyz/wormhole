@@ -21,8 +21,8 @@ use svm_accountant_tools_common::snapshot::{SnapshotReader, SnapshotRow};
 
 use crate::batcher::{
     Batcher, TxBatch, MAX_BALANCE_ENTRIES_PER_BATCH, MAX_CHAIN_REGISTRATION_ENTRIES_PER_BATCH,
-    MAX_MODIFY_BALANCE_ENTRIES_PER_BATCH, MAX_TRANSCEIVER_HUB_ENTRIES_PER_BATCH,
-    MAX_TRANSCEIVER_PEER_ENTRIES_PER_BATCH,
+    MAX_MODIFY_BALANCE_ENTRIES_PER_BATCH, MAX_REGISTER_CHAIN_RECORD_ENTRIES_PER_BATCH,
+    MAX_TRANSCEIVER_HUB_ENTRIES_PER_BATCH, MAX_TRANSCEIVER_PEER_ENTRIES_PER_BATCH,
 };
 use crate::wire::TX_FEE_LAMPORTS;
 
@@ -41,6 +41,9 @@ pub const BALANCE_ACCOUNT_RENT_LAMPORTS: u64 = rent_exempt_lamports(BalanceAccou
 /// `RegisterChain` record PDA (48 bytes).
 pub const REGISTRATION_RENT_LAMPORTS: u64 = rent_exempt_lamports(ChainRegistrationLayout::LEN)
     + rent_exempt_lamports(RegisterChainLayout::LEN);
+
+/// Per-superseded-registration rent: the `RegisterChain` record PDA (48 bytes).
+pub const REGISTER_CHAIN_RECORD_RENT_LAMPORTS: u64 = rent_exempt_lamports(RegisterChainLayout::LEN);
 
 /// Per-`ModifyBalance` record PDA rent (112-byte account).
 pub const MODIFY_BALANCE_RENT_LAMPORTS: u64 = rent_exempt_lamports(ModifyBalanceLayout::LEN);
@@ -64,6 +67,8 @@ pub struct SnapshotStats {
     pub registrations: u64,
     pub governance: u64,
     pub relayer_registrations: u64,
+    /// Both kinds: Token Bridge on WTT, Standard Relayer on NTT.
+    pub superseded_registrations: u64,
     pub transceiver_hubs: u64,
     pub transceiver_peers: u64,
     pub unique_emitters: usize,
@@ -72,6 +77,7 @@ pub struct SnapshotStats {
     pub balance_batches: usize,
     pub modify_balance_batches: usize,
     pub chain_registration_batches: usize,
+    pub register_chain_record_batches: usize,
     pub transceiver_hub_batches: usize,
     pub transceiver_peer_batches: usize,
 }
@@ -84,6 +90,7 @@ impl SnapshotStats {
             + self.registrations
             + self.governance
             + self.relayer_registrations
+            + self.superseded_registrations
             + self.transceiver_hubs
             + self.transceiver_peers
     }
@@ -94,6 +101,7 @@ impl SnapshotStats {
             + self.balance_batches
             + self.modify_balance_batches
             + self.chain_registration_batches
+            + self.register_chain_record_batches
             + self.transceiver_hub_batches
             + self.transceiver_peer_batches) as u64
     }
@@ -108,6 +116,7 @@ impl SnapshotStats {
             + self.balances * BALANCE_ACCOUNT_RENT_LAMPORTS
             + self.modifications * MODIFY_BALANCE_RENT_LAMPORTS
             + (self.registrations + self.relayer_registrations) * REGISTRATION_RENT_LAMPORTS
+            + self.superseded_registrations * REGISTER_CHAIN_RECORD_RENT_LAMPORTS
             + self.transceiver_hubs * TRANSCEIVER_HUB_RENT_LAMPORTS
             + self.transceiver_peers * TRANSCEIVER_PEER_RENT_LAMPORTS
     }
@@ -125,6 +134,7 @@ struct RowCounters {
     registrations: u64,
     governance: u64,
     relayer_registrations: u64,
+    superseded_registrations: u64,
     transceiver_hubs: u64,
     transceiver_peers: u64,
     buckets: HashSet<BucketId>,
@@ -144,6 +154,10 @@ impl RowCounters {
             SnapshotRow::TokenBridgeRegistration(_) => self.registrations += 1,
             SnapshotRow::Governance(_) => self.governance += 1,
             SnapshotRow::RelayerChainRegistration(_) => self.relayer_registrations += 1,
+            SnapshotRow::TokenBridgeSupersededRegistration(_)
+            | SnapshotRow::RelayerSupersededChainRegistration(_) => {
+                self.superseded_registrations += 1
+            }
             SnapshotRow::TransceiverHub(_) => self.transceiver_hubs += 1,
             SnapshotRow::TransceiverPeer(_) => self.transceiver_peers += 1,
         }
@@ -172,6 +186,7 @@ pub fn compute(path: &Path) -> Result<SnapshotStats> {
     let mut balance_batches = 0usize;
     let mut modify_balance_batches = 0usize;
     let mut chain_registration_batches = 0usize;
+    let mut register_chain_record_batches = 0usize;
     let mut transceiver_hub_batches = 0usize;
     let mut transceiver_peer_batches = 0usize;
     for batch in Batcher::new(iter) {
@@ -180,6 +195,7 @@ pub fn compute(path: &Path) -> Result<SnapshotStats> {
             TxBatch::BackfillBalance(_) => balance_batches += 1,
             TxBatch::BackfillModifyBalance(_) => modify_balance_batches += 1,
             TxBatch::BackfillChainRegistration(_) => chain_registration_batches += 1,
+            TxBatch::BackfillRegisterChainRecord(_) => register_chain_record_batches += 1,
             TxBatch::BackfillTransceiverHub(_) => transceiver_hub_batches += 1,
             TxBatch::BackfillTransceiverPeer(_) => transceiver_peer_batches += 1,
         }
@@ -193,6 +209,7 @@ pub fn compute(path: &Path) -> Result<SnapshotStats> {
         registrations: c.registrations,
         governance: c.governance,
         relayer_registrations: c.relayer_registrations,
+        superseded_registrations: c.superseded_registrations,
         transceiver_hubs: c.transceiver_hubs,
         transceiver_peers: c.transceiver_peers,
         unique_emitters: c.emitters.len(),
@@ -201,6 +218,7 @@ pub fn compute(path: &Path) -> Result<SnapshotStats> {
         balance_batches,
         modify_balance_batches,
         chain_registration_batches,
+        register_chain_record_batches,
         transceiver_hub_batches,
         transceiver_peer_batches,
     })
@@ -230,6 +248,7 @@ fn print_report(path: &Path, s: &SnapshotStats, sol_usd: f64) {
     println!("  registration:          {}", s.registrations);
     println!("  governance:            {} (not backfilled)", s.governance);
     println!("  relayer registration:  {}", s.relayer_registrations);
+    println!("  superseded reg:        {}", s.superseded_registrations);
     println!("  transceiver hub:       {}", s.transceiver_hubs);
     println!("  transceiver peer:      {}", s.transceiver_peers);
     println!();
@@ -258,6 +277,10 @@ fn print_report(path: &Path, s: &SnapshotStats, sol_usd: f64) {
     println!(
         "  ChainRegistration txs: {:>8} (≤{MAX_CHAIN_REGISTRATION_ENTRIES_PER_BATCH} entries each)",
         s.chain_registration_batches
+    );
+    println!(
+        "  RegisterChainRecord txs: {:>6} (≤{MAX_REGISTER_CHAIN_RECORD_ENTRIES_PER_BATCH} entries each)",
+        s.register_chain_record_batches
     );
     println!(
         "  TransceiverHub txs:    {:>8} (≤{MAX_TRANSCEIVER_HUB_ENTRIES_PER_BATCH} entries each)",

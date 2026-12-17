@@ -19,8 +19,8 @@ use global_accountant_definitions::{
     BackfillNoReplayEntry, BackfillNoReplayGroupHeader, BackfillTransceiverHubEntry,
     BackfillTransceiverPeerEntry, BalanceAccountKey, BalanceBatch, ChainRegistrationBatch,
     ChainRegistrationKey, GlobalAccountantError, ModifyBalanceBatch, ModifyBalanceKey,
-    NoReplayBatch, RegisterChainKey, TransceiverHubBatch, TransceiverHubKey, TransceiverPeerBatch,
-    TransceiverPeerKey,
+    NoReplayBatch, RegisterChainKey, RegisterChainRecordBatch, TransceiverHubBatch,
+    TransceiverHubKey, TransceiverPeerBatch, TransceiverPeerKey,
 };
 
 use svm_accountant_tools_common::ids::BucketId;
@@ -42,6 +42,9 @@ pub fn build_ix(target: &BackfillTarget, batch: &TxBatch) -> Result<Instruction>
         TxBatch::BackfillBalance(e) => build_backfill_balance_ix(target, e),
         TxBatch::BackfillModifyBalance(e) => build_backfill_modify_balance_ix(target, e),
         TxBatch::BackfillChainRegistration(e) => build_backfill_chain_registration_ix(target, e),
+        TxBatch::BackfillRegisterChainRecord(e) => {
+            build_backfill_register_chain_record_ix(target, e)
+        }
         TxBatch::BackfillTransceiverHub(e) => build_backfill_transceiver_hub_ix(target, e)?,
         TxBatch::BackfillTransceiverPeer(e) => build_backfill_transceiver_peer_ix(target, e)?,
     };
@@ -81,6 +84,10 @@ fn verify_ix(target: &BackfillTarget, batch: &TxBatch, ix: &Instruction) -> Resu
             TxBatch::BackfillChainRegistration(_) => (
                 Some(d.chain_registration),
                 ChainRegistrationBatch::parse(body).map(|b| b.entries().len()),
+            ),
+            TxBatch::BackfillRegisterChainRecord(_) => (
+                Some(d.register_chain_record),
+                RegisterChainRecordBatch::parse(body).map(|b| b.entries().len()),
             ),
             TxBatch::BackfillTransceiverHub(_) => (
                 d.transceiver_hub,
@@ -259,6 +266,32 @@ pub fn build_backfill_chain_registration_ix(
                     derive_pda(&target.program_id(), &ChainRegistrationKey::new(r.chain.0)),
                     derive_pda(&target.program_id(), &RegisterChainKey::new(r.sequence.0)),
                 ],
+            )
+        },
+    )
+}
+
+/// `BackfillRegisterChainRecord` / `BackfillRelayerRegisterChainRecord`: one
+/// `RegisterChain` record PDA per entry.
+pub fn build_backfill_register_chain_record_ix(
+    target: &BackfillTarget,
+    rows: &[ChainRegistrationRow],
+) -> Instruction {
+    build_batch(
+        target,
+        target.discriminators().register_chain_record,
+        rows,
+        |r| {
+            (
+                BackfillChainRegistrationEntry::new(
+                    r.chain.0,
+                    r.sequence.0,
+                    r.registered_emitter.0,
+                ),
+                [derive_pda(
+                    &target.program_id(),
+                    &RegisterChainKey::new(r.sequence.0),
+                )],
             )
         },
     )

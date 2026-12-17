@@ -3,8 +3,9 @@
 //! The snapshot is the deterministic output of the wormchain snapshot tool:
 //! one JSON object per line, sorted by `(kind, chain, emitter, sequence)`.
 //! Row kinds: the Token-Bridge kinds (`transfer`, `account`,
-//! `modification`, `registration`), `governance` (governance VAA digests),
-//! and three NTT-native map kinds (`relayer_chain_registration`,
+//! `modification`, `registration`, `superseded_registration`), `governance`
+//! (governance VAA digests), and the NTT-native kinds
+//! (`relayer_chain_registration`, `superseded_relayer_chain_registration`,
 //! `transceiver_hub`, `transceiver_peer`).
 //!
 //! The reader is an iterator that parses one line at a time. Each field is
@@ -31,8 +32,10 @@ pub enum SnapshotRow {
     Balance(BalanceRow),
     ModifyBalance(ModifyBalanceRow),
     TokenBridgeRegistration(ChainRegistrationRow),
+    TokenBridgeSupersededRegistration(ChainRegistrationRow),
     Governance(GovernanceRow),
     RelayerChainRegistration(ChainRegistrationRow),
+    RelayerSupersededChainRegistration(ChainRegistrationRow),
     TransceiverHub(TransceiverHubRow),
     TransceiverPeer(TransceiverPeerRow),
 }
@@ -135,6 +138,11 @@ pub struct ModifyBalanceRow {
 /// `BackfillChainRegistration` (WTT) / `BackfillRelayerChainRegistration`
 /// (NTT), which write the `ChainRegistration` PDA and the `RegisterChain`
 /// record PDA.
+///
+/// `kind: "superseded_registration"` / `"superseded_relayer_chain_registration"`:
+/// a `RegisterChain` VAA wormchain applied before the installing one. Fed into
+/// `BackfillRegisterChainRecord` / `BackfillRelayerRegisterChainRecord`, which
+/// write the `RegisterChain` record PDA only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainRegistrationRow {
     pub chain: ChainId,
@@ -314,7 +322,13 @@ fn parse_row(line: usize, raw: &str) -> Result<SnapshotRow, SnapshotError> {
         "registration" => Ok(SnapshotRow::TokenBridgeRegistration(parse_registration(
             line, &v,
         )?)),
+        "superseded_registration" => Ok(SnapshotRow::TokenBridgeSupersededRegistration(
+            parse_registration(line, &v)?,
+        )),
         "governance" => Ok(SnapshotRow::Governance(parse_governance(line, &v)?)),
+        "superseded_relayer_chain_registration" => Ok(
+            SnapshotRow::RelayerSupersededChainRegistration(parse_registration(line, &v)?),
+        ),
         "relayer_chain_registration" => Ok(SnapshotRow::RelayerChainRegistration(
             parse_registration(line, &v)?,
         )),

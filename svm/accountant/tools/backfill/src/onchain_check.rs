@@ -97,6 +97,10 @@ pub fn expected_writes(target: &BackfillTarget, batch: &TxBatch) -> Vec<Expected
                 ]
             })
             .collect(),
+        TxBatch::BackfillRegisterChainRecord(e) => e
+            .iter()
+            .map(|r| account(&register_chain_layout(r)))
+            .collect(),
         TxBatch::BackfillTransceiverHub(e) => e
             .iter()
             .map(|r| account(&transceiver_hub_layout(r)))

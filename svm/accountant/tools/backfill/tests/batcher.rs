@@ -6,7 +6,8 @@ use global_accountant_definitions::Uint256;
 use svm_accountant_backfill::batcher::{
     Batcher, TxBatch, MAX_BALANCE_ENTRIES_PER_BATCH, MAX_CHAIN_REGISTRATION_ENTRIES_PER_BATCH,
     MAX_MODIFY_BALANCE_ENTRIES_PER_BATCH, MAX_NOREPLAY_ENTRIES_PER_BATCH,
-    MAX_TRANSCEIVER_HUB_ENTRIES_PER_BATCH, MAX_TRANSCEIVER_PEER_ENTRIES_PER_BATCH,
+    MAX_REGISTER_CHAIN_RECORD_ENTRIES_PER_BATCH, MAX_TRANSCEIVER_HUB_ENTRIES_PER_BATCH,
+    MAX_TRANSCEIVER_PEER_ENTRIES_PER_BATCH,
 };
 use svm_accountant_backfill::target::{AccountantProgram, BackfillTarget};
 use svm_accountant_tools_common::accountant::Accountant;
@@ -647,4 +648,71 @@ fn ntt_kind_transition_closes_batch() {
     assert!(matches!(batches[0], TxBatch::BackfillChainRegistration(_)));
     assert!(matches!(batches[1], TxBatch::BackfillTransceiverHub(_)));
     assert!(matches!(batches[2], TxBatch::BackfillTransceiverPeer(_)));
+}
+
+fn make_superseded(chain: u16, sequence: u64) -> ChainRegistrationRow {
+    ChainRegistrationRow {
+        chain: ChainId(chain),
+        registered_emitter: Address([0x77; 32]),
+        sequence: Sequence(sequence),
+    }
+}
+
+#[test]
+fn superseded_registrations_sorted_by_sequence_and_split_at_max() {
+    let count = MAX_REGISTER_CHAIN_RECORD_ENTRIES_PER_BATCH + 1;
+    let input: Vec<SnapshotRow> = (0..count as u64)
+        .rev()
+        .map(|sequence| {
+            SnapshotRow::TokenBridgeSupersededRegistration(make_superseded(2, sequence))
+        })
+        .collect();
+    let batches: Vec<TxBatch> = Batcher::new(input.into_iter()).collect();
+    let sequences: Vec<Vec<u64>> = batches
+        .iter()
+        .map(|batch| match batch {
+            TxBatch::BackfillRegisterChainRecord(e) => e.iter().map(|r| r.sequence.0).collect(),
+            other => panic!("want BackfillRegisterChainRecord, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        sequences,
+        vec![
+            (0..MAX_REGISTER_CHAIN_RECORD_ENTRIES_PER_BATCH as u64).collect::<Vec<_>>(),
+            vec![MAX_REGISTER_CHAIN_RECORD_ENTRIES_PER_BATCH as u64],
+        ]
+    );
+    assert!(svm_accountant_backfill::batcher::check_batch_order(&batches).is_ok());
+    for batch in &batches {
+        svm_accountant_backfill::tx_builder::build_ix(&target(Accountant::Wtt), batch)
+            .expect("verify_ix accepts the batch");
+    }
+}
+
+#[test]
+fn relayer_superseded_registrations_become_register_chain_record_batches() {
+    let input = vec![SnapshotRow::RelayerSupersededChainRegistration(
+        make_superseded(4, 9),
+    )];
+    let batches: Vec<TxBatch> = Batcher::new(input.into_iter()).collect();
+    assert!(matches!(
+        batches.as_slice(),
+        [TxBatch::BackfillRegisterChainRecord(e)] if e.len() == 1
+    ));
+}
+
+#[test]
+fn register_chain_sequence_in_registration_and_superseded_record_rejected_before_send() {
+    let installing = make_superseded(2, 5);
+    let batches = vec![
+        TxBatch::BackfillChainRegistration(vec![installing.clone()]),
+        TxBatch::BackfillRegisterChainRecord(vec![make_superseded(3, 5)]),
+    ];
+    assert!(svm_accountant_backfill::batcher::check_batch_order(&batches).is_err());
+}
+
+#[test]
+fn register_chain_record_cap_matches_derivation() {
+    // One RegisterChain PDA meta per entry: 800 / (32 + 42) = 10.
+    assert_eq!(MAX_REGISTER_CHAIN_RECORD_ENTRIES_PER_BATCH, 10);
 }

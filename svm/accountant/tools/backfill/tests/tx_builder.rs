@@ -12,7 +12,8 @@ use solana_signer::Signer;
 use svm_accountant_backfill::target::{AccountantProgram, BackfillTarget};
 use svm_accountant_backfill::tx_builder::{
     build_backfill_balance_ix, build_backfill_chain_registration_ix, build_backfill_noreplay_ix,
-    build_backfill_transceiver_hub_ix, build_backfill_transceiver_peer_ix,
+    build_backfill_register_chain_record_ix, build_backfill_transceiver_hub_ix,
+    build_backfill_transceiver_peer_ix,
 };
 use svm_accountant_tools_common::accountant::Accountant;
 use svm_accountant_tools_common::ids::EmitterKey;
@@ -623,4 +624,59 @@ fn backfill_authority_pubkey_matches_program_const() {
         NTT_BACKFILL_AUTHORITY
     );
     assert_eq!(payer(Accountant::Ntt).to_bytes(), NTT_BACKFILL_AUTHORITY);
+}
+
+// ============================================================================
+// BackfillRegisterChainRecord tx builder
+// ============================================================================
+
+fn check_register_chain_record_ix(target: &BackfillTarget, want_discriminator: u8) {
+    let entries = vec![make_relayer(2, 0xAA), make_relayer(5, 0xBB)];
+    let ix = build_backfill_register_chain_record_ix(target, &entries);
+    assert_eq!(ix.data[0], want_discriminator);
+    assert_eq!(ix.data[1], 2);
+    assert_eq!(ix.data.len(), 2 + 2 * 42);
+    assert_eq!(&ix.data[2..4], &[0x00, 0x02]);
+    assert_eq!(&ix.data[4..12], &entries[0].sequence.0.to_be_bytes());
+    assert_eq!(ix.data[2 + 41], 0xAA);
+    assert_eq!(&ix.data[44..46], &[0x00, 0x05]);
+    assert_eq!(ix.data[44 + 41], 0xBB);
+
+    // payer + system + one RegisterChain record PDA per entry
+    assert_eq!(ix.accounts.len(), 2 + entries.len());
+    assert_eq!(ix.accounts[0].pubkey, target.payer());
+    assert!(ix.accounts[0].is_signer && ix.accounts[0].is_writable);
+    assert_eq!(ix.accounts[1].pubkey, target.system_program());
+    assert!(!ix.accounts[1].is_writable);
+    for (i, e) in entries.iter().enumerate() {
+        assert_eq!(
+            ix.accounts[2 + i].pubkey,
+            derive_pda(&target.program_id(), &RegisterChainKey::new(e.sequence.0))
+        );
+        assert!(ix.accounts[2 + i].is_writable);
+    }
+}
+
+#[test]
+fn wtt_register_chain_record_wire_and_pdas() {
+    check_register_chain_record_ix(&wtt_target(), 4);
+}
+
+#[test]
+fn ntt_register_chain_record_wire_and_pdas() {
+    check_register_chain_record_ix(&ntt_target(), 6);
+}
+
+#[test]
+fn register_chain_record_discriminators_match_program_enums() {
+    use global_accountant_backfill::Instruction as PI;
+    use ntt_global_accountant_backfill::Instruction as NI;
+    assert_eq!(
+        AccountantProgram::discriminators(Accountant::Wtt).register_chain_record,
+        PI::BackfillRegisterChainRecord as u8
+    );
+    assert_eq!(
+        AccountantProgram::discriminators(Accountant::Ntt).register_chain_record,
+        NI::BackfillRelayerRegisterChainRecord as u8
+    );
 }

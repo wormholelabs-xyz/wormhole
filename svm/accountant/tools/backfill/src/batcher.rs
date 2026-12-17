@@ -184,11 +184,16 @@ pub const MAX_MODIFY_BALANCE_ENTRIES_PER_BATCH: usize =
 pub const MAX_CHAIN_REGISTRATION_ENTRIES_PER_BATCH: usize =
     ENTRY_BUDGET_BYTES / (2 * ENTRY_META_BYTES + CHAIN_REGISTRATION_ENTRY_DATA_BYTES);
 
+/// Maximum `BackfillRegisterChainRecord` entries per tx. `800 / (32 + 42) = 10`.
+pub const MAX_REGISTER_CHAIN_RECORD_ENTRIES_PER_BATCH: usize =
+    cap_from_entry_bytes(CHAIN_REGISTRATION_ENTRY_DATA_BYTES);
+
 // Program-side ceilings: 63 PDA creates per batch, 31 for two creates per entry.
 const _: () = assert!(MAX_BALANCE_ENTRIES_PER_BATCH <= MAX_BATCH_ENTRIES as usize);
 const _: () = assert!(MAX_MODIFY_BALANCE_ENTRIES_PER_BATCH <= MAX_BATCH_ENTRIES as usize);
 const _: () =
     assert!(MAX_CHAIN_REGISTRATION_ENTRIES_PER_BATCH <= MAX_CHAIN_REGISTRATION_ENTRIES as usize);
+const _: () = assert!(MAX_REGISTER_CHAIN_RECORD_ENTRIES_PER_BATCH <= MAX_BATCH_ENTRIES as usize);
 const _: () = assert!(MAX_MODIFY_BALANCE_ENTRIES_PER_BATCH == 5);
 const _: () = assert!(MAX_CHAIN_REGISTRATION_ENTRIES_PER_BATCH == 7);
 
@@ -216,6 +221,10 @@ pub enum TxBatch {
     /// NTT), strictly ascending by `chain`. Built into a single
     /// `BackfillChainRegistration` / `BackfillRelayerChainRegistration` ix.
     BackfillChainRegistration(Vec<ChainRegistrationRow>),
+    /// 1..=10 superseded registrations, strictly ascending by `sequence`. Built
+    /// into a single `BackfillRegisterChainRecord` /
+    /// `BackfillRelayerRegisterChainRecord` ix.
+    BackfillRegisterChainRecord(Vec<ChainRegistrationRow>),
     /// 1..=8 transceiver-hub mappings, strictly ascending by `(chain,
     /// address)`. Built into a single `BackfillTransceiverHub` ix.
     BackfillTransceiverHub(Vec<TransceiverHubRow>),
@@ -232,6 +241,7 @@ impl TxBatch {
             Self::BackfillBalance(e) => e.len(),
             Self::BackfillModifyBalance(e) => e.len(),
             Self::BackfillChainRegistration(e) => e.len(),
+            Self::BackfillRegisterChainRecord(e) => e.len(),
             Self::BackfillTransceiverHub(e) => e.len(),
             Self::BackfillTransceiverPeer(e) => e.len(),
         }
@@ -248,6 +258,7 @@ impl TxBatch {
             Self::BackfillBalance(_) => "BackfillBalance",
             Self::BackfillModifyBalance(_) => "BackfillModifyBalance",
             Self::BackfillChainRegistration(_) => "BackfillChainRegistration",
+            Self::BackfillRegisterChainRecord(_) => "BackfillRegisterChainRecord",
             Self::BackfillTransceiverHub(_) => "BackfillTransceiverHub",
             Self::BackfillTransceiverPeer(_) => "BackfillTransceiverPeer",
         }
@@ -268,6 +279,7 @@ pub fn check_batch_order(batches: &[TxBatch]) -> Result<()> {
         balance: Option<BalanceKey>,
         modify: Option<Sequence>,
         registration: Option<ChainId>,
+        register_chain_record: Option<Sequence>,
         hub: Option<(ChainId, Address)>,
         peer: Option<(ChainId, Address, ChainId)>,
     }
@@ -302,6 +314,17 @@ pub fn check_batch_order(batches: &[TxBatch]) -> Result<()> {
             TxBatch::BackfillChainRegistration(e) => {
                 for r in e {
                     ascend(&mut last.registration, r.chain, i, kind)?;
+                    if !register_chain_sequences.insert(r.sequence) {
+                        bail!(
+                            "batch {i} ({kind}): RegisterChain sequence {} repeats",
+                            r.sequence
+                        );
+                    }
+                }
+            }
+            TxBatch::BackfillRegisterChainRecord(e) => {
+                for r in e {
+                    ascend(&mut last.register_chain_record, r.sequence, i, kind)?;
                     if !register_chain_sequences.insert(r.sequence) {
                         bail!(
                             "batch {i} ({kind}): RegisterChain sequence {} repeats",
@@ -381,6 +404,16 @@ impl<I: Iterator<Item = SnapshotRow>> Iterator for Batcher<I> {
                 SnapshotRow::RelayerChainRegistration(first) => {
                     let run = drain_run!(self, first, SnapshotRow::RelayerChainRegistration);
                     self.buffer_registrations(run);
+                }
+                SnapshotRow::TokenBridgeSupersededRegistration(first) => {
+                    let run =
+                        drain_run!(self, first, SnapshotRow::TokenBridgeSupersededRegistration);
+                    self.buffer_superseded_registrations(run);
+                }
+                SnapshotRow::RelayerSupersededChainRegistration(first) => {
+                    let run =
+                        drain_run!(self, first, SnapshotRow::RelayerSupersededChainRegistration);
+                    self.buffer_superseded_registrations(run);
                 }
                 SnapshotRow::TransceiverHub(first) => {
                     let run = drain_run!(self, first, SnapshotRow::TransceiverHub);
@@ -484,6 +517,15 @@ impl<I: Iterator<Item = SnapshotRow>> Batcher<I> {
             |r| r.chain,
             MAX_CHAIN_REGISTRATION_ENTRIES_PER_BATCH,
             TxBatch::BackfillChainRegistration,
+        );
+    }
+
+    fn buffer_superseded_registrations(&mut self, run: Vec<ChainRegistrationRow>) {
+        self.buffer_sorted(
+            run,
+            |r| r.sequence,
+            MAX_REGISTER_CHAIN_RECORD_ENTRIES_PER_BATCH,
+            TxBatch::BackfillRegisterChainRecord,
         );
     }
 }
