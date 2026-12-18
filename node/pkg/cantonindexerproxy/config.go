@@ -30,8 +30,15 @@ const (
 	// DefaultMaxResponseBytes is the largest upstream response that the proxy returns. A ledger-effects page of 200
 	// updates can be several MiB.
 	DefaultMaxResponseBytes = 16 << 20
-	// DefaultMaxConcurrentRequests bounds the upstream requests in progress, and thus the buffered response bytes.
-	DefaultMaxConcurrentRequests = 8
+	// DefaultMaxConcurrentRequests bounds the upstream requests in progress, and thus the buffered response bytes and the
+	// load on the participant. SECURITY: the participant is also the participant of the guardian watcher. A compromised
+	// indexer can keep all slots busy, so the default is small. A busy proxy answers 503, and the indexer retries.
+	DefaultMaxConcurrentRequests = 2
+	// DefaultMaxRangeOffsets is the widest offset range of one POST /v2/updates. The Wormholescan watcher reads windows of
+	// at most 10 000 offsets (DEFAULT_WINDOW of PollCanton.ts).
+	DefaultMaxRangeOffsets = 10_000
+	// DefaultMaxConnections bounds the open client connections. Behind an edge proxy, these are edge connections.
+	DefaultMaxConnections = 64
 	// DefaultUpstreamTimeout bounds one upstream request, including the response body. Wormholescan gives up after 10 s.
 	DefaultUpstreamTimeout = 10 * time.Second
 )
@@ -44,6 +51,8 @@ const (
 	// maxMaxResponseBytes is the largest read of common.SafeReadN.
 	maxMaxResponseBytes        = common.MaxSafeInputSize
 	maxConcurrentRequestsBound = 64
+	maxRangeOffsetsBound       = 1_000_000
+	maxConnectionsBound        = 1024
 	minUpstreamTimeout         = time.Second
 	maxUpstreamTimeout         = time.Minute
 )
@@ -54,6 +63,8 @@ type Limits struct {
 	RateLimitPerMinute    int
 	MaxResponseBytes      int64
 	MaxConcurrentRequests int
+	MaxRangeOffsets       int64
+	MaxConnections        int
 	UpstreamTimeout       time.Duration
 }
 
@@ -64,6 +75,8 @@ func DefaultLimits() Limits {
 		RateLimitPerMinute:    DefaultRateLimitPerMinute,
 		MaxResponseBytes:      DefaultMaxResponseBytes,
 		MaxConcurrentRequests: DefaultMaxConcurrentRequests,
+		MaxRangeOffsets:       DefaultMaxRangeOffsets,
+		MaxConnections:        DefaultMaxConnections,
 		UpstreamTimeout:       DefaultUpstreamTimeout,
 	}
 }
@@ -81,6 +94,13 @@ func (limits Limits) Check() error {
 	}
 	if limits.MaxConcurrentRequests < 1 || limits.MaxConcurrentRequests > maxConcurrentRequestsBound {
 		return fmt.Errorf("max concurrent requests %d is outside [1, %d]", limits.MaxConcurrentRequests, maxConcurrentRequestsBound)
+	}
+	if limits.MaxRangeOffsets < 1 || limits.MaxRangeOffsets > maxRangeOffsetsBound {
+		return fmt.Errorf("max range offsets %d is outside [1, %d]", limits.MaxRangeOffsets, maxRangeOffsetsBound)
+	}
+	// Each request in progress holds one connection, and the edge proxy also needs one for its health check.
+	if limits.MaxConnections <= limits.MaxConcurrentRequests || limits.MaxConnections > maxConnectionsBound {
+		return fmt.Errorf("max connections %d is outside [max concurrent requests + 1 = %d, %d]", limits.MaxConnections, limits.MaxConcurrentRequests+1, maxConnectionsBound)
 	}
 	if limits.UpstreamTimeout < minUpstreamTimeout || limits.UpstreamTimeout > maxUpstreamTimeout {
 		return fmt.Errorf("upstream timeout %s is outside [%s, %s]", limits.UpstreamTimeout, minUpstreamTimeout, maxUpstreamTimeout)

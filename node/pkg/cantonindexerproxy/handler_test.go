@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -299,6 +300,23 @@ func TestAnEmptyRangeReachesTheParticipant(t *testing.T) {
 	requests := proxy.participant.recorded()
 	require.Len(t, requests, 1)
 	require.JSONEq(t, `{"beginExclusive":1500,"endInclusive":1500,"updateFormat":`+expectedUpdateFormat+`}`, requests[0].body)
+}
+
+// A range wider than MaxRangeOffsets is refused, not shortened, and never reaches the participant.
+func TestARangeWiderThanTheCapIsRefused(t *testing.T) {
+	proxy := newTestProxy(t, nil, nil)
+	recorder := proxy.call(http.MethodPost, RoutePathUpdates, clientUpdatesBody(1500, 1500+DefaultMaxRangeOffsets))
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	recorder = proxy.call(http.MethodPost, RoutePathUpdates, clientUpdatesBody(1500, 1500+DefaultMaxRangeOffsets+1))
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	require.Equal(t, "endInclusive - beginExclusive must be at most 10000", decodeProxyError(t, recorder).Cause)
+	require.Len(t, proxy.participant.recorded(), 1)
+
+	narrowProxy := newTestProxy(t, func(config *Config) { config.Limits.MaxRangeOffsets = 1 }, nil)
+	require.Equal(t, http.StatusOK, narrowProxy.call(http.MethodPost, RoutePathUpdates, clientUpdatesBody(1500, 1501)).Code)
+	require.Equal(t, http.StatusBadRequest, narrowProxy.call(http.MethodPost, RoutePathUpdates, clientUpdatesBody(1500, 1502)).Code)
+	require.Equal(t, http.StatusBadRequest, narrowProxy.call(http.MethodPost, RoutePathUpdates, clientUpdatesBody(0, math.MaxInt64)).Code)
+	require.Len(t, narrowProxy.participant.recorded(), 1)
 }
 
 // A wait of the participant at the largest idle timeout must end before the upstream timeout.
@@ -767,6 +785,13 @@ func TestNewHandlerRefusesAnInvalidConfiguration(t *testing.T) {
 		"no rate":             func(config *Config) { config.Limits.RateLimitPerMinute = 0 },
 		"tiny response cap":   func(config *Config) { config.Limits.MaxResponseBytes = minMaxResponseBytes - 1 },
 		"no request slot":     func(config *Config) { config.Limits.MaxConcurrentRequests = 0 },
+		"no range":            func(config *Config) { config.Limits.MaxRangeOffsets = 0 },
+		"range too wide":      func(config *Config) { config.Limits.MaxRangeOffsets = maxRangeOffsetsBound + 1 },
+		"connections at requests": func(config *Config) {
+			config.Limits.MaxConcurrentRequests = 4
+			config.Limits.MaxConnections = 4
+		},
+		"too many connections": func(config *Config) { config.Limits.MaxConnections = maxConnectionsBound + 1 },
 		"short timeout":       func(config *Config) { config.Limits.UpstreamTimeout = minUpstreamTimeout - time.Millisecond },
 	}
 	for name, mutate := range testCases {

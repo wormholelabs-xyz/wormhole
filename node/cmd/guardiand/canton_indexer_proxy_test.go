@@ -73,6 +73,8 @@ func TestParseCantonIndexerProxyFlags(t *testing.T) {
 		{name: "allowlist with host bits", mutate: func(flags *cantonIndexerProxyFlags) { flags.clientAllowlist = "203.0.113.1/28" }, expectedErrorMessage: "--clientAllowlist"},
 		{name: "trusted proxy name", mutate: func(flags *cantonIndexerProxyFlags) { flags.trustedProxies = "edge.example" }, expectedErrorMessage: "--trustedProxies"},
 		{name: "page limit too high", mutate: func(flags *cantonIndexerProxyFlags) { flags.limits.MaxPageLimit = 100000 }, expectedErrorMessage: "max page limit"},
+		{name: "range cap too high", mutate: func(flags *cantonIndexerProxyFlags) { flags.limits.MaxRangeOffsets = 10_000_000 }, expectedErrorMessage: "max range offsets"},
+		{name: "connections below requests", mutate: func(flags *cantonIndexerProxyFlags) { flags.limits.MaxConnections = 1 }, expectedErrorMessage: "max connections"},
 		{name: "bad log level", mutate: func(flags *cantonIndexerProxyFlags) { flags.logLevel = "verbose" }, expectedErrorMessage: "--logLevel"},
 	}
 	for _, testCase := range testCases {
@@ -149,6 +151,9 @@ func TestServeCantonIndexerProxy(t *testing.T) {
 	status, body = get("http://" + statusListener.Addr().String() + "/metrics")
 	require.Equal(t, http.StatusOK, status)
 	require.True(t, strings.Contains(body, `wormhole_canton_indexer_proxy_requests_total{route="ledger_end",status="200"} 1`), body)
+	// The proxy server serves through the connection cap.
+	require.True(t, strings.Contains(body, "wormhole_canton_indexer_proxy_open_connections 1"), body)
+	require.True(t, strings.Contains(body, "wormhole_canton_indexer_proxy_refused_connections_total 0"), body)
 
 	cancel()
 	select {

@@ -18,4 +18,9 @@
 // from the participant becomes a 502.
 //
 // The proxy stores nothing. Its ledger user must have only CanReadAs for the guardianGovernance party.
+//
+// SECURITY: the guardian must not depend on the indexer, and a fully compromised indexer must not harm it. No proxy
+// answer goes back into the guardian. Hard caps (Limits) bound the load that the indexer puts on the participant,
+// which is also the participant of the guardian watcher: the upstream requests in progress, the offset range, the page,
+// the answer bytes, the upstream time and the open connections.
 package cantonindexerproxy

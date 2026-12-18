@@ -296,7 +296,7 @@ func (handler *Handler) serveUpdates(exchange *requestExchange) {
 		handler.rejectRequest(exchange, rejection)
 		return
 	}
-	offsets, rejection := parseUpdatesRequest(body, handler.config.ReadAsParty)
+	offsets, rejection := parseUpdatesRequest(body, handler.config.ReadAsParty, handler.config.Limits.MaxRangeOffsets)
 	if rejection != nil {
 		handler.rejectRequest(exchange, rejection)
 		return

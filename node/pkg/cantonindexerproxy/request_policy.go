@@ -178,8 +178,10 @@ func (query updatesQuery) upstreamQuery() url.Values {
 	return values
 }
 
-// parseUpdatesRequest checks the body of POST /v2/updates and returns its offset range.
-func parseUpdatesRequest(body []byte, readAsParty cantonclient.PartyID) (offsetRange, *requestRejection) {
+// parseUpdatesRequest checks the body of POST /v2/updates and returns its offset range. A range wider than
+// maxRangeOffsets is refused, not shortened: an indexer that gets fewer updates than its limit can take the answer as
+// the complete range and move its cursor to endInclusive.
+func parseUpdatesRequest(body []byte, readAsParty cantonclient.PartyID, maxRangeOffsets int64) (offsetRange, *requestRejection) {
 	var request clientUpdatesRequest
 	if err := decodeStrictJSON(body, &request); err != nil {
 		return offsetRange{}, badRequest("the request body is not a valid updates request")
@@ -191,6 +193,10 @@ func parseUpdatesRequest(body []byte, readAsParty cantonclient.PartyID) (offsetR
 	// An indexer at the ledger end sends it.
 	if *request.BeginExclusive < 0 || *request.EndInclusive < *request.BeginExclusive {
 		return offsetRange{}, badRequest("the offsets must satisfy 0 <= beginExclusive <= endInclusive")
+	}
+	// Both offsets are at least 0, so the difference does not overflow.
+	if *request.EndInclusive-*request.BeginExclusive > maxRangeOffsets {
+		return offsetRange{}, badRequest(fmt.Sprintf("endInclusive - beginExclusive must be at most %d", maxRangeOffsets))
 	}
 	if rejection := checkClientUpdateFormat(request.UpdateFormat, readAsParty); rejection != nil {
 		return offsetRange{}, rejection

@@ -38,6 +38,8 @@ type proxyMetrics struct {
 	rejections              *prometheus.CounterVec
 	upstreamFailures        *prometheus.CounterVec
 	upstreamRequestDuration *prometheus.HistogramVec
+	openConnections         prometheus.Gauge
+	refusedConnections      prometheus.Counter
 }
 
 func newProxyMetrics() (*proxyMetrics, error) {
@@ -60,12 +62,22 @@ func newProxyMetrics() (*proxyMetrics, error) {
 			Help:    "Duration of the upstream requests of the Canton indexer proxy, by route",
 			Buckets: prometheus.ExponentialBuckets(upstreamDurationFirstBucketSeconds, upstreamDurationBucketFactor, upstreamDurationBucketCount),
 		}, []string{"route"}),
+		openConnections: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "wormhole_canton_indexer_proxy_open_connections",
+			Help: "Open client connections of the Canton indexer proxy",
+		}),
+		refusedConnections: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "wormhole_canton_indexer_proxy_refused_connections_total",
+			Help: "Client connections that the Canton indexer proxy closed at its connection cap",
+		}),
 	}
 	for _, collector := range []prometheus.Collector{
 		metrics.requests,
 		metrics.rejections,
 		metrics.upstreamFailures,
 		metrics.upstreamRequestDuration,
+		metrics.openConnections,
+		metrics.refusedConnections,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	} {

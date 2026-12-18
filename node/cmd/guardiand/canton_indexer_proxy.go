@@ -48,6 +48,8 @@ var (
 	cantonIndexerProxyRateLimitPerMinute    *int
 	cantonIndexerProxyMaxResponseBytes      *int64
 	cantonIndexerProxyMaxConcurrentRequests *int
+	cantonIndexerProxyMaxRangeOffsets       *int64
+	cantonIndexerProxyMaxConnections        *int
 	cantonIndexerProxyUpstreamTimeout       *time.Duration
 	cantonIndexerProxyLogLevel              *string
 )
@@ -81,6 +83,8 @@ func init() {
 	cantonIndexerProxyRateLimitPerMinute = flags.Int("rateLimitPerMinute", limits.RateLimitPerMinute, "Requests per minute of each client address")
 	cantonIndexerProxyMaxResponseBytes = flags.Int64("maxResponseBytes", limits.MaxResponseBytes, "Largest participant answer that the proxy returns")
 	cantonIndexerProxyMaxConcurrentRequests = flags.Int("maxConcurrentRequests", limits.MaxConcurrentRequests, "Largest number of upstream requests in progress")
+	cantonIndexerProxyMaxRangeOffsets = flags.Int64("maxRangeOffsets", limits.MaxRangeOffsets, "Largest endInclusive - beginExclusive of one POST /v2/updates")
+	cantonIndexerProxyMaxConnections = flags.Int("maxConnections", limits.MaxConnections, "Largest number of open client connections; above it, a new connection is closed")
 	cantonIndexerProxyUpstreamTimeout = flags.Duration("upstreamTimeout", limits.UpstreamTimeout, "Time limit of one upstream request")
 	cantonIndexerProxyLogLevel = flags.String("logLevel", "info", "Log level of zap: debug, info, warn, error, dpanic, panic or fatal")
 	for _, requiredFlag := range []string{"cantonJSONAPI", "cantonReadAsParty", "clientAllowlist"} {
@@ -241,6 +245,8 @@ func runCantonIndexerProxy(cmd *cobra.Command, _ []string) error {
 			RateLimitPerMinute:    *cantonIndexerProxyRateLimitPerMinute,
 			MaxResponseBytes:      *cantonIndexerProxyMaxResponseBytes,
 			MaxConcurrentRequests: *cantonIndexerProxyMaxConcurrentRequests,
+			MaxRangeOffsets:       *cantonIndexerProxyMaxRangeOffsets,
+			MaxConnections:        *cantonIndexerProxyMaxConnections,
 			UpstreamTimeout:       *cantonIndexerProxyUpstreamTimeout,
 		},
 		logLevel: *cantonIndexerProxyLogLevel,
@@ -287,6 +293,9 @@ func runCantonIndexerProxy(cmd *cobra.Command, _ []string) error {
 		zap.String("listenAddress", listener.Addr().String()),
 		zap.Int("maxPageLimit", config.proxy.Limits.MaxPageLimit),
 		zap.Int("rateLimitPerMinute", config.proxy.Limits.RateLimitPerMinute),
+		zap.Int("maxConcurrentRequests", config.proxy.Limits.MaxConcurrentRequests),
+		zap.Int64("maxRangeOffsets", config.proxy.Limits.MaxRangeOffsets),
+		zap.Int("maxConnections", config.proxy.Limits.MaxConnections),
 		zap.Bool("upstreamOAuth", config.oauthClientCredentials != nil),
 	)
 	return serveCantonIndexerProxy(ctx, handler, listener, statusListener, logger)
@@ -310,7 +319,7 @@ func serveCantonIndexerProxy(ctx context.Context, handler *cantonindexerproxy.Ha
 	const componentCount = 2
 	componentFailures := make(chan error, componentCount)
 	go func() {
-		if serveErr := proxyServer.Serve(listener); !errors.Is(serveErr, http.ErrServerClosed) {
+		if serveErr := proxyServer.Serve(handler.LimitConnections(listener)); !errors.Is(serveErr, http.ErrServerClosed) {
 			componentFailures <- fmt.Errorf("proxy server: %w", serveErr) //nolint:channelcheck // capacity componentCount, one send per component
 		}
 	}()
