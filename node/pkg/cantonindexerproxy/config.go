@@ -16,9 +16,9 @@ import (
 // The JSON Ledger API of Canton 3.5 and later refuses a package-id reference in a filter.
 // The package names are those of canton/core/daml.yaml and of canton/ntt/daml.yaml in the NTT repository.
 var wormholeTemplateIDs = []string{
-	"#wormhole-core:Wormhole.Core.State:Emitter",
-	"#wormhole-core:Wormhole.Core.State:CoreState",
-	"#ntt:Wormhole.Ntt.Manager:NttManager",
+	"#wormhole-core-bridge:Wormhole.Core.State:Emitter",
+	"#wormhole-core-bridge:Wormhole.Core.State:CoreState",
+	"#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager",
 }
 
 // Defaults of Limits.

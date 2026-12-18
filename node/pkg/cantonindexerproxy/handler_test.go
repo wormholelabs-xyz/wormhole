@@ -223,9 +223,9 @@ func clientUpdateByIDBody(updateID string) string {
 // clientUpdateFormatJSON); the proxy always sends the Wormhole template filter instead.
 const expectedUpdateFormat = `{"includeTransactions":{"eventFormat":{"filtersByParty":{"` + testReadAsParty +
 	`":{"cumulative":[` +
-	`{"identifierFilter":{"TemplateFilter":{"value":{"templateId":"#wormhole-core:Wormhole.Core.State:Emitter","includeCreatedEventBlob":false}}}},` +
-	`{"identifierFilter":{"TemplateFilter":{"value":{"templateId":"#wormhole-core:Wormhole.Core.State:CoreState","includeCreatedEventBlob":false}}}},` +
-	`{"identifierFilter":{"TemplateFilter":{"value":{"templateId":"#ntt:Wormhole.Ntt.Manager:NttManager","includeCreatedEventBlob":false}}}}` +
+	`{"identifierFilter":{"TemplateFilter":{"value":{"templateId":"#wormhole-core-bridge:Wormhole.Core.State:Emitter","includeCreatedEventBlob":false}}}},` +
+	`{"identifierFilter":{"TemplateFilter":{"value":{"templateId":"#wormhole-core-bridge:Wormhole.Core.State:CoreState","includeCreatedEventBlob":false}}}},` +
+	`{"identifierFilter":{"TemplateFilter":{"value":{"templateId":"#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager","includeCreatedEventBlob":false}}}}` +
 	`]}},"verbose":true},"transactionShape":"TRANSACTION_SHAPE_LEDGER_EFFECTS"}}`
 
 func decodeProxyError(t *testing.T, recorder *httptest.ResponseRecorder) proxyErrorBody {

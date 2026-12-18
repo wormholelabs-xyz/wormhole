@@ -98,7 +98,7 @@ readonly DEFAULT_RATE_LIMIT_PER_MINUTE=120
 readonly PARTY_PATTERN='^[A-Za-z0-9_:-]+::1220[0-9a-f]{64}$'
 readonly OTHER_PARTY="IndexerProxyCheckOther::1220$(printf '%064d' 0)"
 # The template filter of node/pkg/cantonindexerproxy (wormholeTemplateIDs).
-readonly WORMHOLE_TEMPLATE_IDS='["#wormhole-core:Wormhole.Core.State:Emitter","#wormhole-core:Wormhole.Core.State:CoreState","#ntt:Wormhole.Ntt.Manager:NttManager"]'
+readonly WORMHOLE_TEMPLATE_IDS='["#wormhole-core-bridge:Wormhole.Core.State:Emitter","#wormhole-core-bridge:Wormhole.Core.State:CoreState","#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager"]'
 readonly WORMHOLE_QUALIFIED_NAMES='["Wormhole.Core.State:Emitter","Wormhole.Core.State:CoreState","Wormhole.Ntt.Manager:NttManager"]'
 
 work_dir=""
