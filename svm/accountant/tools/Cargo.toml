@@ -13,7 +13,7 @@ clap = { version = "=4.5.50", features = ["derive"] }
 hex = "=0.4.3"
 reqwest = { version = "=0.12.28", default-features = false }
 serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.150"
+serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 solana-address = { version = "=2.6.0", features = ["curve25519"] }
 solana-client = "=3.1.14"
@@ -31,7 +31,7 @@ solana-transaction = "=3.1.0"
 solana-transaction-error = "=3.3.1"
 tempfile = "=3.14.0"
 thiserror = "=1.0.69"
-tokio = "=1.48.0"
+tokio = "=1.51.6"
 # Config file parser. No `display`: the tools read TOML and never write it.
 toml = { version = "=1.1.3", default-features = false, features = ["std", "serde", "parse"] }
 tracing = "=0.1.41"
