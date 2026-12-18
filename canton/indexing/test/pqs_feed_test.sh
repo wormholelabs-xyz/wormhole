@@ -49,7 +49,15 @@ case "$stdin" in
   *__watermark*) cat "$STUB_ANSWER_DIR/psql.watermark" ;;
 esac
 EOF
-chmod +x "$STUB_DIR/java" "$STUB_DIR/curl" "$STUB_DIR/psql"
+# timeout records its arguments, then runs the command after the duration.
+cat >"$STUB_DIR/timeout" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$STUB_LOG_DIR/timeout.args"
+while (($# > 0)) && [[ ! "$1" =~ ^[0-9]+s$ ]]; do shift; done
+shift
+exec "$@"
+EOF
+chmod +x "$STUB_DIR/java" "$STUB_DIR/curl" "$STUB_DIR/psql" "$STUB_DIR/timeout"
 
 readonly JAR="$WORK_DIR/pqs.jar"
 printf 'pqs jar bytes' >"$JAR"
@@ -196,6 +204,31 @@ for bad_answer in pruned-offset watermark; do
   [[ "$status" == 1 ]] || fail_case "start-schema-bad-$bad_answer: exit $status, expected 1"
   [[ ! -f "$STUB_LOG_DIR/java.args" ]] || fail_case "start-schema-bad-$bad_answer: PQS started"
 done
+# ------------------------------------------------------------------------------------- start: expiry of a token file
+# jwt_with_exp <seconds from now>: a JWT with that exp claim (the signature is not checked here).
+jwt_with_exp() {
+  local claims
+  claims="$(printf '{"sub":"wormholescan-feed","exp":%d}' "$(($(date +%s) + $1))" | base64 | tr -d '=\n' | tr '/+' '_-')"
+  printf 'eyJhbGciOiJIUzI1NiJ9.%s.c2lnbmF0dXJl\n' "$claims"
+}
+# A token without an exp claim (start-token) runs PQS without a time limit.
+[[ ! -f "$WORK_DIR/case-start-token/log/timeout.args" ]] || fail_case "start-token: PQS runs under a time limit"
+jwt_with_exp 7200 >"$WORK_DIR/token-2h"
+prepare_case start-token-expiry
+invoke_feed start LEDGER_ACCESS_TOKEN_FILE="$WORK_DIR/token-2h" || fail_case "start-token-expiry: exit not 0"
+grep -qxE '69[0-9]{2}s' "$STUB_LOG_DIR/timeout.args" 2>/dev/null \
+  || fail_case "start-token-expiry: no time limit of about 6900s: $(tr '\n' ' ' <"$STUB_LOG_DIR/timeout.args" 2>/dev/null)"
+expect_line start-token-expiry timeout.args "--signal=TERM"
+expect_line start-token-expiry java.args "postgres-document"
+for short_token in "soon 300" "expired -60"; do
+  read -r short_name short_seconds <<<"$short_token"
+  jwt_with_exp "$short_seconds" >"$WORK_DIR/token-$short_name"
+  expect_exit "start-token-$short_name" 1 "renew it" start LEDGER_ACCESS_TOKEN_FILE="$WORK_DIR/token-$short_name"
+  [[ ! -f "$STUB_LOG_DIR/java.args" ]] || fail_case "start-token-$short_name: PQS started"
+done
+# Client credentials: PQS renews its tokens, so no time limit.
+[[ ! -f "$WORK_DIR/case-start-client/log/timeout.args" ]] || fail_case "start-client: PQS runs under a time limit"
+
 # ------------------------------------------------------------------------------------------ start: TLS to the participant
 expect_no_text start-token java.args "--source-ledger-tls-cafile"
 expect_exit start-remote-ledger-no-ca 2 "LEDGER_API_CAFILE is required" start LEDGER_API_HOST=participant.example

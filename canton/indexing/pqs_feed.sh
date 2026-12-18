@@ -4,7 +4,9 @@
 # Usage:
 #   pqs_feed.sh start      Check the inputs, the PQS jar, the ledger user and the history of the feed schema, then run
 #                          PQS in the foreground. Exits 3 when the feed schema ends before the pruned offset of the
-#                          participant (a history gap): Wormholescan then gives the feed a new schema.
+#                          participant (a history gap): Wormholescan then gives the feed a new schema. With a token
+#                          file, PQS stops 5 minutes before the token expires (exit 124); run start under a restart
+#                          policy that also restarts on success, and renew the file before then.
 #   pqs_feed.sh heartbeat  One /readyz probe and one ledger-end read, then one row in the Wormholescan heartbeat table.
 #                          Run it every 30 seconds. Exits 1 when PQS is not ready or the ledger end is not readable.
 #
@@ -27,6 +29,10 @@ readonly CURL_MAX_SECONDS=10
 readonly PSQL_CONNECT_TIMEOUT_SECONDS=10
 readonly PSQL_STATEMENT_TIMEOUT=10s
 readonly EXIT_HISTORY_GAP=3
+# A token file credential: PQS stops this long before the token expires, and start refuses a token with less left.
+readonly TOKEN_EXPIRY_MARGIN_SECONDS=300
+readonly TOKEN_MIN_REMAINING_SECONDS=600
+readonly PQS_STOP_GRACE=30s
 readonly MAX_SECRET_BYTES=16384
 readonly PQS_JAVA_MAX_HEAP=1g
 # The templates Wormholescan reads. Their exercises need the tree data source.
@@ -120,6 +126,31 @@ ledger_access_token() {
   token="$(jq -er '.access_token | select(type == "string" and length > 0)' <<<"$response")" \
     || fail "the token response has no access_token"
   printf '%s' "$token"
+}
+
+# token_expiry <token>: the exp claim of a JWT, in Unix seconds, or nothing for a token without one (an opaque token).
+token_expiry() {
+  local claims_segment padding
+  [[ "$1" =~ ^[A-Za-z0-9_-]+\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]*$ ]] || return 0
+  claims_segment="$(printf '%s' "${BASH_REMATCH[1]}" | tr '_-' '/+')"
+  padding=$(((4 - ${#claims_segment} % 4) % 4))
+  claims_segment+="$(printf '%*s' "$padding" '' | tr ' ' '=')"
+  printf '%s' "$claims_segment" | base64 -d 2>/dev/null \
+    | jq -r 'if type == "object" and (.exp | type) == "number" then .exp | floor else empty end' 2>/dev/null || true
+}
+
+# token_run_seconds <token>: how long PQS may run with a token from LEDGER_ACCESS_TOKEN_FILE, or nothing when the token
+# has no expiry. PQS cannot renew such a token: after the expiry its ledger calls fail, and the feed stops while PQS
+# still runs. Thus PQS stops TOKEN_EXPIRY_MARGIN_SECONDS before the expiry, and the restart policy of the service runs
+# start again, which reads the file again.
+token_run_seconds() {
+  local expiry remaining
+  expiry="$(token_expiry "$1")"
+  [[ -n "$expiry" ]] || return 0
+  remaining=$((expiry - $(date +%s)))
+  ((remaining >= TOKEN_MIN_REMAINING_SECONDS)) \
+    || fail "the token of LEDGER_ACCESS_TOKEN_FILE expires in ${remaining}s; renew it (at least ${TOKEN_MIN_REMAINING_SECONDS}s)"
+  echo $((remaining - TOKEN_EXPIRY_MARGIN_SECONDS))
 }
 
 # ledger_get <path> <token>: the JSON body of a JSON Ledger API GET.
@@ -237,13 +268,18 @@ start_feed() {
   tls_flags_text="$(ledger_tls_flags)" || exit $?
   [[ -z "$tls_flags_text" ]] || mapfile -t tls_flags <<<"$tls_flags_text"
 
-  local token target_password credential_flags=() credential_environment=()
+  local token target_password credential_flags=() credential_environment=() run_seconds="" time_limit=()
   token="$(ledger_access_token)"
   check_ledger_user_reads_only "$token"
   check_no_history_gap "$token"
   target_password="$(read_secret_file WHSCAN_PQS_PGPASSWORD_FILE)"
   if [[ -n "${LEDGER_ACCESS_TOKEN_FILE:-}" ]]; then
+    run_seconds="$(token_run_seconds "$token")" || exit $?
     credential_environment=("PQS_PIPELINE_OAUTH_ACCESSTOKEN=$token")
+    if [[ -n "$run_seconds" ]]; then
+      time_limit=(timeout --signal=TERM "--kill-after=$PQS_STOP_GRACE" "${run_seconds}s")
+      echo "pqs_feed: the token expires in $((run_seconds + TOKEN_EXPIRY_MARGIN_SECONDS))s; PQS stops after ${run_seconds}s" >&2
+    fi
   else
     credential_flags=(--pipeline-oauth-clientid "$PQS_OAUTH_CLIENT_ID" --pipeline-oauth-endpoint "$PQS_OAUTH_TOKEN_ENDPOINT")
     credential_environment=("PQS_PIPELINE_OAUTH_CLIENTSECRET=$(read_secret_file PQS_OAUTH_CLIENT_SECRET_FILE)")
@@ -252,7 +288,7 @@ start_feed() {
   echo "pqs_feed: ledger user checked; starting PQS for feed $FEED_ID" >&2
   # exec replaces the shell before the EXIT trap runs.
   rm -rf "$PRIVATE_DIR"
-  exec env "${credential_environment[@]}" "PQS_TARGET_POSTGRES_PASSWORD=$target_password" \
+  exec ${time_limit[@]+"${time_limit[@]}"} env "${credential_environment[@]}" "PQS_TARGET_POSTGRES_PASSWORD=$target_password" \
     java "-Xmx$PQS_JAVA_MAX_HEAP" -jar "$PQS_JAR_PATH" pipeline ledger postgres-document \
     --source-ledger-host "$LEDGER_API_HOST" --source-ledger-port "$LEDGER_API_PORT" --source-ledger-auth OAuth \
     ${tls_flags[@]+"${tls_flags[@]}"} \

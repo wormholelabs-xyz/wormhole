@@ -65,11 +65,11 @@ Prerequisites: Java 21, `curl`, `jq`, `psql`, and the PQS jar of Daml SDK 3.7.2 
 
 1. Create a ledger user on the participant that hosts `gg`, for example `wormholescan-feed`.
 2. Give the user the right `CanReadAs(gg)`. Give it no other right.
-3. Give the user a credential: an access token file, or OAuth2 client credentials.
+3. Give the user a credential: OAuth2 client credentials, or an access token file. PQS renews the tokens of client credentials. It cannot renew a token from a file (Section 3.1).
 4. Put the two database passwords in two files that only the feed user can read.
 5. Put the CA certificate from Wormholescan in a file.
 6. Set the inputs of `pqs_feed.sh` (table below).
-7. Run `pqs_feed.sh start` as a service with a restart policy.
+7. Run `pqs_feed.sh start` as a service that restarts after each exit, also after a successful exit (systemd: `Restart=always`).
 8. Run `pqs_feed.sh heartbeat` every 30 seconds, for example with a systemd timer.
 
 | Input | Value |
@@ -81,7 +81,7 @@ Prerequisites: Java 21, `curl`, `jq`, `psql`, and the PQS jar of Daml SDK 3.7.2 
 | `LEDGER_API_CLIENT_CERT_FILE`, `LEDGER_API_CLIENT_KEY_FILE` | Optional. Client certificate and key for mutual TLS to the gRPC Ledger API. Both or none. |
 | `JSON_LEDGER_API_URL` | The JSON Ledger API of the participant: an https URL, or http on `localhost` |
 | `JSON_LEDGER_API_CAFILE` | Optional. The CA bundle of an https `JSON_LEDGER_API_URL`, in place of the system roots. |
-| `LEDGER_ACCESS_TOKEN_FILE` | The access token file of the ledger user |
+| `LEDGER_ACCESS_TOKEN_FILE` | The access token file of the ledger user (Section 3.1) |
 | `PQS_OAUTH_TOKEN_ENDPOINT`, `PQS_OAUTH_CLIENT_ID`, `PQS_OAUTH_CLIENT_SECRET_FILE` | Client credentials of the ledger user, in place of the token file. PQS gets new tokens. |
 | `PQS_HEALTH_PORT` | The local health port of PQS |
 | `FEED_ID` | The feed id from Wormholescan |
@@ -91,6 +91,17 @@ Prerequisites: Java 21, `curl`, `jq`, `psql`, and the PQS jar of Daml SDK 3.7.2 
 | `WHSCAN_HEARTBEAT_PGUSER`, `WHSCAN_HEARTBEAT_PGPASSWORD_FILE` | The heartbeat role and its password file |
 
 Use one credential for PQS and for the script. Then the user that the script checks is the user that PQS reads as.
+
+### 3.1 Token file
+
+PQS reads a token from `LEDGER_ACCESS_TOKEN_FILE` one time, at its start. After the token expires, the ledger calls of PQS fail, and the feed stops while PQS still runs. Thus:
+
+- `pqs_feed.sh start` reads the `exp` claim of a JWT. It refuses a token that expires in less than 10 minutes.
+- PQS stops 5 minutes before the expiry, and `start` exits 124. The service restarts it, and `start` reads the file again.
+- Renew the token in the file before then, for example with a job of your identity provider. A token that the file still holds after it expires stops the feed: each start refuses it.
+- A token without an `exp` claim (an opaque token) gets no time limit.
+
+Prefer client credentials. Then PQS gets new tokens itself.
 
 ## 4. Monitor the feed
 
