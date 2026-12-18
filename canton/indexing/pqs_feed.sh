@@ -13,8 +13,10 @@
 # Both commands: JSON_LEDGER_API_URL, PQS_HEALTH_PORT, FEED_ID, WHSCAN_PGHOST, WHSCAN_PGPORT, WHSCAN_PGDATABASE,
 #   WHSCAN_PGSSLROOTCERT.
 # start: PQS_JAR_PATH, PQS_JAR_SHA256, GG_PARTY, LEDGER_API_HOST, LEDGER_API_PORT, WHSCAN_PQS_PGUSER,
-#   WHSCAN_PQS_PGPASSWORD_FILE, WHSCAN_PQS_SCHEMA.
+#   WHSCAN_PQS_PGPASSWORD_FILE, WHSCAN_PQS_SCHEMA. LEDGER_API_CAFILE unless LEDGER_API_HOST is localhost or
+#   127.0.0.1; optional LEDGER_API_CLIENT_CERT_FILE and LEDGER_API_CLIENT_KEY_FILE for mutual TLS.
 # heartbeat: WHSCAN_HEARTBEAT_PGUSER, WHSCAN_HEARTBEAT_PGPASSWORD_FILE.
+# Optional for both: JSON_LEDGER_API_CAFILE, the CA bundle of an https JSON_LEDGER_API_URL.
 #
 # SECURITY: the guardian prunes its participant on its own schedule (docs/canton_guardian_operations.md section 8.1).
 # The feed never delays pruning, so a stopped or compromised Wormholescan cannot make the guardian keep history.
@@ -79,6 +81,10 @@ check_common_inputs() {
   check_pattern WHSCAN_PGPORT '^[1-9][0-9]{0,4}$' "a TCP port"
   check_pattern WHSCAN_PGDATABASE '^[a-z_][a-z0-9_]{0,62}$' "a lowercase Postgres identifier"
   [[ -f "$WHSCAN_PGSSLROOTCERT" ]] || usage_error "WHSCAN_PGSSLROOTCERT is not a file: '$WHSCAN_PGSSLROOTCERT'"
+  if [[ -n "${JSON_LEDGER_API_CAFILE:-}" ]]; then
+    [[ -f "$JSON_LEDGER_API_CAFILE" ]] || usage_error "JSON_LEDGER_API_CAFILE is not a file: '$JSON_LEDGER_API_CAFILE'"
+    [[ "$JSON_LEDGER_API_URL" == https://* ]] || usage_error "JSON_LEDGER_API_CAFILE needs an https JSON_LEDGER_API_URL"
+  fi
   if [[ -n "${LEDGER_ACCESS_TOKEN_FILE:-}" ]]; then
     if [[ -n "${PQS_OAUTH_TOKEN_ENDPOINT:-}${PQS_OAUTH_CLIENT_ID:-}${PQS_OAUTH_CLIENT_SECRET_FILE:-}" ]]; then
       usage_error "set LEDGER_ACCESS_TOKEN_FILE or the PQS_OAUTH_* client credentials, not both"
@@ -118,9 +124,36 @@ ledger_access_token() {
 
 # ledger_get <path> <token>: the JSON body of a JSON Ledger API GET.
 ledger_get() {
-  local header_file
+  local header_file ca_flags=()
   header_file="$(private_file "Authorization: Bearer $2")"
-  curl -sS --fail --connect-timeout "$CURL_CONNECT_SECONDS" --max-time "$CURL_MAX_SECONDS" -H "@$header_file" "$JSON_LEDGER_API_URL$1"
+  [[ -z "${JSON_LEDGER_API_CAFILE:-}" ]] || ca_flags=(--cacert "$JSON_LEDGER_API_CAFILE")
+  curl -sS --fail --connect-timeout "$CURL_CONNECT_SECONDS" --max-time "$CURL_MAX_SECONDS" \
+    ${ca_flags[@]+"${ca_flags[@]}"} -H "@$header_file" "$JSON_LEDGER_API_URL$1"
+}
+
+# ledger_tls_flags: the PQS flags of TLS to the gRPC Ledger API, one per line.
+# SECURITY: PQS sends the ledger token with each gRPC call. Without TLS, the token and the gg view cross the network in
+# plain text, so only a Ledger API on the same host may go without it.
+ledger_tls_flags() {
+  local has_cert=false has_key=false
+  [[ -n "${LEDGER_API_CLIENT_CERT_FILE:-}" ]] && has_cert=true
+  [[ -n "${LEDGER_API_CLIENT_KEY_FILE:-}" ]] && has_key=true
+  [[ "$has_cert" == "$has_key" ]] || usage_error "set LEDGER_API_CLIENT_CERT_FILE and LEDGER_API_CLIENT_KEY_FILE together"
+  if [[ -z "${LEDGER_API_CAFILE:-}" ]]; then
+    case "$LEDGER_API_HOST" in
+      localhost | 127.0.0.1) ;;
+      *) usage_error "LEDGER_API_CAFILE is required for a Ledger API that is not on localhost or 127.0.0.1" ;;
+    esac
+    [[ "$has_cert" == false ]] || usage_error "LEDGER_API_CLIENT_CERT_FILE needs LEDGER_API_CAFILE"
+    return 0
+  fi
+  [[ -f "$LEDGER_API_CAFILE" ]] || usage_error "LEDGER_API_CAFILE is not a file: '$LEDGER_API_CAFILE'"
+  printf '%s\n' --source-ledger-tls-cafile "$LEDGER_API_CAFILE"
+  if [[ "$has_cert" == true ]]; then
+    [[ -f "$LEDGER_API_CLIENT_CERT_FILE" ]] || usage_error "LEDGER_API_CLIENT_CERT_FILE is not a file: '$LEDGER_API_CLIENT_CERT_FILE'"
+    [[ -f "$LEDGER_API_CLIENT_KEY_FILE" ]] || usage_error "LEDGER_API_CLIENT_KEY_FILE is not a file: '$LEDGER_API_CLIENT_KEY_FILE'"
+    printf '%s\n' --source-ledger-tls-cert "$LEDGER_API_CLIENT_CERT_FILE" --source-ledger-tls-key "$LEDGER_API_CLIENT_KEY_FILE"
+  fi
 }
 
 # check_ledger_user_reads_only <token>
@@ -200,6 +233,9 @@ start_feed() {
   check_pattern WHSCAN_PQS_PGUSER '^[a-z_][a-z0-9_]{0,62}$' "a lowercase Postgres identifier"
   [[ -f "$PQS_JAR_PATH" ]] || usage_error "PQS_JAR_PATH is not a file: '$PQS_JAR_PATH'"
   [[ "$(sha256_of "$PQS_JAR_PATH")" == "$PQS_JAR_SHA256" ]] || fail "the SHA-256 of $PQS_JAR_PATH is not PQS_JAR_SHA256"
+  local tls_flags_text tls_flags=()
+  tls_flags_text="$(ledger_tls_flags)" || exit $?
+  [[ -z "$tls_flags_text" ]] || mapfile -t tls_flags <<<"$tls_flags_text"
 
   local token target_password credential_flags=() credential_environment=()
   token="$(ledger_access_token)"
@@ -219,6 +255,7 @@ start_feed() {
   exec env "${credential_environment[@]}" "PQS_TARGET_POSTGRES_PASSWORD=$target_password" \
     java "-Xmx$PQS_JAVA_MAX_HEAP" -jar "$PQS_JAR_PATH" pipeline ledger postgres-document \
     --source-ledger-host "$LEDGER_API_HOST" --source-ledger-port "$LEDGER_API_PORT" --source-ledger-auth OAuth \
+    ${tls_flags[@]+"${tls_flags[@]}"} \
     ${credential_flags[@]+"${credential_flags[@]}"} \
     --pipeline-datasource TransactionTreeStream \
     --pipeline-ledger-start Oldest \

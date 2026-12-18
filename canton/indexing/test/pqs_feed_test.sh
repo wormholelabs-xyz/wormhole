@@ -196,6 +196,35 @@ for bad_answer in pruned-offset watermark; do
   [[ "$status" == 1 ]] || fail_case "start-schema-bad-$bad_answer: exit $status, expected 1"
   [[ ! -f "$STUB_LOG_DIR/java.args" ]] || fail_case "start-schema-bad-$bad_answer: PQS started"
 done
+# ------------------------------------------------------------------------------------------ start: TLS to the participant
+expect_no_text start-token java.args "--source-ledger-tls-cafile"
+expect_exit start-remote-ledger-no-ca 2 "LEDGER_API_CAFILE is required" start LEDGER_API_HOST=participant.example
+prepare_case start-remote-ledger-ca
+invoke_feed start LEDGER_API_HOST=participant.example LEDGER_API_CAFILE="$WORK_DIR/ca.pem" \
+  || fail_case "start-remote-ledger-ca: exit not 0"
+expect_line start-remote-ledger-ca java.args "--source-ledger-tls-cafile"
+expect_line start-remote-ledger-ca java.args "$WORK_DIR/ca.pem"
+expect_no_text start-remote-ledger-ca java.args "--source-ledger-tls-cert"
+prepare_case start-remote-ledger-mtls
+invoke_feed start LEDGER_API_HOST=participant.example LEDGER_API_CAFILE="$WORK_DIR/ca.pem" \
+  LEDGER_API_CLIENT_CERT_FILE="$WORK_DIR/ca.pem" LEDGER_API_CLIENT_KEY_FILE="$WORK_DIR/token" \
+  || fail_case "start-remote-ledger-mtls: exit not 0"
+for flag in --source-ledger-tls-cafile --source-ledger-tls-cert --source-ledger-tls-key "$WORK_DIR/token"; do
+  expect_line start-remote-ledger-mtls java.args "$flag"
+done
+expect_exit start-cert-without-key 2 "together" start LEDGER_API_CAFILE="$WORK_DIR/ca.pem" \
+  LEDGER_API_CLIENT_CERT_FILE="$WORK_DIR/ca.pem"
+expect_exit start-cert-without-ca 2 "needs LEDGER_API_CAFILE" start \
+  LEDGER_API_CLIENT_CERT_FILE="$WORK_DIR/ca.pem" LEDGER_API_CLIENT_KEY_FILE="$WORK_DIR/token"
+expect_exit start-ca-missing 2 "LEDGER_API_CAFILE is not a file" start LEDGER_API_HOST=participant.example \
+  LEDGER_API_CAFILE="$WORK_DIR/missing.pem"
+expect_exit start-json-ca-plain-url 2 "needs an https" start JSON_LEDGER_API_CAFILE="$WORK_DIR/ca.pem"
+prepare_case start-json-ca
+invoke_feed start JSON_LEDGER_API_URL=https://participant.example:3975 JSON_LEDGER_API_CAFILE="$WORK_DIR/ca.pem" \
+  || fail_case "start-json-ca: exit not 0"
+expect_line start-json-ca curl.args "--cacert"
+expect_line start-json-ca curl.args "https://participant.example:3975/v2/users/wormholescan-feed/rights"
+
 expect_exit start-no-schema 2 "missing required variables: WHSCAN_PQS_SCHEMA" start WHSCAN_PQS_SCHEMA=
 expect_exit start-public-schema 2 "not public" start WHSCAN_PQS_SCHEMA=public
 expect_exit start-bad-schema 2 "WHSCAN_PQS_SCHEMA" start "WHSCAN_PQS_SCHEMA=feed; drop"

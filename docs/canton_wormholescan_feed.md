@@ -15,6 +15,7 @@ The feed uses no `guardiand` code and no Daml change. The operator runs PQS and 
 | One stream of participant load | PQS reads one update stream, the same as the watcher. Wormholescan queries go to its own database. |
 | The feed holds only Wormhole data | The PQS filter is the `Emitter`, `CoreState` and `NttManager` templates of `gg`, without created-event blobs. |
 | A TLS connection to Wormholescan | PQS and `psql` use TLS mode `verify-full` with the CA certificate from Wormholescan. Each feed has its own database roles. |
+| A TLS connection to the participant | PQS sends the ledger token with each gRPC call. `pqs_feed.sh start` requires `LEDGER_API_CAFILE` unless the Ledger API is on the same host (`localhost` or `127.0.0.1`), and takes a client certificate for mutual TLS. The JSON Ledger API is `https`, or `http` on `localhost`. |
 | Fixed PQS flags | `pqs_feed.sh start` sets every filter and source flag. It stops when an environment variable can override a flag (`PQS_*`, `JAVA_TOOL_OPTIONS`). It checks the SHA-256 of the PQS jar. |
 
 The data in the feed is the data that Wormholescan shows. The trust in the feed is the trust in one guardian, as for any single source. Wormholescan compares the Canton messages in the feed with the VAAs from the guardian network.
@@ -76,7 +77,10 @@ Prerequisites: Java 21, `curl`, `jq`, `psql`, and the PQS jar of Daml SDK 3.7.2 
 | `PQS_JAR_PATH`, `PQS_JAR_SHA256` | The PQS jar and its SHA-256 |
 | `GG_PARTY` | The `guardianGovernance` party id |
 | `LEDGER_API_HOST`, `LEDGER_API_PORT` | The gRPC Ledger API of the participant |
+| `LEDGER_API_CAFILE` | The CA bundle of the gRPC Ledger API certificate. Required unless `LEDGER_API_HOST` is `localhost` or `127.0.0.1`. |
+| `LEDGER_API_CLIENT_CERT_FILE`, `LEDGER_API_CLIENT_KEY_FILE` | Optional. Client certificate and key for mutual TLS to the gRPC Ledger API. Both or none. |
 | `JSON_LEDGER_API_URL` | The JSON Ledger API of the participant: an https URL, or http on `localhost` |
+| `JSON_LEDGER_API_CAFILE` | Optional. The CA bundle of an https `JSON_LEDGER_API_URL`, in place of the system roots. |
 | `LEDGER_ACCESS_TOKEN_FILE` | The access token file of the ledger user |
 | `PQS_OAUTH_TOKEN_ENDPOINT`, `PQS_OAUTH_CLIENT_ID`, `PQS_OAUTH_CLIENT_SECRET_FILE` | Client credentials of the ledger user, in place of the token file. PQS gets new tokens. |
 | `PQS_HEALTH_PORT` | The local health port of PQS |
