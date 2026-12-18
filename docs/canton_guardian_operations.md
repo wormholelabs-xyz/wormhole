@@ -222,7 +222,7 @@ A guardian that serves contract disclosure or the CIP-0056 registry API does so 
 The gateway has its own public IP and reaches the JSON Ledger API through a private link or mutual TLS.
 Its Ledger API user has only `CanReadAs`.
 For the gateway, refer to `canton/disclosure/README.md` in the native-token-transfers repository.
-The indexer proxy uses the same gateway and its own read-only ledger user (Section 7.13).
+The indexer proxy uses the same gateway network, its own container or host, and its own read-only ledger user (Section 7.13.1).
 
 ## 4. Party hosting
 
@@ -1506,6 +1506,7 @@ Request rules:
 - A client body that reads as another party, as two parties or as any party gives 403. The clients send `gg`, so a 403 shows a client misconfiguration.
 - A body with an unknown field, a body above 64 KiB, a range without `endInclusive`, a range with `endInclusive` below `beginExclusive` or a query parameter other than `limit` and `stream_idle_timeout_ms` gives 400.
 - A range with `endInclusive` equal to `beginExclusive` is valid. The participant answers `[]` (LocalNet). An indexer at the ledger end sends this range.
+- A range with `endInclusive` minus `beginExclusive` above `--maxRangeOffsets` gives 400. The proxy does not make the range shorter: an indexer that gets fewer updates than its `limit` can move its cursor to `endInclusive` and miss the remainder.
 - `stream_idle_timeout_ms` is 1 to half of `--upstreamTimeout` in milliseconds (5000 with the default). A higher value gives 400. The participant answers an idle read only after this wait, so a wait near `--upstreamTimeout` would always give 504.
 - `limit` is 1 to `--maxPageLimit`. A request without `limit` gets `--maxPageLimit`. Thus the list limit of the participant does not set the page size, also on a participant with the 100 000 limit of the NTT disclosure service.
 - The proxy returns each participant answer unchanged: the status, a JSON or text content type and the body.
@@ -1520,17 +1521,29 @@ An offset or an update ID before the pruned offset gives the participant error.
 
 1. Create a ledger user for the proxy with only `CanReadAs` for `gg`. Do not share the user of the watcher or of the disclosure service. Then you can revoke the proxy alone.
 2. Do not give this user `CanActAs`, `CanReadAsAnyParty` or an admin right.
-3. Run the proxy on the gateway host of Section 3.5. It reaches the JSON Ledger API through a private link or mutual TLS.
-4. Put an edge proxy in front of it. The edge ends TLS and checks the client addresses again. Its request timeout must be at least two times `--upstreamTimeout`: a request and its retry after a refused token.
+3. Run the proxy in its own container or virtual machine on the gateway network of Section 3.5. Do not run it in the container, the virtual machine or as the OS user of `guardiand node`, the disclosure service or the registry API. Give it only its own secret: the OAuth2 client secret of its ledger user. It reaches the JSON Ledger API through a private link or mutual TLS.
+4. Put an edge proxy in front of it. The edge ends TLS, checks the client addresses again and limits the open connections of each client address. The proxy sees only the address of the edge, so it cannot limit the connections of each client. Its own cap (`--maxConnections`) applies to all connections together. The request timeout of the edge must be at least two times `--upstreamTimeout`: a request and its retry after a refused token.
 5. Do not send requests to `--statusAddr` through the edge.
 6. Set `--clientAllowlist` to the egress addresses of the indexer.
 7. Set `--trustedProxies` to the addresses of the edge. The proxy reads `X-Forwarded-For` only from these addresses.
 8. Set `--behindEdgeProxy` only when the proxy listens on an address that is not loopback.
 
-A compromise of the gateway host gives a read of each event that `gg` witnesses. The credentials of the proxy user cannot submit a command.
-
 The proxy admits a client by its address only. It does not check a client token.
 If you need token authentication of the clients, configure it on the edge proxy.
+
+Your guardian does not depend on the indexer. The proxy is a separate process. `guardiand node` does not read it, and no indexer data goes into an observation.
+A fully compromised indexer can do only these things:
+
+- Read the `Emitter`, `CoreState` and `NttManager` events of `gg` of the last 96 hours. The indexer publishes these events.
+- Keep at most `--maxConcurrentRequests` reads in progress on your participant. Each read has at most `--maxPageLimit` updates, `--maxRangeOffsets` offsets, `--maxResponseBytes` and `--upstreamTimeout`.
+- Keep at most `--maxConnections` connections open to the proxy.
+
+It cannot submit a command, and it cannot read as another party.
+Your participant is also the participant of your watcher. Thus keep `--maxConcurrentRequests` low.
+To stop the access of the indexer, stop the proxy. The watcher and `guardiand node` continue.
+
+A compromise of the proxy container gives a read of each event that `gg` witnesses, with the credentials of the proxy user. These credentials cannot submit a command.
+Step 3 keeps such a compromise away from the credentials of the other services.
 
 #### 7.13.2 Flags
 
@@ -1551,7 +1564,9 @@ If you need token authentication of the clients, configure it on the edge proxy.
 | `--maxPageLimit` | Largest `limit` of one `POST /v2/updates`, 1 to 1000. The default is 200. |
 | `--rateLimitPerMinute` | Requests per minute of each client address, 1 to 6000. The default is 120. The burst is 10 seconds of this rate. Above it, the answer is 429 with `Retry-After`. |
 | `--maxResponseBytes` | Largest participant answer, 1 MiB to 128 MiB. The default is 16 MiB. Above it, the answer is 502 `PROXY_RESPONSE_TOO_LARGE`. |
-| `--maxConcurrentRequests` | Upstream requests in progress, 1 to 64. The default is 8. Above it, the answer is 503 with `Retry-After: 1`. The buffered answers use up to this count times `--maxResponseBytes`. |
+| `--maxConcurrentRequests` | Upstream requests in progress, 1 to 64. The default is 2. Above it, the answer is 503 with `Retry-After: 1`. The buffered answers use up to this count times `--maxResponseBytes` (32 MiB with the defaults). This count also bounds the reads of the indexer on your participant. |
+| `--maxRangeOffsets` | Largest `endInclusive` minus `beginExclusive` of one `POST /v2/updates`, 1 to 1 000 000. The default is 10 000, the largest range of the Wormholescan watcher. Above it, the answer is 400. |
+| `--maxConnections` | Open client connections, from `--maxConcurrentRequests` plus 1 to 1024. The default is 64. Above it, the proxy closes the new connection without an answer, and the edge gives 502. Behind an edge, these are the connections of the edge. |
 | `--upstreamTimeout` | Time limit of one upstream request, 1 second to 1 minute. The default is 10 seconds. Above it, the answer is 504. The wait for an OAuth2 token is a part of this time: a token endpoint that does not answer also gives 504. |
 | `--logLevel` | Log level of zap. The default is `info`. |
 
@@ -1600,7 +1615,7 @@ Tell the indexer operator. **Open item** (Section 10.2).
 5. The participant ID, and notice before a move to another participant. The new participant has other offsets.
 6. The retention: 96 hours.
 7. The Canton version, and notice before each upgrade.
-8. `--maxPageLimit`.
+8. `--maxPageLimit` and `--maxRangeOffsets`. A wider range of the indexer gives 400.
 9. The template filter: only `Emitter`, `CoreState` and `NttManager` events (Section 7.13.3).
 
 #### 7.13.6 Monitoring
@@ -1612,6 +1627,8 @@ Tell the indexer operator. **Open item** (Section 10.2).
 | `wormhole_canton_indexer_proxy_upstream_failures_total` | The value increases with the `reason` label `response_too_large`. Lower the page size of the indexer or raise `--maxResponseBytes`. |
 | `wormhole_canton_indexer_proxy_rejected_requests_total` | The value increases with the `reason` label `party`. The indexer reads as another party. |
 | `wormhole_canton_indexer_proxy_rejected_requests_total` | The value increases with the `reason` label `rate_limited` or `busy` for 5 minutes. |
+| `wormhole_canton_indexer_proxy_refused_connections_total` | The value increases. The proxy is at `--maxConnections`. Look for a connection flood at the edge. |
+| `wormhole_canton_indexer_proxy_open_connections` | Open client connections. |
 | `wormhole_canton_indexer_proxy_requests_total` | Requests by `route` and `status`. |
 | `wormhole_canton_indexer_proxy_upstream_request_duration_seconds` | The 99th percentile nears `--upstreamTimeout`. |
 
@@ -2036,6 +2053,7 @@ Use the one-id procedure, and do not set the retiring flags, unless all guardian
 | Read access of an indexer without a `gg` host | A guardian runs the indexer proxy (Section 7.13). |
 | Client authentication of the indexer proxy | Address allowlist in the proxy. Token checks, if necessary, on the edge proxy, not in `guardiand` (Section 7.13.1). |
 | Template filter of the indexer proxy | Always `Emitter`, `CoreState` and `NttManager`. No flag (Section 7.13.3). |
+| Compromised indexer | No guardian dependency on the indexer. Hard caps in the proxy on reads in progress, range, page, answer size, time and connections. The proxy in its own container (Section 7.13.1). |
 | Nested Wormhole exercises with the template filter | Kept, with their node IDs. LocalNet (Section 7.13.3). |
 | Confirmation threshold of a multi-host `gg` | The devnet setup script requires a majority of the hosts (Section 4.1). |
 | Contracts of the old core version after the unvet | They work under the new version. LocalNet rehearsal (Section 6.7). |

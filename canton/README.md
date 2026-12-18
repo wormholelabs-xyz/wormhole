@@ -1953,6 +1953,18 @@ would host an informee of each Wormhole transaction, and each host of an
 informee must vet each package (§10). Thus the indexer could stop `gg`
 transactions. The design does not use it.
 
+The guardian does not depend on the indexer: `guardiand node` does not read the
+proxy, and no indexer data goes into an observation. A fully compromised
+indexer can only read the Wormhole events that it publishes anyway, and use a
+capped share of one guardian participant: at most `--maxConcurrentRequests`
+reads in progress (2 by default), each with at most `--maxPageLimit` updates,
+`--maxRangeOffsets` offsets, `--maxResponseBytes` and `--upstreamTimeout`, and
+at most `--maxConnections` open connections. The guardian stops its access by
+stopping the proxy. Operators run the proxy in its own container or virtual
+machine, apart from `guardiand node`, the disclosure service and the registry
+API, so that a fault in the proxy reaches no other credentials (ops guide
+§7.13.1).
+
 The indexer trusts the proxy guardian for completeness, and the participant
 pruning retention bounds its history. A message from the proxy can be checked
 against its VAA: the fields hash to the VAA digest. A consume has no such
