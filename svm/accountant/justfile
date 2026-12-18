@@ -319,6 +319,65 @@ e2e-upgrade-stop program="global-accountant":
 bench: build-devnet
     {{test_env}} cargo bench
 
+# Off-chain tools: `tools/` is one Cargo workspace (svm-accountant-backfill, svm-accountant-parity
+# and the shared svm-accountant-tools-common) with one lockfile. It links `crates/definitions` and
+# the backfill program crates, so the tools target the compile-time addresses and keys of the
+# programs. Runtime settings come from svm-accountant.toml (see tools/svm-accountant.example.toml).
+TOOLS_DIR := "tools"
+
+[doc("Clippy and tests for the off-chain tools, with the test values.")]
+tools-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{TOOLS_DIR}}
+    {{test_env}} cargo clippy --locked --workspace --all-targets -- -D warnings
+    {{test_env}} cargo test --locked --workspace
+
+[doc("Surfpool e2e for the off-chain tools against the build-devnet artifacts.")]
+tools-e2e: build-devnet
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{TOOLS_DIR}}
+    {{test_env}} cargo test --locked --workspace -- --ignored --test-threads=1
+
+# svm-accountant-backfill signs as, and targets, the addresses compiled into it, so a release build
+# takes them from the caller's environment exactly like `build`.
+[doc("Release build of the off-chain tools. Every address and key must be set in the environment.")]
+tools-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    missing=()
+    for v in {{DEPLOY_VARS}}; do
+        [ -n "${!v:-}" ] || missing+=("${v}")
+    done
+    if [ ${#missing[@]} -ne 0 ]; then
+        echo "ERROR: tools build needs these set in the environment:" >&2
+        printf '  %s\n' "${missing[@]}" >&2
+        echo "Run 'just tools-check' for a test build." >&2
+        exit 1
+    fi
+    echo "Building with:"
+    for v in {{DEPLOY_VARS}}; do
+        printf '  %s=%s\n' "${v}" "${!v}"
+    done
+    cd {{TOOLS_DIR}}
+    cargo build --locked --release --workspace
+
+# Both tools as separate processes against one long-running surfpool, driven by a config file.
+# Steps and files: tools/localnet.sh, tools/.localnet/.
+[doc("Localnet run of the off-chain tools: surfpool, real programs, backfill then parity check for WTT and NTT. LOCALNET_KEEP=1 leaves surfpool running.")]
+tools-localnet: build-devnet
+    cd {{TOOLS_DIR}} && {{test_env}} cargo build --locked --workspace
+    {{test_env}} {{TOOLS_DIR}}/localnet.sh
+
+[doc("Stop the surfpool that `LOCALNET_KEEP=1 just tools-localnet` left running.")]
+tools-localnet-stop:
+    {{TOOLS_DIR}}/localnet.sh stop
+
+[doc("Audit the off-chain tools lockfile against the RustSec advisory database.")]
+tools-audit:
+    cd {{TOOLS_DIR}} && cargo audit
+
 [doc("Audit Cargo.lock against the RustSec advisory database.")]
 audit:
     cargo audit
