@@ -1,5 +1,7 @@
 # Canton Feed for Wormholescan
 
+<!-- cspell:ignore CAFILE PGDATABASE PGHOST PGPASSWORD PGPORT PGSSLROOTCERT PGUSER WHSCAN timestamptz -->
+
 Wormholescan shows Canton transfers. Canton transactions are private, and only the participants that host `guardianGovernance` (`gg`) see the Wormhole contracts. A guardian operator can give Wormholescan this view with a PQS (Participant Query Store) feed. PQS is a component of Digital Asset. It reads the participant and writes into a Postgres database.
 
 The feed uses no `guardiand` code and no Daml change. The operator runs PQS and one script, `canton/indexing/pqs_feed.sh`.
