@@ -11,6 +11,7 @@ The feed uses no `guardiand` code and no Daml change. The operator runs PQS and 
 | Read access to `gg` only | The PQS ledger user has exactly the right `CanReadAs(gg)`. `pqs_feed.sh start` reads the rights of this user. It stops when the rights are different. |
 | The guardian accepts no connection from Wormholescan | PQS and the heartbeat connect out to the Wormholescan Postgres. The feed opens no port to the internet. The PQS health port is for local probes. |
 | The feed is separate from the guardian | PQS runs as its own process. When it stops, `guardiand` and the watcher continue. Only Wormholescan data becomes old. |
+| A fault in the feed reaches no other guardian credential | PQS and the heartbeat run in their own container or virtual machine, with only the secrets of the feed (Section 3). A compromised Wormholescan controls the Postgres server that PQS and `psql` connect to, so a fault in their database clients must not reach `guardiand` or its keys. |
 | The guardian does not wait for the feed | The guardian prunes its participant on its own schedule (96 hours, operations guide section 8.1). The feed never delays pruning (Section 5). |
 | One stream of participant load | PQS reads one update stream, the same as the watcher. Wormholescan queries go to its own database. |
 | The feed holds only Wormhole data | The PQS filter is the `Emitter`, `CoreState` and `NttManager` templates of `gg`, without created-event blobs. |
@@ -63,14 +64,18 @@ To stop a feed, Wormholescan removes its roles.
 
 Prerequisites: Java 21, `curl`, `jq`, `psql`, and the PQS jar of Daml SDK 3.7.2 with its SHA-256.
 
-1. Create a ledger user on the participant that hosts `gg`, for example `wormholescan-feed`.
-2. Give the user the right `CanReadAs(gg)`. Give it no other right.
-3. Give the user a credential: OAuth2 client credentials, or an access token file. PQS renews the tokens of client credentials. It cannot renew a token from a file (Section 3.1).
-4. Put the two database passwords in two files that only the feed user can read.
-5. Put the CA certificate from Wormholescan in a file.
-6. Set the inputs of `pqs_feed.sh` (table below).
-7. Run `pqs_feed.sh start` as a service that restarts after each exit, also after a successful exit (systemd: `Restart=always`).
-8. Run `pqs_feed.sh heartbeat` every 30 seconds, for example with a systemd timer.
+1. Make a container or virtual machine for the feed, with its own OS user:
+   - Do not run the feed in the container, the virtual machine or as the OS user of `guardiand node`, the disclosure service, the registry API or the participant.
+   - Put only the secrets of the feed in it: the ledger credential of step 3, the two database passwords and the CA certificates. No guardian key, and no credential of another ledger user.
+   - Allow only outbound connections: to the Ledger API and the JSON Ledger API of the participant (operations guide section 3.5), and to the Wormholescan database. The PQS health port listens on `127.0.0.1`. Do not publish it.
+2. Create a ledger user on the participant that hosts `gg`, for example `wormholescan-feed`.
+3. Give the user the right `CanReadAs(gg)`. Give it no other right.
+4. Give the user a credential: OAuth2 client credentials, or an access token file. PQS renews the tokens of client credentials. It cannot renew a token from a file (Section 3.1).
+5. Put the two database passwords in two files that only the feed user can read.
+6. Put the CA certificate from Wormholescan in a file.
+7. Set the inputs of `pqs_feed.sh` (table below).
+8. Run `pqs_feed.sh start` as a service that restarts after each exit, also after a successful exit (systemd: `Restart=always`).
+9. Run `pqs_feed.sh heartbeat` every 30 seconds, for example with a systemd timer.
 
 | Input | Value |
 | - | - |

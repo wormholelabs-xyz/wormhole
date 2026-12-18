@@ -224,6 +224,9 @@ The gateway has its own public IP and reaches the JSON Ledger API through a priv
 Its Ledger API user has only `CanReadAs`.
 For the gateway, refer to `canton/disclosure/README.md` in the native-token-transfers repository.
 
+The Wormholescan feed connects out only: to the Ledger API ports with TLS, and to the Wormholescan database.
+Run it in its own container or virtual machine, apart from `guardiand node`, the participant, the disclosure service and the registry API, with only its own secrets ([`canton_wormholescan_feed.md`](canton_wormholescan_feed.md) Section 3).
+
 ## 4. Party hosting
 
 Host the party on your participant before the genesis of the core bridge.
