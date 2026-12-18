@@ -4,7 +4,7 @@
 # Usage:
 #   pqs_feed.sh start      Check the inputs, the PQS jar, the ledger user and the history of the feed schema, then run
 #                          PQS in the foreground. Exits 3 when the feed schema ends before the pruned offset of the
-#                          participant (a history gap): Wormholescan then gives the feed a new schema. With a token
+#                          participant (a history gap): Wormholescan then gives the feed a new database. With a token
 #                          file, PQS stops 5 minutes before the token expires (exit 124); run start under a restart
 #                          policy that also restarts on success, and renew the file before then.
 #   pqs_feed.sh heartbeat  One /readyz probe and one ledger-end read, then one row in the Wormholescan heartbeat table.
@@ -212,6 +212,19 @@ feed_psql() {
     psql -X -q -A -t -v ON_ERROR_STOP=1 "$@" <<<"$sql"
 }
 
+# check_one_feed_per_database: PQS 3.7.2 creates its types only when no type of the same name exists in any schema of
+# the database. A second feed schema in one database finds the types of the first, does not create its own, and its
+# migration fails ("type __payload_type does not exist", LocalNet). Thus each feed schema needs its own database.
+check_one_feed_per_database() {
+  local other_feed_schemas
+  other_feed_schemas="$(feed_psql "$WHSCAN_PQS_PGUSER" WHSCAN_PQS_PGPASSWORD_FILE "wormhole-guardian-pqs-check-$FEED_ID" \
+    "SELECT coalesce(string_agg(DISTINCT n.nspname, ', '), '') FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+     WHERE t.typname = '__payload_type' AND n.nspname <> :'schema';" -v "schema=$WHSCAN_PQS_SCHEMA")" \
+    || fail "cannot read the schemas of database $WHSCAN_PGDATABASE"
+  [[ -z "$other_feed_schemas" ]] \
+    || fail "database $WHSCAN_PGDATABASE already holds the PQS schema $other_feed_schemas; each feed schema needs its own database"
+}
+
 # check_no_history_gap <token>
 # PQS continues from the end of the feed schema, and it refuses to start when the participant pruned past that end.
 # The watermark of PQS moves only on transactions of gg, so a gap can also follow a quiet period: the script cannot tell
@@ -233,7 +246,7 @@ check_no_history_gap() {
   [[ "$datastore_end" =~ ^(0|[1-9][0-9]{0,18})$ ]] || fail "the end of the feed schema is not an offset: '$datastore_end'"
   if ((datastore_end < pruned_offset)); then
     echo "pqs_feed: history gap: the feed schema $WHSCAN_PQS_SCHEMA ends at offset $datastore_end, and the participant" \
-      "pruned up to offset $pruned_offset. Ask Wormholescan for a new feed schema (WHSCAN_PQS_SCHEMA)." >&2
+      "pruned up to offset $pruned_offset. Ask Wormholescan for a new feed database (WHSCAN_PGDATABASE)." >&2
     exit "$EXIT_HISTORY_GAP"
   fi
 }
@@ -271,6 +284,7 @@ start_feed() {
   local token target_password credential_flags=() credential_environment=() run_seconds="" time_limit=()
   token="$(ledger_access_token)"
   check_ledger_user_reads_only "$token"
+  check_one_feed_per_database
   check_no_history_gap "$token"
   target_password="$(read_secret_file WHSCAN_PQS_PGPASSWORD_FILE)"
   if [[ -n "${LEDGER_ACCESS_TOKEN_FILE:-}" ]]; then

@@ -45,6 +45,7 @@ printf '%s\n' "$@" >"$STUB_LOG_DIR/psql.args"
 printf '%s\n' "$stdin" >"$STUB_LOG_DIR/psql.stdin"
 env >"$STUB_LOG_DIR/psql.env"
 case "$stdin" in
+  *__payload_type*) cat "$STUB_ANSWER_DIR/psql.otherfeeds" 2>/dev/null || true ;;
   *to_regclass*) cat "$STUB_ANSWER_DIR/psql.regclass" ;;
   *__watermark*) cat "$STUB_ANSWER_DIR/psql.watermark" ;;
 esac
@@ -257,6 +258,16 @@ invoke_feed start JSON_LEDGER_API_URL=https://participant.example:3975 JSON_LEDG
   || fail_case "start-json-ca: exit not 0"
 expect_line start-json-ca curl.args "--cacert"
 expect_line start-json-ca curl.args "https://participant.example:3975/v2/users/wormholescan-feed/rights"
+
+# A database that already holds another PQS feed schema: exit 1 before PQS starts.
+prepare_case start-second-feed-schema
+printf 'feed_guardian_1\n' >"$STUB_ANSWER_DIR/psql.otherfeeds"
+invoke_feed start
+status=$?
+[[ "$status" == 1 ]] || fail_case "start-second-feed-schema: exit $status, expected 1"
+grep -qF "each feed schema needs its own database" "$STUB_LOG_DIR/stderr" \
+  || fail_case "start-second-feed-schema: stderr has no 'each feed schema needs its own database'"
+[[ ! -f "$STUB_LOG_DIR/java.args" ]] || fail_case "start-second-feed-schema: PQS started"
 
 expect_exit start-no-schema 2 "missing required variables: WHSCAN_PQS_SCHEMA" start WHSCAN_PQS_SCHEMA=
 expect_exit start-public-schema 2 "not public" start WHSCAN_PQS_SCHEMA=public

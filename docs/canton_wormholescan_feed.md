@@ -25,22 +25,33 @@ The data in the feed is the data that Wormholescan shows. The trust in the feed 
 
 ## 2. What Wormholescan gives the operator
 
-Wormholescan owns the Postgres database, its roles and its backups. For each feed it gives:
+Wormholescan owns the Postgres databases, their roles and their backups. For each feed it gives:
 
 1. A feed id, for example `guardian-0`.
-2. The host, the port and the database name.
+2. The host, the port and the name of the feed database. Each feed has its own database.
 3. The CA certificate of the database.
 4. A feed schema, for example `feed_guardian_0`, and a PQS role, for example `pqs_writer_guardian_0`, that owns it, and its password.
 5. A heartbeat role, for example `pqs_heartbeat_guardian_0`, and its password.
 
-PQS writes its tables into the feed schema. It does not start in a schema that holds other tables, so the feed schema holds only the tables of PQS, and it is never `public`:
+PQS writes its tables into the feed schema. It does not start in a schema that holds other tables, so the feed schema holds only the tables of PQS, and it is never `public`.
+PQS 3.7.2 also keeps one feed schema per database: it creates its types only if no schema of the database has them, so a second feed schema in the same database does not start. `pqs_feed.sh start` refuses such a database.
 
 ```sql
+CREATE DATABASE canton_feed_guardian_0;
+-- In canton_feed_guardian_0:
 CREATE ROLE pqs_writer_guardian_0 LOGIN PASSWORD '<password>';
 CREATE SCHEMA feed_guardian_0 AUTHORIZATION pqs_writer_guardian_0;
 ```
 
-Wormholescan creates the heartbeat table one time, outside the feed schemas:
+The Wormholescan services read the feed with a role of their own that can only read. PQS creates new tables while it runs, so the grant covers future tables:
+
+```sql
+CREATE ROLE whscan_feed_reader LOGIN PASSWORD '<password>';
+GRANT USAGE ON SCHEMA feed_guardian_0 TO whscan_feed_reader;
+ALTER DEFAULT PRIVILEGES FOR ROLE pqs_writer_guardian_0 IN SCHEMA feed_guardian_0 GRANT SELECT ON TABLES TO whscan_feed_reader;
+```
+
+Wormholescan creates the heartbeat table in each feed database, outside the feed schema:
 
 ```sql
 CREATE TABLE canton_pqs_heartbeat (
@@ -92,7 +103,7 @@ Prerequisites: Java 21, `curl`, `jq`, `psql`, and the PQS jar of Daml SDK 3.7.2 
 | `PQS_OAUTH_TOKEN_ENDPOINT`, `PQS_OAUTH_CLIENT_ID`, `PQS_OAUTH_CLIENT_SECRET_FILE` | Client credentials of the ledger user, in place of the token file. PQS gets new tokens. |
 | `PQS_HEALTH_PORT` | The local health port of PQS |
 | `FEED_ID` | The feed id from Wormholescan |
-| `WHSCAN_PGHOST`, `WHSCAN_PGPORT`, `WHSCAN_PGDATABASE`, `WHSCAN_PGSSLROOTCERT` | The Wormholescan database and its CA certificate |
+| `WHSCAN_PGHOST`, `WHSCAN_PGPORT`, `WHSCAN_PGDATABASE`, `WHSCAN_PGSSLROOTCERT` | The feed database from Wormholescan and its CA certificate |
 | `WHSCAN_PQS_PGUSER`, `WHSCAN_PQS_PGPASSWORD_FILE` | The PQS role and its password file |
 | `WHSCAN_PQS_SCHEMA` | The feed schema from Wormholescan. Not `public`. |
 | `WHSCAN_HEARTBEAT_PGUSER`, `WHSCAN_HEARTBEAT_PGPASSWORD_FILE` | The heartbeat role and its password file |
@@ -125,4 +136,4 @@ The guardian prunes its participant on its own schedule: 96 hours of retention (
 - After a stop, PQS continues from the end of the feed schema. If the participant pruned past that end, PQS cannot continue: the updates between are gone.
 - `pqs_feed.sh start` compares the end of the feed schema with the pruned offset of the participant before it starts PQS. On a gap, it writes the two offsets and exits 3.
 - PQS moves the end of the feed schema only on `gg` transactions. Thus a gap can also follow a quiet period with no Wormhole transaction. The script cannot tell the two cases apart.
-- To continue after a gap, Wormholescan gives the feed a new schema, and the operator sets `WHSCAN_PQS_SCHEMA` to it. PQS starts there from the oldest offset. The old schema keeps the history before the gap.
+- To continue after a gap, Wormholescan gives the feed a new database with a feed schema and the heartbeat table (Section 2), and the operator sets `WHSCAN_PGDATABASE` to it. PQS starts there from the oldest offset. The old database keeps the history before the gap.
