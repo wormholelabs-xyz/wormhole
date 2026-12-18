@@ -2,7 +2,9 @@
 # PQS feed of the guardianGovernance view for Wormholescan. Runbook: docs/canton_wormholescan_feed.md.
 #
 # Usage:
-#   pqs_feed.sh start      Check the inputs, the PQS jar and the ledger user, then run PQS in the foreground.
+#   pqs_feed.sh start      Check the inputs, the PQS jar, the ledger user and the history of the feed schema, then run
+#                          PQS in the foreground. Exits 3 when the feed schema ends before the pruned offset of the
+#                          participant (a history gap): Wormholescan then gives the feed a new schema.
 #   pqs_feed.sh heartbeat  One /readyz probe and one ledger-end read, then one row in the Wormholescan heartbeat table.
 #                          Run it every 30 seconds. Exits 1 when PQS is not ready or the ledger end is not readable.
 #
@@ -11,13 +13,18 @@
 # Both commands: JSON_LEDGER_API_URL, PQS_HEALTH_PORT, FEED_ID, WHSCAN_PGHOST, WHSCAN_PGPORT, WHSCAN_PGDATABASE,
 #   WHSCAN_PGSSLROOTCERT.
 # start: PQS_JAR_PATH, PQS_JAR_SHA256, GG_PARTY, LEDGER_API_HOST, LEDGER_API_PORT, WHSCAN_PQS_PGUSER,
-#   WHSCAN_PQS_PGPASSWORD_FILE.
+#   WHSCAN_PQS_PGPASSWORD_FILE, WHSCAN_PQS_SCHEMA.
 # heartbeat: WHSCAN_HEARTBEAT_PGUSER, WHSCAN_HEARTBEAT_PGPASSWORD_FILE.
+#
+# SECURITY: the guardian prunes its participant on its own schedule (docs/canton_guardian_operations.md section 8.1).
+# The feed never delays pruning, so a stopped or compromised Wormholescan cannot make the guardian keep history.
 set -euo pipefail
 
 readonly CURL_CONNECT_SECONDS=5
 readonly CURL_MAX_SECONDS=10
 readonly PSQL_CONNECT_TIMEOUT_SECONDS=10
+readonly PSQL_STATEMENT_TIMEOUT=10s
+readonly EXIT_HISTORY_GAP=3
 readonly MAX_SECRET_BYTES=16384
 readonly PQS_JAVA_MAX_HEAP=1g
 # The templates Wormholescan reads. Their exercises need the tree data source.
@@ -129,6 +136,44 @@ check_ledger_user_reads_only() {
     || fail "ledger user $user_id must have exactly CanReadAs $GG_PARTY; it has $rights"
 }
 
+# feed_psql <user> <password file variable> <application name> <sql> [psql option...]: runs the SQL in the Wormholescan
+# database with TLS verify-full, and prints the unaligned result rows.
+feed_psql() {
+  local user="$1" password_variable="$2" application_name="$3" sql="$4"
+  shift 4
+  PGHOST="$WHSCAN_PGHOST" PGPORT="$WHSCAN_PGPORT" PGDATABASE="$WHSCAN_PGDATABASE" PGUSER="$user" \
+    PGPASSWORD="$(read_secret_file "$password_variable")" PGSSLMODE=verify-full \
+    PGSSLROOTCERT="$WHSCAN_PGSSLROOTCERT" PGCONNECT_TIMEOUT="$PSQL_CONNECT_TIMEOUT_SECONDS" \
+    PGOPTIONS="-c statement_timeout=$PSQL_STATEMENT_TIMEOUT" PGAPPNAME="$application_name" \
+    psql -X -q -A -t -v ON_ERROR_STOP=1 "$@" <<<"$sql"
+}
+
+# check_no_history_gap <token>
+# PQS continues from the end of the feed schema, and it refuses to start when the participant pruned past that end.
+# The watermark of PQS moves only on transactions of gg, so a gap can also follow a quiet period: the script cannot tell
+# whether the pruned range had Wormhole transactions. Either way the feed stops with EXIT_HISTORY_GAP, and Wormholescan
+# gives it a new schema; PQS then starts there from the oldest offset of the participant.
+check_no_history_gap() {
+  local pruned_offset schema_exists datastore_end
+  pruned_offset="$(ledger_get /v2/state/latest-pruned-offsets "$1" | jq -er '.participantPrunedUpToInclusive')" \
+    || fail "cannot read the pruned offset of the participant"
+  [[ "$pruned_offset" =~ ^(0|[1-9][0-9]{0,18})$ ]] || fail "the pruned offset is not an offset: '$pruned_offset'"
+  schema_exists="$(feed_psql "$WHSCAN_PQS_PGUSER" WHSCAN_PQS_PGPASSWORD_FILE "wormhole-guardian-pqs-check-$FEED_ID" \
+    "SELECT to_regclass(format('%I.__watermark', :'schema')) IS NOT NULL;" -v "schema=$WHSCAN_PQS_SCHEMA")" \
+    || fail "cannot read the feed schema $WHSCAN_PQS_SCHEMA"
+  [[ "$schema_exists" == t ]] || return 0
+  datastore_end="$(feed_psql "$WHSCAN_PQS_PGUSER" WHSCAN_PQS_PGPASSWORD_FILE "wormhole-guardian-pqs-check-$FEED_ID" \
+    'SELECT "offset" FROM :"schema".__watermark;' -v "schema=$WHSCAN_PQS_SCHEMA")" \
+    || fail "cannot read the end of the feed schema $WHSCAN_PQS_SCHEMA"
+  [[ -n "$datastore_end" ]] || return 0
+  [[ "$datastore_end" =~ ^(0|[1-9][0-9]{0,18})$ ]] || fail "the end of the feed schema is not an offset: '$datastore_end'"
+  if ((datastore_end < pruned_offset)); then
+    echo "pqs_feed: history gap: the feed schema $WHSCAN_PQS_SCHEMA ends at offset $datastore_end, and the participant" \
+      "pruned up to offset $pruned_offset. Ask Wormholescan for a new feed schema (WHSCAN_PQS_SCHEMA)." >&2
+    exit "$EXIT_HISTORY_GAP"
+  fi
+}
+
 sha256_of() {
   if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
@@ -145,8 +190,10 @@ start_feed() {
   done
   check_common_inputs
   require_variables PQS_JAR_PATH PQS_JAR_SHA256 GG_PARTY LEDGER_API_HOST LEDGER_API_PORT WHSCAN_PQS_PGUSER \
-    WHSCAN_PQS_PGPASSWORD_FILE
+    WHSCAN_PQS_PGPASSWORD_FILE WHSCAN_PQS_SCHEMA
   check_pattern PQS_JAR_SHA256 '^[0-9a-f]{64}$' "a lowercase SHA-256 hex digest"
+  check_pattern WHSCAN_PQS_SCHEMA '^[a-z_][a-z0-9_]{0,62}$' "a lowercase Postgres identifier"
+  [[ "$WHSCAN_PQS_SCHEMA" != public ]] || usage_error "WHSCAN_PQS_SCHEMA must be the schema of the feed, not public"
   check_pattern GG_PARTY '^[A-Za-z0-9_-]{1,185}::1220[0-9a-f]{64}$' "a party id"
   check_pattern LEDGER_API_HOST '^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$' "a host name"
   check_pattern LEDGER_API_PORT '^[1-9][0-9]{0,4}$' "a TCP port"
@@ -157,6 +204,7 @@ start_feed() {
   local token target_password credential_flags=() credential_environment=()
   token="$(ledger_access_token)"
   check_ledger_user_reads_only "$token"
+  check_no_history_gap "$token"
   target_password="$(read_secret_file WHSCAN_PQS_PGPASSWORD_FILE)"
   if [[ -n "${LEDGER_ACCESS_TOKEN_FILE:-}" ]]; then
     credential_environment=("PQS_PIPELINE_OAUTH_ACCESSTOKEN=$token")
@@ -173,20 +221,20 @@ start_feed() {
     --source-ledger-host "$LEDGER_API_HOST" --source-ledger-port "$LEDGER_API_PORT" --source-ledger-auth OAuth \
     ${credential_flags[@]+"${credential_flags[@]}"} \
     --pipeline-datasource TransactionTreeStream \
-    --pipeline-ledger-start Genesis \
+    --pipeline-ledger-start Oldest \
     --pipeline-filter-parties "$GG_PARTY" \
     --pipeline-filter-contracts "$PQS_TEMPLATE_FILTER" \
     --pipeline-filter-metadata '!*' \
     --target-postgres-host "$WHSCAN_PGHOST" --target-postgres-port "$WHSCAN_PGPORT" \
-    --target-postgres-database "$WHSCAN_PGDATABASE" --target-postgres-username "$WHSCAN_PQS_PGUSER" \
+    --target-postgres-database "$WHSCAN_PGDATABASE" --target-postgres-schema "$WHSCAN_PQS_SCHEMA" \
+    --target-postgres-username "$WHSCAN_PQS_PGUSER" \
     --target-postgres-tls-mode VerifyFull --target-postgres-tls-cafile "$WHSCAN_PGSSLROOTCERT" \
     --target-postgres-appname "wormhole-guardian-pqs-feed-$FEED_ID" \
     --health-port "$PQS_HEALTH_PORT"
 }
 
 # The table is Wormholescan's (docs/canton_wormholescan_feed.md). written_at is the database clock.
-readonly HEARTBEAT_SQL="SET statement_timeout = '10s';
-INSERT INTO canton_pqs_heartbeat (feed_id, readyz_ok, participant_ledger_end_offset, written_at)
+readonly HEARTBEAT_SQL="INSERT INTO canton_pqs_heartbeat (feed_id, readyz_ok, participant_ledger_end_offset, written_at)
 VALUES (:'feed_id', :'readyz_ok'::boolean, NULLIF(:'participant_ledger_end_offset', '')::bigint, now())
 ON CONFLICT (feed_id) DO UPDATE
 SET readyz_ok = EXCLUDED.readyz_ok, participant_ledger_end_offset = EXCLUDED.participant_ledger_end_offset, written_at = now();"
@@ -204,12 +252,9 @@ write_heartbeat() {
     ledger_end_offset="$ledger_end_text"
   fi
 
-  PGHOST="$WHSCAN_PGHOST" PGPORT="$WHSCAN_PGPORT" PGDATABASE="$WHSCAN_PGDATABASE" PGUSER="$WHSCAN_HEARTBEAT_PGUSER" \
-    PGPASSWORD="$(read_secret_file WHSCAN_HEARTBEAT_PGPASSWORD_FILE)" PGSSLMODE=verify-full \
-    PGSSLROOTCERT="$WHSCAN_PGSSLROOTCERT" PGCONNECT_TIMEOUT="$PSQL_CONNECT_TIMEOUT_SECONDS" \
-    PGAPPNAME="wormhole-guardian-pqs-heartbeat-$FEED_ID" \
-    psql -X -q -v ON_ERROR_STOP=1 -v "feed_id=$FEED_ID" -v "readyz_ok=$readyz_ok" \
-    -v "participant_ledger_end_offset=$ledger_end_offset" <<<"$HEARTBEAT_SQL" \
+  feed_psql "$WHSCAN_HEARTBEAT_PGUSER" WHSCAN_HEARTBEAT_PGPASSWORD_FILE "wormhole-guardian-pqs-heartbeat-$FEED_ID" \
+    "$HEARTBEAT_SQL" -v "feed_id=$FEED_ID" -v "readyz_ok=$readyz_ok" \
+    -v "participant_ledger_end_offset=$ledger_end_offset" \
     || fail "cannot write the heartbeat of feed $FEED_ID"
 
   [[ "$readyz_ok" == true ]] || fail "PQS is not ready (readyz status '$readyz_status'); heartbeat written"

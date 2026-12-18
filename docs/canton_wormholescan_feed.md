@@ -11,6 +11,7 @@ The feed uses no `guardiand` code and no Daml change. The operator runs PQS and 
 | Read access to `gg` only | The PQS ledger user has exactly the right `CanReadAs(gg)`. `pqs_feed.sh start` reads the rights of this user. It stops when the rights are different. |
 | The guardian accepts no connection from Wormholescan | PQS and the heartbeat connect out to the Wormholescan Postgres. The feed opens no port to the internet. The PQS health port is for local probes. |
 | The feed is separate from the guardian | PQS runs as its own process. When it stops, `guardiand` and the watcher continue. Only Wormholescan data becomes old. |
+| The guardian does not wait for the feed | The guardian prunes its participant on its own schedule (96 hours, operations guide section 8.1). The feed never delays pruning (Section 5). |
 | One stream of participant load | PQS reads one update stream, the same as the watcher. Wormholescan queries go to its own database. |
 | The feed holds only Wormhole data | The PQS filter is the `Emitter`, `CoreState` and `NttManager` templates of `gg`, without created-event blobs. |
 | A TLS connection to Wormholescan | PQS and `psql` use TLS mode `verify-full` with the CA certificate from Wormholescan. Each feed has its own database roles. |
@@ -25,10 +26,17 @@ Wormholescan owns the Postgres database, its roles and its backups. For each fee
 1. A feed id, for example `guardian-0`.
 2. The host, the port and the database name.
 3. The CA certificate of the database.
-4. A PQS role, for example `pqs_writer_guardian_0`, that owns the PQS schema of the feed, and its password.
+4. A feed schema, for example `feed_guardian_0`, and a PQS role, for example `pqs_writer_guardian_0`, that owns it, and its password.
 5. A heartbeat role, for example `pqs_heartbeat_guardian_0`, and its password.
 
-Wormholescan creates the heartbeat table one time:
+PQS writes its tables into the feed schema. It does not start in a schema that holds other tables, so the feed schema holds only the tables of PQS, and it is never `public`:
+
+```sql
+CREATE ROLE pqs_writer_guardian_0 LOGIN PASSWORD '<password>';
+CREATE SCHEMA feed_guardian_0 AUTHORIZATION pqs_writer_guardian_0;
+```
+
+Wormholescan creates the heartbeat table one time, outside the feed schemas:
 
 ```sql
 CREATE TABLE canton_pqs_heartbeat (
@@ -75,6 +83,7 @@ Prerequisites: Java 21, `curl`, `jq`, `psql`, and the PQS jar of Daml SDK 3.7.2 
 | `FEED_ID` | The feed id from Wormholescan |
 | `WHSCAN_PGHOST`, `WHSCAN_PGPORT`, `WHSCAN_PGDATABASE`, `WHSCAN_PGSSLROOTCERT` | The Wormholescan database and its CA certificate |
 | `WHSCAN_PQS_PGUSER`, `WHSCAN_PQS_PGPASSWORD_FILE` | The PQS role and its password file |
+| `WHSCAN_PQS_SCHEMA` | The feed schema from Wormholescan. Not `public`. |
 | `WHSCAN_HEARTBEAT_PGUSER`, `WHSCAN_HEARTBEAT_PGPASSWORD_FILE` | The heartbeat role and its password file |
 
 Use one credential for PQS and for the script. Then the user that the script checks is the user that PQS reads as.
@@ -83,8 +92,15 @@ Use one credential for PQS and for the script. Then the user that the script che
 
 - `pqs_feed.sh heartbeat` exits 1 when PQS is not ready, or when it cannot read the participant ledger end. It writes the row before it exits.
 - Wormholescan monitors the age of the heartbeat row. It also compares the Canton messages in the feed with the VAAs from the guardian network.
-- A restart of PQS continues from the last offset in the database.
+- A restart of PQS continues from the last offset in the feed schema.
+- `pqs_feed.sh start` exits 3 on a history gap (Section 5). A restart cannot clear it. Alert on this exit code.
 
 ## 5. Participant pruning
 
-PQS reads the update stream from the start of the ledger. A pruned participant cannot give the history before the pruning offset. Start the feed before you prune, or prune only offsets that the feed already read.
+The guardian prunes its participant on its own schedule: 96 hours of retention (operations guide section 8.1). The feed does not change this schedule, and the guardian does not wait for Wormholescan.
+
+- In a new feed schema, PQS starts from the oldest offset of the participant, not from the start of the ledger. Thus a feed has at most 96 hours of history before its start.
+- After a stop, PQS continues from the end of the feed schema. If the participant pruned past that end, PQS cannot continue: the updates between are gone.
+- `pqs_feed.sh start` compares the end of the feed schema with the pruned offset of the participant before it starts PQS. On a gap, it writes the two offsets and exits 3.
+- PQS moves the end of the feed schema only on `gg` transactions. Thus a gap can also follow a quiet period with no Wormhole transaction. The script cannot tell the two cases apart.
+- To continue after a gap, Wormholescan gives the feed a new schema, and the operator sets `WHSCAN_PQS_SCHEMA` to it. PQS starts there from the oldest offset. The old schema keeps the history before the gap.

@@ -37,11 +37,17 @@ if [[ " $* " == *" --write-out "* ]]; then printf '%s\n%s' "$body" "$status"; ex
 [[ "$status" == 2* ]] || exit 22
 printf '%s' "$body"
 EOF
+# psql answers the feed schema queries of `start` from $STUB_ANSWER_DIR/psql.regclass and psql.watermark.
 cat >"$STUB_DIR/psql" <<'EOF'
 #!/usr/bin/env bash
+stdin="$(cat)"
 printf '%s\n' "$@" >"$STUB_LOG_DIR/psql.args"
-cat >"$STUB_LOG_DIR/psql.stdin"
+printf '%s\n' "$stdin" >"$STUB_LOG_DIR/psql.stdin"
 env >"$STUB_LOG_DIR/psql.env"
+case "$stdin" in
+  *to_regclass*) cat "$STUB_ANSWER_DIR/psql.regclass" ;;
+  *__watermark*) cat "$STUB_ANSWER_DIR/psql.watermark" ;;
+esac
 EOF
 chmod +x "$STUB_DIR/java" "$STUB_DIR/curl" "$STUB_DIR/psql"
 
@@ -87,6 +93,14 @@ prepare_case() {
   answer /v2/state/ledger-end 200 '{"offset":12590}'
   answer /readyz 200 'ok'
   answer /oauth/token 200 '{"access_token":"fetched.access.token","expires_in":300}'
+  answer /v2/state/latest-pruned-offsets 200 '{"participantPrunedUpToInclusive":11000,"allDivulgedContractsPrunedUpToInclusive":11000}'
+  feed_schema t 12000
+}
+
+# feed_schema <t|f> [watermark offset]: the stub psql answers that the feed schema exists, and its end offset.
+feed_schema() {
+  printf '%s\n' "$1" >"$STUB_ANSWER_DIR/psql.regclass"
+  printf '%s\n' "${2:-}" >"$STUB_ANSWER_DIR/psql.watermark"
 }
 
 # invoke_feed <command> [VAR=value...]: runs the script in the current case with the base inputs, then the overrides.
@@ -99,6 +113,7 @@ invoke_feed() {
     LEDGER_ACCESS_TOKEN_FILE="$WORK_DIR/token" PQS_HEALTH_PORT=8099 FEED_ID=guardian-0 \
     WHSCAN_PGHOST=feed.wormholescan.example WHSCAN_PGPORT=5432 WHSCAN_PGDATABASE=canton_pqs \
     WHSCAN_PQS_PGUSER=pqs_writer_guardian_0 WHSCAN_PQS_PGPASSWORD_FILE="$WORK_DIR/pg_password" \
+    WHSCAN_PQS_SCHEMA=feed_guardian_0 \
     WHSCAN_HEARTBEAT_PGUSER=pqs_heartbeat_guardian_0 WHSCAN_HEARTBEAT_PGPASSWORD_FILE="$WORK_DIR/pg_password" \
     WHSCAN_PGSSLROOTCERT="$WORK_DIR/ca.pem" \
     "$@" bash "$FEED_SCRIPT" "$command_name" >"$STUB_LOG_DIR/stdout" 2>"$STUB_LOG_DIR/stderr"
@@ -133,11 +148,12 @@ expect_no_text() {
 
 # ------------------------------------------------------------------------------------------------------------ start
 expect_exit start-token 0 "" start
-for flag in pipeline ledger postgres-document --pipeline-datasource TransactionTreeStream --pipeline-ledger-start Genesis \
+for flag in pipeline ledger postgres-document --pipeline-datasource TransactionTreeStream --pipeline-ledger-start Oldest \
   --pipeline-filter-parties "$GG" \
   --pipeline-filter-contracts "Wormhole.Core.State.Emitter | Wormhole.Core.State.CoreState | Wormhole.Ntt.Manager.NttManager" \
   --pipeline-filter-metadata '!*' --source-ledger-auth OAuth --target-postgres-tls-mode VerifyFull \
   --target-postgres-host feed.wormholescan.example --target-postgres-database canton_pqs \
+  --target-postgres-schema feed_guardian_0 \
   --target-postgres-username pqs_writer_guardian_0 --target-postgres-appname wormhole-guardian-pqs-feed-guardian-0 \
   --health-port 8099; do
   expect_line start-token java.args "$flag"
@@ -147,6 +163,42 @@ expect_line start-token java.env "PQS_TARGET_POSTGRES_PASSWORD=postgres-password
 expect_no_text start-token java.args "header.claims.signature"
 expect_no_text start-token java.args "postgres-password"
 expect_line start-token curl.args "http://localhost:3975/v2/users/wormholescan-feed/rights"
+expect_line start-token curl.args "http://localhost:3975/v2/state/latest-pruned-offsets"
+expect_line start-token psql.env "PGUSER=pqs_writer_guardian_0"
+expect_line start-token psql.env "PGSSLMODE=verify-full"
+expect_line start-token psql.args "schema=feed_guardian_0"
+
+# ------------------------------------------------------------------------------------ start: history of the feed schema
+# A new schema, an empty schema, and a schema that ends at the pruned offset start PQS.
+for schema_case in "new f" "empty t" "at-pruned t 11000"; do
+  read -r schema_case_name schema_exists schema_end <<<"$schema_case"
+  prepare_case "start-schema-$schema_case_name"
+  feed_schema "$schema_exists" "${schema_end:-}"
+  invoke_feed start || fail_case "start-schema-$schema_case_name: exit not 0"
+  [[ -f "$STUB_LOG_DIR/java.args" ]] || fail_case "start-schema-$schema_case_name: PQS did not start"
+done
+# A schema that ends before the pruned offset is a history gap: exit 3, and PQS does not start.
+prepare_case start-schema-gap
+feed_schema t 10999
+invoke_feed start
+status=$?
+[[ "$status" == 3 ]] || fail_case "start-schema-gap: exit $status, expected 3"
+grep -qF "history gap" "$STUB_LOG_DIR/stderr" || fail_case "start-schema-gap: stderr has no 'history gap'"
+[[ ! -f "$STUB_LOG_DIR/java.args" ]] || fail_case "start-schema-gap: PQS started"
+for bad_answer in pruned-offset watermark; do
+  prepare_case "start-schema-bad-$bad_answer"
+  case "$bad_answer" in
+    pruned-offset) answer /v2/state/latest-pruned-offsets 200 '{"participantPrunedUpToInclusive":"1; drop"}' ;;
+    watermark) feed_schema t "12000; drop" ;;
+  esac
+  invoke_feed start
+  status=$?
+  [[ "$status" == 1 ]] || fail_case "start-schema-bad-$bad_answer: exit $status, expected 1"
+  [[ ! -f "$STUB_LOG_DIR/java.args" ]] || fail_case "start-schema-bad-$bad_answer: PQS started"
+done
+expect_exit start-no-schema 2 "missing required variables: WHSCAN_PQS_SCHEMA" start WHSCAN_PQS_SCHEMA=
+expect_exit start-public-schema 2 "not public" start WHSCAN_PQS_SCHEMA=public
+expect_exit start-bad-schema 2 "WHSCAN_PQS_SCHEMA" start "WHSCAN_PQS_SCHEMA=feed; drop"
 
 prepare_case start-client
 invoke_feed start LEDGER_ACCESS_TOKEN_FILE= PQS_OAUTH_TOKEN_ENDPOINT=https://auth.example/oauth/token \
