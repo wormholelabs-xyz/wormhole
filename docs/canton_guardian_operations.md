@@ -26,6 +26,7 @@ For general guardian operation, refer to [`operations.md`](operations.md).
 | Respond to a key compromise or a guardian removal | 7.7 | On event |
 | Replace the onboarding fee admin | 7.9 | Emergency only |
 | Serve disclosures of `gg` contracts to submitters | 7.10 | On request |
+| Run the Canton feed for Wormholescan, when Wormholescan asks | [`canton_wormholescan_feed.md`](canton_wormholescan_feed.md) | Continuous |
 | Configure and monitor the Canton watcher in `guardiand` | 8 | Continuous |
 | Stop `guardiand` with `SIGTERM` only | 8.5 | On each restart |
 | Send reobservation requests after each restart of `guardiand` | 8.4 | On each restart |
@@ -211,7 +212,7 @@ The participant and the validator app need no inbound port from the internet.
 
 1. Do not expose a port of the Canton participant or the validator app to the internet.
 2. Bind the Ledger API, the JSON Ledger API and the Admin API to a private interface.
-3. Admit only the validator app, the watcher and your gateway to the Ledger API ports.
+3. Admit only the validator app, the watcher, your gateway and the Wormholescan feed to the Ledger API ports.
 4. Admit only operator hosts to the Admin API. It serves topology, repair and ACS import commands.
 
 `guardiand` still needs its P2P ports. Refer to [`operations.md`](operations.md).

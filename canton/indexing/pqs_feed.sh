@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# PQS feed of the guardianGovernance view for Wormholescan. Runbook: docs/canton_wormholescan_feed.md.
+#
+# Usage:
+#   pqs_feed.sh start      Check the inputs, the PQS jar and the ledger user, then run PQS in the foreground.
+#   pqs_feed.sh heartbeat  One /readyz probe and one ledger-end read, then one row in the Wormholescan heartbeat table.
+#                          Run it every 30 seconds. Exits 1 when PQS is not ready or the ledger end is not readable.
+#
+# Ledger credential (exactly one), used by PQS and by this script, so the checked user is the PQS user:
+#   LEDGER_ACCESS_TOKEN_FILE, or PQS_OAUTH_TOKEN_ENDPOINT (https) + PQS_OAUTH_CLIENT_ID + PQS_OAUTH_CLIENT_SECRET_FILE.
+# Both commands: JSON_LEDGER_API_URL, PQS_HEALTH_PORT, FEED_ID, WHSCAN_PGHOST, WHSCAN_PGPORT, WHSCAN_PGDATABASE,
+#   WHSCAN_PGSSLROOTCERT.
+# start: PQS_JAR_PATH, PQS_JAR_SHA256, GG_PARTY, LEDGER_API_HOST, LEDGER_API_PORT, WHSCAN_PQS_PGUSER,
+#   WHSCAN_PQS_PGPASSWORD_FILE.
+# heartbeat: WHSCAN_HEARTBEAT_PGUSER, WHSCAN_HEARTBEAT_PGPASSWORD_FILE.
+set -euo pipefail
+
+readonly CURL_CONNECT_SECONDS=5
+readonly CURL_MAX_SECONDS=10
+readonly PSQL_CONNECT_TIMEOUT_SECONDS=10
+readonly MAX_SECRET_BYTES=16384
+readonly PQS_JAVA_MAX_HEAP=1g
+# The templates Wormholescan reads. Their exercises need the tree data source.
+readonly PQS_TEMPLATE_FILTER="Wormhole.Core.State.Emitter | Wormhole.Core.State.CoreState | Wormhole.Ntt.Manager.NttManager"
+# Inputs of this script that start with PQS_. Every other PQS_* variable can override a fixed PQS flag.
+readonly SCRIPT_PQS_VARIABLES=" PQS_JAR_PATH PQS_JAR_SHA256 PQS_HEALTH_PORT PQS_OAUTH_TOKEN_ENDPOINT PQS_OAUTH_CLIENT_ID PQS_OAUTH_CLIENT_SECRET_FILE "
+readonly JAVA_OVERRIDE_VARIABLES=(JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS)
+
+fail() {
+  echo "pqs_feed: $*" >&2
+  exit 1
+}
+
+usage_error() {
+  echo "pqs_feed: $*" >&2
+  echo "usage: pqs_feed.sh start|heartbeat" >&2
+  exit 2
+}
+
+# require_variables <name...>: each variable is set and not empty.
+require_variables() {
+  local variable_name missing_names=()
+  for variable_name in "$@"; do
+    [[ -n "${!variable_name:-}" ]] || missing_names+=("$variable_name")
+  done
+  ((${#missing_names[@]} == 0)) || usage_error "missing required variables: ${missing_names[*]}"
+}
+
+# check_pattern <name> <regex> <description>
+check_pattern() {
+  [[ "${!1}" =~ $2 ]] || usage_error "$1 is not $3: '${!1}'"
+}
+
+# read_secret_file <name of the variable that holds the path>: the file content without the final newline.
+read_secret_file() {
+  local path="${!1}" content
+  [[ -f "$path" && -r "$path" ]] || usage_error "$1 is not a readable file: '$path'"
+  (($(wc -c <"$path") <= MAX_SECRET_BYTES)) || usage_error "$1 is larger than $MAX_SECRET_BYTES bytes"
+  content="$(<"$path")"
+  [[ -n "$content" ]] || usage_error "$1 is empty"
+  printf '%s' "$content"
+}
+
+check_common_inputs() {
+  require_variables JSON_LEDGER_API_URL PQS_HEALTH_PORT FEED_ID WHSCAN_PGHOST WHSCAN_PGPORT WHSCAN_PGDATABASE \
+    WHSCAN_PGSSLROOTCERT
+  check_pattern JSON_LEDGER_API_URL '^(https://[A-Za-z0-9.-]+|http://(localhost|127\.0\.0\.1))(:[0-9]{1,5})?$' \
+    "an https URL, or http on localhost, without a path"
+  check_pattern PQS_HEALTH_PORT '^[1-9][0-9]{0,4}$' "a TCP port"
+  check_pattern FEED_ID '^[a-z0-9][a-z0-9-]{0,47}$' "a feed id of lowercase letters, digits and hyphens"
+  check_pattern WHSCAN_PGHOST '^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$' "a host name"
+  check_pattern WHSCAN_PGPORT '^[1-9][0-9]{0,4}$' "a TCP port"
+  check_pattern WHSCAN_PGDATABASE '^[a-z_][a-z0-9_]{0,62}$' "a lowercase Postgres identifier"
+  [[ -f "$WHSCAN_PGSSLROOTCERT" ]] || usage_error "WHSCAN_PGSSLROOTCERT is not a file: '$WHSCAN_PGSSLROOTCERT'"
+  if [[ -n "${LEDGER_ACCESS_TOKEN_FILE:-}" ]]; then
+    if [[ -n "${PQS_OAUTH_TOKEN_ENDPOINT:-}${PQS_OAUTH_CLIENT_ID:-}${PQS_OAUTH_CLIENT_SECRET_FILE:-}" ]]; then
+      usage_error "set LEDGER_ACCESS_TOKEN_FILE or the PQS_OAUTH_* client credentials, not both"
+    fi
+    return 0
+  fi
+  require_variables PQS_OAUTH_TOKEN_ENDPOINT PQS_OAUTH_CLIENT_ID PQS_OAUTH_CLIENT_SECRET_FILE
+  check_pattern PQS_OAUTH_TOKEN_ENDPOINT '^https://[^[:space:]]+$' "an https URL"
+}
+
+PRIVATE_DIR="$(umask 077 && mktemp -d)"
+readonly PRIVATE_DIR
+trap 'rm -rf "$PRIVATE_DIR"' EXIT
+
+# private_file <content>: a file in PRIVATE_DIR (mode 700, removed on exit) that holds the content.
+private_file() {
+  local path
+  path="$(umask 077 && mktemp "$PRIVATE_DIR/secret.XXXXXX")"
+  printf '%s' "$1" >"$path"
+  printf '%s' "$path"
+}
+
+# ledger_access_token: the token of the ledger credential.
+ledger_access_token() {
+  if [[ -n "${LEDGER_ACCESS_TOKEN_FILE:-}" ]]; then
+    read_secret_file LEDGER_ACCESS_TOKEN_FILE
+    return
+  fi
+  local request_file response token
+  request_file="$(private_file "grant_type=client_credentials&client_id=$(jq -rn --arg value "$PQS_OAUTH_CLIENT_ID" '$value|@uri')&client_secret=$(jq -rn --arg value "$(read_secret_file PQS_OAUTH_CLIENT_SECRET_FILE)" '$value|@uri')")"
+  response="$(curl -sS --fail --connect-timeout "$CURL_CONNECT_SECONDS" --max-time "$CURL_MAX_SECONDS" --data "@$request_file" "$PQS_OAUTH_TOKEN_ENDPOINT")" \
+    || fail "cannot get a token from $PQS_OAUTH_TOKEN_ENDPOINT"
+  token="$(jq -er '.access_token | select(type == "string" and length > 0)' <<<"$response")" \
+    || fail "the token response has no access_token"
+  printf '%s' "$token"
+}
+
+# ledger_get <path> <token>: the JSON body of a JSON Ledger API GET.
+ledger_get() {
+  local header_file
+  header_file="$(private_file "Authorization: Bearer $2")"
+  curl -sS --fail --connect-timeout "$CURL_CONNECT_SECONDS" --max-time "$CURL_MAX_SECONDS" -H "@$header_file" "$JSON_LEDGER_API_URL$1"
+}
+
+# check_ledger_user_reads_only <token>
+# SECURITY: fails unless the rights of the PQS user are exactly [CanReadAs(GG_PARTY)].
+check_ledger_user_reads_only() {
+  local user_id rights expected_rights
+  user_id="$(ledger_get /v2/authenticated-user "$1" | jq -er '.user.id | select(test("^[A-Za-z0-9._:@-]{1,128}$"))')" \
+    || fail "cannot read the ledger user of the credential"
+  rights="$(ledger_get "/v2/users/$user_id/rights" "$1" | jq -ec '[.rights[].kind]')" \
+    || fail "cannot read the rights of ledger user $user_id"
+  expected_rights="$(jq -nc --arg party "$GG_PARTY" '[{CanReadAs: {value: {party: $party}}}]')"
+  [[ "$rights" == "$expected_rights" ]] \
+    || fail "ledger user $user_id must have exactly CanReadAs $GG_PARTY; it has $rights"
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+start_feed() {
+  local variable_name
+  while IFS='=' read -r variable_name _; do
+    if [[ "$variable_name" == PQS_* && "$SCRIPT_PQS_VARIABLES" != *" $variable_name "* ]]; then
+      usage_error "$variable_name is set; it can override a fixed PQS flag"
+    fi
+  done < <(env)
+  for variable_name in "${JAVA_OVERRIDE_VARIABLES[@]}"; do
+    [[ -z "${!variable_name:-}" ]] || usage_error "$variable_name is set; it can override a fixed PQS flag"
+  done
+  check_common_inputs
+  require_variables PQS_JAR_PATH PQS_JAR_SHA256 GG_PARTY LEDGER_API_HOST LEDGER_API_PORT WHSCAN_PQS_PGUSER \
+    WHSCAN_PQS_PGPASSWORD_FILE
+  check_pattern PQS_JAR_SHA256 '^[0-9a-f]{64}$' "a lowercase SHA-256 hex digest"
+  check_pattern GG_PARTY '^[A-Za-z0-9_-]{1,185}::1220[0-9a-f]{64}$' "a party id"
+  check_pattern LEDGER_API_HOST '^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$' "a host name"
+  check_pattern LEDGER_API_PORT '^[1-9][0-9]{0,4}$' "a TCP port"
+  check_pattern WHSCAN_PQS_PGUSER '^[a-z_][a-z0-9_]{0,62}$' "a lowercase Postgres identifier"
+  [[ -f "$PQS_JAR_PATH" ]] || usage_error "PQS_JAR_PATH is not a file: '$PQS_JAR_PATH'"
+  [[ "$(sha256_of "$PQS_JAR_PATH")" == "$PQS_JAR_SHA256" ]] || fail "the SHA-256 of $PQS_JAR_PATH is not PQS_JAR_SHA256"
+
+  local token target_password credential_flags=() credential_environment=()
+  token="$(ledger_access_token)"
+  check_ledger_user_reads_only "$token"
+  target_password="$(read_secret_file WHSCAN_PQS_PGPASSWORD_FILE)"
+  if [[ -n "${LEDGER_ACCESS_TOKEN_FILE:-}" ]]; then
+    credential_environment=("PQS_PIPELINE_OAUTH_ACCESSTOKEN=$token")
+  else
+    credential_flags=(--pipeline-oauth-clientid "$PQS_OAUTH_CLIENT_ID" --pipeline-oauth-endpoint "$PQS_OAUTH_TOKEN_ENDPOINT")
+    credential_environment=("PQS_PIPELINE_OAUTH_CLIENTSECRET=$(read_secret_file PQS_OAUTH_CLIENT_SECRET_FILE)")
+  fi
+
+  echo "pqs_feed: ledger user checked; starting PQS for feed $FEED_ID" >&2
+  # exec replaces the shell before the EXIT trap runs.
+  rm -rf "$PRIVATE_DIR"
+  exec env "${credential_environment[@]}" "PQS_TARGET_POSTGRES_PASSWORD=$target_password" \
+    java "-Xmx$PQS_JAVA_MAX_HEAP" -jar "$PQS_JAR_PATH" pipeline ledger postgres-document \
+    --source-ledger-host "$LEDGER_API_HOST" --source-ledger-port "$LEDGER_API_PORT" --source-ledger-auth OAuth \
+    ${credential_flags[@]+"${credential_flags[@]}"} \
+    --pipeline-datasource TransactionTreeStream \
+    --pipeline-ledger-start Genesis \
+    --pipeline-filter-parties "$GG_PARTY" \
+    --pipeline-filter-contracts "$PQS_TEMPLATE_FILTER" \
+    --pipeline-filter-metadata '!*' \
+    --target-postgres-host "$WHSCAN_PGHOST" --target-postgres-port "$WHSCAN_PGPORT" \
+    --target-postgres-database "$WHSCAN_PGDATABASE" --target-postgres-username "$WHSCAN_PQS_PGUSER" \
+    --target-postgres-tls-mode VerifyFull --target-postgres-tls-cafile "$WHSCAN_PGSSLROOTCERT" \
+    --target-postgres-appname "wormhole-guardian-pqs-feed-$FEED_ID" \
+    --health-port "$PQS_HEALTH_PORT"
+}
+
+# The table is Wormholescan's (docs/canton_wormholescan_feed.md). written_at is the database clock.
+readonly HEARTBEAT_SQL="SET statement_timeout = '10s';
+INSERT INTO canton_pqs_heartbeat (feed_id, readyz_ok, participant_ledger_end_offset, written_at)
+VALUES (:'feed_id', :'readyz_ok'::boolean, NULLIF(:'participant_ledger_end_offset', '')::bigint, now())
+ON CONFLICT (feed_id) DO UPDATE
+SET readyz_ok = EXCLUDED.readyz_ok, participant_ledger_end_offset = EXCLUDED.participant_ledger_end_offset, written_at = now();"
+
+write_heartbeat() {
+  check_common_inputs
+  require_variables WHSCAN_HEARTBEAT_PGUSER WHSCAN_HEARTBEAT_PGPASSWORD_FILE
+  check_pattern WHSCAN_HEARTBEAT_PGUSER '^[a-z_][a-z0-9_]{0,62}$' "a lowercase Postgres identifier"
+
+  local readyz_ok=false ledger_end_offset="" readyz_status ledger_end_text token
+  readyz_status="$(curl -sS -o /dev/null --connect-timeout "$CURL_CONNECT_SECONDS" --max-time "$CURL_MAX_SECONDS" --write-out '%{http_code}' "http://127.0.0.1:$PQS_HEALTH_PORT/readyz" 2>/dev/null | tail -n 1)" || true
+  [[ "$readyz_status" == 200 ]] && readyz_ok=true
+  if token="$(ledger_access_token)" && ledger_end_text="$(ledger_get /v2/state/ledger-end "$token" | jq -er '.offset')" \
+    && [[ "$ledger_end_text" =~ ^(0|[1-9][0-9]{0,18})$ ]]; then
+    ledger_end_offset="$ledger_end_text"
+  fi
+
+  PGHOST="$WHSCAN_PGHOST" PGPORT="$WHSCAN_PGPORT" PGDATABASE="$WHSCAN_PGDATABASE" PGUSER="$WHSCAN_HEARTBEAT_PGUSER" \
+    PGPASSWORD="$(read_secret_file WHSCAN_HEARTBEAT_PGPASSWORD_FILE)" PGSSLMODE=verify-full \
+    PGSSLROOTCERT="$WHSCAN_PGSSLROOTCERT" PGCONNECT_TIMEOUT="$PSQL_CONNECT_TIMEOUT_SECONDS" \
+    PGAPPNAME="wormhole-guardian-pqs-heartbeat-$FEED_ID" \
+    psql -X -q -v ON_ERROR_STOP=1 -v "feed_id=$FEED_ID" -v "readyz_ok=$readyz_ok" \
+    -v "participant_ledger_end_offset=$ledger_end_offset" <<<"$HEARTBEAT_SQL" \
+    || fail "cannot write the heartbeat of feed $FEED_ID"
+
+  [[ "$readyz_ok" == true ]] || fail "PQS is not ready (readyz status '$readyz_status'); heartbeat written"
+  [[ -n "$ledger_end_offset" ]] || fail "cannot read the participant ledger end; heartbeat written"
+}
+
+case "${1:-}" in
+  start) start_feed ;;
+  heartbeat) write_heartbeat ;;
+  *) usage_error "unknown command '${1:-}'" ;;
+esac
