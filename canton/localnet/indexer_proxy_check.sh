@@ -20,20 +20,21 @@
 #
 # Checks (the acceptance tests of the requirements, section 7.13 of the operations guide):
 #   T1  ledger end                        T2  participant id: twice, and after a restart of the proxy
-#   T3  scan of (0, ledger end] finds an Emitter PublishMessage, with labelled fields
-#   T4  a range after the last Wormhole transaction has no transaction (records the OffsetCheckpoint count); an empty
-#       range gives []
+#   T3  scan of (0, ledger end], in windows of the range cap, finds an Emitter PublishMessage, with labelled fields
+#   T4  a range after the last Wormhole transaction, at most the range cap, has no transaction (records the
+#       OffsetCheckpoint count); an empty range gives []
 #   T5  update-by-id of the T3 update: the same bytes as the participant answer for the proxy request
 #   T6  update-by-id of an unknown id gives 404
 #   T7  paths and methods outside the allowlist give 404 or 405, and the proxy sends no upstream request for them
 #   T8  a body that reads as another party, as two parties or as any party gives 403
 #   T9  update-by-id of an NTT transfer and of an NTT redeem: the outer NttManager exercise and the nested Emitter or
 #       CoreState exercise, and no event of another template
-#   T11 limit above the cap, limit 0, malformed body, body above 64 KiB: 400
-#   T12 limit=200 over (0, ledger end]: below 10 s and below 16 MiB
+#   T11 limit above the cap, limit 0, malformed body, body above 64 KiB, range above the range cap: 400
+#   T12 limit=200 over the widest range of the range cap that ends at the ledger end: below 10 s and below 16 MiB
 #   T13 above the client rate: 429 with Retry-After
 #   T14 a listen address that is not loopback, without --behindEdgeProxy: the command refuses to start
 #   T15 the proxy log has no token, no Authorization header and no body
+#   T16 above the connection cap: the proxy closes the new connection, and serves again after the connections close
 #   H   /healthz and /metrics
 # T10 (client OAuth2 tokens) does not apply: the proxy admits clients by address, and token checks are a function of the
 # edge proxy.
@@ -77,6 +78,11 @@ readonly PARTICIPANT_JSON_API_CONTAINER_PORT_SUFFIX=975
 # The defaults of node/pkg/cantonindexerproxy.
 readonly MAX_PAGE_LIMIT=200
 readonly MAX_RESPONSE_BYTES=$((16 << 20))
+readonly MAX_RANGE_OFFSETS=10000
+# T13 and T16 restart the proxy with this connection cap. It is above the default of 2 requests in progress.
+readonly CHECK_MAX_CONNECTIONS=3
+readonly T16_READ_SECONDS=3
+readonly T16_RECOVERY_SECONDS=10
 readonly MAX_REQUEST_BODY_BYTES=$((64 << 10))
 readonly RATE_LIMIT_BURST=20
 readonly WORMHOLESCAN_TIMEOUT_SECONDS=10
@@ -252,9 +258,10 @@ quiet() {
   "$@" > /dev/null
 }
 
-# start_proxy <rate-limit-per-minute>
+# start_proxy <rate-limit-per-minute> [<flag>...]
 start_proxy() {
   local rate_limit_per_minute="$1" proxy_pid waited_seconds
+  shift
   ! (exec 3<> "/dev/tcp/127.0.0.1/$PROXY_PORT") 2> /dev/null || fail "port $PROXY_PORT is in use; run '$0 down' first"
   nohup "$GUARDIAND_BINARY" canton-indexer-proxy \
     --cantonJSONAPI "$UPSTREAM_URL" \
@@ -263,7 +270,7 @@ start_proxy() {
     --statusAddr "127.0.0.1:$STATUS_PORT" \
     --clientAllowlist 127.0.0.1 \
     --rateLimitPerMinute "$rate_limit_per_minute" \
-    < /dev/null >> "$run_dir/proxy.log" 2>&1 &
+    "$@" < /dev/null >> "$run_dir/proxy.log" 2>&1 &
   proxy_pid=$!
   echo "$proxy_pid" > "$PROXY_PID_FILE"
   for ((waited_seconds = 0; waited_seconds < PROXY_READY_SECONDS; waited_seconds++)); do
@@ -302,20 +309,25 @@ down() {
   remove_container_if_present "$AUTH_PROXY_CONTAINER"
 }
 
-# scan_transactions <end-inclusive>: pages of POST /v2/updates through the proxy from offset 0. Writes each transaction
-# to $run_dir/scan.jsonl. A page can end before the range end (section 7.13.4), so the scan continues from the last
-# offset of each page until a page is empty.
+# scan_transactions <end-inclusive>: pages of POST /v2/updates through the proxy from offset 0, in windows of at most
+# MAX_RANGE_OFFSETS offsets. Writes each transaction to $run_dir/scan.jsonl. A page can end before the window end
+# (section 7.13.4), so the scan continues from the last offset of each page until a page is empty, and then reads the
+# next window.
 scan_transactions() {
-  local end_inclusive="$1" begin_exclusive=0 page_count=0 http_status item_count
+  local end_inclusive="$1" begin_exclusive=0 window_end page_count=0 http_status item_count
   : > "$run_dir/scan.jsonl"
   while ((begin_exclusive < end_inclusive)); do
     ((page_count < SCAN_MAX_PAGES)) || fail "scan: more than $SCAN_MAX_PAGES pages"
-    write_updates_body "$work_dir/scan-body.json" "$begin_exclusive" "$end_inclusive"
+    window_end=$((begin_exclusive + MAX_RANGE_OFFSETS < end_inclusive ? begin_exclusive + MAX_RANGE_OFFSETS : end_inclusive))
+    write_updates_body "$work_dir/scan-body.json" "$begin_exclusive" "$window_end"
     http_status="$(call "$PROXY_URL" POST "/v2/updates?limit=$MAX_PAGE_LIMIT" "$work_dir/scan-page.json" "$work_dir/scan-body.json")"
     [[ "$http_status" == 200 ]] || fail "scan page after offset $begin_exclusive: HTTP $http_status $(head -c 400 "$work_dir/scan-page.json")"
     page_count=$((page_count + 1))
     item_count="$(jq length "$work_dir/scan-page.json")"
-    ((item_count > 0)) || break
+    if ((item_count == 0)); then
+      begin_exclusive="$window_end"
+      continue
+    fi
     jq -c '.[] | .update.Transaction.value // empty' "$work_dir/scan-page.json" >> "$run_dir/scan.jsonl"
     begin_exclusive="$(jq '.[-1].update | to_entries[0].value.value.offset' "$work_dir/scan-page.json")"
   done
@@ -355,6 +367,7 @@ run_checks() {
   local direct_end proxy_end participant_id_first participant_id_second participant_id_restart participant_id_direct
   local publish_update_id transfer_update_id redeem_update_id last_offset http_status upstream_before upstream_after
   local reader_token checkpoint_count status_line time_total size_download limited_count retry_after_count
+  local t4_begin widest_begin
 
   # H: health and metrics.
   expect H "GET /healthz gives 200" test "$(call "$PROXY_URL" GET /healthz "$work_dir/healthz.out")" == 200
@@ -387,11 +400,12 @@ run_checks() {
   # T4
   last_offset="$(jq -s 'map(.offset) | max // 0' "$run_dir/scan.jsonl")"
   if ((last_offset < proxy_end)); then
-    write_updates_body "$work_dir/t4-body.json" "$last_offset" "$proxy_end"
+    t4_begin=$((proxy_end - last_offset > MAX_RANGE_OFFSETS ? proxy_end - MAX_RANGE_OFFSETS : last_offset))
+    write_updates_body "$work_dir/t4-body.json" "$t4_begin" "$proxy_end"
     http_status="$(call "$PROXY_URL" POST "/v2/updates?limit=$MAX_PAGE_LIMIT" "$run_dir/t4-updates.json" "$work_dir/t4-body.json")"
     checkpoint_count="$(jq '[.[] | select(.update.OffsetCheckpoint)] | length' "$run_dir/t4-updates.json" 2> /dev/null || echo "?")"
-    expect T4 "range ($last_offset, $proxy_end]: HTTP $http_status, no transaction, offsets increasing inside the range, $checkpoint_count OffsetCheckpoint items" \
-      quiet jq -e --argjson begin "$last_offset" --argjson end "$proxy_end" '
+    expect T4 "range ($t4_begin, $proxy_end]: HTTP $http_status, no transaction, offsets increasing inside the range, $checkpoint_count OffsetCheckpoint items" \
+      quiet jq -e --argjson begin "$t4_begin" --argjson end "$proxy_end" '
         [.[] | .update | to_entries[0]] as $items
         | ($items | all(.key != "Transaction"))
         and ([$items[].value.value.offset] as $offsets | ($offsets | all(. > $begin and . <= $end)) and ($offsets == ($offsets | sort | unique)))' \
@@ -499,8 +513,9 @@ run_checks() {
   # T10
   record T10 skip "client tokens: the proxy admits clients by address; token checks are a function of the edge proxy"
 
-  # T11
-  write_updates_body "$work_dir/t11-body.json" 0 "$proxy_end"
+  # T11. The body reads the widest range of the range cap, so that only the checked value is wrong.
+  widest_begin=$((proxy_end > MAX_RANGE_OFFSETS ? proxy_end - MAX_RANGE_OFFSETS : 0))
+  write_updates_body "$work_dir/t11-body.json" "$widest_begin" "$proxy_end"
   expect T11 "limit $((MAX_PAGE_LIMIT + 1)) gives 400" \
     test "$(call "$PROXY_URL" POST "/v2/updates?limit=$((MAX_PAGE_LIMIT + 1))" "$work_dir/t11.out" "$work_dir/t11-body.json")" == 400
   expect T11 "limit 0 gives 400" test "$(call "$PROXY_URL" POST "/v2/updates?limit=0" "$work_dir/t11.out" "$work_dir/t11-body.json")" == 400
@@ -511,12 +526,15 @@ run_checks() {
   { cat "$work_dir/t11-body.json"; head -c "$MAX_REQUEST_BODY_BYTES" /dev/zero | tr '\0' ' '; } > "$work_dir/t11-large.json"
   expect T11 "body of $(wc -c < "$work_dir/t11-large.json") bytes gives 400" \
     test "$(call "$PROXY_URL" POST /v2/updates "$work_dir/t11.out" "$work_dir/t11-large.json")" == 400
+  write_updates_body "$work_dir/t11-wide-body.json" "$widest_begin" "$((widest_begin + MAX_RANGE_OFFSETS + 1))"
+  expect T11 "range of $((MAX_RANGE_OFFSETS + 1)) offsets gives 400" \
+    test "$(call "$PROXY_URL" POST /v2/updates "$work_dir/t11.out" "$work_dir/t11-wide-body.json")" == 400
 
   # T12
   status_line="$(curl_bounded -sS -o "$work_dir/t12.out" -w '%{http_code} %{time_total} %{size_download}' -X POST \
     "$PROXY_URL/v2/updates?limit=$MAX_PAGE_LIMIT" -H 'Content-Type: application/json' --data-binary "@$work_dir/t11-body.json")"
   read -r http_status time_total size_download <<<"$status_line"
-  expect T12 "limit=$MAX_PAGE_LIMIT over (0, $proxy_end]: HTTP $http_status, $(jq length "$work_dir/t12.out") items, ${time_total}s, $size_download bytes" \
+  expect T12 "limit=$MAX_PAGE_LIMIT over ($widest_begin, $proxy_end]: HTTP $http_status, $(jq length "$work_dir/t12.out") items, ${time_total}s, $size_download bytes" \
     awk -v status="$http_status" -v seconds="$time_total" -v bytes="$size_download" -v limit_seconds="$WORMHOLESCAN_TIMEOUT_SECONDS" \
     -v limit_bytes="$MAX_RESPONSE_BYTES" 'BEGIN {exit !(status == 200 && seconds < limit_seconds && bytes <= limit_bytes)}'
 
@@ -531,7 +549,7 @@ run_checks() {
 
   # T13, last: it uses up the rate budget of 127.0.0.1.
   stop_proxy > /dev/null
-  start_proxy "$DEFAULT_RATE_LIMIT_PER_MINUTE" > /dev/null
+  start_proxy "$DEFAULT_RATE_LIMIT_PER_MINUTE" --maxConnections "$CHECK_MAX_CONNECTIONS" > /dev/null
   limited_count=0
   retry_after_count=0
   local request_index
@@ -545,6 +563,9 @@ run_checks() {
   expect T13 "$((RATE_LIMIT_BURST + 10)) requests at once: $limited_count gave 429, $retry_after_count with Retry-After" \
     test "$limited_count" -gt 0 -a "$limited_count" == "$retry_after_count"
 
+  # T16. It sends no request, so the used rate budget does not matter.
+  check_connection_cap
+
   # T15
   reader_token="$(cat "$work_dir/reader.jwt")"
   local log_line_count
@@ -553,6 +574,44 @@ run_checks() {
     bash -c "! grep -qF -- '$reader_token' '$run_dir/proxy.log' \
       && ! grep -qiE 'bearer|authorization|eyJ' '$run_dir/proxy.log' \
       && ! grep -qE 'choiceArgument|exerciseResult|\"events\"|${publish_update_id:-no-update-id}' '$run_dir/proxy.log'"
+}
+
+# check_connection_cap: T16, with the proxy at --maxConnections $CHECK_MAX_CONNECTIONS. The proxy closes a connection
+# without a request after its header timeout of 5 seconds, so the held connections open just before the refused one.
+check_connection_cap() {
+  local held_fds=() held_fd refused_fd connection_index read_status refused_before refused_after recovered=false
+  local waited_seconds
+  refused_before="$(refused_connection_count)"
+  for ((connection_index = 0; connection_index < CHECK_MAX_CONNECTIONS; connection_index++)); do
+    exec {held_fd}<> "/dev/tcp/127.0.0.1/$PROXY_PORT"
+    held_fds+=("$held_fd")
+  done
+  exec {refused_fd}<> "/dev/tcp/127.0.0.1/$PROXY_PORT"
+  # read gives 1 at the end of the input and a status above 128 at its time limit.
+  read_status=0
+  read -r -t "$T16_READ_SECONDS" -u "$refused_fd" _ 2> /dev/null || read_status=$?
+  exec {refused_fd}<&-
+  for held_fd in "${held_fds[@]}"; do
+    exec {held_fd}<&-
+  done
+  refused_after="$(refused_connection_count)"
+  expect T16 "connection $((CHECK_MAX_CONNECTIONS + 1)) above the cap: closed by the proxy (read status $read_status), refused connections $refused_before -> $refused_after" \
+    test "$read_status" -le 128 -a "$refused_after" -gt "$refused_before"
+  for ((waited_seconds = 0; waited_seconds < T16_RECOVERY_SECONDS; waited_seconds++)); do
+    if [[ "$(call "$PROXY_URL" GET /healthz "$work_dir/t16-healthz.out")" == 200 ]]; then
+      recovered=true
+      break
+    fi
+    sleep 1
+  done
+  expect T16 "after the connections close, /healthz gives 200 again" test "$recovered" == true
+}
+
+# refused_connection_count: the refused connections in the proxy metrics.
+refused_connection_count() {
+  local metrics
+  metrics="$(curl_bounded -sSf "$STATUS_URL/metrics")" || fail "no /metrics on $STATUS_URL"
+  awk '$1 == "wormhole_canton_indexer_proxy_refused_connections_total" {count = $2} END {print count + 0}' <<<"$metrics"
 }
 
 run() {
