@@ -169,6 +169,10 @@ for flag in pipeline ledger postgres-document --pipeline-datasource TransactionT
 done
 expect_line start-token java.env "PQS_PIPELINE_OAUTH_ACCESSTOKEN=header.claims.signature"
 expect_line start-token java.env "PQS_TARGET_POSTGRES_PASSWORD=postgres-password"
+# PQS gets no input of the script as a PQS_* setting: only the credentials.
+pqs_setting_names="$(grep -E '^PQS_' "$WORK_DIR/case-start-token/log/java.env" | cut -d= -f1 \
+  | grep -vxE 'PQS_(PIPELINE_OAUTH_ACCESSTOKEN|TARGET_POSTGRES_PASSWORD)' | tr '\n' ' ')"
+[[ -z "$pqs_setting_names" ]] || fail_case "start-token: java.env has PQS_* inputs of the script: $pqs_setting_names"
 expect_no_text start-token java.args "header.claims.signature"
 expect_no_text start-token java.args "postgres-password"
 expect_line start-token curl.args "http://localhost:3975/v2/users/wormholescan-feed/rights"

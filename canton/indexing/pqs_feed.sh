@@ -299,10 +299,18 @@ start_feed() {
     credential_environment=("PQS_PIPELINE_OAUTH_CLIENTSECRET=$(read_secret_file PQS_OAUTH_CLIENT_SECRET_FILE)")
   fi
 
+  # PQS reads each PQS_* environment variable as a setting. The inputs of this script that start with PQS_ are not PQS
+  # settings, so PQS does not get them: its only PQS_* variables are the credentials below.
+  local script_variable script_variable_unsets=()
+  for script_variable in $SCRIPT_PQS_VARIABLES; do
+    script_variable_unsets+=(-u "$script_variable")
+  done
+
   echo "pqs_feed: ledger user checked; starting PQS for feed $FEED_ID" >&2
   # exec replaces the shell before the EXIT trap runs.
   rm -rf "$PRIVATE_DIR"
-  exec ${time_limit[@]+"${time_limit[@]}"} env "${credential_environment[@]}" "PQS_TARGET_POSTGRES_PASSWORD=$target_password" \
+  exec ${time_limit[@]+"${time_limit[@]}"} env "${script_variable_unsets[@]}" "${credential_environment[@]}" \
+    "PQS_TARGET_POSTGRES_PASSWORD=$target_password" \
     java "-Xmx$PQS_JAVA_MAX_HEAP" -jar "$PQS_JAR_PATH" pipeline ledger postgres-document \
     --source-ledger-host "$LEDGER_API_HOST" --source-ledger-port "$LEDGER_API_PORT" --source-ledger-auth OAuth \
     ${tls_flags[@]+"${tls_flags[@]}"} \
