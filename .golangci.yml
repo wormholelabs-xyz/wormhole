@@ -250,7 +250,7 @@ linters:
       - path: pkg/txverifier/sui_test.go
         text: 'G101: Potential hardcoded credentials'
         # Canton test fixtures use dummy OAuth secrets and token URLs.
-      - path: node/(pkg/cantonclient/oauth_test|pkg/watchers/canton/(config|watcher)_test|cmd/guardiand/(admincanton|canton_disclosure_service)_test)\.go
+      - path: node/(pkg/cantonclient/oauth_test|pkg/watchers/canton/(config|watcher)_test|cmd/guardiand/(admincanton|canton_disclosure_service|canton_indexer_proxy)_test)\.go
         text: 'G101: Potential hardcoded credentials'
       - linters:
           - dupword

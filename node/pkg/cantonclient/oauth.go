@@ -149,6 +149,12 @@ func newClientCredentialsTokenSource(ctx context.Context, clientCredentials OAut
 	return clientCredentialsConfig.TokenSource(tokenRequestContext)
 }
 
+// NewOAuthTokenSource returns a caching client-credentials token source for an HTTP client of the JSON Ledger API.
+// Each token request uses the token client of the gRPC path: a 30 s timeout and no redirects.
+func NewOAuthTokenSource(ctx context.Context, clientCredentials OAuthClientCredentials) oauth2.TokenSource {
+	return newClientCredentialsTokenSource(ctx, clientCredentials, nil)
+}
+
 // NewOAuthDialOption enables OAuth2 client-credentials authentication; dialing plaintext with it fails.
 func NewOAuthDialOption(ctx context.Context, clientCredentials OAuthClientCredentials) grpc.DialOption {
 	return grpc.WithPerRPCCredentials(newOAuthPerRPCCredentials(ctx, clientCredentials))

@@ -37,7 +37,7 @@ the Wormhole whitepapers:
 
 ## Audit scope
 
-<!-- cspell:ignore cantondisclosure admincanton adminrpc adminserver admintemplate wormholelabs -->
+<!-- cspell:ignore cantondisclosure cantonindexerproxy admincanton adminrpc adminserver admintemplate wormholelabs -->
 
 In scope:
 
@@ -45,7 +45,8 @@ In scope:
 - `node/pkg/watchers/canton/`.
 - `node/pkg/cantonclient/`, without `proto/`.
 - `node/pkg/cantondisclosure/`.
-- The Canton commands and flags of `guardiand` (`node/cmd/guardiand/admincanton.go`, `canton_disclosure_service.go`, `canton_flags.go`).
+- `node/pkg/cantonindexerproxy/` (the read proxy for indexers, §7.6).
+- The Canton commands and flags of `guardiand` (`node/cmd/guardiand/admincanton.go`, `canton_disclosure_service.go`, `canton_indexer_proxy.go`, `canton_flags.go`).
 - `setC` in `node/pkg/processor/processor.go`: the processor keeps the current guardian set on a nil value.
 - Chain ID 75 in `sdk/vaa`.
 - `canton/guardian/` (guardian party setup, genesis ceremony and package vetting scripts).
@@ -1929,6 +1930,46 @@ Known limits:
 > last. The two versions in that test have the same code. Do a rollback test
 > on a test network before you use this rollback.
 
+### 7.6 Indexer read access
+
+An indexer, such as Wormholescan, needs the transactions behind the Canton
+messages and the VAA consumes on Canton. A participant receives only the
+transactions of the parties that it hosts, and the indexer hosts no party of
+this deployment. `guardianGovernance` witnesses each publish and each NTT
+transfer and redeem, so a guardian participant has all of them.
+
+`guardiand canton-indexer-proxy` ([`node/pkg/cantonindexerproxy`](../node/pkg/cantonindexerproxy))
+gives the indexer four read endpoints of the JSON Ledger API of one guardian
+participant: the ledger end, the participant id, the updates of an offset
+range and one update by id. The proxy reads as `guardianGovernance` only, with
+its own ledger user that has only `CanReadAs`, and only the events of the
+`Emitter`, `CoreState` and `NttManager` templates: `guardianGovernance` also
+witnesses Canton Coin transfers and preapprovals, which the indexer does not
+get. It writes each upstream request itself from the checked client values,
+and stores nothing. It admits a client by its address; token checks, if
+needed, are a function of the edge proxy in front of it. The alternative is
+an indexer participant that hosts `guardianGovernance` at `Observation`. It
+would host an informee of each Wormhole transaction, and each host of an
+informee must vet each package (§10). Thus the indexer could stop `gg`
+transactions. The design does not use it.
+
+The guardian does not depend on the indexer: `guardiand node` does not read the
+proxy, and no indexer data goes into an observation. A fully compromised
+indexer can only read the Wormhole events that it publishes anyway, and use a
+capped share of one guardian participant: at most `--maxConcurrentRequests`
+reads in progress (2 by default), each with at most `--maxPageLimit` updates,
+`--maxRangeOffsets` offsets, `--maxResponseBytes` and `--upstreamTimeout`, and
+at most `--maxConnections` open connections. The guardian stops its access by
+stopping the proxy. Operators run the proxy in its own container or virtual
+machine, apart from `guardiand node`, the disclosure service and the registry
+API, so that a fault in the proxy reaches no other credentials (ops guide
+§7.13.1).
+
+The indexer trusts the proxy guardian for completeness, and the participant
+pruning retention bounds its history. A message from the proxy can be checked
+against its VAA: the fields hash to the VAA digest. A consume has no such
+check. `docs/canton_guardian_operations.md` §7.13 gives the operation.
+
 ---
 
 ## 8. File map
@@ -1967,6 +2008,8 @@ node/pkg/cantonclient/           ← Ledger API v2 gRPC client
   proto/com/daml/ledger/api/v2/  ← real vendored protos (Canton 3.7.3)
   proto/gen/                     ← generated Go stubs (buf generate)
   vectorgen_test.go              ← Daml fixture drift guard (CANTON_VECTORGEN=write rewrites)
+node/pkg/cantondisclosure/       ← the core disclosure service (§4.7)
+node/pkg/cantonindexerproxy/     ← the read proxy for indexers (§7.6)
 node/pkg/watchers/canton/        ← the watcher (config.go, watcher.go)
   watcher_integration_test.go    ← dpm-driven end-to-end test (integration tag)
   core_verify_vaa_integration_test.go ← ParseAndVerifyVAA by a non-stakeholder external party (integration tag)

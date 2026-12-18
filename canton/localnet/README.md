@@ -89,6 +89,7 @@ Set `DB_PORT` to use a different port.
 | `disclosure_service_check.sh` | Runs the core disclosure service (`guardiand canton-disclosure-service`) against LocalNet and compares its answers with the ledger. |
 | `disclosure_service_offline_lib.sh` | Functions of `disclosure_service_check.sh` that `test/disclosure_service_offline_lib_test.sh` tests without LocalNet. |
 | `registry_api_check.sh` | Checks the CIP-0056 registry API of the disclosure service with an offer transfer and a direct transfer. |
+| `indexer_proxy_check.sh` | Runs the indexer proxy (`guardiand canton-indexer-proxy`) against LocalNet and compares its answers with the participant. |
 | `ntt_watcher.sh` | Runs the guardian watcher harness and checks its observations. |
 | `ntt_lib.sh` | Shared functions for the `ntt_*.sh` scripts. |
 | `ntt_offline_lib.sh` | NTT functions that `test/ntt_lib_test.sh` tests without LocalNet. |
@@ -824,3 +825,68 @@ The change stays until you reset LocalNet.
 
 The evidence is in `../localnet-state/evidence/disclosure-service/<subcommand>-<UTC time>/`.
 `results.jsonl` has one line for each check row. The other files contain the measurements and the service logs.
+
+## Indexer proxy check
+
+`indexer_proxy_check.sh` builds `guardiand` from this checkout and runs `guardiand canton-indexer-proxy` (operations guide Section 7.13).
+The proxy reads a participant as `guardianGovernance`.
+The script sends the requests of the Wormholescan clients to the proxy and compares the answers with the participant.
+
+The LocalNet JSON Ledger API requires a JWT.
+The proxy supports OAuth2 over `https`, or no authentication.
+Thus the script starts one nginx container (`indexer-proxy-auth`) that adds the JWT of the user `indexer-proxy-reader` to each request.
+This user has only the right `CanReadAs(guardianGovernance)`.
+The proxy reads `http://127.0.0.1:7681`.
+
+The script does not read `../localnet-state/gg-artifacts.json`. Give the `guardianGovernance` party ID as an argument.
+Thus the script also runs on a ledger that another tool made, for example the `localnet-ui` sandbox.
+
+### Prerequisites
+
+- A participant hosts `guardianGovernance`.
+- `guardianGovernance` witnessed one NTT `Transfer` and one NTT `Mint` or `Release`. `ntt_burn_mint.sh` or the `localnet-ui` sandbox round trip makes them.
+- Go 1.26.10 and the Go module cache of `node`.
+- Ports 7681 to 7684 are free.
+
+### Procedure
+
+1. Run the checks:
+
+   ```bash
+   canton/localnet/indexer_proxy_check.sh run <guardianGovernance party ID> app-provider
+   ```
+
+   The second argument is the validator that hosts the party: `app-provider` (the default), `sv`, `app-user` or `guardian4`.
+
+2. Make sure that the last line of the output is `all checks passed`.
+
+3. If the script stopped before its end, stop the proxy and remove the container:
+
+   ```bash
+   canton/localnet/indexer_proxy_check.sh down
+   ```
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| H | `/healthz` gives 200. `/metrics` on the status address has the proxy counters. |
+| T1 | `GET /v2/state/ledger-end` gives 200 and an offset at or after the offset of the participant. |
+| T2 | `GET /v2/parties/participant-id` gives the same ID two times, after a restart of the proxy, and from the participant. |
+| T3 | Pages of `POST /v2/updates` from offset 0 to the ledger end, in ranges of at most 10 000 offsets (`--maxRangeOffsets`), find an `Emitter` `PublishMessage` with labelled fields. |
+| T4 | A range after the last Wormhole transaction, of at most 10 000 offsets, has no transaction. The row records the number of `OffsetCheckpoint` items (Section 7.13.4 of the operations guide). An empty range at the ledger end gives 200 and `[]`. |
+| T5 | `update-by-id` of the T3 update gives the same bytes as the participant answer to the request of the proxy. |
+| T6 | `update-by-id` of an unknown update ID gives 404. |
+| T7 | 8 paths outside the allowlist give 404. 3 wrong methods give 405. The proxy sends no upstream request for them. |
+| T8 | A body that reads as another party, as two parties or as any party gives 403. |
+| T9 | `update-by-id` of an NTT transfer gives `NttManager` `Transfer` and the nested `Emitter` `PublishMessage`. `update-by-id` of an NTT redeem gives `NttManager` `Mint` or `Release` and the nested `CoreState` `VerifyAndConsumeGuardianGovernanceVAA`. Each event is of a Wormhole template. The row records the number of templates without the filter. |
+| T10 | Skipped. The proxy admits clients by address. Token checks are a function of the edge proxy. |
+| T11 | A `limit` above 200, `limit=0`, a malformed body, a body above 64 KiB and a range of 10 001 offsets give 400. |
+| T12 | `limit=200` over the last 10 000 offsets to the ledger end takes less than 10 seconds and gives less than 16 MiB. |
+| T13 | With the default rate (120 per minute, burst 20), 30 requests at once give 429 with `Retry-After`. |
+| T14 | `--listenAddress 0.0.0.0:<port>` without `--behindEdgeProxy`: the command does not start. |
+| T15 | The proxy log has no token, no `Authorization` header and no body. |
+| T16 | With `--maxConnections 3`, the proxy closes a fourth connection without an answer and counts it in `wormhole_canton_indexer_proxy_refused_connections_total`. After the connections close, `/healthz` gives 200 again. |
+
+The evidence is in `../localnet-state/evidence/indexer-proxy/run-<UTC time>/`.
+`results.jsonl` has one line for each check row. The other files contain the answers and the proxy log.
