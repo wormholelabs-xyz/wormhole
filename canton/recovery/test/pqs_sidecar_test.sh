@@ -43,11 +43,11 @@ OTHER_SYNCHRONIZER_SAMPLE="other-domain::1220$(repeat_character d 64)"
 readonly GG_PARTY_SAMPLE SYNCHRONIZER_SAMPLE OTHER_SYNCHRONIZER_SAMPLE
 
 # ---- Library: filter guard comparison ----
-readonly TYPE_REPLAY_NODE='wormhole-core:Wormhole.Core.Replay:GuardianGovernanceReplayNode'
-readonly TYPE_CORE_STATE='wormhole-core:Wormhole.Core.State:CoreState'
-readonly TYPE_EMITTER_REGISTRY='wormhole-core:Wormhole.Core.State:EmitterRegistry'
-readonly TYPE_ROOT_REGISTRY='wormhole-core:Wormhole.Core.State:ReplayRootRegistry'
-readonly TYPE_EMITTER='wormhole-core:Wormhole.Core.State:Emitter'
+readonly TYPE_REPLAY_NODE='wormhole-core-bridge:Wormhole.Core.Replay:GuardianGovernanceReplayNode'
+readonly TYPE_CORE_STATE='wormhole-core-bridge:Wormhole.Core.State:CoreState'
+readonly TYPE_EMITTER_REGISTRY='wormhole-core-bridge:Wormhole.Core.State:EmitterRegistry'
+readonly TYPE_ROOT_REGISTRY='wormhole-core-bridge:Wormhole.Core.State:ReplayRootRegistry'
+readonly TYPE_EMITTER='wormhole-core-bridge:Wormhole.Core.State:Emitter'
 readonly FOUR_TYPES="$TYPE_REPLAY_NODE,$TYPE_CORE_STATE,$TYPE_EMITTER_REGISTRY,$TYPE_ROOT_REGISTRY"
 
 # Columns: case | comma-joined template_fqn list | expected classification
@@ -59,7 +59,7 @@ readonly CONTRACT_TYPE_CASES=(
   "wildcard adds Emitter|$TYPE_REPLAY_NODE,$TYPE_CORE_STATE,$TYPE_EMITTER,$TYPE_EMITTER_REGISTRY,$TYPE_ROOT_REGISTRY|mismatch"
   "same four in another order|$TYPE_CORE_STATE,$TYPE_REPLAY_NODE,$TYPE_EMITTER_REGISTRY,$TYPE_ROOT_REGISTRY|mismatch"
   "four types twice|$FOUR_TYPES,$FOUR_TYPES|mismatch"
-  "other package name|${FOUR_TYPES//wormhole-core:/lookalike-core:}|mismatch"
+  "other package name|${FOUR_TYPES//wormhole-core-bridge:/lookalike-core:}|mismatch"
   "trailing comma|$FOUR_TYPES,|mismatch"
   "trailing space|$FOUR_TYPES |mismatch"
 )

@@ -310,10 +310,10 @@ from public.__contract_tpe;
 The result must be exactly:
 
 ```
-wormhole-core:Wormhole.Core.Replay:GuardianGovernanceReplayNode,
-wormhole-core:Wormhole.Core.State:CoreState,
-wormhole-core:Wormhole.Core.State:EmitterRegistry,
-wormhole-core:Wormhole.Core.State:ReplayRootRegistry
+wormhole-core-bridge:Wormhole.Core.Replay:GuardianGovernanceReplayNode,
+wormhole-core-bridge:Wormhole.Core.State:CoreState,
+wormhole-core-bridge:Wormhole.Core.State:EmitterRegistry,
+wormhole-core-bridge:Wormhole.Core.State:ReplayRootRegistry
 ```
 
 (The helper compares one line, with no line breaks.)
@@ -326,7 +326,7 @@ wormhole-core:Wormhole.Core.State:ReplayRootRegistry
 The host runs the same comparison at its start and at each readiness probe.
 For each row that it serves, the host also checks these values:
 
-- `package_name` is `wormhole-core`.
+- `package_name` is `wormhole-core-bridge`.
 - `creation_package_id` is a pinned core package ID.
 - `gg` is in `signatories`.
 

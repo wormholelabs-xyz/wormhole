@@ -5,7 +5,7 @@
 # Dotted names: the PQS filter grammar rejects the colon form.
 readonly RECOVERY_TEMPLATE_FILTER='Wormhole.Core.State.CoreState | Wormhole.Core.State.EmitterRegistry | Wormhole.Core.State.ReplayRootRegistry | Wormhole.Core.Replay.GuardianGovernanceReplayNode'
 # __contract_tpe.template_fqn values, comma-joined in "C" collation order.
-readonly RECOVERY_EXPECTED_CONTRACT_TYPES='wormhole-core:Wormhole.Core.Replay:GuardianGovernanceReplayNode,wormhole-core:Wormhole.Core.State:CoreState,wormhole-core:Wormhole.Core.State:EmitterRegistry,wormhole-core:Wormhole.Core.State:ReplayRootRegistry'
+readonly RECOVERY_EXPECTED_CONTRACT_TYPES='wormhole-core-bridge:Wormhole.Core.Replay:GuardianGovernanceReplayNode,wormhole-core-bridge:Wormhole.Core.State:CoreState,wormhole-core-bridge:Wormhole.Core.State:EmitterRegistry,wormhole-core-bridge:Wormhole.Core.State:ReplayRootRegistry'
 readonly RECOVERY_PQS_APPLICATION_NAME='wormhole-disclosure-recovery-pqs'
 readonly RECOVERY_PQS_HEALTH_ADDRESS='127.0.0.1'
 readonly RECOVERY_MAX_READYZ_TIMEOUT_SECONDS=600
