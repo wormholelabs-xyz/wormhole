@@ -173,6 +173,15 @@ message GovernanceMessage {
 
     // Set the pauser, freezer, and unpauser addresses on a token bridge (whitepaper 0003).
     BridgeSetPauserAddresses bridge_set_pauser_addresses = 35;
+
+    // Canton NTT governance: module "Ntt", parsed by Wormhole.Ntt.Payload in the
+    // NTT repository (canton/ntt). Each action targets chain 75 (Canton).
+    CantonNttAcceptAdminToGovernance canton_ntt_accept_admin_to_governance = 36;
+    CantonNttRegisterBurnMintManager canton_ntt_register_burn_mint_manager = 37;
+    CantonNttRotateToCanonicalFactory canton_ntt_rotate_to_canonical_factory = 38;
+    CantonNttSetPeer canton_ntt_set_peer = 39;
+    CantonNttSetPaused canton_ntt_set_paused = 40;
+    CantonNttProposeAdminTransfer canton_ntt_propose_admin_transfer = 41;
   }
 }
 
@@ -656,6 +665,76 @@ message CoreBridgeTransferFees {
   string amount = 2;
   // Hex-encoded 32-byte recipient address (without leading 0x). Left-zero-padded if shorter.
   string recipient = 3;
+}
+
+// CantonNttManagerTarget names the Canton NTT manager that a governance action
+// applies to. The manager accepts the VAA only while its configEpoch is the
+// vetted one, so a VAA cannot be replayed against a later configuration.
+message CantonNttManagerTarget {
+  // Canton manager address (hex, 32 bytes, without leading 0x).
+  string manager_address = 1;
+  // The manager's configEpoch (uint64) that the guardians vetted.
+  uint64 config_epoch = 2;
+}
+
+// Action 1: the manager accepts guardianGovernance as its admin.
+message CantonNttAcceptAdminToGovernance {
+  CantonNttManagerTarget target = 1;
+}
+
+// Action 2: registers a burn/mint deployment of a guardianGovernance-minted token
+// (NttGovernance.RegisterManagerByVaa). The VAA carries only the registration
+// binding, a hash. The other fields are its inputs, so that each guardian can
+// check them against its own participant before it injects the message
+// (docs/canton_guardian_operations.md, section 7.11).
+message CantonNttRegisterBurnMintManager {
+  // rootIdentity of the NttGovernance root (hex, 32 bytes, without leading 0x).
+  // Read it from your own participant, never from the request.
+  string root_identity = 1;
+  // guardianGovernance party id.
+  string guardian_governance = 2;
+  // Registering admin party id.
+  string admin = 3;
+  // Instrument nonce of the registration (uint64).
+  uint64 instrument_nonce = 4;
+  // Registration binding (hex, 32 bytes, without leading 0x). guardiand
+  // calculates it from the fields above and refuses the message on a mismatch.
+  string registration_binding = 5;
+  // Token decimals, 0 to 10.
+  uint32 token_decimals = 6;
+  // True: guardianGovernance is the initial admin. False: the registering admin is.
+  bool guardian_governance_is_initial_admin = 7;
+}
+
+// Action 3: the manager moves to the canonical CoinFactory.
+message CantonNttRotateToCanonicalFactory {
+  CantonNttManagerTarget target = 1;
+}
+
+// Action 4: sets a peer of a guardianGovernance-adminned manager.
+message CantonNttSetPeer {
+  CantonNttManagerTarget target = 1;
+  // Wormhole chain id of the peer (uint16, not 0, not Canton).
+  uint32 peer_chain_id = 2;
+  // Peer NTT manager address (hex, 32 bytes, without leading 0x, non-zero).
+  string peer_manager_address = 3;
+  // Peer transceiver address (hex, 32 bytes, without leading 0x, non-zero).
+  string peer_transceiver_address = 4;
+  // Peer token decimals, 1 to 255.
+  uint32 peer_decimals = 5;
+}
+
+// Action 5: pauses or unpauses a guardianGovernance-adminned manager.
+message CantonNttSetPaused {
+  CantonNttManagerTarget target = 1;
+  bool paused = 2;
+}
+
+// Action 6: proposes a new admin for a guardianGovernance-adminned manager.
+message CantonNttProposeAdminTransfer {
+  CantonNttManagerTarget target = 1;
+  // Party id of the proposed admin.
+  string new_admin = 2;
 }
 
 message DelegatedGuardiansConfig {

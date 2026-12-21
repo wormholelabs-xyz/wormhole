@@ -1327,6 +1327,34 @@ Before you sign a registration VAA:
 
 Do not copy `rootIdentity` from the request. Read it from your own participant.
 
+To make the governance message, give the inputs of the binding to the template:
+
+```bash
+guardiand template canton-ntt-register-burn-mint-manager --idx <current guardian set index> \
+  --root-identity <rootIdentity from your participant> --guardian-governance <gg> --admin <admin> \
+  --instrument-nonce <nonce> --token-decimals <decimals> [--guardian-governance-is-initial-admin]
+```
+
+The template calculates the binding and writes it into the message with its inputs.
+When you inject the message, `guardiand` calculates the binding again from the inputs.
+It refuses a message whose binding is different.
+The VAA holds only the binding, so the inputs in the message are the only readable record of what you sign.
+
+The other NTT governance actions have templates too.
+Each one takes `--manager-address` and `--config-epoch` of the target manager. Read the `configEpoch` on your own participant.
+
+| Action | Template | Other flags |
+| - | - | - |
+| 1 `AcceptAdminToGovernance` | `canton-ntt-accept-admin-to-governance` | none |
+| 3 `RotateToCanonicalFactory` | `canton-ntt-rotate-to-canonical-factory` | none |
+| 4 `SetPeerByGovernance` | `canton-ntt-set-peer` | `--peer-chain-id`, `--peer-manager-address`, `--peer-transceiver-address`, `--peer-decimals` |
+| 5 `SetPausedByGovernance` | `canton-ntt-set-paused` | `--paused` |
+| 6 `ProposeAdminTransferByGovernance` | `canton-ntt-propose-admin-transfer` | `--new-admin` |
+
+Inject the message with `guardiand admin governance-vaa-inject`, as any other governance message.
+`guardiand` makes the checks that the NTT package makes on the payload: chain 75, non-zero addresses, the decimals ranges, a well-formed party id.
+It does not compare the message with the ledger.
+
 ### 7.12 Disclosure service
 
 The command `guardiand canton-disclosure-service` serves the core disclosures of Section 7.10 over HTTP.
