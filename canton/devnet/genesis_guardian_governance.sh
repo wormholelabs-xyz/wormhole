@@ -132,7 +132,7 @@ active_created_events() {
 
 OPERATOR_PARTY="$(labs_operator_party)"
 echo "[genesis:${MODE}] operator ${OPERATOR_PARTY}" >&2
-if [ "$(active_created_events "${GG_PARTY}" "#wormhole-core:Wormhole.Core.State:CoreState" \
+if [ "$(active_created_events "${GG_PARTY}" "#wormhole-core-bridge:Wormhole.Core.State:CoreState" \
     | jq --arg gg "${GG_PARTY}" '[.[] | select(.createArgument.guardianGovernance == $gg)] | length')" != 0 ]; then
   echo "RESULT AcceptGenesis exists"
   exit 0

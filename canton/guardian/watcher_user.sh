@@ -64,8 +64,8 @@ case "$step" in
   flags)
     PACKAGES_FILE="${PACKAGES_FILE:-$(dirname "$GUARDIAN_ENV_FILE")/packages.json}"
     [[ -f "$PACKAGES_FILE" ]] || die "$PACKAGES_FILE is missing"
-    core_package="$(jq -ec '[.packages[] | select(.name == "wormhole-core")] | if length == 1 then .[0] else error("expected one wormhole-core") end' "$PACKAGES_FILE")" ||
-      die "$PACKAGES_FILE has no single wormhole-core package"
+    core_package="$(jq -ec '[.packages[] | select(.name == "wormhole-core-bridge")] | if length == 1 then .[0] else error("expected one wormhole-core-bridge") end' "$PACKAGES_FILE")" ||
+      die "$PACKAGES_FILE has no single wormhole-core-bridge package"
     cat <<EOF
 Canton watcher flags of guardiand (runbook Section 8). The connection uses TLS with the trust store of the host.
   --cantonRPC ${WATCHER_CANTON_RPC:-<host:port of the TLS endpoint of your Ledger API>}

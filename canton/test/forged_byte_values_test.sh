@@ -6,7 +6,7 @@
 set -uo pipefail
 CANTON_TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly CANTON_TEST_DIR
-readonly TEST_DAR="$CANTON_TEST_DIR/.daml/dist/wormhole-core-test-0.1.0.dar"
+readonly TEST_DAR="$CANTON_TEST_DIR/.daml/dist/wormhole-core-bridge-test-0.1.0.dar"
 readonly DPM_BIN="${DPM_BIN:-$(command -v dpm || echo "$HOME/.dpm/bin/dpm")}"
 
 readonly VALID_DIGEST_HEX="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

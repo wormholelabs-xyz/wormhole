@@ -128,7 +128,7 @@ show_status() {
   echo "Wormhole packages that $(participant_id) vets:"
   jq -r --argjson allowlist "$ALLOWLIST" '.[] | . as $package | select(any($allowlist[]; .name == $package.name))
     | "  \(.name) \(.version) \(.packageId)"' <<<"$vetted"
-  # SECURITY: runbook 7.2: your participant vets no other wormhole-core package.
+  # SECURITY: runbook 7.2: your participant vets no other wormhole-core-bridge package.
   if ! jq -e --argjson allowlist "$ALLOWLIST" 'all(.[]; . as $package
       | (any($allowlist[]; .name == $package.name) | not) or any($allowlist[]; .packageId == $package.packageId))' <<<"$vetted" > /dev/null; then
     echo "FAIL: your participant vets a Wormhole package that is not on the allowlist:" >&2
@@ -193,7 +193,7 @@ case "$step" in
     else
       # No contract of the genesis package stays active after AcceptGenesis.
       load_parties
-      active_offers="$(active_contracts watcher "$GG_PARTY" "#wormhole-genesis:Wormhole.Genesis:WormholeGenesisOffer")" ||
+      active_offers="$(active_contracts watcher "$GG_PARTY" "#wormhole-core-genesis:Wormhole.Genesis:WormholeGenesisOffer")" ||
         die "cannot read the active genesis offers"
       [[ "$(jq length <<<"$active_offers")" -eq 0 ]] || die "a WormholeGenesisOffer is active; genesis is not complete"
       update_vetting Unvet "$vetted_genesis_ids"

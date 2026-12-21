@@ -217,7 +217,7 @@ var (
 	acceptedPackageIDsGauge = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "wormhole_canton_accepted_package_ids",
-			Help: "Accepted wormhole-core package ids (value 1). A role=retiring series means the upgrade window is open",
+			Help: "Accepted wormhole-core-bridge package ids (value 1). A role=retiring series means the upgrade window is open",
 		}, []string{"role", "package_id"})
 	// Two series: role current and role retiring.
 	acceptedPublishMessages = promauto.NewCounterVec(
@@ -243,7 +243,7 @@ var (
 	retiringPackageAcceptedUntilGauge = promauto.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "wormhole_canton_retiring_package_accepted_until_seconds",
-			Help: "Exclusive record-time deadline of the retiring wormhole-core package id (Unix seconds); 0 outside an upgrade window",
+			Help: "Exclusive record-time deadline of the retiring wormhole-core-bridge package id (Unix seconds); 0 outside an upgrade window",
 		})
 )
 

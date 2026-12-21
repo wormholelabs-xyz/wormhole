@@ -1,7 +1,7 @@
 //go:build integration
 
 // Production watcher configuration against a live sandbox: readAsParty is the
-// real guardianGovernance and packageID is the wormhole-core package id.
+// real guardianGovernance and packageID is the wormhole-core-bridge package id.
 //
 //	go test -tags integration -run TestCantonWatcherGovernanceReaderIntegration ./pkg/watchers/canton -v
 package canton
@@ -193,7 +193,7 @@ func decodeHexPayload(t *testing.T, payloadHex string) []byte {
 
 var damlProjectVersionPattern = regexp.MustCompile(`(?m)^version: (\S+)$`)
 
-// coreDarPath returns the wormhole-core DAR built from canton/core/daml.yaml's version.
+// coreDarPath returns the wormhole-core-bridge DAR built from canton/core/daml.yaml's version.
 func coreDarPath(t *testing.T, cantonDir string) string {
 	t.Helper()
 	coreDir := filepath.Join(cantonDir, "core")

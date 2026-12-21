@@ -7,7 +7,7 @@ set -euo pipefail
 LEDGER_API_HOST="${CANTON_HOST:-localhost}"
 LEDGER_API_PORT="${CANTON_LEDGER_API_PORT:-6865}"
 # The test DAR packs core's DALFs, so --upload-dar vets the core package too.
-CORE_TEST_DAR_PATH=/canton/wormhole-core-test.dar
+CORE_TEST_DAR_PATH=/canton/wormhole-core-bridge-test.dar
 SETUP_RESULT_FILE=/canton/setup-result.json
 
 /canton/devnet/wait_for_ledger.sh "${LEDGER_API_HOST}" "${LEDGER_API_PORT}"

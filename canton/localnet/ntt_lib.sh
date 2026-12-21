@@ -6,23 +6,23 @@ source "$(dirname "${BASH_SOURCE[0]}")/gg_lib.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_offline_lib.sh"
 
 # Package pins of the NTT run. ntt_upload_dars.sh checks each DAR against them with ==.
-# wormhole-core 0.15.0 (Daml SDK 3.7.3): the LocalNet core DAR, the core DALF of the NTT DAR and the watcher filter.
+# wormhole-core-bridge 0.15.0 (Daml SDK 3.7.3): the LocalNet core DAR, the core DALF of the NTT DAR and the watcher filter.
 readonly WORMHOLE_CORE_VERSION="0.15.0"
-readonly WORMHOLE_CORE_PACKAGE_ID="1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225"
+readonly WORMHOLE_CORE_PACKAGE_ID="eac4e3620b6f339bd3d0fe91729b39d434752b08e2af1c3a5b13afa04f1fff07"
 # NTT_PIN_VERSION selects one entry of ntt_pinned_package_id.
 readonly NTT_VERSION="${NTT_PIN_VERSION:-0.14.0}"
 NTT_PACKAGE_ID="$(ntt_pinned_package_id "$NTT_VERSION")" || exit 1
 readonly NTT_PACKAGE_ID
-# token-cip0056 0.3.0 (CantonExamples tag token-cip0056-v0.3.0): its CoinFactory template is the canonical burn/mint factory.
+# wormhole-ntt-token 0.3.0 (CantonExamples tag token-cip0056-v0.3.0): its CoinFactory template is the canonical burn/mint factory.
 readonly TOKEN_CIP0056_VERSION="0.3.0"
-readonly TOKEN_CIP0056_PACKAGE_ID="10b1612151b417b17832368cd1d9bc99e0dba52c7ca842b671f44b2d6216862c"
+readonly TOKEN_CIP0056_PACKAGE_ID="8e38bd9e570cad4fa67a301a6a9b276da632ea22a4dadfd3cd22fb3fe5255a19"
 readonly NTT_CANTON_DIR="${NTT_REPO_DIR:-$(cd "$REPO_ROOT/.." && pwd)/ntt}/canton"
-readonly NTT_DAR="$NTT_CANTON_DIR/ntt/.daml/dist/ntt-$NTT_VERSION.dar"
-# wormhole-genesis 0.10.0 on ntt 0.14.0, token-cip0056 0.3.0 and core 0.15.0: NTT commit NTT_PINNED_COMMIT.
+readonly NTT_DAR="$NTT_CANTON_DIR/ntt/.daml/dist/wormhole-ntt-manager-$NTT_VERSION.dar"
+# wormhole-core-genesis 0.10.0 on ntt 0.14.0, wormhole-ntt-token 0.3.0 and core 0.15.0: NTT commit NTT_PINNED_COMMIT.
 # ntt_upload_dars.sh checks that this DAR carries exactly the pinned ntt package.
 readonly WORMHOLE_GENESIS_VERSION="0.10.0"
 readonly WORMHOLE_GENESIS_PACKAGE_ID="e31f617b616b7c9107e17ca4213966f10d1c0abec2c3f5a5282d703137ce049f"
-readonly WORMHOLE_GENESIS_DAR="$NTT_CANTON_DIR/genesis/.daml/dist/wormhole-genesis-$WORMHOLE_GENESIS_VERSION.dar"
+readonly WORMHOLE_GENESIS_DAR="$NTT_CANTON_DIR/genesis/.daml/dist/wormhole-core-genesis-$WORMHOLE_GENESIS_VERSION.dar"
 
 NTT_CUSTODY_ARTIFACTS="$LOCALNET_STATE_DIR/custody-artifacts.json"
 NTT_CUSTODY_PARTY=""
@@ -40,10 +40,10 @@ read -r -a NTT_GG_SIGNING_OWNERS <<<"${NTT_GG_SIGNING_OWNERS:-owner1 owner2}"
 NTT_GUARDIAN_SET_INDEX="${NTT_GUARDIAN_SET_INDEX:-1}"
 NTT_GUARDIAN_KEY_INDICES="${NTT_GUARDIAN_KEY_INDICES:-1}"
 
-readonly NTT_GOVERNANCE_TEMPLATE="#ntt:Wormhole.Ntt.Governance:NttGovernance"
-readonly NTT_MANAGER_TEMPLATE="#ntt:Wormhole.Ntt.Manager:NttManager"
-readonly DEPOSIT_PREAPPROVAL_TEMPLATE="#ntt:Wormhole.Ntt.Deposit:DepositPreapproval"
-readonly COIN_FACTORY_TEMPLATE="#token-cip0056:Token.CIP0056.CoinFactory:CoinFactory"
+readonly NTT_GOVERNANCE_TEMPLATE="#wormhole-ntt-manager:Wormhole.Ntt.Governance:NttGovernance"
+readonly NTT_MANAGER_TEMPLATE="#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager"
+readonly DEPOSIT_PREAPPROVAL_TEMPLATE="#wormhole-ntt-manager:Wormhole.Ntt.Deposit:DepositPreapproval"
+readonly COIN_FACTORY_TEMPLATE="#wormhole-ntt-token:Token.CIP0056.CoinFactory:CoinFactory"
 readonly EMPTY_EXTRA_ARGS='{"context": {"values": {}}, "meta": {"values": {}}}'
 
 mkdir -p "$NTT_KEY_DIR"

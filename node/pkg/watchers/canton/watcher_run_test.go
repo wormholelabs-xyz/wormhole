@@ -287,7 +287,7 @@ func requireNothingEmitted(t *testing.T, msgC <-chan *common.MessagePublication)
 var (
 	testCurrentVerifiedMetadata    = cantonclient.VettedPackageMetadata{PackageID: testCurrentPackageID, PackageName: cantonclient.CorePackageName, PackageVersion: testCurrentPackageVersion}
 	testRetiringVerifiedMetadata   = cantonclient.VettedPackageMetadata{PackageID: testRetiringPackageID, PackageName: cantonclient.CorePackageName, PackageVersion: testRetiringPackageVersion}
-	testCurrentMismatchedMetadata  = cantonclient.VettedPackageMetadata{PackageID: testCurrentPackageID, PackageName: "wormhole-core-lookalike", PackageVersion: testCurrentPackageVersion}
+	testCurrentMismatchedMetadata  = cantonclient.VettedPackageMetadata{PackageID: testCurrentPackageID, PackageName: "wormhole-core-bridge-lookalike", PackageVersion: testCurrentPackageVersion}
 	testRetiringMismatchedMetadata = cantonclient.VettedPackageMetadata{PackageID: testRetiringPackageID, PackageName: cantonclient.CorePackageName, PackageVersion: "9.9.9"}
 )
 

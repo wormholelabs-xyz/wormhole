@@ -75,7 +75,7 @@ def make_handler(fixture):
                     self.send_error(400, "pageSize out of range")
                     return
                 expected_filters = (
-                    request["packageMetadataFilter"]["packageNamePrefixes"] == ["wormhole-core"]
+                    request["packageMetadataFilter"]["packageNamePrefixes"] == ["wormhole-core-bridge"]
                     and request["topologyStateFilter"]["participantIds"] == [fixture["participantId"]]
                 )
                 if not expected_filters:

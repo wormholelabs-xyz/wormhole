@@ -12,7 +12,7 @@
 # Exit 0: no duplicate. Exit 1: a duplicate (guardianGovernance, owner, emitterId) among active Emitters, or a check failed.
 # EXPECT_ACTIVE_REGISTRIES (default 1, at least 1) is the number of active EmitterRegistry contracts of guardianGovernance
 # that the scan requires. The genesis creates one, thus a scan that finds none fails.
-# EXPECTED_CORE_PACKAGE_ID (required) is the only wormhole-core package id that this participant may vet.
+# EXPECTED_CORE_PACKAGE_ID (required) is the only wormhole-core-bridge package id that this participant may vet.
 # CURL_MAX_TIME_SECONDS (default 60) bounds each Ledger API call.
 # The script uses only curl and jq, thus a guardian can run it against a production participant.
 set -euo pipefail
@@ -21,13 +21,13 @@ readonly SCAN_PAGE_SIZE="${SCAN_PAGE_SIZE:-200}"
 readonly EXPECT_ACTIVE_REGISTRIES="${EXPECT_ACTIVE_REGISTRIES:-1}"
 readonly CURL_MAX_TIME_SECONDS="${CURL_MAX_TIME_SECONDS:-60}"
 readonly CURL_CONNECT_TIMEOUT_SECONDS=10
-readonly CORE_PACKAGE_NAME="wormhole-core"
+readonly CORE_PACKAGE_NAME="wormhole-core-bridge"
 # Canton 3.7.3 maximum for /v2/package-vetting/list.
 readonly VETTING_PAGE_SIZE=100
 readonly EMITTER_TEMPLATE_SUFFIX=":Wormhole.Core.State:Emitter"
 readonly REGISTRY_TEMPLATE_SUFFIX=":Wormhole.Core.State:EmitterRegistry"
-readonly EMITTER_PACKAGE_NAME_TEMPLATE="#wormhole-core:Wormhole.Core.State:Emitter"
-readonly REGISTRY_PACKAGE_NAME_TEMPLATE="#wormhole-core:Wormhole.Core.State:EmitterRegistry"
+readonly EMITTER_PACKAGE_NAME_TEMPLATE="#wormhole-core-bridge:Wormhole.Core.State:Emitter"
+readonly REGISTRY_PACKAGE_NAME_TEMPLATE="#wormhole-core-bridge:Wormhole.Core.State:EmitterRegistry"
 # Wormhole.Core.State.maxEmitterId (2^53 - 1): every id stays exact in jq doubles.
 readonly MAX_EMITTER_ID="9007199254740991"
 readonly MAX_REGISTRY_NEXT_ID="9007199254740992"
@@ -97,7 +97,7 @@ if [[ "$user_rights" != "$expected_rights" ]]; then
   exit 1
 fi
 
-# SECURITY: an older wormhole-core vetted next to the expected one can still create Emitters outside the registry.
+# SECURITY: an older wormhole-core-bridge vetted next to the expected one can still create Emitters outside the registry.
 curl_ledger_api participant-id "$work_dir/participant.json" -f "$json_api_url/v2/parties/participant-id"
 participant_id="$(jq -er .participantId "$work_dir/participant.json")"
 curl_ledger_api package-vetting "$work_dir/vetting.json" -f -X POST "$json_api_url/v2/package-vetting/list" \
@@ -107,7 +107,7 @@ curl_ledger_api package-vetting "$work_dir/vetting.json" -f -X POST "$json_api_u
     topologyStateFilter: {participantIds: [$participant], synchronizerIds: []},
     pageToken: "", pageSize: $pageSize}')"
 [[ "$(jq -r '.nextPageToken // ""' "$work_dir/vetting.json")" == "" ]] \
-  || { echo "the participant vets more than $VETTING_PAGE_SIZE wormhole-core* packages" >&2; exit 1; }
+  || { echo "the participant vets more than $VETTING_PAGE_SIZE wormhole-core-bridge* packages" >&2; exit 1; }
 vetted_core_package_ids="$(jq -c --arg packageName "$CORE_PACKAGE_NAME" \
   '[.vettedPackages[].packages[] | select(.packageName == $packageName) | .packageId] | unique' "$work_dir/vetting.json")"
 
@@ -162,7 +162,7 @@ while [[ "$page_begin" -lt "$end_inclusive" ]]; do
   page_begin="$page_last_offset"
 done
 
-# Active Emitter and EmitterRegistry contracts of all wormhole-core versions, at the same end offset.
+# Active Emitter and EmitterRegistry contracts of all wormhole-core-bridge versions, at the same end offset.
 curl_ledger_api active-contracts "$work_dir/acs.json" -X POST "$json_api_url/v2/state/active-contracts" \
   -H 'Content-Type: application/json' \
   -d "$(jq -n --argjson end "$end_inclusive" --arg party "$guardian_governance_party" \
@@ -245,9 +245,9 @@ failures=()
 [[ "$(jq '.activeRegistriesWithWrongNextId | length' "$work_dir/summary.json")" -eq 0 ]] \
   || failures+=("an active EmitterRegistry has nextId other than historyMaxEmitterId + 1")
 [[ "$(jq '.unexpectedVettedCorePackageIds | length' "$work_dir/summary.json")" -eq 0 ]] \
-  || failures+=("unexpected vetted wormhole-core package ids: $(jq -c .unexpectedVettedCorePackageIds "$work_dir/summary.json")")
+  || failures+=("unexpected vetted wormhole-core-bridge package ids: $(jq -c .unexpectedVettedCorePackageIds "$work_dir/summary.json")")
 [[ "$(jq '.expectedCorePackageVetted' "$work_dir/summary.json")" == "true" ]] \
-  || failures+=("the expected wormhole-core package $EXPECTED_CORE_PACKAGE_ID is not vetted")
+  || failures+=("the expected wormhole-core-bridge package $EXPECTED_CORE_PACKAGE_ID is not vetted")
 if [[ ${#failures[@]} -gt 0 ]]; then
   printf 'emitter_id_scan: FAIL: %s\n' "${failures[@]}" >&2
   exit 1

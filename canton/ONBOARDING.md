@@ -71,8 +71,8 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 | `TRUSTED_SCAN_URL` | Canton Foundation | Seed URL for network discovery, for example `https://scan.sv-1.global.canton.network.sync.global`. |
 | `CHART_VERSION` and release bundle | [Splice releases](https://github.com/digital-asset/decentralized-canton-sync/releases) | Use the version MainNet is running, which can be older than the newest release. The MainNet tab of the Canton docs shows it. |
 | UI config values | [Foundation configs repo](https://github.com/global-synchronizer-foundation/configs/blob/main/configs/ui-config-values.yaml) | Merged into your validator values file. |
-| Wormhole DARs, release commit and package IDs | Wormhole Labs | `wormhole-core`, `ntt`, `wormhole-genesis` and `token-cip0056`. The package IDs are the same for every guardian and change with each version. |
-| `guardiand` release | Wormhole Labs | The approved `wormhole-core` package IDs are compiled into `guardiand`. Use a release that lists the package ID you vet. |
+| Wormhole DARs, release commit and package IDs | Wormhole Labs | `wormhole-core-bridge`, `wormhole-ntt-manager`, `wormhole-core-genesis` and `wormhole-ntt-token`. The package IDs are the same for every guardian and change with each version. |
+| `guardiand` release | Wormhole Labs | The approved `wormhole-core-bridge` package IDs are compiled into `guardiand`. Use a release that lists the package ID you vet. |
 | Party IDs of `guardianGovernance`, `feeCustody` and `nttCustody` | Wormhole Labs | Exist only after the setup ceremony in step 9. |
 | Genesis parameter file | Wormhole Labs, as genesis coordinator | The agreed parameters you compare the genesis offer against in step 11. |
 
@@ -384,16 +384,16 @@ The packages:
 
 | Package | What it is |
 |---|---|
-| `wormhole-core` | The core bridge. The approved list of `guardiand` contains version 0.15.0. |
-| `ntt` | Native Token Transfers. |
-| `wormhole-genesis` | The one-time genesis offer. Its code runs once with the authority of all three guardian parties, so this is the vetting decision that matters most. |
-| `token-cip0056` | The token used for Wormhole-minted assets. |
+| `wormhole-core-bridge` | The core bridge. The approved list of `guardiand` contains version 0.15.0. |
+| `wormhole-ntt-manager` | Native Token Transfers. |
+| `wormhole-core-genesis` | The one-time genesis offer. Its code runs once with the authority of all three guardian parties, so this is the vetting decision that matters most. |
+| `wormhole-ntt-token` | The token used for Wormhole-minted assets. |
 
 The package list of each network gives the version and package ID of each package. The LocalNet list is `canton/guardian/packages.localnet.json`.
 
 They also depend on the Splice token-standard interface packages (`splice-api-token-*`); vet the IDs they depend on. Wormhole Labs publishes the exact package IDs for each network.
 
-These versions are not upgrades of other versions. A participant that already holds another `wormhole-core` or `ntt` package, for example from a rehearsal, rejects the new DARs. Use a participant that has never had them.
+These versions are not upgrades of other versions. A participant that already holds another `wormhole-core-bridge` or `wormhole-ntt-manager` package, for example from a rehearsal, rejects the new DARs. Use a participant that has never had them.
 
 Build each DAR from the release commit Wormhole Labs published, with the pinned SDK version (`dpm build --all` in the `canton` directory). Put the published package list in `packages.json` beside `guardian.env`, then:
 
@@ -404,7 +404,7 @@ Build each DAR from the release commit Wormhole Labs published, with the pinned 
 
 `check` stops if a DAR is not on the list or carries another build of a Wormhole package. `vet` uploads without automatic vetting, vets the packages of the checked DARs, and fails if your participant then vets a Wormhole package that is not on the list. It records each change in `vetting-record.jsonl`.
 
-Vet no other `wormhole-core` package, and do not enable automatic vetting for packages that are not Splice packages. Do not vet a third-party token registry: its code would run with the authority of `nttCustody` and could move every reserve that party holds. Whether and how guardians accept such registries is an [open item](#open-items). Record each vetting change with the package ID, the date and the reason. Canton reference: [Manage Daml packages](https://docs.canton.network/global-synchronizer/production-operations/manage-packages). Policy: runbook 6.
+Vet no other `wormhole-core-bridge` package, and do not enable automatic vetting for packages that are not Splice packages. Do not vet a third-party token registry: its code would run with the authority of `nttCustody` and could move every reserve that party holds. Whether and how guardians accept such registries is an [open item](#open-items). Record each vetting change with the package ID, the date and the reason. Canton reference: [Manage Daml packages](https://docs.canton.network/global-synchronizer/production-operations/manage-packages). Policy: runbook 6.
 
 ### 11. Genesis acceptance
 
@@ -437,7 +437,7 @@ After genesis:
 ./vet_packages.sh unvet-genesis
 ```
 
-`verify` confirms that your participant shows exactly one of each bridge root contract with the expected signatories and that the operator signs none of them, records the `rootIdentity` of the NTT governance contract, and runs the emitter ID scan from offset 0 (it must pass with `firstId` 0; runbook 7.2, steps 7 and 8). Compare the `rootIdentity` with the other guardians: you need it later to check NTT registration requests. `wormhole-genesis` is not needed again, so the last command unvets it.
+`verify` confirms that your participant shows exactly one of each bridge root contract with the expected signatories and that the operator signs none of them, records the `rootIdentity` of the NTT governance contract, and runs the emitter ID scan from offset 0 (it must pass with `firstId` 0; runbook 7.2, steps 7 and 8). Compare the `rootIdentity` with the other guardians: you need it later to check NTT registration requests. `wormhole-core-genesis` is not needed again, so the last command unvets it.
 
 ### 12. Start the Canton watcher
 
@@ -448,7 +448,7 @@ After genesis:
 | Flag | Value |
 |---|---|
 | `--cantonRPC` | `host:port` of your participant's Ledger API (gRPC). |
-| `--cantonPackageID` | The `wormhole-core` package ID. Mandatory. |
+| `--cantonPackageID` | The `wormhole-core-bridge` package ID. Mandatory. |
 | `--cantonPackageVersion` | The version of that package, for example `0.15.0`. Mandatory. |
 | `--cantonReadAsParty` | The `guardianGovernance` party ID. Mandatory. |
 | `--cantonAuthTokenURL` | Your OIDC provider's token endpoint. Must be an `https` URL. |
@@ -470,7 +470,7 @@ Keep the Ledger API on a private network path between `guardiand` and the partic
   guardiand admin send-observation-request --socket <admin socket path> 75 <update id>
   ```
 
-- **Package upgrades.** A new `wormhole-core` version has a new package ID. You vet it as in step 10, upgrade to a `guardiand` release that approves it, and change `--cantonPackageID` and `--cantonPackageVersion`. The order and timing are coordinated between all guardians; follow runbook 6.7. A version that is not upgrade-compatible with the previous one needs a new genesis ceremony instead (runbook 6.8).
+- **Package upgrades.** A new `wormhole-core-bridge` version has a new package ID. You vet it as in step 10, upgrade to a `guardiand` release that approves it, and change `--cantonPackageID` and `--cantonPackageVersion`. The order and timing are coordinated between all guardians; follow runbook 6.7. A version that is not upgrade-compatible with the previous one needs a new genesis ceremony instead (runbook 6.8).
 - **Monitoring.** Alert on participant health, its connection to the synchronizer, and the traffic and CC balances. For the watcher, alert when `wormhole_canton_current_height` stops increasing for 5 minutes and when any of the dropped-message counters increases. Runbook 8.3 lists the metrics and the participant log lines to treat as security incidents. Canton reference for scraping the node's metrics: [Monitoring setup](https://docs.canton.network/global-synchronizer/production-operations/monitoring-setup).
 - **Downtime.** Every Wormhole publish on Canton waits for a threshold of guardian nodes to confirm it, so your node's uptime affects the bridge. A node offline for more than 30 days cannot rejoin from its existing state. If too many guardian nodes are down at once, publishing stops, so announce planned maintenance to the other guardians and do not all upgrade in the same hour before a minimum-version date.
 - **Incidents.** If your owner key is compromised or lost, or you leave the guardian set, follow runbook 7.7. The procedure for a compromised participant key or OIDC client secret is an [open item](#open-items); report either to Wormhole Labs at once.

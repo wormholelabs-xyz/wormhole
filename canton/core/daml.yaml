@@ -6,7 +6,7 @@
 # `--target=2.3` selects Daml-LF 2.3, which Protocol Versions 36 and 37 accept. Contract keys are non-unique on LF 2.3, so identity uniqueness
 # is registry-enforced (see State.daml and README §4).
 sdk-version: 3.7.3
-name: wormhole-core
+name: wormhole-core-bridge
 version: 0.15.0
 source: daml
 dependencies:

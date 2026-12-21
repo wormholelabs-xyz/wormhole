@@ -151,18 +151,18 @@ dar_dependency_package_ids() {
       | select(test("^[0-9]+(\\.[0-9]+)*-[0-9a-f]{64}\\.dalf$")) | capture("-(?<id>[0-9a-f]{64})\\.dalf$").id' <<<"$entries"
 }
 
-# check_core_package_id_of_dar <dar> <expected-package-id>: the DAR carries exactly one wormhole-core DALF,
+# check_core_package_id_of_dar <dar> <expected-package-id>: the DAR carries exactly one wormhole-core-bridge DALF,
 # with the expected id.
 check_core_package_id_of_dar() {
   local dar="$1" expected_package_id="$2" core_package_ids core_package_count
-  core_package_ids="$(dar_dependency_package_ids "$dar" wormhole-core)" || return 1
+  core_package_ids="$(dar_dependency_package_ids "$dar" wormhole-core-bridge)" || return 1
   core_package_count="$(grep -c . <<<"$core_package_ids")"
   if [[ "$core_package_count" -ne 1 ]]; then
-    echo "$dar: expected one wormhole-core DALF, found $core_package_count" >&2
+    echo "$dar: expected one wormhole-core-bridge DALF, found $core_package_count" >&2
     return 1
   fi
   if [[ "$core_package_ids" != "$expected_package_id" ]]; then
-    echo "$dar: wormhole-core $core_package_ids, expected $expected_package_id" >&2
+    echo "$dar: wormhole-core-bridge $core_package_ids, expected $expected_package_id" >&2
     return 1
   fi
 }
@@ -283,13 +283,13 @@ check_release_after_rounds() {
   [[ "$1" =~ ^[0-9]{1,3}$ ]] && (( 10#$1 <= MAX_RELEASE_AFTER_ROUNDS ))
 }
 
-# NTT commit of the pinned ntt and wormhole-genesis DARs. Build both DARs from it in NTT_REPO_DIR.
+# NTT commit of the pinned ntt and wormhole-core-genesis DARs. Build both DARs from it in NTT_REPO_DIR.
 # wormholelabs-xyz/native-token-transfers canton/migrate-ntt-layer, PR #149 squash merge.
 # shellcheck disable=SC2034 # used by the scripts that source this file
 readonly NTT_PINNED_COMMIT="80d05db227a124f4841b9b4952bb76e8a002222d"
 
 # ntt_pinned_package_id <ntt-version>: the package id that ntt_upload_dars.sh requires for that version.
-# 0.14.0 on wormhole-core 0.15.0 and token-cip0056 0.3.0: NTT commit NTT_PINNED_COMMIT.
+# 0.14.0 on wormhole-core-bridge 0.15.0 and wormhole-ntt-token 0.3.0: NTT commit NTT_PINNED_COMMIT.
 ntt_pinned_package_id() {
   case "$1" in
     0.14.0) echo "f9b0beef9e5ecf9c3e637eac1d6788c9fa201a0c94a22d1f3d9da38533d56a93" ;;

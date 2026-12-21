@@ -81,7 +81,7 @@ func checkCorePackagePinsMatchBuiltCore(builtCorePackageIDHex, coreDamlYAML stri
 func TestCheckCorePackagePinsMatchBuiltCore(t *testing.T) {
 	const builtID = "a562ac78ce2617dda9dc1ccd8c7500b4e523ff7ae1d216e28f8836b1fb264034"
 	const staleID = "bba94798a73c0fafadd836ec6754cab75205cb09556d13263813151bd748006a"
-	coreDamlYAML := "sdk-version: 3.7.3\nname: wormhole-core\nversion: 0.9.0\n"
+	coreDamlYAML := "sdk-version: 3.7.3\nname: wormhole-core-bridge\nversion: 0.9.0\n"
 	approvedJSON := func(packageIDHex, version string) []byte {
 		return []byte(`[{"packageId":"` + packageIDHex + `","version":"` + version + `"}]`)
 	}
@@ -103,7 +103,7 @@ func TestCheckCorePackagePinsMatchBuiltCore(t *testing.T) {
 		{name: "stale ntt_lib version", builtID: builtID, coreDamlYAML: coreDamlYAML, approvedJSON: approvedJSON(builtID, "0.9.0"), nttLib: nttLib(builtID, "0.8.3"), wantErr: "WORMHOLE_CORE_VERSION 0.8.3"},
 		{name: "ntt_lib without core id", builtID: builtID, coreDamlYAML: coreDamlYAML, approvedJSON: approvedJSON(builtID, "0.9.0"), nttLib: "readonly WORMHOLE_CORE_VERSION=\"0.9.0\"\n", wantErr: "0 matches"},
 		{name: "ntt_lib with two core ids", builtID: builtID, coreDamlYAML: coreDamlYAML, approvedJSON: approvedJSON(builtID, "0.9.0"), nttLib: nttLib(builtID, "0.9.0") + nttLib(builtID, "0.9.0"), wantErr: "2 matches"},
-		{name: "core/daml.yaml without version", builtID: builtID, coreDamlYAML: "name: wormhole-core\n", approvedJSON: approvedJSON(builtID, "0.9.0"), nttLib: nttLib(builtID, "0.9.0"), wantErr: "0 version lines"},
+		{name: "core/daml.yaml without version", builtID: builtID, coreDamlYAML: "name: wormhole-core-bridge\n", approvedJSON: approvedJSON(builtID, "0.9.0"), nttLib: nttLib(builtID, "0.9.0"), wantErr: "0 version lines"},
 		{name: "malformed built id", builtID: "pkg", coreDamlYAML: coreDamlYAML, approvedJSON: approvedJSON(builtID, "0.9.0"), nttLib: nttLib(builtID, "0.9.0"), wantErr: "built core package id"},
 	}
 	for _, tc := range cases {

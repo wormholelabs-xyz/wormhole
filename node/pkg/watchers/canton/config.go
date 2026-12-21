@@ -23,13 +23,13 @@ type WatcherConfig struct {
 	NetworkID watchers.NetworkID // human readable name
 	ChainID   vaa.ChainID
 	RPC       string // host:port of the Canton Ledger API v2 (gRPC)
-	// PackageID is the package-id of the deployed wormhole-core Daml package.
+	// PackageID is the package-id of the deployed wormhole-core-bridge Daml package.
 	// It pins observations to the canonical core bridge; an empty PackageID
 	// matches any package declaring Wormhole.Core.State.Emitter and is a
 	// spoofing risk, so Create REQUIRES it outside unsafe dev mode.
 	// Update it on each package upgrade.
 	PackageID string
-	// RetiringPackageID is the previous wormhole-core package id during an
+	// RetiringPackageID is the previous wormhole-core-bridge package id during an
 	// upgrade window (canton/README.md section 7.5). Empty outside the window.
 	// SECURITY: it must be a guardian-approved, vetted core version; messages
 	// it executes before RetiringPackageAcceptedUntil are signed.
@@ -37,7 +37,7 @@ type WatcherConfig struct {
 	// RetiringPackageAcceptedUntil is the exclusive record-time deadline for
 	// RetiringPackageID (RFC 3339 UTC, whole seconds). Required with it.
 	RetiringPackageAcceptedUntil string
-	// PackageVersion and RetiringPackageVersion are the wormhole-core versions
+	// PackageVersion and RetiringPackageVersion are the wormhole-core-bridge versions
 	// (MAJOR.MINOR.PATCH) the participant's vetting metadata must show for
 	// PackageID and RetiringPackageID. Required outside unsafe dev mode.
 	PackageVersion         string

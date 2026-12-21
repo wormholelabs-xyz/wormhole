@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the guardian watcher (node/pkg/watchers/canton) against app-provider as guardianGovernance with the
-# pinned wormhole-core package id and version, and check that it observes the NTT transceiver messages.
+# pinned wormhole-core-bridge package id and version, and check that it observes the NTT transceiver messages.
 # Usage:
 #   ntt_watcher.sh start      Build the harness and start it in the background. Returns when it streams.
 #   ntt_watcher.sh stop       Stop the background harness.
@@ -11,7 +11,7 @@ set -euo pipefail
 # shellcheck source=ntt_lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ntt_lib.sh"
 
-# The wormhole-core package that executes the NTT PublishMessage exercises, and its version. Default: the pin of
+# The wormhole-core-bridge package that executes the NTT PublishMessage exercises, and its version. Default: the pin of
 # ntt_lib.sh. Set both or neither.
 if [[ -n "${NTT_CORE_PACKAGE_ID:-}" && -z "${NTT_CORE_PACKAGE_VERSION:-}" ]] \
   || [[ -z "${NTT_CORE_PACKAGE_ID:-}" && -n "${NTT_CORE_PACKAGE_VERSION:-}" ]]; then

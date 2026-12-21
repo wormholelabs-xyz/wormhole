@@ -82,7 +82,7 @@ type PinnedCorePackage struct {
 	ExpectedVersion CorePackageVersion
 }
 
-// AcceptedPackageIDs is the set of wormhole-core package ids whose PublishMessage exercises the watcher emits.
+// AcceptedPackageIDs is the set of wormhole-core-bridge package ids whose PublishMessage exercises the watcher emits.
 // The zero value accepts nothing.
 // SECURITY: every accepted id must be a guardian-approved, vetted core version.
 // Messages executed by any accepted id are signed under that version's checks.

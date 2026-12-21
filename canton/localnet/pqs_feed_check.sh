@@ -77,7 +77,7 @@ readonly PQS_STOP_SECONDS=30
 readonly JSON_PAGE_LIMIT=200
 readonly PARTY_PATTERN='^[A-Za-z0-9_:-]+::1220[0-9a-f]{64}$'
 # The template filter of pqs_feed.sh, as PQS names the templates and as the JSON Ledger API filters them.
-readonly WORMHOLE_TEMPLATE_FQNS='["wormhole-core:Wormhole.Core.State:Emitter","wormhole-core:Wormhole.Core.State:CoreState","ntt:Wormhole.Ntt.Manager:NttManager"]'
+readonly WORMHOLE_TEMPLATE_FQNS='["wormhole-core-bridge:Wormhole.Core.State:Emitter","wormhole-core-bridge:Wormhole.Core.State:CoreState","wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager"]'
 # jq: drops null record fields, which PQS keeps for None and the JSON Ledger API leaves out.
 readonly JQ_WITHOUT_NULL_FIELDS='walk(if type == "object" then with_entries(select(.value != null)) else . end)'
 

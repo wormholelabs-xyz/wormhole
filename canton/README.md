@@ -41,7 +41,7 @@ the Wormhole whitepapers:
 
 In scope:
 
-- `canton/core/` (Daml source of `wormhole-core`).
+- `canton/core/` (Daml source of `wormhole-core-bridge`).
 - `node/pkg/watchers/canton/`.
 - `node/pkg/cantonclient/`, without `proto/`.
 - `node/pkg/cantondisclosure/`.
@@ -49,7 +49,7 @@ In scope:
 - `setC` in `node/pkg/processor/processor.go`: the processor keeps the current guardian set on a nil value.
 - Chain ID 75 in `sdk/vaa`.
 - `canton/guardian/` (guardian party setup, genesis ceremony and package vetting scripts).
-- `canton/test/` (Daml tests of `wormhole-core`) as evidence for the properties.
+- `canton/test/` (Daml tests of `wormhole-core-bridge`) as evidence for the properties.
 
 One part of the scope outside the Canton directories applies to every chain.
 `TransferFees` accepts target chain 0 and amount 0. The `chain_id` field is `optional`.
@@ -72,8 +72,8 @@ Reviewed in another repository:
 
 | Component | Repository | Source |
 | - | - | - |
-| NTT (`ntt`, `wormhole-genesis`, flow service, NTT TS) | `wormholelabs-xyz/native-token-transfers` | Branch `canton/migrate-ntt-layer`, commit `80d05db2`. |
-| `token-cip0056` | `wormholelabs-xyz/CantonExamples` | Tag `token-cip0056-v0.3.0`. |
+| NTT (`wormhole-ntt-manager`, `wormhole-core-genesis`, flow service, NTT TS) | `wormholelabs-xyz/native-token-transfers` | Branch `canton/migrate-ntt-layer`, commit `80d05db2`. |
+| `wormhole-ntt-token` | `wormholelabs-xyz/CantonExamples` | Tag `token-cip0056-v0.3.0`. |
 | Canton TS SDK | `wormholelabs-xyz/wormhole-sdk-ts` | Branch `upstream-main` at `24056f58`. |
 
 The LocalNet scripts and `canton/guardian/packages.localnet.json` pin the package ids of these builds.
@@ -199,7 +199,7 @@ the body and checks signatures against the stored guardian set (§5).
 
 ## 4. On-chain design (Daml)
 
-Daml package name: `wormhole-core` (the `core` package). Module layout under
+Daml package name: `wormhole-core-bridge` (the `core` package). Module layout under
 [`core/daml/`](core/daml):
 
 | Module                      | Responsibility                                              |
@@ -705,7 +705,7 @@ A `SetMessageFee` VAA with a timestamp at or below it fails with `setMessageFee:
 Thus an older fee VAA cannot overwrite a newer fee.
 Two fee VAAs with the same timestamp: the first applies and the second fails. The guardians sign the second fee again with a new timestamp.
 The EVM and Solana cores have no such order check. This is a deliberate deviation.
-A re-genesis carries the highest timestamp of the earlier roots. The `wormhole-genesis` package (NTT repository) builds the re-genesis `CoreState`. `AcceptGenesis` takes the value of `tryMessageFeeGovernanceTimestampForRegenesis`.
+A re-genesis carries the highest timestamp of the earlier roots. The `wormhole-core-genesis` package (NTT repository) builds the re-genesis `CoreState`. `AcceptGenesis` takes the value of `tryMessageFeeGovernanceTimestampForRegenesis`.
 
 The VAA `sequence` is a `VaaSequence`: exactly 8 bytes, as 16 lowercase hex digits. It has no conversion to `Int`.
 A sequence of 2^63 or more is valid. About half of all governance VAAs have one.
@@ -1196,7 +1196,7 @@ Thus the public keys come into the ledger on two paths:
    Each governance VAA records its digest, and an attach only adds keys.
    Thus the rule applies only to genesis, and a new guardian after an upgrade can wait for its key.
    The rule depends on an empty governance history at genesis.
-   The `wormhole-genesis` package (NTT repository) creates the genesis `CoreState`.
+   The `wormhole-core-genesis` package (NTT repository) creates the genesis `CoreState`.
    It must pass each guardian key and an empty governance history.
    `first_genesis_parameters` in `localnet/gg_offline_lib.sh` requires a public key for each guardian.
 2. **`AttachGuardianPublicKeys`.** Any party submits the keys of a stored set that is active.
@@ -1456,7 +1456,7 @@ type WatcherConfig struct {
     NetworkID                    watchers.NetworkID
     ChainID                      vaa.ChainID // ChainIDCanton
     Rpc                          string // host:port of the Ledger API
-    PackageID                    string // current wormhole-core package-id; required outside unsafe dev mode
+    PackageID                    string // current wormhole-core-bridge package-id; required outside unsafe dev mode
     PackageVersion               string // its version (MAJOR.MINOR.PATCH); required outside unsafe dev mode
     RetiringPackageID            string // retiring core package-id during an upgrade window (§7.5)
     RetiringPackageAcceptedUntil string // exclusive record-time deadline of RetiringPackageID (RFC 3339 UTC)
@@ -1501,7 +1501,7 @@ The `canton-list-publishes` admin command accepts the same `--cantonAuthAudience
 
 ### 7.5 Core package upgrades
 
-The current version is 0.15.0. Its main package id is `1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225` (Daml SDK 3.7.3).
+The current version is 0.15.0. Its main package id is `eac4e3620b6f339bd3d0fe91729b39d434752b08e2af1c3a5b13afa04f1fff07` (Daml SDK 3.7.3).
 A deployment of 0.15.0 starts from a first genesis, so `core/daml.yaml` has no `upgrades:` entry.
 `node/pkg/cantonclient/approved_core_packages.json` approves only 0.15.0.
 [EMITTER_ADDRESS_UNIQUENESS.md](EMITTER_ADDRESS_UNIQUENESS.md) gives the deployment, the scan, and the integrator onboarding.
@@ -1561,8 +1561,8 @@ Each informee participant must vet the package that runs the choice.
 `guardianGovernance` is an informee of each `PublishMessage` (§10). Thus a
 package that no guardian participant vets cannot run `PublishMessage`.
 
-**Dependent packages.** A package that calls `wormhole-core` keeps the core
-package id of its build. Example: an `ntt` build on OLD calls OLD, also when each
+**Dependent packages.** A package that calls `wormhole-core-bridge` keeps the core
+package id of its build. Example: an `wormhole-ntt-manager` build on OLD calls OLD, also when each
 participant vets NEW. Thus each dependent package needs a new build on NEW
 before the switch.
 
@@ -1571,7 +1571,7 @@ before the switch.
   `daml.yaml` of the dependent package to the old DAR.
 - If the new build is not a valid upgrade, contracts of the old build stop at
   the unvet. Migrate them to the new build before the unvet.
-- Third-party packages can call `wormhole-core` by package id. Their owners
+- Third-party packages can call `wormhole-core-bridge` by package id. Their owners
   must also rebuild them on NEW. Guardians cannot list these packages. The
   canary shows their messages: these run under OLD.
 
@@ -1712,7 +1712,7 @@ matches its effect.
   file in. Thus a new core version needs a guardiand release.
 - At startup and every 60 seconds, the watcher reads the vetting metadata of
   each pinned id from its participant (`PackageService.ListVettedPackages`).
-  The package name must be `wormhole-core`. The package version must be equal
+  The package name must be `wormhole-core-bridge`. The package version must be equal
   to the version flag.
 - A different name or version stops the watcher with an error. The supervisor
   restarts it, and the check runs again. If the stream delivers a publish of
@@ -1938,7 +1938,7 @@ canton/
   README.md                      ← this document
   multi-package.yaml             ← multi-package project (core + test)
   Dockerfile                     ← devnet image (build DARs + run sandbox)
-  core/                          ← `wormhole-core` package (templates; NO daml-script)
+  core/                          ← `wormhole-core-bridge` package (templates; NO daml-script)
     daml.yaml
     daml/Wormhole/Core/Bytes.daml
     daml/Wormhole/Core/VAA.daml
@@ -1949,7 +1949,7 @@ canton/
     daml/Wormhole/Core/Governance.daml
     daml/Wormhole/Core/Setup.daml
   dars/                          ← vendored token-standard interface DARs (provenance in dars/README.md)
-  test/                          ← `wormhole-core-test` package (Daml Scripts)
+  test/                          ← `wormhole-core-bridge-test` package (Daml Scripts)
     daml.yaml                    ← data-dependency on core's DAR + the interface DARs
     daml/Test/TestCore.daml      ← unit tests + devnet `setup` / `integrationPublish`
     daml/Test/TestGuardianVisibility.daml ← guardianGovernance visibility/authority tests
@@ -1981,7 +1981,7 @@ This project uses the Canton Network
 [`dpm`](https://docs.canton.network/sdks-tools/cli-tools/dpm) toolchain (not the
 legacy `daml` assistant). It is a **multi-package** project
 ([`multi-package.yaml`](multi-package.yaml)): `core` (the production
-`wormhole-core` templates — no `daml-script`) and `test` (`wormhole-core-test`,
+`wormhole-core-bridge` templates — no `daml-script`) and `test` (`wormhole-core-bridge-test`,
 the Daml Scripts, with a data-dependency on core's DAR). Splitting keeps
 `daml-script` and the test code out of the production DAR.
 
@@ -2040,7 +2040,7 @@ This brings up:
 
 - a **`canton`** pod running a Canton **sandbox** (Ledger API v2 on `:6865`)
   ([`devnet/start_sandbox.sh`](devnet/start_sandbox.sh));
-- a **`canton-contracts`** bootstrap step that uploads+vets the `wormhole-core`
+- a **`canton-contracts`** bootstrap step that uploads+vets the `wormhole-core-bridge`
   DAR (`dpm script --upload-dar`), allocates the **`guardianGovernance`** party, and creates
   the `CoreState` with the standard devnet guardian via `Test.TestCore:setup`
   ([`devnet/bootstrap.sh`](devnet/bootstrap.sh)); and
@@ -2077,7 +2077,7 @@ instead. Each is a JSON array of strings (program, then arguments), so no shell
 splits a key path (see the script's header for the full environment-variable contract).
 
 [`devnet/genesis_guardian_governance.sh`](devnet/genesis_guardian_governance.sh)
-runs the genesis of the pinned `wormhole-genesis` package. A local operator party creates one
+runs the genesis of the pinned `wormhole-core-genesis` package. A local operator party creates one
 `WormholeGenesisOffer`. `guardianGovernance`, `feeCustody` and `nttCustody`
 accept it in one prepared `AcceptGenesis` transaction; the owners sign its
 hash. `AcceptGenesis` creates `CoreState`, `EmitterRegistry`,
@@ -2092,7 +2092,7 @@ before it signs (`canton/localnet/gg_offline_lib.sh`).
 [`devnet/test_guardian_governance.sh`](devnet/test_guardian_governance.sh) runs
 all of the above against a fresh `dpm sandbox` and asserts the full table:
 namespace/threshold/hosting shape, and each genesis mode's expected outcome.
-It needs the `wormhole-genesis` DAR of the NTT repository (`NTT_REPO_DIR`).
+It needs the `wormhole-core-genesis` DAR of the NTT repository (`NTT_REPO_DIR`).
 
 ```bash
 canton/devnet/test_guardian_governance.sh
@@ -2305,8 +2305,9 @@ makes it a `guardianGovernance` host.
    - The `CoreState` reference on each publish adds the `guardianGovernance` and
      `feeCustody` participants to the publish informee set. The
      throughput and liveness cost of this is not sized yet.
-   - The message fee stays 0 until each NTT path has a fee payer that is not
-     `guardianGovernance` (`docs/canton_guardian_operations.md` §7.8).
+   - Each NTT path has a fee payer that is not `guardianGovernance`
+     (`docs/canton_guardian_operations.md` §7.8). The message fee stays 0
+     until the clients of each path can pay it.
    - A receiver-preapproval transfer (`TransferPreapproval`) gives no custody
      authority at charge time. It needs Token Standard V2.
    - Token Standard V2 (CIP-0112) support when it reaches mainnet

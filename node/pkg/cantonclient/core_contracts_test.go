@@ -188,7 +188,7 @@ func TestDecodeCreatedCoreContractRejects(t *testing.T) {
 			event.TemplateId = coreTemplateIdentifier(testUnapprovedPackageID, CoreContractTemplateCoreState)
 		}, wantErr: "not in the approved list"},
 		{name: "malformed package id", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) {
-			event.TemplateId = coreTemplateIdentifier("#wormhole-core", CoreContractTemplateCoreState)
+			event.TemplateId = coreTemplateIdentifier("#wormhole-core-bridge", CoreContractTemplateCoreState)
 		}, wantErr: "lowercase hex characters"},
 		{name: "missing template id", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) { event.TemplateId = nil }, wantErr: "missing template id"},
 		{name: "unknown template", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) {
@@ -197,7 +197,7 @@ func TestDecodeCreatedCoreContractRejects(t *testing.T) {
 		{name: "template in another module", template: CoreContractTemplateGuardianGovernanceReplayNode, mutateEvent: func(event *apiv2.CreatedEvent) {
 			event.TemplateId = &apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: coreStateModuleName, EntityName: "ReplayNode"}
 		}, wantErr: "not a disclosed core template"},
-		{name: "package name of a lookalike", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) { event.PackageName = "wormhole-core-lookalike" }, wantErr: "package name"},
+		{name: "package name of a lookalike", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) { event.PackageName = "wormhole-core-bridge-lookalike" }, wantErr: "package name"},
 		{name: "malformed contract id", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) { event.ContractId = "zz" }, wantErr: "version prefix"},
 		{name: "empty contract id", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) { event.ContractId = "" }, wantErr: "version prefix"},
 		{name: "odd contract id", template: CoreContractTemplateCoreState, mutateEvent: func(event *apiv2.CreatedEvent) { event.ContractId = "001" }, wantErr: "odd hex length"},
@@ -232,7 +232,7 @@ func TestDecodeCreatedCoreContractRejects(t *testing.T) {
 		{name: "uppercase prefix", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "A7")}, wantErr: "not lowercase hex"},
 		{name: "non-hex prefix", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(pinnedPackageID, "g")}, wantErr: "not lowercase hex"},
 		{name: "prefix variant of an unapproved package", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue(testUnapprovedPackageID, "a7")}, wantErr: "not in the approved list"},
-		{name: "prefix variant with a malformed package id", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue("#wormhole-core", "a7")}, wantErr: "lowercase hex characters"},
+		{name: "prefix variant with a malformed package id", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{"prefix": digestNibblePrefixValue("#wormhole-core-bridge", "a7")}, wantErr: "lowercase hex characters"},
 		{name: "prefix with wrong constructor", template: CoreContractTemplateGuardianGovernanceReplayNode, overrides: map[string]*apiv2.Value{
 			"prefix": variantValue(&apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: digestNibblePrefixVariant.moduleName, EntityName: digestNibblePrefixVariant.entityName}, "DigestNibbleSuffix", textValue("a7")),
 		}, wantErr: "has constructor"},
@@ -267,7 +267,7 @@ func TestDecodeArchivedCoreContract(t *testing.T) {
 		{name: "unknown template", mutateEvent: func(event *apiv2.ArchivedEvent) {
 			event.TemplateId = &apiv2.Identifier{PackageId: pinnedPackageID, ModuleName: coreStateModuleName, EntityName: "Emitter"}
 		}, wantErr: "not a disclosed core template"},
-		{name: "package name of a lookalike", mutateEvent: func(event *apiv2.ArchivedEvent) { event.PackageName = "wormhole-core-lookalike" }, wantErr: "package name"},
+		{name: "package name of a lookalike", mutateEvent: func(event *apiv2.ArchivedEvent) { event.PackageName = "wormhole-core-bridge-lookalike" }, wantErr: "package name"},
 		{name: "malformed contract id", mutateEvent: func(event *apiv2.ArchivedEvent) { event.ContractId = "" }, wantErr: "version prefix"},
 	}
 	for _, tc := range cases {
