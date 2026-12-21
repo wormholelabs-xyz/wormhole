@@ -14,7 +14,7 @@ The feed uses no `guardiand` code and no Daml change. The operator runs PQS and 
 | The guardian accepts no connection from Wormholescan | PQS and the heartbeat connect out to the Wormholescan Postgres. The feed opens no port to the internet. The PQS health port is for local probes. |
 | The feed is separate from the guardian | PQS runs as its own process. When it stops, `guardiand` and the watcher continue. Only Wormholescan data becomes old. |
 | A fault in the feed reaches no other guardian credential | PQS and the heartbeat run in their own container or virtual machine, with only the secrets of the feed (Section 3). A compromised Wormholescan controls the Postgres server that PQS and `psql` connect to, so a fault in their database clients must not reach `guardiand` or its keys. |
-| The guardian does not wait for the feed | The guardian prunes its participant on its own schedule (96 hours, operations guide section 8.1). The feed never delays pruning (Section 5). |
+| The guardian does not wait for the feed | The guardian prunes its participant on its own schedule (operations guide section 8.1). The feed never delays pruning (Section 5). |
 | One stream of participant load | PQS reads one update stream, the same as the watcher. Wormholescan queries go to its own database. |
 | The feed holds only Wormhole data | The PQS filter is the `Emitter`, `CoreState` and `NttManager` templates of `gg`, without created-event blobs. |
 | A TLS connection to Wormholescan | PQS and `psql` use TLS mode `verify-full` with the CA certificate from Wormholescan. Each feed has its own database roles. |
@@ -130,9 +130,9 @@ Prefer client credentials. Then PQS gets new tokens itself.
 
 ## 5. Participant pruning
 
-The guardian prunes its participant on its own schedule: 96 hours of retention (operations guide section 8.1). The feed does not change this schedule, and the guardian does not wait for Wormholescan.
+The guardian prunes its participant on its own schedule, with the retention of operations guide section 8.1. The feed does not change this schedule, and the guardian does not wait for Wormholescan.
 
-- In a new feed schema, PQS starts from the oldest offset of the participant, not from the start of the ledger. Thus a feed has at most 96 hours of history before its start.
+- In a new feed schema, PQS starts from the oldest offset of the participant, not from the start of the ledger. Thus a new feed has only the history that the participant still keeps at its start.
 - After a stop, PQS continues from the end of the feed schema. If the participant pruned past that end, PQS cannot continue: the updates between are gone.
 - `pqs_feed.sh start` compares the end of the feed schema with the pruned offset of the participant before it starts PQS. On a gap, it writes the two offsets and exits 3.
 - PQS moves the end of the feed schema only on `gg` transactions. Thus a gap can also follow a quiet period with no Wormhole transaction. The script cannot tell the two cases apart.

@@ -212,7 +212,7 @@ The participant and the validator app need no inbound port from the internet.
 
 1. Do not expose a port of the Canton participant or the validator app to the internet.
 2. Bind the Ledger API, the JSON Ledger API and the Admin API to a private interface.
-3. Admit only the validator app, the watcher, your gateway and the Wormholescan feed to the Ledger API ports.
+3. Admit only the validator app, the watcher, your gateway and your Wormholescan feed host to the Ledger API ports.
 4. Admit only operator hosts to the Admin API. It serves topology, repair and ACS import commands.
 
 `guardiand` still needs its P2P ports. Refer to [`operations.md`](operations.md).
@@ -225,6 +225,7 @@ Its Ledger API user has only `CanReadAs`.
 For the gateway, refer to `canton/disclosure/README.md` in the native-token-transfers repository.
 
 The Wormholescan feed connects out only: to the Ledger API ports with TLS, and to the Wormholescan database.
+Wormholescan never connects to your participant or to the feed host.
 Run it in its own container or virtual machine, apart from `guardiand node`, the participant, the disclosure service and the registry API, with only its own secrets ([`canton_wormholescan_feed.md`](canton_wormholescan_feed.md) Section 3).
 
 ## 4. Party hosting
