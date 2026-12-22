@@ -170,7 +170,8 @@ For a signer that no script can run, `review` writes the hashes. Sign them by ha
 | - | - |
 | Complete flow, 2 guardian participants and a separate coordinator participant, 2 of 2, on LocalNet (Splice 0.10.2, Canton 3.7.3) | Passes, with 16 refusals: bad thresholds, a plan with another participant for the guardian, a swapped transaction, a wrong hash, a guardian name with line ends, a second sign run, a missing response, a DAR that is not on the allowlist, a wrong governance emitter, changed genesis parameters, too few genesis signatures. |
 | Request for 7 guardians, 5 of 7, reviewed from two separate guardian consoles | Both consoles accept the request and calculate the same hashes. Not signed or loaded: LocalNet has three participants. |
-| A ceremony with more than 2 real participants; DevNet, TestNet or MainNet; a Kubernetes validator with OIDC | Not run yet. `connect.sh`, `fetch_console_jar.sh` and the OIDC token request are untested. |
+| Complete flow, 3 guardian participants and a separate coordinator participant, 2 of 3, on Kubernetes validators (EKS, Splice 0.10.2 Helm charts, Canton 3.7.3) with Keycloak client-credentials tokens over HTTPS, `connect.sh` and `fetch_console_jar.sh`, from canton-test-infra `e2e/ceremony/run.sh` (2026-12-22) | Passes: genesis committed, `genesis.sh verify` on each guardian with the same `rootIdentity`, `unvet-genesis` on each. No refusal cases run there. |
+| DevNet, TestNet or MainNet; a hardware or KMS owner signer | Not run yet. |
 
 To repeat the LocalNet rehearsal:
 

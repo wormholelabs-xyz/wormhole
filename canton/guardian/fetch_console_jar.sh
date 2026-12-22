@@ -3,7 +3,6 @@
 # Writes CANTON_CONSOLE_JAR and prints its SHA-256. Compare the SHA-256 with the value that Wormhole Labs publishes
 # for the Splice release, and set CANTON_CONSOLE_JAR_SHA256 in guardian.env.
 # Usage: fetch_console_jar.sh
-# NOTE: written from the Splice image layout (/app/lib/canton-open-source-<release>.jar). Not yet run against a cluster.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
