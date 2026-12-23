@@ -37,7 +37,7 @@ for compile_case in "${compile_cases[@]}"; do
   run_offline_console "$work_dir/$case_name.out" -- "${console_script_list[@]}" || true
   if grep -qF 'Compilation Failed' "$work_dir/$case_name.out"; then
     echo "FAIL $case_name: compilation failed"
-    grep -F 'error' "$work_dir/$case_name.out" | head -n 20
+    grep -F 'error' "$work_dir/$case_name.out" | head -n 20 || true
     failed_cases=$((failed_cases + 1))
   elif ! grep -qF "$expected_stop" "$work_dir/$case_name.out"; then
     echo "FAIL $case_name: expected the runtime stop: $expected_stop"

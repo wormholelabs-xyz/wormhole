@@ -204,7 +204,16 @@ def awaitTopology(description: String)(isEffective: => Boolean): Unit = {
 }
 
 // --- Topology transaction files ---
-val topologyDeserializationContext = TopologyTransactionDeserializationContext(com.digitalasset.canton.protocol.SynchronizerLimits.default)
+// Canton 3.7 takes the SynchronizerLimits here, Canton 3.8 the TopologyLimitsView. The lookup at run time lets one script
+// serve both.
+def defaultTopologyDeserializationContext(): TopologyTransactionDeserializationContext = {
+  val constructor = classOf[TopologyTransactionDeserializationContext].getConstructors.head
+  val limitsClass = constructor.getParameterTypes.head
+  val limitsCompanion = Class.forName(limitsClass.getName + "$", true, limitsClass.getClassLoader).getField("MODULE$").get(null)
+  constructor.newInstance(limitsCompanion.getClass.getMethod("default").invoke(limitsCompanion))
+    .asInstanceOf[TopologyTransactionDeserializationContext]
+}
+val topologyDeserializationContext = defaultTopologyDeserializationContext()
 def decodeTopologyTransaction(transactionBytes: Array[Byte], description: String): TopologyTransaction[TopologyChangeOp, TopologyMapping] =
   TopologyTransaction.fromTrustedByteString(topologyDeserializationContext)(ByteString.copyFrom(transactionBytes))
     .fold(error => stop(s"$description does not decode: $error"), transaction => transaction)

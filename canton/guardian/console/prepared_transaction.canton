@@ -33,15 +33,24 @@ val calculatedHash: Hash = {
   val decoder = new PreparedTransactionDecoder(loggerFactory)
   val loggingContext = LoggingContextWithTrace(loggerFactory)(TraceContext.empty)
   val errorLoggingContext = ErrorLoggingContext.forClass(loggerFactory, classOf[PreparedTransactionDecoder], Map.empty, TraceContext.empty)
-  val executeRequest = ExecuteRequest(
+  // Canton 3.8 adds the account that pays for the traffic as the last field of the request, and hides the factory of the
+  // deduplication period. Neither goes into the hash. The constructors at run time let one script serve Canton 3.7 and 3.8.
+  val requestConstructor = classOf[ExecuteRequest].getConstructors.head
+  val requestFields: Seq[AnyRef] = Seq(
     Ref.UserId.assertFromString("guardian-hash-check"),
     Ref.SubmissionId.assertFromString("guardian-hash-check"),
-    DeduplicationPeriod.DeduplicationDuration(java.time.Duration.ofSeconds(1)),
+    classOf[DeduplicationPeriod.DeduplicationDuration].getConstructors.head.newInstance(java.time.Duration.ofSeconds(1)).asInstanceOf[AnyRef],
     Map.empty,
     preparedTransaction,
     HashingSchemeVersion.V2,
     Time.Timestamp.Epoch,
   )
+  val requestFieldsOfRelease = requestConstructor.getParameterCount - requestFields.size match {
+    case 0 => requestFields
+    case 1 if requestConstructor.getParameterTypes.last == classOf[Option[_]] => requestFields :+ None
+    case _ => stop("this Canton release has another execute request; the script does not know its fields")
+  }
+  val executeRequest = requestConstructor.newInstance(requestFieldsOfRelease: _*).asInstanceOf[ExecuteRequest]
   // The decoder runs on this thread: a script lambda on another thread blocks on the class initialization of the script.
   val decoded = Await.result(
     decoder.decode(executeRequest)(scala.concurrent.ExecutionContext.parasitic, loggingContext, errorLoggingContext), 60.seconds)

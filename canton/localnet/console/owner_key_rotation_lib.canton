@@ -151,13 +151,22 @@ def writeSignedRotationTransactions(path: String, signedTransactions: Seq[Generi
   Files.write(storedFile, SignedTopologyTransactions(signedTransactions, protocolVersion).toByteString.toByteArray)
   require(Files.getPosixFilePermissions(storedFile) == signedRotationTransactionsFilePermissions, s"$path is not mode 0600")
 }
+// Canton 3.7 takes the SynchronizerLimits here, Canton 3.8 the TopologyLimitsView. The lookup at run time lets one script
+// serve both.
+def defaultTopologyDeserializationContext(): TopologyTransactionDeserializationContext = {
+  val constructor = classOf[TopologyTransactionDeserializationContext].getConstructors.head
+  val limitsClass = constructor.getParameterTypes.head
+  val limitsCompanion = Class.forName(limitsClass.getName + "$", true, limitsClass.getClassLoader).getField("MODULE$").get(null)
+  constructor.newInstance(limitsCompanion.getClass.getMethod("default").invoke(limitsCompanion))
+    .asInstanceOf[TopologyTransactionDeserializationContext]
+}
 def readSignedRotationTransactions(path: String, protocolVersion: ProtocolVersion): Seq[GenericSignedTopologyTransaction] = {
   val storedFile = Paths.get(path)
   require(Files.isRegularFile(storedFile), s"no signed rotation transactions file $path")
   require(Files.getPosixFilePermissions(storedFile) == signedRotationTransactionsFilePermissions, s"$path is not mode 0600")
   require(Files.size(storedFile) <= maxSignedRotationTransactionsFileBytes, s"$path is larger than $maxSignedRotationTransactionsFileBytes bytes")
   SignedTopologyTransactions.fromByteString(ProtocolVersionValidation(protocolVersion),
-      TopologyTransactionDeserializationContext(com.digitalasset.canton.protocol.SynchronizerLimits.default),
+      defaultTopologyDeserializationContext(),
       ByteString.copyFrom(Files.readAllBytes(storedFile)))
     .fold(error => throw new RuntimeException(s"cannot read the signed rotation transactions in $path: $error"), _.transactions)
 }
