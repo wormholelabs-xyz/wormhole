@@ -26,6 +26,7 @@ For general guardian operation, refer to [`operations.md`](operations.md).
 | Respond to a key compromise or a guardian removal | 7.7 | On event |
 | Replace the onboarding fee admin | 7.9 | Emergency only |
 | Serve disclosures of `gg` contracts to submitters | 7.10 | On request |
+| Run the Canton feed for Wormholescan, when Wormholescan asks | [`canton_wormholescan_feed.md`](canton_wormholescan_feed.md) | Continuous |
 | Configure and monitor the Canton watcher in `guardiand` | 8 | Continuous |
 | Stop `guardiand` with `SIGTERM` only | 8.5 | On each restart |
 | Send reobservation requests after each restart of `guardiand` | 8.4 | On each restart |
@@ -211,7 +212,7 @@ The participant and the validator app need no inbound port from the internet.
 
 1. Do not expose a port of the Canton participant or the validator app to the internet.
 2. Bind the Ledger API, the JSON Ledger API and the Admin API to a private interface.
-3. Admit only the validator app, the watcher and your gateway to the Ledger API ports.
+3. Admit only the validator app, the watcher, your gateway and your Wormholescan feed host to the Ledger API ports.
 4. Admit only operator hosts to the Admin API. It serves topology, repair and ACS import commands.
 
 `guardiand` still needs its P2P ports. Refer to [`operations.md`](operations.md).
@@ -222,6 +223,10 @@ A guardian that serves contract disclosure or the CIP-0056 registry API does so 
 The gateway has its own public IP and reaches the JSON Ledger API through a private link or mutual TLS.
 Its Ledger API user has only `CanReadAs`.
 For the gateway, refer to `canton/disclosure/README.md` in the native-token-transfers repository.
+
+The Wormholescan feed connects out only: to the Ledger API ports with TLS, and to the Wormholescan database.
+Wormholescan never connects to your participant or to the feed host.
+Run it in its own container or virtual machine, apart from `guardiand node`, the participant, the disclosure service and the registry API, with only its own secrets ([`canton_wormholescan_feed.md`](canton_wormholescan_feed.md) Section 3).
 
 ## 4. Party hosting
 
@@ -1321,6 +1326,34 @@ Before you sign a registration VAA:
 5. Compare your binding with the binding in the VAA payload. Sign the VAA only if the two values are equal.
 
 Do not copy `rootIdentity` from the request. Read it from your own participant.
+
+To make the governance message, give the inputs of the binding to the template:
+
+```bash
+guardiand template canton-ntt-register-burn-mint-manager --idx <current guardian set index> \
+  --root-identity <rootIdentity from your participant> --guardian-governance <gg> --admin <admin> \
+  --instrument-nonce <nonce> --token-decimals <decimals> [--guardian-governance-is-initial-admin]
+```
+
+The template calculates the binding and writes it into the message with its inputs.
+When you inject the message, `guardiand` calculates the binding again from the inputs.
+It refuses a message whose binding is different.
+The VAA holds only the binding, so the inputs in the message are the only readable record of what you sign.
+
+The other NTT governance actions have templates too.
+Each one takes `--manager-address` and `--config-epoch` of the target manager. Read the `configEpoch` on your own participant.
+
+| Action | Template | Other flags |
+| - | - | - |
+| 1 `AcceptAdminToGovernance` | `canton-ntt-accept-admin-to-governance` | none |
+| 3 `RotateToCanonicalFactory` | `canton-ntt-rotate-to-canonical-factory` | none |
+| 4 `SetPeerByGovernance` | `canton-ntt-set-peer` | `--peer-chain-id`, `--peer-manager-address`, `--peer-transceiver-address`, `--peer-decimals` |
+| 5 `SetPausedByGovernance` | `canton-ntt-set-paused` | `--paused` |
+| 6 `ProposeAdminTransferByGovernance` | `canton-ntt-propose-admin-transfer` | `--new-admin` |
+
+Inject the message with `guardiand admin governance-vaa-inject`, as any other governance message.
+`guardiand` makes the checks that the NTT package makes on the payload: chain 75, non-zero addresses, the decimals ranges, a well-formed party id.
+It does not compare the message with the ledger.
 
 ### 7.12 Disclosure service
 

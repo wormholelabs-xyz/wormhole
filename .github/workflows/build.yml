@@ -299,6 +299,9 @@ jobs:
       - name: Run the curl maximum time table test of gg_lib.sh, the watcher harness and the publish scan
         run: bash canton/localnet/test/curl_calls_are_bounded_test.sh
 
+      - name: Run the Wormholescan PQS feed script table test
+        run: bash canton/indexing/test/pqs_feed_test.sh
+
       - name: Run the canary gate decision table test
         run: bash canton/localnet/test/canary_gate_decision_test.sh
 

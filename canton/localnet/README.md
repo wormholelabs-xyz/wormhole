@@ -89,6 +89,7 @@ Set `DB_PORT` to use a different port.
 | `disclosure_service_check.sh` | Runs the core disclosure service (`guardiand canton-disclosure-service`) against LocalNet and compares its answers with the ledger. |
 | `disclosure_service_offline_lib.sh` | Functions of `disclosure_service_check.sh` that `test/disclosure_service_offline_lib_test.sh` tests without LocalNet. |
 | `registry_api_check.sh` | Checks the CIP-0056 registry API of the disclosure service with an offer transfer and a direct transfer. |
+| `pqs_feed_check.sh` | Runs the PQS feed for Wormholescan (`canton/indexing/pqs_feed.sh`) against LocalNet and compares the feed with the participant. |
 | `ntt_watcher.sh` | Runs the guardian watcher harness and checks its observations. |
 | `ntt_lib.sh` | Shared functions for the `ntt_*.sh` scripts. |
 | `ntt_offline_lib.sh` | NTT functions that `test/ntt_lib_test.sh` tests without LocalNet. |
@@ -824,3 +825,42 @@ The change stays until you reset LocalNet.
 
 The evidence is in `../localnet-state/evidence/disclosure-service/<subcommand>-<UTC time>/`.
 `results.jsonl` has one line for each check row. The other files contain the measurements and the service logs.
+
+## PQS feed check
+
+`pqs_feed_check.sh` runs the PQS feed for Wormholescan (`canton/indexing/pqs_feed.sh`,
+[`docs/canton_wormholescan_feed.md`](../../docs/canton_wormholescan_feed.md)) against a participant that hosts `guardianGovernance`.
+It starts a Postgres container with TLS (`pqs-feed-check-db`, the pinned image of `images.lock`) as the Wormholescan feed database.
+It sets the database up as section 2 of the runbook says: a feed schema, a heartbeat table with its row policy, and a read-only role.
+It makes the ledger user `pqs-feed-check` with only the right `CanReadAs(guardianGovernance)`, and gives the feed its LocalNet JWT as a token file.
+`psql` runs from the Postgres image on the host network.
+
+### Prerequisites
+
+- A participant that hosts `guardianGovernance` and has Wormhole transactions (`ntt_burn_mint.sh`, or the localnet-ui sandbox round trip).
+- Java 21 or later, and the PQS 3.7.2 jar. The default is the jar of the dpm cache; set `PQS_JAR` for another one.
+- Ports 7695 (database), 7696 (PQS health) and 7697 (stub) are free.
+
+### Procedure
+
+```bash
+canton/localnet/pqs_feed_check.sh run <gg-party> [<validator>]
+```
+
+The default validator is `app-provider`. The last line is `all checks passed`. `pqs_feed_check.sh down` removes what an interrupted run left.
+
+| Check | Result |
+| - | - |
+| F1 | The feed reaches a stable end. It holds the same update IDs as a JSON Ledger API scan of (0, end] with the `Emitter`/`CoreState`/`NttManager` filter. |
+| F2 | The feed holds only these templates, and an `Emitter` `PublishMessage` with labelled fields. |
+| F3 | The exercises of the latest `PublishMessage` transaction equal `update-by-id`: node IDs, choices, acting parties (PQS controllers), arguments and results. PQS keeps a `None` record field as `null`, and the JSON Ledger API leaves it out; the check drops these fields. |
+| F4 | The environment of PQS has no `PQS_*` input of the script, only the two credentials. |
+| F5 | With the token file, PQS runs under a time limit before the token expires. |
+| F6 | `heartbeat` writes the feed row. The heartbeat role cannot write the row of another feed (row-level security). |
+| F7 | The Wormholescan reader role reads the feed over TLS `verify-full`, and cannot write it. |
+| F8 | `start` with a second feed schema in the same database exits 1 before PQS starts. |
+| F9 | `start` exits 3 on a history gap, before PQS starts. An nginx stub in front of the JSON Ledger API answers a pruned offset after the end of the feed; the participant itself is not pruned, so PQS's own gap error is not exercised. |
+| F10 | PQS stops on `SIGTERM`. |
+
+All checks passed on the localnet-ui sandbox ledger (`app-provider`, 102 transactions).
+Evidence: `$LOCALNET_STATE_DIR/evidence/pqs-feed/run-<UTC>/` has `results.jsonl`, the logs of `start`, `heartbeat` and the refused starts, and the update IDs of F1.

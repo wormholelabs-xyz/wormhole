@@ -1020,6 +1020,18 @@ func GovMsgToVaa(message *nodev1.GovernanceMessage, currentSetIndex uint32, time
 		v, err = delegatedGuardiansConfigToVaa(payload.DelegatedGuardiansConfig, timestamp, currentSetIndex, message.Nonce, message.Sequence)
 	case *nodev1.GovernanceMessage_DelegatedManagerSetUpdate:
 		v, err = delegatedManagerSetUpdateToVaa(payload.DelegatedManagerSetUpdate, timestamp, currentSetIndex, message.Nonce, message.Sequence)
+	case *nodev1.GovernanceMessage_CantonNttAcceptAdminToGovernance:
+		v, err = cantonNttAcceptAdminToGovernanceToVaa(payload.CantonNttAcceptAdminToGovernance, timestamp, currentSetIndex, message.Nonce, message.Sequence)
+	case *nodev1.GovernanceMessage_CantonNttRegisterBurnMintManager:
+		v, err = cantonNttRegisterBurnMintManagerToVaa(payload.CantonNttRegisterBurnMintManager, timestamp, currentSetIndex, message.Nonce, message.Sequence)
+	case *nodev1.GovernanceMessage_CantonNttRotateToCanonicalFactory:
+		v, err = cantonNttRotateToCanonicalFactoryToVaa(payload.CantonNttRotateToCanonicalFactory, timestamp, currentSetIndex, message.Nonce, message.Sequence)
+	case *nodev1.GovernanceMessage_CantonNttSetPeer:
+		v, err = cantonNttSetPeerToVaa(payload.CantonNttSetPeer, timestamp, currentSetIndex, message.Nonce, message.Sequence)
+	case *nodev1.GovernanceMessage_CantonNttSetPaused:
+		v, err = cantonNttSetPausedToVaa(payload.CantonNttSetPaused, timestamp, currentSetIndex, message.Nonce, message.Sequence)
+	case *nodev1.GovernanceMessage_CantonNttProposeAdminTransfer:
+		v, err = cantonNttProposeAdminTransferToVaa(payload.CantonNttProposeAdminTransfer, timestamp, currentSetIndex, message.Nonce, message.Sequence)
 	default:
 		err = fmt.Errorf("unsupported VAA type: %T", payload)
 	}
