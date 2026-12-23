@@ -143,6 +143,10 @@ Thus a request can wait for many minutes, and a host that connects again can sti
 Do not treat a request that has no result as a failed request.
 Make sure that a request failed before you submit it again.
 
+The JSON Ledger API can answer with HTTP 503 after 20 seconds, before the mediator decides.
+The command can still commit after this answer. This occurred on the e2e network immediately after two of three hosts connected again.
+Read `/v2/commands/completions` for the command ID, or submit again with the same command ID.
+
 Each guardian participant that goes offline reduces the margin to the threshold.
 Thus participant availability is a liveness responsibility of each guardian.
 
@@ -1352,6 +1356,9 @@ Each one takes `--manager-address` and `--config-epoch` of the target manager. R
 | 6 `ProposeAdminTransferByGovernance` | `canton-ntt-propose-admin-transfer` | `--new-admin` |
 
 Inject the message with `guardiand admin governance-vaa-inject`, as any other governance message.
+The templates of `guardiand` leave the `timestamp` of the message empty. Then the VAA has the timestamp 0.
+Agree on one current `timestamp` (Unix seconds), and add the line `timestamp: <seconds>` to the message. Each guardian must inject the same value. If the values are different, the guardians sign different VAAs.
+Core `SetMessageFee` needs this: Canton refuses a fee VAA whose timestamp is not later than the last applied fee change.
 `guardiand` makes the checks that the NTT package makes on the payload: chain 75, non-zero addresses, the decimals ranges, a well-formed party id.
 It does not compare the message with the ledger.
 
