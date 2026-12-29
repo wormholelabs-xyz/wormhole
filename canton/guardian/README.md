@@ -4,6 +4,9 @@ These scripts run the Wormhole steps of a guardian on its own Canton participant
 vetting, the watcher user and the genesis acceptance. Each guardian runs them against its own participant and with
 its own signer. Guardians and the coordinator exchange only files. No file holds a private key.
 
+**To run one node on one server, start with [`RUNBOOK.md`](RUNBOOK.md).** Its command, `./guardian`, runs these scripts for
+you. This page describes the scripts themselves, for other deployments and for the coordinator.
+
 The onboarding guide, [`ONBOARDING.md`](../ONBOARDING.md), covers the validator deployment and where these scripts fit
 (its steps 8 to 12). Policy and reasons are in the runbook,
 [`docs/canton_guardian_operations.md`](../../docs/canton_guardian_operations.md).
@@ -173,6 +176,7 @@ For a signer that no script can run, `review` writes the hashes. Sign them by ha
 | Complete flow, 3 guardian participants and a separate coordinator participant, 2 of 3, on Kubernetes validators (EKS, Splice 0.10.2 Helm charts, Canton 3.7.3) with Keycloak client-credentials tokens over HTTPS, `connect.sh` and `fetch_console_jar.sh`, from canton-test-infra `e2e/ceremony/run.sh` (2026-12-22) | Passes: genesis committed, `genesis.sh verify` on each guardian with the same `rootIdentity`, `unvet-genesis` on each. No refusal cases run there. |
 | Complete flow, 3 guardian participants, 2 of 3, on LocalNet with Splice 0.11.0 (Canton 3.8.1) and client-credentials tokens over HTTPS, from canton-test-infra `vm/ceremony.sh` (2026-12-23). The coordinator used the participant of one guardian: LocalNet has three. | Passes, and a second run changes nothing. |
 | The LocalNet rehearsal of the first row, on Splice 0.11.0 (Canton 3.8.1), with the Admin API authentication of the 0.11.0 validator bundle (2026-12-23) | Passes, with the same 16 refusals. A console without a token gets `UNAUTHENTICATED`. The scripts of that date also pass on Canton 3.7.3. |
+| `./guardian` with 3 guardians and a separate coordinator, 2 of 3, with ML-DSA-65 owner keys and node keys, on a local network with Splice 0.11.0, and again with 0.10.6 (`test/guardian_cli_rehearsal.sh`, 2026-12-29) | Passes: install, both ceremonies, one guardian that signs by hand, the refusals, and a restore of a backup from before genesis. On 0.10.6 also the upgrade of the three nodes to 0.11.0. |
 | DevNet, TestNet or MainNet; a hardware or KMS owner signer | Not run yet. |
 
 To repeat the LocalNet rehearsal:

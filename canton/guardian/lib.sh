@@ -11,6 +11,12 @@ readonly OWNER_SIGNER_MAX_SECONDS_LIMIT=3600
 # The longest console step is `party_setup.sh sign` with the slowest signer: five hashes, and 600 s for the console.
 readonly CONSOLE_MAX_TIMEOUT_SECONDS=$(( OWNER_SIGNER_MAX_SECONDS_LIMIT * 5 + 600 ))
 
+# The variables that the console scripts read. A console in a container gets these and no others.
+readonly CONSOLE_ENVIRONMENT=(SYNCHRONIZER_ALIAS GUARDIAN_RUN_MARKER GUARDIAN_NAME PARTY_SETUP_STEP PREPARED_STEP
+  OWNER_PUBLIC_KEY_FILE OWNER_SIGNER_ARGV OWNER_SIGNATURES_FILE OWNER_SIGNATURES_OUTPUT_FILE OWNER_SIGNER_MAX_SECONDS
+  GUARDIAN_INFO_FILE GUARDIAN_INFO_FILES REQUEST_FILE RESPONSE_FILE RESPONSE_FILES HASHES_FILE PARTIES_FILE DECODED_FILE
+  EXPECTED_HASH NAMESPACE_THRESHOLD CONFIRMATION_THRESHOLD PARTY_SETUP_PARTY_NAMES)
+
 die() {
   echo "error: $*" >&2
   exit 1
@@ -230,17 +236,26 @@ vetted_packages() {
 # participant, after prelude.canton. Shows the GUARDIAN lines. The complete console output goes to
 # $WORK_DIR/logs/<name>-<time>.log. Fails unless the script reached its last line.
 # Each run gets a new admin token. Each path in the environment of a script must be absolute.
+# With CANTON_CONSOLE_IMAGE the console runs in that image, in the Docker network CANTON_CONSOLE_NETWORK. Then each
+# path must also be in WORK_DIR.
 run_console() {
   local timeout_seconds="$1" name="$2" log_file bootstrap_script console_config admin_token run_marker timeout_command=()
   shift 2
-  require_tools java openssl
-  require_vars CANTON_CONSOLE_JAR PARTICIPANT_ADMIN_API PARTICIPANT_LEDGER_API
-  [[ -f "$CANTON_CONSOLE_JAR" ]] || die "CANTON_CONSOLE_JAR $CANTON_CONSOLE_JAR is missing; run fetch_console_jar.sh"
+  require_tools openssl
+  require_vars PARTICIPANT_ADMIN_API PARTICIPANT_LEDGER_API
+  if [[ -n "${CANTON_CONSOLE_IMAGE:-}" ]]; then
+    require_tools docker
+    require_vars CANTON_CONSOLE_NETWORK
+  else
+    require_tools java
+    require_vars CANTON_CONSOLE_JAR
+    [[ -f "$CANTON_CONSOLE_JAR" ]] || die "CANTON_CONSOLE_JAR $CANTON_CONSOLE_JAR is missing; run fetch_console_jar.sh"
+  fi
   [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] && (( timeout_seconds <= CONSOLE_MAX_TIMEOUT_SECONDS )) ||
     die "the console timeout is not 1 to $CONSOLE_MAX_TIMEOUT_SECONDS seconds"
   [[ "$PARTICIPANT_ADMIN_API" =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]] || die "PARTICIPANT_ADMIN_API is not <host>:<port>"
   [[ "$PARTICIPANT_LEDGER_API" =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]] || die "PARTICIPANT_LEDGER_API is not <host>:<port>"
-  if [[ -n "${CANTON_CONSOLE_JAR_SHA256:-}" ]]; then
+  if [[ -z "${CANTON_CONSOLE_IMAGE:-}" && -n "${CANTON_CONSOLE_JAR_SHA256:-}" ]]; then
     [[ "$(openssl dgst -sha256 -r "$CANTON_CONSOLE_JAR" | cut -d' ' -f1)" == "$CANTON_CONSOLE_JAR_SHA256" ]] ||
       die "$CANTON_CONSOLE_JAR does not have the SHA-256 $CANTON_CONSOLE_JAR_SHA256"
   fi
@@ -277,8 +292,17 @@ EOF
     cd "$SESSION_DIR/console"
     # SECURITY: -XX:-UseBASE64Intrinsics is the CVE-2026-114938 stopgap of canton/localnet/canton_console.sh. The scripts
     # decode requests and signatures from base64. Remove it when every console JDK is 21.0.13.1 or later.
-    SYNCHRONIZER_ALIAS="$SYNCHRONIZER_ALIAS" GUARDIAN_RUN_MARKER="$run_marker" "${timeout_command[@]}" java -XX:-UseBASE64Intrinsics "-Xmx${CANTON_CONSOLE_HEAP:-1g}" \
-      -jar "$CANTON_CONSOLE_JAR" --no-tty -c "$console_config" --bootstrap "$bootstrap_script" < /dev/null
+    export SYNCHRONIZER_ALIAS GUARDIAN_RUN_MARKER="$run_marker"
+    java_arguments=(-XX:-UseBASE64Intrinsics "-Xmx${CANTON_CONSOLE_HEAP:-1g}")
+    console_arguments=(--no-tty -c "$console_config" --bootstrap "$bootstrap_script")
+    if [[ -n "${CANTON_CONSOLE_IMAGE:-}" ]]; then
+      "${timeout_command[@]}" docker run --rm --init --network "$CANTON_CONSOLE_NETWORK" --user "$(id -u):$(id -g)" \
+        "${CONSOLE_ENVIRONMENT[@]/#/--env=}" --env=HOME="$SESSION_DIR/console" --volume "$WORK_DIR:$WORK_DIR" --workdir "$SESSION_DIR/console" \
+        --entrypoint sh "$CANTON_CONSOLE_IMAGE" -c 'exec java '"${java_arguments[*]}"' "-Duser.home=$HOME" -jar /app/lib/canton-open-source-*.jar "$@"' \
+        sh "${console_arguments[@]}" < /dev/null
+    else
+      "${timeout_command[@]}" java "${java_arguments[@]}" -jar "$CANTON_CONSOLE_JAR" "${console_arguments[@]}" < /dev/null
+    fi
   ) > "$log_file" 2>&1 || true
   rm -f "$console_config"
   grep -E '^GUARDIAN(-ERROR)?: ' "$log_file" | sed -e 's/^GUARDIAN: /    /' -e 's/^GUARDIAN-ERROR: /    ERROR: /' >&2 || true

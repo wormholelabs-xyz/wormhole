@@ -325,6 +325,9 @@ jobs:
       - name: Run the T1 gateway core disclosure URL table test
         run: bash canton/localnet/test/gateway_t1_offline_lib_test.sh
 
+      - name: Check the settings and refusals of the guardian command
+        run: bash canton/guardian/test/guardian_cli_test.sh
+
       - name: Run the guardian genesis parameter and response table test
         run: bash canton/guardian/test/genesis_lib_test.sh
 
