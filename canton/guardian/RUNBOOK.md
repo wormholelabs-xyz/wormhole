@@ -71,7 +71,7 @@ hex.
 
 ## 3. Set up backups
 
-1. Run `./guardian backup`.
+1. Run `./guardian backup`. The node continues to run. On DevNet, a new node made a file of 1.4 GB in 4 minutes.
 2. Copy the file to encrypted storage on another machine. **The file holds private keys.**
 3. Run the command every 4 hours, for example with this line in `crontab -e`:
 
@@ -131,15 +131,15 @@ run `./guardian up` and `./guardian verify`. Allow only `guardiand` to connect t
 | Install a new version | Get the new release. Then run `./guardian up`. |
 | Stop the node | `./guardian stop` |
 
-`status` fails when the node is not ready, so your monitoring can run it. Do not leave the node off for more than 30
-days. After that time it cannot join again from its own data. `up` makes a backup before it changes the version.
+`status` fails when the node is not ready, so your monitoring can run it. After a restart of the server, the node starts
+again without a command. That takes about 3 minutes. Do not leave the node off for more than 30 days. After that time it cannot join again from its own data. `up` makes a backup before it changes the version.
 
 ## Move to a new server
 
 1. Stop the old node. Two running copies of one node can lose data.
 2. Give the new server the same outbound IP address, or ask for the approval of a new one.
 3. Install the same release on the new server. Copy `guardian.conf`, your owner public key and the newest backup to it.
-4. Run `./guardian restore <backup.tar>`. The backup must be less than 30 days old.
+4. Run `./guardian restore <backup.tar>`. On DevNet, this took 6 minutes. The backup must be less than 30 days old.
 5. If the backup is older than genesis, run `./guardian verify genesis-request.json` with the request from the ceremony.
 
 ## Problems
