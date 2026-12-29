@@ -65,6 +65,10 @@ expect refuses "an RSA owner key" "ML-DSA-65" "OWNER_PUBLIC_KEY_FILE=$TEST_DIR/r
 expect refuses "a private key as the owner key" "ML-DSA-65" "OWNER_PUBLIC_KEY_FILE=$TEST_DIR/owner.pem" settings
 expect refuses "a missing owner key" "OWNER_PUBLIC_KEY_FILE" "OWNER_PUBLIC_KEY_FILE=$TEST_DIR/none" settings
 expect refuses "a secret file that others can read" "chmod 600" "ONBOARDING_SECRET_FILE=$TEST_DIR/open-secret" settings
+# The stub docker stops these checks after the first lines.
+expect refuses "a check before the secret arrives" "onboarding secret: not here yet" "ONBOARDING_SECRET_FILE=$TEST_DIR/none" check
+expect refuses "a check on DevNet without a secret" "the sponsor gives one" $'NETWORK=devnet\nONBOARDING_SECRET_FILE=' check
+expect refuses "a check with a secret file that others can read" "chmod 600" "ONBOARDING_SECRET_FILE=$TEST_DIR/open-secret" check
 expect refuses "a short guardian address" "GUARDIAN_ADDRESS" "GUARDIAN_ADDRESS=befa" settings
 expect refuses "a listen address on every interface" "GUARDIAND_LISTEN_IP" "GUARDIAND_LISTEN_IP=0.0.0.0" settings
 expect refuses "a public listen address" "private" "GUARDIAND_LISTEN_IP=8.8.8.8" settings
@@ -98,6 +102,10 @@ cp "$TEST_DIR/owner.der" "$TEST_DIR/new settings/owner key.der"
 good_key="$TEST_DIR/new settings/owner key.der"
 expect_setup "setup without answers" "no valid answer" 1 ""
 [[ ! -e "$TEST_DIR/new settings/guardian.conf" ]] || { echo "FAIL a stopped setup leaves a settings file"; failures=$((failures + 1)); }
+expect_setup "setup on DevNet asks for no secret" "DevNet needs no onboarding secret" 0 \
+  "guardian-1\ndevnet\n$good_key\n0xbefa429d57cd18b7f8a4d91a2da9ab4af05d0fbe\n"
+grep -qx "ONBOARDING_SECRET_FILE=''" "$TEST_DIR/new settings/guardian.conf" || { echo "FAIL setup on DevNet names a secret file"; failures=$((failures + 1)); }
+rm "$TEST_DIR/new settings/guardian.conf"
 expect_setup "setup that asks again after wrong answers" "Wrote" 0 \
   "Guardian 1\nguardian-1\nmoonnet\ntestnet\n$TEST_DIR/none\n$good_key\nbefa\n0xbefa429d57cd18b7f8a4d91a2da9ab4af05d0fbe\none-time-secret\n"
 sed -i.bak 's/^CONTACT=.*/CONTACT=kept/' "$TEST_DIR/new settings/guardian.conf"

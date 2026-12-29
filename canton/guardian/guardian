@@ -138,6 +138,7 @@ run_setup() {
   if [[ -e "$conf" ]]; then
     load_settings
     echo "$conf exists. To change another setting, edit that file."
+    [[ -n "$ONBOARDING_SECRET_FILE" ]] || { echo "Nothing changed."; return; }
     ask_onboarding_secret "New onboarding secret."
     if [[ -s "$ONBOARDING_SECRET_FILE" && -n "$secret" ]]; then echo "Saved the new onboarding secret."; else echo "Nothing changed."; fi
     return
@@ -148,7 +149,12 @@ run_setup() {
   ask OWNER_PUBLIC_KEY_FILE check_owner_public_key "3/5 Path of your owner public key, for example ~/owner.der:"
   OWNER_PUBLIC_KEY_FILE="$(cd "$(dirname "$OWNER_PUBLIC_KEY_FILE")" && pwd)/$(basename "$OWNER_PUBLIC_KEY_FILE")"
   ask GUARDIAN_ADDRESS check_guardian_address "4/5 Your guardian address (0x and 40 characters):"
-  ask_onboarding_secret "5/5 Onboarding secret."
+  if [[ "$NETWORK" == devnet ]]; then
+    ONBOARDING_SECRET_FILE=""
+    echo "5/5 DevNet needs no onboarding secret from you."
+  else
+    ask_onboarding_secret "5/5 Onboarding secret."
+  fi
   while IFS= read -r line; do
     case "$line" in
       NAME=* | NETWORK=* | OWNER_PUBLIC_KEY_FILE=* | GUARDIAN_ADDRESS=* | ONBOARDING_SECRET_FILE=*)
@@ -161,7 +167,7 @@ run_setup() {
   mv "$conf.new" "$conf"
   echo
   echo "Wrote $conf"
-  [[ -n "$secret" ]] || echo "When you get the onboarding secret, run ./guardian setup again."
+  [[ -n "$secret" || -z "$ONBOARDING_SECRET_FILE" ]] || echo "When you get the onboarding secret, run ./guardian setup again."
   echo "Next: ./guardian check"
 }
 
@@ -655,11 +661,23 @@ run_restore() {
   print_next_step
 }
 
+# show_onboarding_secret: a guardian runs `check` before the secret arrives, so a missing secret is not a problem yet.
+show_onboarding_secret() {
+  if [[ "$NETWORK" == devnet && -z "$ONBOARDING_SECRET_FILE" ]]; then
+    echo "         onboarding secret: the sponsor gives one during ./guardian up"
+  elif [[ -f "$ONBOARDING_SECRET_FILE" ]]; then
+    check_onboarding_secret_file
+    report ok "onboarding secret"
+  else
+    echo "         onboarding secret: not here yet. Run ./guardian setup to save it before ./guardian up."
+  fi
+}
+
 run_check() {
   local problems=0 cpus memory_gb disk_gb scans reachable=0 total=0 url network_version
   report() { if [[ "$1" == ok ]]; then echo "ok       $2"; else echo "PROBLEM  $2"; problems=$((problems + 1)); fi; }
   at_least() { if (($2 >= $3)); then report ok "$1: $2"; else report problem "$1: $2, needs $3"; fi; }
-  is_onboarded || check_onboarding_secret_file
+  is_onboarded || show_onboarding_secret
   report ok "settings of $NAME on $NETWORK"
   cpus="$(docker info --format '{{.NCPU}}')" memory_gb="$(($(docker info --format '{{.MemTotal}}') / 1000000000))"
   disk_gb="$(df -Pk "$(dirname "$STATE_DIR")" | awk 'NR == 2 {print int($4 / 1000000)}')"
@@ -669,7 +687,7 @@ run_check() {
   if [[ "$NETWORK" != local ]]; then
     echo "         outbound IP address: $(curl -fsS -m 10 https://checkip.amazonaws.com || echo unknown). Wormhole Labs must have it."
   fi
-  if scans="$(curl -fsS -m 10 "$SCAN_URL_FROM_HOST/api/scan/v0/scans" | jq -r '.scans[].scans[].publicUrl')"; then
+  if scans="$(curl -fsS -m 10 "$SCAN_URL_FROM_HOST/api/scan/v0/scans" 2> /dev/null | jq -r '.scans[].scans[].publicUrl')"; then
     for url in $scans; do
       total=$((total + 1))
       [[ "$NETWORK" != local ]] || url="$SCAN_URL_FROM_HOST"
@@ -684,7 +702,9 @@ run_check() {
   fi
   # A new node starts on the minor version of the network. The date of a network upgrade can move after a release.
   network_version="$(curl -fsS -m 10 "$SCAN_URL_FROM_HOST/api/scan/version" 2> /dev/null | jq -er .version)" || network_version=unknown
-  if [[ "${network_version%.*}" == "${SPLICE_VERSION%.*}" ]]; then
+  if [[ "$network_version" == unknown ]]; then
+    echo "         network version: unknown until the network operators answer"
+  elif [[ "${network_version%.*}" == "${SPLICE_VERSION%.*}" ]]; then
     report ok "Splice $SPLICE_VERSION, and the network runs $network_version"
   else
     report problem "this release installs Splice $SPLICE_VERSION, but the network runs $network_version. Ask Wormhole Labs for the correct release."

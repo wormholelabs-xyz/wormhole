@@ -64,7 +64,8 @@ hex.
 
    The guardian address is the address of your key in the Wormhole guardian set. If the secret arrives later, run
    `./guardian setup` again. Then it asks only for the secret.
-4. Run `./guardian check`. Fix each line that starts with `PROBLEM`.
+4. Run `./guardian check`. Fix each line that starts with `PROBLEM`. You can run it before the secret arrives, for
+   example to see if the approval of your IP address is active.
 5. Run `./guardian up`. The first start can take 30 minutes. You can run this command again at any time.
 6. Send the file `guardian-info.json` to Wormhole Labs. The command prints its path. The file holds no secret.
 
