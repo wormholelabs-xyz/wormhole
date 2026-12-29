@@ -77,6 +77,42 @@ expect refuses "a verify step before up" "./guardian up" "" verify
 expect refuses "a restore of a missing file" "is not a file" "" restore "$TEST_DIR/none"
 expect refuses "a verify step without the used secret file" "./guardian up" "ONBOARDING_SECRET_FILE=$TEST_DIR/none" verify
 
+# An installed node behind stubs. curl answers from $NODE_ANSWERS by the last part of the URL. A missing answer is an HTTP error.
+NODE_ANSWERS="$TEST_DIR/answers"
+mkdir -p "$TEST_DIR/node-bin" "$NODE_ANSWERS" "$TEST_DIR/state"
+printf '#!/bin/sh\nexit 0\n' > "$TEST_DIR/node-bin/docker"
+cat > "$TEST_DIR/node-bin/curl" <<'STUB'
+#!/usr/bin/env bash
+for argument in "$@"; do case "$argument" in http://*) answer="$NODE_ANSWERS/${argument##*/}" ;; esac; done
+[[ -f "$answer" ]] || { echo "curl: (22) The requested URL returned error: 403" >&2; exit 22; }
+cat "$answer"
+STUB
+chmod +x "$TEST_DIR"/node-bin/*
+export NODE_ANSWERS
+echo '{}' > "$TEST_DIR/state/identities.json"
+
+# expect_status <passes|refuses> <description> <expected text> <connected-synchronizers answer> <balance answer, or empty for HTTP 403>
+expect_status() {
+  local expected_result="$1" description="$2" expected_text="$3" synchronizers="$4" balance="$5"
+  echo ok > "$NODE_ANSWERS/readyz"
+  echo '{"access_token":"token"}' > "$NODE_ANSWERS/token"
+  echo '{"party_id":"guardian-1::1220"}' > "$NODE_ANSWERS/validator-user"
+  echo "$synchronizers" > "$NODE_ANSWERS/connected-synchronizers"
+  rm -f "$NODE_ANSWERS/balance"
+  [[ -z "$balance" ]] || echo "$balance" > "$NODE_ANSWERS/balance"
+  PATH="$TEST_DIR/node-bin:$PATH" expect "$expected_result" "$description" "$expected_text" "" status
+}
+connected='{"connectedSynchronizers":[{"synchronizerAlias":"global","synchronizerId":"global-domain::1220"}]}'
+balance='{"effective_unlocked_qty":"5.0"}'
+expect_status passes  "status of a healthy node" "network: connected" "$connected" "$balance"
+expect_status passes  "status shows the balance" "Canton Coin balance: 5.0" "$connected" "$balance"
+expect_status refuses "status without a network connection" "no connection to the Canton network" '{"connectedSynchronizers":[]}' "$balance"
+expect_status refuses "status with only another network" "no connection to the Canton network" '{"connectedSynchronizers":[{"synchronizerAlias":"other"}]}' "$balance"
+expect_status refuses "status with a refused validator login" "cannot read the wallet" "$connected" ""
+expect_status refuses "status with an answer that has no balance" "cannot read the wallet" "$connected" '{}'
+expect_status refuses "status shows the next step of a node with a problem" "Next: " '{"connectedSynchronizers":[]}' ""
+rm -rf "$TEST_DIR/state"
+
 # A node that ran a newer Splice version. Its databases are changed already.
 mkdir -p "$TEST_DIR/state" && echo '{}' > "$TEST_DIR/state/identities.json" && echo 9.0.0 > "$TEST_DIR/state/splice-version"
 expect refuses "an older Splice version" "older than" "" up

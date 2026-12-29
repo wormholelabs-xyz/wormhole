@@ -145,7 +145,7 @@ run `./guardian up` and `./guardian verify`. Allow only `guardiand` to connect t
 | Install a new version | Get the new release. Then run `./guardian up`. |
 | Stop the node | `./guardian stop` |
 
-`status` fails when the node is not ready, so your monitoring can run it. After a restart of the server, the node starts
+`status` fails when the node is not ready, has no connection to the Canton network, or when the validator app cannot read its wallet, for example after a login problem. The health in `docker ps` does not show the last two problems. Run `status` from your monitoring. It can fail for a short time while the node starts, so send an alert only after some failures in sequence. After a restart of the server, the node starts
 again without a command. That takes about 3 minutes. Do not leave the node off for more than 30 days. After that time it cannot join again from its own data. `up` makes a backup before it changes the version.
 
 ## Move to a new server
