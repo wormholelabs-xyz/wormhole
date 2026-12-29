@@ -103,6 +103,8 @@ Do not run the party setup, the vetting or the genesis in a synchronizer upgrade
 Before step 10 the coordinator also runs `genesis_coordinator.sh offer` and `genesis_coordinator.sh rights`.
 The files of your steps are in `WORK_DIR`. A step does not overwrite a file of an earlier run: move the old file away.
 
+For a package upgrade (runbook 6.7), use `./vet_packages.sh vet-upgrade <dar>...`: it vets the new packages beside the old ones.
+
 The guardians do not need to act at the same time or in an order. Steps 1, 3, 4, 6 to 9, 11, 12 and 14 to 16 are each
 guardian's own, and the coordinator goes on when the files it needs have arrived. The only clock is the execution
 time of the genesis request (step 12).
