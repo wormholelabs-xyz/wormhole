@@ -49,7 +49,7 @@ if [[ "$public_key_prefix_hex" == "$ML_DSA_65_SPKI_PREFIX_HEX" ]]; then
 else
   fail "the SPKI starts with $public_key_prefix_hex, expected $ML_DSA_65_SPKI_PREFIX_HEX"
 fi
-if [[ "$(stat -f %Lp "$work_dir/owner.key" 2> /dev/null || stat -c %a "$work_dir/owner.key")" == 600 ]]; then
+if [[ "$(stat -c %a "$work_dir/owner.key" 2> /dev/null || stat -f %Lp "$work_dir/owner.key")" == 600 ]]; then
   pass "the private key file has mode 0600"
 else
   fail "the private key file does not have mode 0600"
