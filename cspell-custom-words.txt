@@ -86,6 +86,7 @@ forgeable
 FQTs
 frontends
 funder
+genpkey
 gofmt
 gogoproto
 goimports
@@ -177,6 +178,7 @@ OP_EQUALVERIFY
 optimisation
 optin
 Optin
+outform
 overlength
 P2WPKH
 parachain
@@ -184,6 +186,7 @@ pdas
 permissioned
 permissionless
 permissionlessly
+pkey
 Polkachu
 Polkadot
 Positionals
@@ -203,6 +206,7 @@ psql
 pubkey
 pubkeys
 publicrpc
+pubout
 pushbytes
 pushint
 pytest
