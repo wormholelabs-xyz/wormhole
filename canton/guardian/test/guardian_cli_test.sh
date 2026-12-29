@@ -131,5 +131,136 @@ if grep -qF guardian.conf.example <<<"$(GUARDIAN_CONF="$TEST_DIR/none" "$GUARDIA
 else
   echo "FAIL missing settings file"; failures=$((failures + 1))
 fi
+# --- A node and a network of stub programs. STUB_* set what they answer.
+mkdir "$TEST_DIR/node-bin"
+cat > "$TEST_DIR/node-bin/docker" <<'STUB'
+#!/bin/bash
+case "$*" in
+  *DockerRootDir*) echo /docker-data ;;
+  *NCPU*) echo 8 ;;
+  *MemTotal*) echo 34000000000 ;;
+  *"volume ls"*) ;;
+  *pg_dump*) echo dump ;;
+esac
+STUB
+cat > "$TEST_DIR/node-bin/df" <<'STUB'
+#!/bin/bash
+kilobytes=500000000
+[[ "$*" != */docker-data* ]] || kilobytes="${STUB_DOCKER_DISK:-500000000}"
+printf 'Filesystem\nstub 1 1 %s 1%% /\n' "$kilobytes"
+STUB
+cat > "$TEST_DIR/node-bin/curl" <<'STUB'
+#!/bin/bash
+# Network operators sv0 to sv13. The first STUB_SCANS and STUB_SEQUENCERS answer. The others refuse as Envoy does: a gRPC
+# refusal has the HTTP status 200 and no body.
+echo "$*" >> "$STUB_CALLS"
+number() { [[ "$*" =~ (scan|sequencer)-([0-9]+)\.invalid ]] && echo "${BASH_REMATCH[2]}"; }
+case "$*" in
+  *grant_type*) cat > /dev/null; echo '{"access_token":"stub.access.token"}' ;;
+  */api/scan/v0/scans*) jq -n '{scans: [{scans: [range(14) | {publicUrl: "https://scan-\(.).invalid"}]}]}' ;;
+  */api/scan/v0/dso-sequencers*) jq -n '{domainSequencers: [{sequencers: [range(14) | {url: "https://sequencer-\(.).invalid"}, {url: ""}]}]}' ;;
+  *Health/Check*) cat > /dev/null; if (($(number "$*") < ${STUB_SEQUENCERS:-14})); then echo 7; else echo 0; fi ;;
+  *scan-*.invalid*) (($(number "$*") < ${STUB_SCANS:-14})) || exit 22 ;;
+  */api/scan/version*) printf '{"version": "%s"}\n' "${STUB_VERSION:-0.10.6}" ;;
+  *traffic-status*) echo '{"traffic_status": {"actual": {"total_consumed": 400, "total_limit": 1000}, "target": {"total_purchased": 1000}}}' ;;
+  */participant-id*) cat > /dev/null; echo '{"participantId": "guardian-1::1220ab"}' ;;
+  */connected-synchronizers*) cat > /dev/null; echo '{"connectedSynchronizers": [{"synchronizerAlias": "global", "synchronizerId": "global-domain::1220cd"}]}' ;;
+  */validator-user*) cat > /dev/null; echo '{"party_id": "guardian-1::1220ab"}' ;;
+  */wallet/balance*) cat > /dev/null; echo '{"effective_unlocked_qty": "12.5"}' ;;
+esac
+STUB
+chmod +x "$TEST_DIR/node-bin/"*
+export STUB_CALLS="$TEST_DIR/calls"
+: > "$STUB_CALLS"
+export PATH="$TEST_DIR/node-bin:$PATH"
+
+expect passes  "a check of a good server" "Next: ./guardian up" "" check
+STUB_SCANS=5 STUB_SEQUENCERS=5 expect passes "five of 14 operators" "sequencers that answer: 5 of 14" "" check
+STUB_SCANS=4 expect refuses "four of 14 scans" "PROBLEM  network operators that answer: 4 of 14" "" check
+STUB_SEQUENCERS=4 expect refuses "four of 14 sequencers" "PROBLEM  sequencers that answer: 4 of 14" "" check
+STUB_VERSION=0.10.1 expect refuses "a check of a network without ML-DSA-65" "need 0.10.6 or later" "" check
+STUB_VERSION=0.10.10 expect passes "a later patch version of the network" "the network runs 0.10.10" "" check
+STUB_VERSION=0.11.0 expect refuses "a check of a network with another minor version" "but the network runs 0.11.0" "" check
+STUB_DOCKER_DISK=20000000 expect refuses "a small disk for the databases" "databases in GB: 20" "" check
+STUB_VERSION=0.10.1 expect refuses "an installation on a network without ML-DSA-65" "need 0.10.6 or later" "" up
+[[ ! -e "$TEST_DIR/state" ]] || { echo "FAIL a refused installation makes files"; failures=$((failures + 1)); }
+expect refuses "a short pruning retention" "PRUNING_RETENTION_DAYS" "PRUNING_RETENTION_DAYS=29" settings
+expect refuses "a traffic setting that is not a number" "TRAFFIC_TOPUP" "TRAFFIC_TOPUP_BYTES_PER_SECOND=1.5" settings
+expect refuses "new packages before the installation" "./guardian up" "" vet
+
+# The functions below run in the command itself, after its settings. The last part of the script starts the command.
+sed '/^# -* main$/,$d' "$GUARDIAN_COMMAND" > "$TEST_DIR/functions.sh"
+# in_guardian <code>: runs the code with the functions and the settings of the command.
+in_guardian() {
+  write_valid_settings
+  GUARDIAN_CONF="$TEST_DIR/guardian.conf" bash -c 'source "$1"; GUARDIAN_DIR="$2"; NODE_DIR="$2/node"; load_settings; check_settings; eval "$3"' \
+    test "$TEST_DIR/functions.sh" "$(dirname "$GUARDIAN_COMMAND")" "$1" 2>&1
+}
+sed -i.bak -e '/^GUARDIAN_DIR=/d' -e '/^readonly GUARDIAN_DIR$/d' -e '/^readonly NODE_DIR=/d' "$TEST_DIR/functions.sh"
+# passes <description> <command...>
+passes() { if "${@:2}"; then echo "PASS $1"; else echo "FAIL $1"; failures=$((failures + 1)); fi; }
+
+in_guardian make_state
+echo '{"id":"PAR::guardian-1::1220ab","keys":[1]}' > "$TEST_DIR/state/identities.json"
+mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+passes "the containers can read the database script" test "$(mode_of "$TEST_DIR/state/node/create-databases.sh")" = 755
+passes "the containers can read the gateway settings" test "$(mode_of "$TEST_DIR/state/node/gateway.conf")" = 644
+passes "other users cannot read the private files" test "$(mode_of "$TEST_DIR/state")" = 700
+
+touch "$TEST_DIR/before-status"
+sleep 1
+expect passes "status" "purchased traffic: 600 bytes left" "" status
+expect passes "status shows that the node buys no traffic" "traffic purchases: off" "" status
+passes "status writes no file" test -z "$(find "$TEST_DIR/state" -newer "$TEST_DIR/before-status")"
+passes "no secret and no token in the arguments of curl" test -z "$(grep -F -e stub.access.token -f "$TEST_DIR/state/secrets/validator-client-secret" "$STUB_CALLS")"
+
+# status beside backup: each backup must pass.
+write_valid_settings
+export GUARDIAN_CONF="$TEST_DIR/guardian.conf"
+(while [[ ! -e "$TEST_DIR/backups-done" ]]; do "$GUARDIAN_COMMAND" status > /dev/null 2>&1; done) &
+failed_backups=0
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do "$GUARDIAN_COMMAND" backup > /dev/null 2>&1 || failed_backups=$((failed_backups + 1)); done
+touch "$TEST_DIR/backups-done"
+wait
+unset GUARDIAN_CONF
+passes "15 backups while status runs" test "$failed_backups" = 0
+
+# A new certificate gives the gateway a new container.
+passes "a new certificate changes the gateway" test "$(in_guardian 'load_state; echo "$GATEWAY_SHA256"')" != \
+  "$(in_guardian 'rm "$STATE_DIR/tls/tls.crt"; make_state; echo "$GATEWAY_SHA256"')"
+
+# guardian-info.json follows the owner key.
+stub_info='run_quietly() { echo "{\"ownerPublicKey\": \"new\"}" > "$WORK_DIR/guardian-info.json"; }; '
+info="$TEST_DIR/state/work/guardian-info.json"
+echo '{"ownerPublicKey": "old"}' > "$info"
+touch "$TEST_DIR/state/party-setup.done"
+passes "another owner key after the party setup gives a warning" grep -q WARNING <<<"$(in_guardian "$stub_info update_guardian_info")"
+passes "and keeps guardian-info.json" grep -q old "$info"
+rm "$TEST_DIR/state/party-setup.done"
+passes "another owner key before the party setup" grep -q "Send the new guardian-info.json" <<<"$(in_guardian "$stub_info update_guardian_info")"
+passes "and writes guardian-info.json again" grep -q new "$info"
+printf '{"ownerPublicKey": "%s"}\n' "$(od -An -v -tx1 < "$TEST_DIR/owner.der" | tr -d ' \n')" > "$info"
+passes "the same owner key changes nothing" test -z "$(in_guardian "$stub_info update_guardian_info")"
+
+# A read-only owner key file. The second run copies onto the first copy.
+printf '#!/bin/sh\ntrue\n' > "$TEST_DIR/true.sh" && chmod +x "$TEST_DIR/true.sh"
+chmod 400 "$TEST_DIR/owner.der"
+passes "a read-only owner key file" in_guardian 'GUARDIAN_DIR="$(dirname "$GUARDIAN_CONF")"; run_ceremony_script true.sh && run_ceremony_script true.sh'
+chmod 600 "$TEST_DIR/owner.der"
+
+# A new party setup request makes the parties of the earlier one invalid.
+echo '{"plan": 1}' > "$TEST_DIR/state/work/party-setup-request.json"
+echo '{}' > "$TEST_DIR/state/work/parties.json"
+echo '{"plan": 2}' > "$TEST_DIR/new-request.json"
+digest="$(printf 'a%.0s' {1..64})"
+stub_review='run_ceremony_script() { echo "[]" > "$WORK_DIR/party-setup-hashes.json"; echo "plan digest '"$digest"'"; }; run_quietly() { :; }; collect_signatures() { echo signatures; }; '
+in_guardian "$stub_review run_sign '$TEST_DIR/new-request.json' --digest $digest" > "$TEST_DIR/sign.log" || cat "$TEST_DIR/sign.log"
+passes "a new party setup request removes the old parties" test ! -e "$TEST_DIR/state/work/parties.json"
+passes "and becomes the request" grep -q 2 "$TEST_DIR/state/work/party-setup-request.json"
+expect refuses "new packages before genesis" "genesis is not complete" "" vet
+
+# The packages of an upgrade, against a stub ledger.
+bash "$(dirname "$GUARDIAN_COMMAND")/test/vet_upgrade_test.sh" || failures=$((failures + 1))
+
 [[ "$failures" -eq 0 ]] || { echo "$failures failed"; exit 1; }
 echo "all passed"

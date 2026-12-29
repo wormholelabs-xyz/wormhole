@@ -28,3 +28,10 @@ STATE_DIR="$HOME/wormhole-canton"
 BACKUP_DIR="$HOME/wormhole-canton-backups"
 # A contact address for the operators of the Canton network.
 CONTACT=
+
+# How much network traffic the node buys, in bytes per second, with the Canton Coin of its wallet. 0 buys nothing. Then the
+# node has only the free allowance, 400000 bytes in 20 minutes. Above that it stops confirming. Wormhole Labs gives the value.
+TRAFFIC_TOPUP_BYTES_PER_SECOND=0
+
+# How many days of history the node keeps, 30 or more. guardiand can observe an old message again only in this time.
+PRUNING_RETENTION_DAYS=90

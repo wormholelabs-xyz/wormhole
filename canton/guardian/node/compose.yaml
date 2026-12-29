@@ -23,7 +23,7 @@ services:
     command: [postgres, -c, max_connections=1000]
     volumes:
       - database:/var/lib/postgresql
-      - ${NODE_DIR}/create-databases.sh:/docker-entrypoint-initdb.d/create-databases.sh:ro
+      - ${STATE_DIR}/node/create-databases.sh:/docker-entrypoint-initdb.d/create-databases.sh:ro
     healthcheck:
       # The TCP address: during the first start the server listens only on its socket.
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, cnadmin, -d, validator]
@@ -142,6 +142,12 @@ services:
       ADDITIONAL_CONFIG_BFT_SCAN: |
         canton.validator-apps.validator_backend.scan-client.type = "bft"
         canton.validator-apps.validator_backend.scan-client.seed-urls = [ "${SCAN_URL}" ]
+      ADDITIONAL_CONFIG_PARTICIPANT_PRUNING: |
+        canton.validator-apps.validator_backend.participant-pruning-schedule {
+          cron = "0 0/10 * * * ?"
+          max-duration = 5m
+          retention = ${PRUNING_RETENTION_DAYS}d
+        }
       ADDITIONAL_CONFIG_TOPUPS: |
         canton.validator-apps.validator_backend.domains.global.buy-extra-traffic.target-throughput = ${TRAFFIC_TOPUP_BYTES_PER_SECOND}
         canton.validator-apps.validator_backend.domains.global.buy-extra-traffic.min-topup-interval = 1h
@@ -152,9 +158,11 @@ services:
     <<: *defaults
     image: docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
     mem_limit: 128m
+    environment:
+      GATEWAY_SHA256: ${GATEWAY_SHA256}
     ports:
       - ${GUARDIAND_LISTEN_IP}:${GATEWAY_LEDGER_PORT}:5001
       - ${GUARDIAND_LISTEN_IP}:${GATEWAY_LOGIN_PORT}:8443
     volumes:
-      - ${NODE_DIR}/gateway.conf:/etc/nginx/nginx.conf:ro
+      - ${STATE_DIR}/node/gateway.conf:/etc/nginx/nginx.conf:ro
       - ${STATE_DIR}/tls:/tls:ro

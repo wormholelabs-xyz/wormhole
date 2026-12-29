@@ -150,7 +150,7 @@ for url in $(curl -fsS -m 5 --connect-timeout 5 https://scan.sv-1.global.canton.
 done)
 ```
 
-A version number or `"status": "SERVING"` means that SV has allowlisted you. A timeout means it has not yet. The node needs at least two thirds of the SVs to be reachable.
+A version number or `"status": "SERVING"` means that SV has allowlisted you. A timeout means it has not yet. The node needs more than one third of the SVs to be reachable, in each of the two lists.
 
 ### 4. OIDC provider
 
