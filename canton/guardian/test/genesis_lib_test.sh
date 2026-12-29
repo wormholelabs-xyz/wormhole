@@ -106,6 +106,11 @@ readonly MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES=(
   "timestamp 1|.messageFeeGovernanceTimestampSeconds = \"1\"|1|messageFeeGovernanceTimestampSeconds is \"1\", expected null"
   "timestamp 0|.messageFeeGovernanceTimestampSeconds = \"0\"|1|messageFeeGovernanceTimestampSeconds is \"0\", expected null"
   "unknown key|.unknownParameter = \"1\"|1|the parameters have the keys"
+  "instrument id with a space|.feeInstrument.id = \"Amulet wrote \"|1|feeInstrument"
+  "instrument id with a line end|.feeInstrument.id = \"Amulet\\nfees\"|1|feeInstrument"
+  "instrument id with a final line end|.feeInstrument.id = \"Amulet\\n\"|1|feeInstrument"
+  "instrument id empty|.feeInstrument.id = \"\"|1|feeInstrument"
+  "instrument id not text|.feeInstrument.id = 1|1|feeInstrument"
 )
 for timestamp_case in "${MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]}"; do
   IFS='|' read -r case_name parameter_update expected_status stderr_fragment <<<"$timestamp_case"

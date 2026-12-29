@@ -4,6 +4,8 @@ This guide is for Wormhole guardian operators. It lists everything you need to r
 
 This guide uses the public Canton docs and the Wormhole `integration/canton` branch as of 2026-11-30. On that date DevNet ran Splice 0.10.3, TestNet 0.10.2 and MainNet 0.10.1. The guardian owner keys are ML-DSA-65, which needs Canton 3.7.7 (Splice 0.10.6) or later on your participant and on the global synchronizer. Check the linked Canton pages for the current version before you deploy. Items marked **TBD** are not set yet. Wormhole Labs owns them, and [Open items](#open-items) lists them.
 
+**The short path.** To run the node on one Linux server with Docker, follow [`guardian/RUNBOOK.md`](guardian/RUNBOOK.md). Its six commands do steps 4 to 11 of this guide and write the `guardiand` settings of step 12. Use this guide for a Kubernetes deployment, for a cloud KMS and for the reasons behind each step.
+
 This guide gets you from nothing to a running node and watcher. The procedures you follow afterwards (package upgrades, key rotation, adding a guardian, fee withdrawals) are in the guardian operations runbook, [`docs/canton_guardian_operations.md`](../docs/canton_guardian_operations.md). Section numbers in this guide that start with "runbook" refer to it.
 
 ## What you will run
@@ -34,7 +36,7 @@ The bridge contracts have no operator: none of them is signed, controlled or obs
 
 | Stage | Setup steps | Who acts | Typical wait |
 |---|---|---|---|
-| Validator application approved by the Canton Foundation Tokenomics Committee | 1 | Guardian | 2–4 weeks |
+| IntellectEU requests a validator allocation for the guardian | 1 | Wormhole Labs, IntellectEU | Issued on Mondays |
 | Provision a static egress IP and send it to Wormhole Labs | 2 | Guardian | — |
 | Super Validators (SVs) add the IP to their allowlists | 3 | SVs | 2–7 days |
 | Prepare the database, cluster, OIDC provider and config | 4–6 | Guardian | — |
@@ -49,7 +51,7 @@ You can go straight to MainNet; running on TestNet first is not required.
 
 The same steps apply to DevNet and TestNet, with three differences:
 
-- DevNet needs no committee approval.
+- DevNet needs no validator allocation.
 - On DevNet you can generate the onboarding secret yourself (it is then valid for 1 hour, not 48).
 - DevNet and TestNet are reset roughly every 3 months. A reset deletes the node and changes its identity, so you redeploy from step 5, take a new identities backup, and the guardians repeat steps 9 to 11.
 
@@ -65,7 +67,7 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 
 | Item | Source | Notes |
 |---|---|---|
-| Committee approval | [Canton Foundation application form](https://canton.foundation/apply-to-set-up-a-validator-node/) | Required for TestNet and MainNet. |
+| Validator allocation | IntellectEU, requested through Wormhole Labs | Required for MainNet. |
 | `SPONSOR_SV_URL` | IntellectEU, the sponsoring SV | URL of the sponsor's SV app, of the form `https://sv.sv-1.global.canton.network.<sponsor>`. It starts with `sv.`, not `scan.`. Wormhole Labs will share the exact URL. |
 | `ONBOARDING_SECRET` | IntellectEU, requested through Wormhole Labs | One-time use. Expires 48 hours after it is issued. |
 | `TRUSTED_SCAN_URL` | Canton Foundation | Seed URL for network discovery, for example `https://scan.sv-1.global.canton.network.sync.global`. |
@@ -106,9 +108,9 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 
 Canton reference for steps 1 to 8: [Kubernetes-based validator deployment](https://docs.canton.network/global-synchronizer/deployment/validator-kubernetes). That page still installs the bundled Postgres chart; follow this guide for the database instead.
 
-### 1. Application
+### 1. Validator allocation
 
-Each guardian submits its own application through the [Canton Foundation form](https://canton.foundation/apply-to-set-up-a-validator-node/). Committee approval is required before TestNet and MainNet. The form does not ask for your egress IP.
+You do not apply to the Canton Foundation. IntellectEU onboards the guardians and requests one allocation for each. The Foundation issues allocations on Mondays. Wormhole Labs tells you when yours is ready.
 
 ### 2. Static egress IP
 
@@ -232,6 +234,14 @@ In the participant values and the validator values:
 
 - Replace `OIDC_AUTHORITY_LEDGER_API_AUDIENCE` and `OIDC_AUTHORITY_URL`. Use the JWKS URL from step 4.
 - From Splice 0.11.0 only: replace `YOUR_NODE_IDENTIFIER`. The 0.10.x file has no such placeholder.
+- Make the participant sign with ML-DSA-65. Add this before the first start, because the root key of a participant cannot change later. Canton reference: [Using ML-DSA signing keys](https://docs.canton.network/global-synchronizer/production-operations/validator-security#using-ml-dsa-signing-keys).
+
+  ```yaml
+  additionalEnvVars:
+    - name: ADDITIONAL_CONFIG_USE_ML_DSA
+      value: canton.participants.participant.crypto.signing { algorithms.default = ml-dsa-65, keys.default = ml-dsa-65 }
+  ```
+
 - If you use an external KMS, add its configuration here before the first start. Canton reference: [Validator security](https://docs.canton.network/global-synchronizer/production-operations/validator-security).
 
 `standalone-participant-values.yaml`:
@@ -531,4 +541,4 @@ The rest can be settled while you deploy.
 | Which guardian runs the public disclosure services | One guardian |
 | How long participants must keep history for reobservation | Ongoing operations |
 | Alert thresholds for the traffic balance and the number of guardian nodes online | Ongoing operations |
-| Expected monthly cost of a node, and what to state in the committee application | Step 1 |
+| Expected monthly cost of a node | Step 1 |

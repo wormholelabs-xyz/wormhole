@@ -1,0 +1,160 @@
+# One Canton validator node for a guardian. Derived from the Docker Compose validator of the Splice release bundle
+# (docker-compose/validator), without its web pages. Compare the two for each new Splice release.
+# ./guardian sets every variable.
+x-defaults: &defaults
+  # Not `always`: a node that the guardian stopped must stay off after a reboot. Two copies of one node can lose data.
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: 100m, max-file: "5" }
+
+volumes:
+  database:
+  domain-upgrade-dump:
+
+services:
+  database:
+    <<: *defaults
+    image: docker.io/library/postgres:18.7-trixie@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+    environment:
+      POSTGRES_USER: cnadmin
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+      POSTGRES_INITDB_ARGS: --data-checksums
+    command: [postgres, -c, max_connections=1000]
+    volumes:
+      - database:/var/lib/postgresql
+      - ${NODE_DIR}/create-databases.sh:/docker-entrypoint-initdb.d/create-databases.sh:ro
+    healthcheck:
+      # The TCP address: during the first start the server listens only on its socket.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, cnadmin, -d, validator]
+      interval: 5s
+      retries: 60
+
+  keycloak:
+    <<: *defaults
+    image: quay.io/keycloak/keycloak:26.8.1@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332
+    # Each new container imports the realm again. There is no admin account.
+    command: [start, --import-realm, --db=dev-file, --http-enabled=true, --hostname=http://keycloak:8080]
+    mem_limit: 1g
+    environment:
+      REALM_SHA256: ${REALM_SHA256}
+    ports: ["127.0.0.1:${LOGIN_PORT}:8080"]
+    volumes: ["${STATE_DIR}/keycloak:/opt/keycloak/data/import:ro"]
+    healthcheck:
+      # The image has no curl.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf 'GET /realms/canton/protocol/openid-connect/certs HTTP/1.0\r\nHost: keycloak\r\n\r\n' >&3 &&
+          read -r status <&3 && [[ "$$status" == *" 200 "* ]]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  participant:
+    <<: *defaults
+    image: ${PARTICIPANT_IMAGE}
+    mem_limit: ${PARTICIPANT_MEMORY}
+    depends_on:
+      database: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    environment:
+      JAVA_TOOL_OPTIONS: -XX:+UseG1GC -XX:+UseStringDeduplication -XX:MaxRAMPercentage=75 -XX:-UseBASE64Intrinsics
+      LOG_LEVEL_STDOUT: INFO
+      LOG_LEVEL_CANTON: INFO
+      AUTH_JWKS_URL: http://keycloak:8080/realms/canton/protocol/openid-connect/certs
+      AUTH_TARGET_AUDIENCE: ${AUDIENCE}
+      CANTON_PARTICIPANT_ADMIN_USER_NAME: ${ADMIN_USER}
+      # From Splice 0.11.0 the participant names itself. Before, the validator app names it.
+      CANTON_PARTICIPANT_IDENTIFIER: ${NAME}
+      SPLICE_PARTICIPANT_ADMIN_API_JWKS_URL: http://keycloak:8080/realms/canton/protocol/openid-connect/certs
+      SPLICE_PARTICIPANT_ADMIN_API_TARGET_AUDIENCE: ${AUDIENCE}
+      SPLICE_PARTICIPANT_ADMIN_API_USER: ${ADMIN_USER}
+      CANTON_PARTICIPANT_POSTGRES_SERVER: database
+      CANTON_PARTICIPANT_POSTGRES_PORT: "5432"
+      CANTON_PARTICIPANT_POSTGRES_DB: participant
+      CANTON_PARTICIPANT_POSTGRES_SCHEMA: participant
+      CANTON_PARTICIPANT_POSTGRES_USER: cnadmin
+      CANTON_PARTICIPANT_POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+      # Applies to the keys that the participant makes at its first start. Its root key cannot change later.
+      ADDITIONAL_CONFIG_USE_ML_DSA: canton.participants.participant.crypto.signing { algorithms.default = ml-dsa-65, keys.default = ml-dsa-65 }
+      ADDITIONAL_CONFIG_KEY_DOWNLOAD: canton.parameters.enable-key-download = ${KEY_DOWNLOAD}
+    ports:
+      - 127.0.0.1:${JSON_API_PORT}:7575
+
+  prepare-volume:
+    image: docker.io/library/postgres:18.7-trixie@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+    entrypoint: [chown, -R, "1001:1001", /domain-upgrade-dump]
+    volumes: ["domain-upgrade-dump:/domain-upgrade-dump"]
+
+  validator:
+    <<: *defaults
+    image: ${VALIDATOR_IMAGE}
+    mem_limit: ${VALIDATOR_MEMORY}
+    depends_on:
+      prepare-volume: { condition: service_completed_successfully }
+      database: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    environment:
+      JAVA_TOOL_OPTIONS: -XX:+UseG1GC -XX:+UseStringDeduplication -XX:MaxRAMPercentage=75 -XX:-UseBASE64Intrinsics
+      LOG_LEVEL_STDOUT: INFO
+      LOG_LEVEL_CANTON: INFO
+      SPLICE_APP_VALIDATOR_LEDGER_API_AUTH_URL: http://keycloak:8080/realms/canton/.well-known/openid-configuration
+      SPLICE_APP_VALIDATOR_LEDGER_API_AUTH_CLIENT_ID: validator
+      SPLICE_APP_VALIDATOR_LEDGER_API_AUTH_CLIENT_SECRET: ${VALIDATOR_CLIENT_SECRET}
+      SPLICE_APP_VALIDATOR_LEDGER_API_AUTH_AUDIENCE: ${AUDIENCE}
+      SPLICE_APP_VALIDATOR_LEDGER_API_AUTH_SCOPE: ""
+      SPLICE_APP_VALIDATOR_LEDGER_API_AUTH_USER_NAME: ${ADMIN_USER}
+      SPLICE_APP_VALIDATOR_PARTICIPANT_ADMIN_API_AUTH_URL: http://keycloak:8080/realms/canton/.well-known/openid-configuration
+      SPLICE_APP_VALIDATOR_PARTICIPANT_ADMIN_API_AUTH_CLIENT_ID: validator
+      SPLICE_APP_VALIDATOR_PARTICIPANT_ADMIN_API_AUTH_CLIENT_SECRET: ${VALIDATOR_CLIENT_SECRET}
+      SPLICE_APP_VALIDATOR_PARTICIPANT_ADMIN_API_AUTH_AUDIENCE: ${AUDIENCE}
+      SPLICE_APP_VALIDATOR_WALLET_USER_NAME: ${ADMIN_USER}
+      SPLICE_APP_VALIDATOR_AUTH_AUDIENCE: ${AUDIENCE}
+      SPLICE_APP_VALIDATOR_AUTH_JWKS_URL: http://keycloak:8080/realms/canton/protocol/openid-connect/certs
+      SPLICE_APP_VALIDATOR_PARTICIPANT_ADDRESS: participant
+      SPLICE_APP_VALIDATOR_PARTICIPANT_IDENTIFIER: ${NAME}
+      SPLICE_APP_VALIDATOR_PARTY_HINT: ${NAME}
+      SPLICE_APP_VALIDATOR_SV_SPONSOR_ADDRESS: ${SPONSOR_URL}
+      SPLICE_APP_VALIDATOR_ONBOARDING_SECRET: ${ONBOARDING_SECRET}
+      SPLICE_APP_VALIDATOR_SCAN_ADDRESS: ${SCAN_URL}
+      SPLICE_APP_CONTACT_POINT: ${CONTACT}
+      ADDITIONAL_CONFIG_PERSISTENCE: |
+        canton.validator-apps.validator_backend.storage {
+          type = postgres
+          config {
+            dataSourceClass = "org.postgresql.ds.PGSimpleDataSource"
+            properties = {
+              databaseName = validator
+              currentSchema = validator
+              serverName = database
+              portNumber = 5432
+              user = cnadmin
+              password = "${DATABASE_PASSWORD}"
+              tcpKeepAlive = true
+            }
+          }
+        }
+      ADDITIONAL_CONFIG_APP_INSTANCES: canton.validator-apps.validator_backend.app-instances={}
+      ADDITIONAL_CONFIG_BFT_SCAN: |
+        canton.validator-apps.validator_backend.scan-client.type = "bft"
+        canton.validator-apps.validator_backend.scan-client.seed-urls = [ "${SCAN_URL}" ]
+      ADDITIONAL_CONFIG_TOPUPS: |
+        canton.validator-apps.validator_backend.domains.global.buy-extra-traffic.target-throughput = ${TRAFFIC_TOPUP_BYTES_PER_SECOND}
+        canton.validator-apps.validator_backend.domains.global.buy-extra-traffic.min-topup-interval = 1h
+    ports: ["127.0.0.1:${VALIDATOR_API_PORT}:5003"]
+    volumes: ["domain-upgrade-dump:/domain-upgrade-dump"]
+
+  gateway:
+    <<: *defaults
+    image: docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    mem_limit: 128m
+    ports:
+      - ${GUARDIAND_LISTEN_IP}:${GATEWAY_LEDGER_PORT}:5001
+      - ${GUARDIAND_LISTEN_IP}:${GATEWAY_LOGIN_PORT}:8443
+    volumes:
+      - ${NODE_DIR}/gateway.conf:/etc/nginx/nginx.conf:ro
+      - ${STATE_DIR}/tls:/tls:ro

@@ -1,0 +1,739 @@
+#!/usr/bin/env bash
+# Runs the Canton node of a Wormhole guardian on one Linux server with Docker.
+#
+#   ./guardian setup                  Asks five questions and writes the settings file. Run it again for a new secret.
+#   ./guardian check                  Checks this server, your settings and the network access.
+#   ./guardian up                     Installs, starts or updates the node. Safe to run again.
+#   ./guardian sign <request.json>    Reviews a ceremony request, compares its digest and signs it.
+#   ./guardian verify                 Checks the result of the last ceremony and prepares the next step.
+#   ./guardian backup                 Writes a backup. Run it every 4 hours.
+#
+#   ./guardian status                 Health, balance and progress.
+#   ./guardian logs [service]         The last log lines: validator, participant, keycloak, database or gateway.
+#   ./guardian stop                   Stops the node. `up` starts it again.
+#   ./guardian restore <backup.tar>   Rebuilds the node on a new server.
+#   ./guardian settings               Checks only the settings file.
+#
+# Settings: guardian.conf beside this file, or the file in GUARDIAN_CONF.
+set -euo pipefail
+umask 077
+
+GUARDIAN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly GUARDIAN_DIR
+readonly NODE_DIR="$GUARDIAN_DIR/node"
+readonly REALM_URL_PATH=realms/canton/protocol/openid-connect
+readonly READY_MAX_SECONDS=2400
+readonly VALIDATOR_MAX_RESTARTS=3
+readonly GUARDIAND_CERTIFICATE_DIR=/etc/wormhole-canton
+readonly MIN_CPUS=4 MIN_MEMORY_GB=15 MIN_DISK_GB=90
+readonly BACKUPS_TO_KEEP=12 BACKUP_LOCK_SECONDS=3600
+readonly RESTORE_MAX_AGE_DAYS=30
+readonly CERTIFICATE_DAYS=1825 CERTIFICATE_RENEW_SECONDS=5184000
+
+die() { echo "error: $*" >&2; exit 1; }
+log() { echo "==> $*"; }
+usage() { echo "usage:" >&2; sed -n '4,18s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" >&2; }
+
+# ---------------------------------------------------------------- settings
+
+load_settings() {
+  local conf="${GUARDIAN_CONF:-$GUARDIAN_DIR/guardian.conf}"
+  [[ -f "$conf" ]] || die "$conf is missing. Run ./guardian setup, or copy guardian.conf.example."
+  NAME="" NETWORK="" ONBOARDING_SECRET_FILE="" OWNER_PUBLIC_KEY_FILE="" GUARDIAN_ADDRESS="" CONTACT="" SPONSOR_URL=""
+  GUARDIAND_LISTEN_IP=127.0.0.1 OWNER_SIGN_COMMAND=()
+  STATE_DIR="$HOME/wormhole-canton" BACKUP_DIR="$HOME/wormhole-canton-backups"
+  PORT_OFFSET=0 PARTICIPANT_MEMORY=8g VALIDATOR_MEMORY=3g TRAFFIC_TOPUP_BYTES_PER_SECOND=0
+  AUDIENCE=https://canton.network.global
+  # shellcheck disable=SC1090
+  source "$conf"
+  check_network
+  PACKAGES_FILE="$NODE_DIR/packages/$NETWORK.json" DAR_DIR="$NODE_DIR/dars"
+  # shellcheck disable=SC1090
+  source "$NODE_DIR/networks/$NETWORK.conf"
+  # Again, so that a setting of the guardian wins over the network file.
+  # shellcheck disable=SC1090
+  source "$conf"
+  SCAN_URL_FROM_HOST="${SCAN_URL_FROM_HOST:-$SCAN_URL}"
+  WORK_DIR="$STATE_DIR/work"
+  PROJECT="canton-$NAME"
+  JSON_API_PORT=$((7575 + PORT_OFFSET)) VALIDATOR_API_PORT=$((5003 + PORT_OFFSET)) LOGIN_PORT=$((5004 + PORT_OFFSET))
+  GATEWAY_LEDGER_PORT=$((5001 + PORT_OFFSET)) GATEWAY_LOGIN_PORT=$((8443 + PORT_OFFSET))
+}
+
+is_private_ip() {
+  [[ "$1" =~ ^(127|10)(\.[0-9]{1,3}){3}$ || "$1" =~ ^192\.168(\.[0-9]{1,3}){2}$ || "$1" =~ ^172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}$ ]]
+}
+
+check_name() {
+  [[ "$NAME" =~ ^[a-z][a-z0-9-]{1,39}$ ]] || die "NAME is not 2 to 40 characters of a-z, 0-9 and -: '$NAME'"
+}
+
+check_network() {
+  [[ "$NETWORK" =~ ^[a-z]+$ && -f "$NODE_DIR/networks/$NETWORK.conf" ]] || die "NETWORK is not mainnet, testnet or devnet: '$NETWORK'"
+}
+
+check_owner_public_key() {
+  [[ -f "$OWNER_PUBLIC_KEY_FILE" ]] || die "OWNER_PUBLIC_KEY_FILE is not a file: '$OWNER_PUBLIC_KEY_FILE'"
+  # An ML-DSA-65 SubjectPublicKeyInfo is exactly 1974 bytes with this prefix.
+  [[ "$(wc -c < "$OWNER_PUBLIC_KEY_FILE")" -eq 1974 &&
+    "$(head -c 22 "$OWNER_PUBLIC_KEY_FILE" | od -An -v -tx1 | tr -d ' \n')" == 308207b2300b0609608648016503040312038207a100 ]] ||
+    die "OWNER_PUBLIC_KEY_FILE is not the DER file of an ML-DSA-65 public key"
+}
+
+check_guardian_address() {
+  GUARDIAN_ADDRESS="${GUARDIAN_ADDRESS#0x}"
+  [[ "$GUARDIAN_ADDRESS" =~ ^[0-9a-fA-F]{40}$ ]] || die "GUARDIAN_ADDRESS is not 40 hex characters: '$GUARDIAN_ADDRESS'"
+}
+
+check_settings() {
+  local release="$NODE_DIR/releases/$SPLICE_VERSION.conf" url
+  check_name
+  [[ -n "$SPONSOR_URL" ]] || die "the sponsor URL of $NETWORK is not published yet. Ask Wormhole Labs."
+  for url in "$SPONSOR_URL" "$SCAN_URL"; do
+    [[ "$url" == https://* || "$NETWORK" == local ]] || die "not an https URL: $url"
+  done
+  [[ -f "$release" ]] || die "this version of ./guardian does not support Splice $SPLICE_VERSION"
+  # shellcheck disable=SC1090
+  source "$release"
+  check_owner_public_key
+  check_guardian_address
+  is_private_ip "$GUARDIAND_LISTEN_IP" || die "GUARDIAND_LISTEN_IP is not a private IP address: '$GUARDIAND_LISTEN_IP'"
+}
+
+check_onboarding_secret_file() {
+  [[ -n "$ONBOARDING_SECRET_FILE" ]] || return 0
+  [[ -f "$ONBOARDING_SECRET_FILE" ]] || die "$ONBOARDING_SECRET_FILE is missing. When you have the onboarding secret, run ./guardian setup to save it."
+  [[ -z "$(find "$ONBOARDING_SECRET_FILE" -perm +077 2> /dev/null || find "$ONBOARDING_SECRET_FILE" -perm /077)" ]] ||
+    die "other users can read $ONBOARDING_SECRET_FILE. Run: chmod 600 $ONBOARDING_SECRET_FILE"
+}
+
+# ask <setting> <check> <question>: asks until the answer passes the check.
+ask() {
+  local setting="$1" check="$2" question="$3" answer attempt
+  for ((attempt = 0; attempt < 5; attempt++)); do
+    echo
+    read -r -p "$question " answer || break
+    # The shell does not expand ~ in an answer.
+    # shellcheck disable=SC2088
+    [[ "$answer" != "~/"* ]] || answer="$HOME/${answer#"~/"}"
+    printf -v "$setting" '%s' "$answer"
+    # A check ends the shell when it fails.
+    if ("$check"); then return 0; fi
+  done
+  die "no valid answer. Nothing is written. Run ./guardian setup again."
+}
+
+# ask_onboarding_secret <question>: sets `secret` of the caller, and writes it to ONBOARDING_SECRET_FILE.
+ask_onboarding_secret() {
+  echo
+  read -r -s -p "$1 It stays hidden. Press Enter if you do not have it yet: " secret || true
+  echo
+  [[ -n "$secret" ]] || return 0
+  rm -f "$ONBOARDING_SECRET_FILE"
+  printf '%s\n' "$secret" > "$ONBOARDING_SECRET_FILE"
+}
+
+run_setup() {
+  local conf="${GUARDIAN_CONF:-$GUARDIAN_DIR/guardian.conf}" secret="" line
+  if [[ -e "$conf" ]]; then
+    load_settings
+    echo "$conf exists. To change another setting, edit that file."
+    ask_onboarding_secret "New onboarding secret."
+    if [[ -s "$ONBOARDING_SECRET_FILE" && -n "$secret" ]]; then echo "Saved the new onboarding secret."; else echo "Nothing changed."; fi
+    return
+  fi
+  ONBOARDING_SECRET_FILE="$(cd "$(dirname "$conf")" && pwd)/onboarding-secret"
+  ask NAME check_name "1/5 Name of your guardian, for example my-guardian. It is permanent:"
+  ask NETWORK check_network "2/5 Network (mainnet, testnet or devnet):"
+  ask OWNER_PUBLIC_KEY_FILE check_owner_public_key "3/5 Path of your owner public key, for example ~/owner.der:"
+  OWNER_PUBLIC_KEY_FILE="$(cd "$(dirname "$OWNER_PUBLIC_KEY_FILE")" && pwd)/$(basename "$OWNER_PUBLIC_KEY_FILE")"
+  ask GUARDIAN_ADDRESS check_guardian_address "4/5 Your guardian address (0x and 40 characters):"
+  ask_onboarding_secret "5/5 Onboarding secret."
+  while IFS= read -r line; do
+    case "$line" in
+      NAME=* | NETWORK=* | OWNER_PUBLIC_KEY_FILE=* | GUARDIAN_ADDRESS=* | ONBOARDING_SECRET_FILE=*)
+        line="${line%%=*}"
+        printf '%s=%q\n' "$line" "${!line}"
+        ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done < "$GUARDIAN_DIR/guardian.conf.example" > "$conf.new"
+  mv "$conf.new" "$conf"
+  echo
+  echo "Wrote $conf"
+  [[ -n "$secret" ]] || echo "When you get the onboarding secret, run ./guardian setup again."
+  echo "Next: ./guardian check"
+}
+
+is_onboarded() { [[ -s "$STATE_DIR/identities.json" ]]; }
+require_onboarded() { is_onboarded || die "the node is not installed yet. Run ./guardian up"; }
+
+# ---------------------------------------------------------------- credentials
+
+# write_once <file> <command...>: keeps the file of an earlier run.
+write_once() {
+  local file="$1"
+  shift
+  [[ -s "$file" ]] || { "$@" > "$file.new" && mv "$file.new" "$file"; }
+}
+
+random_uuid() {
+  openssl rand -hex 16 | sed -E 's/^(.{8})(.{4}).(.{3}).(.{3})(.{12})$/\1-\2-4\3-a\4-\5/'
+}
+
+# write_realm: the login realm. It pins the signing key and the user ids, so that a new container accepts old tokens.
+# Clients: `validator` administers the participant. `guardiand` only reads.
+write_realm() {
+  local key="$STATE_DIR/secrets/signing.key" certificate="$STATE_DIR/secrets/signing.crt"
+  write_once "$key" openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048
+  write_once "$certificate" openssl req -x509 -new -key "$key" -sha256 -days 3650 -subj /CN=canton
+  jq -n --arg audience "$AUDIENCE" --rawfile key "$key" --rawfile certificate "$certificate" \
+    --arg validatorId "$ADMIN_USER" --rawfile validatorSecret "$STATE_DIR/secrets/validator-client-secret" \
+    --arg guardiandId "$WATCHER_USER" --rawfile guardiandSecret "$STATE_DIR/secrets/guardiand-client-secret" '
+    [{name: "validator", id: $validatorId, secret: ($validatorSecret | rtrimstr("\n"))}, {name: "guardiand", id: $guardiandId, secret: ($guardiandSecret | rtrimstr("\n"))}] as $clients
+    | {realm: "canton", enabled: true, accessTokenLifespan: 3600, sslRequired: "none",
+       components: {"org.keycloak.keys.KeyProvider": [{name: "canton-rs256", providerId: "rsa", subComponents: {},
+         config: {priority: ["200"], enabled: ["true"], active: ["true"], algorithm: ["RS256"], privateKey: [$key], certificate: [$certificate]}}]},
+       clients: [$clients[] | {clientId: .name, enabled: true, publicClient: false, clientAuthenticatorType: "client-secret", secret,
+         serviceAccountsEnabled: true, standardFlowEnabled: false, implicitFlowEnabled: false, directAccessGrantsEnabled: false, protocol: "openid-connect",
+         protocolMappers: [{name: "audience", protocol: "openid-connect", protocolMapper: "oidc-audience-mapper",
+           config: {"included.custom.audience": $audience, "access.token.claim": "true", "id.token.claim": "false"}}]}],
+       users: [$clients[] | {id, username: "service-account-\(.name)", enabled: true, serviceAccountClientId: .name}]}' \
+    > "$STATE_DIR/realm.new"
+  chmod 644 "$STATE_DIR/realm.new"
+  mv "$STATE_DIR/realm.new" "$STATE_DIR/keycloak/canton-realm.json"
+}
+
+write_certificate() {
+  local certificate="$STATE_DIR/tls/tls.crt"
+  if openssl x509 -in "$certificate" -noout -checkend "$CERTIFICATE_RENEW_SECONDS" > /dev/null 2>&1 &&
+    openssl x509 -in "$certificate" -noout -checkip "$GUARDIAND_LISTEN_IP" | grep -q 'does match'; then
+    return 0
+  fi
+  openssl req -x509 -newkey rsa:2048 -nodes -days "$CERTIFICATE_DAYS" -subj "/CN=$PROJECT" \
+    -addext "subjectAltName=IP:$GUARDIAND_LISTEN_IP,IP:127.0.0.1,DNS:localhost" \
+    -keyout "$STATE_DIR/tls/tls.key" -out "$certificate" 2> /dev/null
+  [[ ! -f "$STATE_DIR/genesis.done" ]] || log "Made a new TLS certificate. Run ./guardian verify, then restart guardiand."
+}
+
+# prepare_state: makes the files that are missing, and exports the variables of compose.yaml.
+prepare_state() {
+  local secrets="$STATE_DIR/secrets" name
+  mkdir -p "$STATE_DIR"/{secrets,keycloak,tls,work,tokens}
+  chmod 700 "$STATE_DIR"
+  for name in database-password validator-client-secret guardiand-client-secret; do
+    write_once "$secrets/$name" openssl rand -hex 32
+  done
+  for name in validator-user guardiand-user; do write_once "$secrets/$name" random_uuid; done
+  DATABASE_PASSWORD="$(cat "$secrets/database-password")"
+  VALIDATOR_CLIENT_SECRET="$(cat "$secrets/validator-client-secret")"
+  ADMIN_USER="$(cat "$secrets/validator-user")" WATCHER_USER="$(cat "$secrets/guardiand-user")"
+  write_realm
+  write_certificate
+  # The containers read these two directories as other users. STATE_DIR keeps other users of this server out.
+  chmod 755 "$STATE_DIR/keycloak" "$STATE_DIR/tls"
+  chmod 644 "$STATE_DIR"/keycloak/* "$STATE_DIR"/tls/*
+  REALM_SHA256="$(openssl dgst -sha256 -r "$STATE_DIR/keycloak/canton-realm.json" | cut -d' ' -f1)"
+  KEY_DOWNLOAD=no ONBOARDING_SECRET=""
+  export NODE_DIR STATE_DIR NAME NETWORK CONTACT AUDIENCE SPONSOR_URL SCAN_URL DATABASE_PASSWORD VALIDATOR_CLIENT_SECRET ADMIN_USER REALM_SHA256
+  export KEY_DOWNLOAD ONBOARDING_SECRET PARTICIPANT_IMAGE VALIDATOR_IMAGE PARTICIPANT_MEMORY VALIDATOR_MEMORY TRAFFIC_TOPUP_BYTES_PER_SECOND
+  export GUARDIAND_LISTEN_IP JSON_API_PORT VALIDATOR_API_PORT LOGIN_PORT GATEWAY_LEDGER_PORT GATEWAY_LOGIN_PORT
+}
+
+compose() { docker compose --progress quiet --project-name "$PROJECT" --env-file /dev/null -f "$NODE_DIR/compose.yaml" "$@"; }
+
+# write_token <client> <secret file> <token file>
+write_token() {
+  curl -fsS -m 10 "http://127.0.0.1:$LOGIN_PORT/$REALM_URL_PATH/token" --data-urlencode grant_type=client_credentials \
+    --data-urlencode "client_id=$1" --data-urlencode "client_secret@$2" | jq -er .access_token > "$3.new" ||
+    die "the login provider gave no token for $1. See ./guardian logs keycloak"
+  mv "$3.new" "$3"
+}
+
+# refresh_tokens: the ceremony scripts read these files. A token lives one hour.
+refresh_tokens() {
+  local secrets="$STATE_DIR/secrets"
+  # curl keeps a line end of the file as a part of the secret.
+  printf '%s' "$(cat "$secrets/validator-client-secret")" > "$STATE_DIR/tokens/validator-secret"
+  printf '%s' "$(cat "$secrets/guardiand-client-secret")" > "$STATE_DIR/tokens/guardiand-secret"
+  write_token validator "$STATE_DIR/tokens/validator-secret" "$STATE_DIR/tokens/admin"
+  write_token guardiand "$STATE_DIR/tokens/guardiand-secret" "$STATE_DIR/tokens/watcher"
+  printf 'authorization: Bearer %s' "$(cat "$STATE_DIR/tokens/admin")" > "$STATE_DIR/tokens/admin-header"
+}
+
+validator_api() {
+  curl -fsS -m 30 -H "@$STATE_DIR/tokens/admin-header" "http://127.0.0.1:$VALIDATOR_API_PORT/api/validator$1"
+}
+
+# ---------------------------------------------------------------- node
+
+node_is_ready() {
+  curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$JSON_API_PORT/readyz" 2> /dev/null &&
+    curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$VALIDATOR_API_PORT/api/validator/readyz" 2> /dev/null
+}
+
+# validator_start_failure: prints the reason, if the validator app gave up since its last start. It keeps running then,
+# so Docker does not restart it.
+validator_start_failure() {
+  local container="$PROJECT-validator-1" started_at
+  started_at="$(docker inspect -f '{{.State.StartedAt}}' "$container")" || return 1
+  docker logs --since "$started_at" "$container" 2>&1 | jq -rRn '
+    [inputs | fromjson? | select((.message | type) == "string" and (.message | test("app initialization: .* ?failed$")))] as $failures
+    | if any($failures[]; .message | endswith("Initialization failed"))
+      then $failures[0] | "\(.message): \(.stack_trace // "" | split("\n")[0])" else halt_error(1) end' 2> /dev/null
+}
+
+has_database_volume() { [[ -n "$(docker volume ls -q --filter "name=^${PROJECT}_database$")" ]]; }
+
+wait_until_ready() {
+  local started=$SECONDS next_message=60 restarts=0 failure
+  until node_is_ready; do
+    if ((SECONDS - started >= READY_MAX_SECONDS)); then
+      die "the node is not ready after $((READY_MAX_SECONDS / 60)) minutes. See ./guardian logs validator"
+    fi
+    if failure="$(validator_start_failure)"; then
+      [[ "$failure" != *"/onboard/validator"*"HTTP 4"* && "$failure" != *"HTTP 4"*"/onboard/validator"* ]] ||
+        die "the sponsor rejected the onboarding secret. Ask Wormhole Labs for a new one. Run ./guardian setup to save it, then ./guardian up. Details: $failure"
+      ((restarts < VALIDATOR_MAX_RESTARTS)) || die "the validator app does not start: $failure"
+      restarts=$((restarts + 1))
+      log "The validator app did not start. Restart $restarts of $VALIDATOR_MAX_RESTARTS. Reason: $failure"
+      docker restart -t 30 "$PROJECT-validator-1" > /dev/null
+    fi
+    if ((SECONDS - started >= next_message)); then
+      log "Still starting after $((next_message / 60)) min.$(is_onboarded || echo " The first start can take 30 minutes.")"
+      next_message=$((next_message + 120))
+    fi
+    sleep 3
+  done
+}
+
+start_node() {
+  compose up -d --remove-orphans --quiet-pull
+  wait_until_ready
+}
+
+read_onboarding_secret() {
+  check_onboarding_secret_file
+  if [[ -n "$ONBOARDING_SECRET_FILE" ]]; then
+    tr -d '[:space:]' < "$ONBOARDING_SECRET_FILE"
+  elif [[ "$NETWORK" == devnet ]]; then
+    curl -fsS -m 20 -X POST "$SPONSOR_URL/api/sv/v0/devnet/onboard/validator/prepare" ||
+      die "the sponsor gave no onboarding secret. Is the IP address of this server on the allowlist?"
+  else
+    die "there is no onboarding secret. Wormhole Labs sends it to you. Run ./guardian setup to save it."
+  fi
+}
+
+# save_identities: the participant exports its private keys only while key download is on.
+save_identities() {
+  local attempt file="$STATE_DIR/identities.json"
+  for ((attempt = 0; attempt < 24; attempt++)); do
+    refresh_tokens
+    if validator_api /v0/admin/participant/identities > "$file.new" 2> /dev/null &&
+      jq -e '.id and (.keys | length > 0)' "$file.new" > /dev/null; then
+      mv "$file.new" "$file"
+      return 0
+    fi
+    sleep 5
+  done
+  die "cannot save the node identity. Run ./guardian up again."
+}
+
+# check_version_is_not_older: a new version changes the databases, and an older version cannot read them after that.
+check_version_is_not_older() {
+  local installed
+  installed="$(installed_version)"
+  [[ -z "$installed" || "$(printf '%s\n' "$installed" "$SPLICE_VERSION" | sort -V | head -n 1)" == "$installed" ]] ||
+    die "Splice $SPLICE_VERSION is older than $installed, which this node ran. Use the newest release of Wormhole Labs."
+}
+installed_version() { cat "$STATE_DIR/splice-version" 2> /dev/null || true; }
+
+run_up() {
+  check_version_is_not_older
+  [[ -f "$STATE_DIR/secrets/database-password" ]] || ! has_database_volume ||
+    die "this server has a database of $NAME, but $STATE_DIR does not belong to it. Is STATE_DIR correct?"
+  prepare_state
+  if is_onboarded && [[ "$(installed_version)" != "$SPLICE_VERSION" ]]; then
+    log "Installing Splice $SPLICE_VERSION. First, a backup."
+    compose up -d --wait --no-recreate --quiet-pull database
+    run_backup
+  fi
+  echo "$SPLICE_VERSION" > "$STATE_DIR/splice-version"
+  if ! is_onboarded; then
+    ONBOARDING_SECRET="$(read_onboarding_secret)" || exit 1
+    KEY_DOWNLOAD=yes
+    log "Installing $NAME on $NETWORK (Splice $SPLICE_VERSION)"
+    start_node
+    save_identities
+    log "Saved the node identity"
+    KEY_DOWNLOAD=no ONBOARDING_SECRET=""
+  fi
+  start_node
+  log "The node is ready"
+  if [[ ! -f "$WORK_DIR/guardian-info.json" ]]; then
+    run_quietly party_setup.sh info
+  fi
+  print_next_step
+}
+
+# ---------------------------------------------------------------- ceremonies
+
+# run_ceremony_script <script> [arguments]: one of the scripts beside this file, against this node.
+run_ceremony_script() {
+  local script="$1"
+  shift
+  refresh_tokens
+  cp "$OWNER_PUBLIC_KEY_FILE" "$WORK_DIR/owner.der"
+  {
+    printf '%s=%q\n' GUARDIAN_NAME "$NAME" WORK_DIR "$WORK_DIR" PARTICIPANT_JSON_API_URL "http://127.0.0.1:$JSON_API_PORT" \
+      PARTICIPANT_LEDGER_API 127.0.0.1:5001 PARTICIPANT_ADMIN_API 127.0.0.1:5002 SYNCHRONIZER_ALIAS global \
+      CANTON_CONSOLE_IMAGE "$PARTICIPANT_IMAGE" CANTON_CONSOLE_NETWORK "container:$PROJECT-participant-1" \
+      ADMIN_TOKEN_FILE "$STATE_DIR/tokens/admin" WATCHER_TOKEN_FILE "$STATE_DIR/tokens/watcher" \
+      OWNER_PUBLIC_KEY_FILE "$WORK_DIR/owner.der" GUARDIAN_ADDRESS "$GUARDIAN_ADDRESS" PACKAGES_FILE "$PACKAGES_FILE" \
+      WATCHER_CANTON_RPC "$GUARDIAND_LISTEN_IP:$GATEWAY_LEDGER_PORT" WATCHER_CLIENT_ID guardiand OIDC_AUDIENCE "$AUDIENCE" \
+      OIDC_TOKEN_URL "https://$GUARDIAND_LISTEN_IP:$GATEWAY_LOGIN_PORT/$REALM_URL_PATH/token"
+  } > "$STATE_DIR/ceremony.conf"
+  GUARDIAN_ENV_FILE="$STATE_DIR/ceremony.conf" "$GUARDIAN_DIR/$script" "$@"
+}
+
+# run_quietly <script> [arguments]: shows the output only when the script fails.
+run_quietly() {
+  local output
+  output="$(run_ceremony_script "$@" 2>&1)" || { echo "$output" >&2; die "$1 failed"; }
+}
+
+# confirm_digest <digest> <digest from another guardian, or empty>
+# SECURITY: compares all 64 characters. The author of a request can make two requests whose digests share a short prefix.
+confirm_digest() {
+  local expected="$2"
+  if [[ -z "$expected" ]]; then
+    echo
+    echo "Post your digest in the guardian channel: $1"
+    read -r -p "Paste the digest that another guardian posted: " expected
+  fi
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "a digest has exactly 64 characters of 0-9 and a-f. Nothing is signed."
+  [[ "$1" == "$expected" ]] || die "the digests differ. Nothing is signed. Tell the other guardians and Wormhole Labs."
+  echo "The digests match."
+}
+
+# collect_signatures <signatures file, or empty> <hash...>: prints the path of {"<hash>": "<signature>"}.
+collect_signatures() {
+  local given="$1" hash signature signatures="{}" file="$WORK_DIR/owner-signatures.json"
+  shift
+  if [[ -n "$given" ]]; then
+    [[ -f "$given" ]] || die "$given is not a file"
+    cp "$given" "$file"
+  elif [[ "${#OWNER_SIGN_COMMAND[@]}" -gt 0 ]]; then
+    for hash in "$@"; do
+      signature="$("${OWNER_SIGN_COMMAND[@]}" "$hash")" || die "OWNER_SIGN_COMMAND failed. Nothing is sent."
+      [[ "${#signature}" -eq 6618 && "$signature" =~ ^[0-9a-f]+$ ]] || die "OWNER_SIGN_COMMAND did not print the 6618 hex characters of an ML-DSA-65 signature"
+      signatures="$(jq -c --arg hash "$hash" --arg signature "$signature" '. + {($hash): $signature}' <<<"$signatures")"
+    done
+    printf '%s\n' "$signatures" > "$file"
+  else
+    printf '%s\n' "$@" | jq -Rn '[inputs | {(.): ""}] | add' > "$WORK_DIR/to-sign.json"
+    {
+      echo "Sign each hash of $WORK_DIR/to-sign.json with your owner key. Sign the bytes, not the hex text."
+      echo "Write each signature as hex in that file. Then run the same command with: --signatures $WORK_DIR/to-sign.json"
+    } >&2
+    exit 3
+  fi
+  printf '%s\n' "$file"
+}
+
+run_sign() {
+  local usage_line="usage: ./guardian sign <request.json> [--digest <digest>] [--signatures <file>]"
+  local request="" digest="" signatures="" kind review_output own_digest signature_file hashes=() parameters="$WORK_DIR/genesis-parameters.unconfirmed.json"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --digest) digest="${2:?$usage_line}"; shift 2 ;;
+      --signatures) signatures="${2:?$usage_line}"; shift 2 ;;
+      *) [[ -z "$request" ]] || die "$usage_line"; request="$1"; shift ;;
+    esac
+  done
+  require_onboarded
+  [[ -f "$request" ]] || die "$usage_line"
+  prepare_state
+  kind="$(jq -r 'if has("plan") then "party-setup" elif has("preparedTransaction") then "genesis" else "unknown" end' "$request")" ||
+    die "$request is not a ceremony request"
+  [[ "$kind" != unknown ]] || die "$request is not a ceremony request"
+
+  if ! cmp -s "$request" "$WORK_DIR/$kind-request.json"; then
+    [[ ! -f "$STATE_DIR/$kind.done" ]] || die "this ceremony is complete. Do not sign another $kind request."
+  elif [[ -f "$WORK_DIR/$kind-response.json" ]]; then
+    die "you signed this request already. Send $WORK_DIR/$kind-response.json to Wormhole Labs."
+  fi
+  # From here on, only this copy is read: the reviewed request is the signed request. It gets its final name when the
+  # digests match, because verify trusts that name.
+  cp "$request" "$WORK_DIR/$kind-request.unconfirmed.json"
+  request="$WORK_DIR/$kind-request.unconfirmed.json"
+
+  if [[ "$kind" == party-setup ]]; then
+    rm -f "$WORK_DIR/party-setup-hashes.json"
+    review_output="$(run_ceremony_script party_setup.sh review "$request" 2>&1)" || { echo "$review_output" >&2; die "the review failed. Nothing is signed."; }
+    mapfile -t hashes < <(jq -r '.[].hash' "$WORK_DIR/party-setup-hashes.json")
+  else
+    [[ -f "$STATE_DIR/party-setup.done" ]] || die "run ./guardian verify first"
+    jq .parameters "$request" > "$parameters"
+    review_output="$(run_ceremony_script genesis.sh review "$parameters" "$request" 2>&1)" ||
+      { echo "$review_output" >&2; die "the review failed. Nothing is signed."; }
+    hashes=("$(jq -r .preparedTransactionHash "$request" | base64 -d | od -An -v -tx1 | tr -d ' \n')")
+  fi
+  # The signing details are in the logs. The guardian checks the plan or the parameters.
+  grep -vE '^(==> |Nothing is signed|    (to sign: |wrote |DONE ))' <<<"$review_output"
+  own_digest="$(sed -nE 's/.*(plan|parameter) digest ([0-9a-f]{64}).*/\2/p' <<<"$review_output" | sort -u)"
+  [[ "$own_digest" =~ ^[0-9a-f]{64}$ ]] || die "the review printed no digest. Nothing is signed."
+  confirm_digest "$own_digest" "$digest"
+  cmp -s "$request" "$WORK_DIR/$kind-request.json" || archive_response "$kind"
+  mv "$request" "$WORK_DIR/$kind-request.json"
+  request="$WORK_DIR/$kind-request.json"
+  if [[ "$kind" == genesis ]]; then
+    mv "$parameters" "$WORK_DIR/genesis-parameters.json"
+    parameters="$WORK_DIR/genesis-parameters.json"
+  fi
+
+  signature_file="$(collect_signatures "$signatures" "${hashes[@]}")" || exit $?
+  export OWNER_SIGNATURES_FILE="$signature_file"
+  if [[ "$kind" == party-setup ]]; then
+    run_quietly party_setup.sh sign "$request"
+  else
+    run_quietly genesis.sh sign "$parameters" "$request"
+  fi
+  log "Signed. Send $WORK_DIR/$kind-response.json to Wormhole Labs."
+}
+
+archive_response() {
+  local response="$WORK_DIR/$1-response.json"
+  [[ ! -f "$response" ]] || mv "$response" "$WORK_DIR/$1-response-$(date -u +%Y%m%dT%H%M%SZ).json"
+}
+
+# load_genesis_request <genesis-request.json> [--digest <digest>]: for a guardian that did not sign genesis, or that
+# restored an older backup.
+load_genesis_request() {
+  local request="$1" digest="" parameters own_digest
+  [[ "${2:-}" != --digest ]] || digest="${3:-}"
+  [[ -f "$request" ]] && parameters="$(jq -ec '.parameters | objects' "$request")" || die "$request is not a genesis request"
+  # shellcheck source=genesis_lib.sh
+  own_digest="$(source "$GUARDIAN_DIR/genesis_lib.sh" && genesis_parameters_digest "$parameters")"
+  confirm_digest "$own_digest" "$digest"
+  printf '%s\n' "$parameters" > "$WORK_DIR/genesis-parameters.json"
+}
+
+run_verify() {
+  require_onboarded
+  prepare_state
+  if [[ $# -gt 0 ]]; then
+    [[ -f "$STATE_DIR/party-setup.done" ]] || die "run ./guardian verify without a file first"
+    [[ -f "$STATE_DIR/genesis.done" ]] || load_genesis_request "$@"
+  fi
+  if [[ ! -f "$STATE_DIR/party-setup.done" ]]; then
+    [[ -f "$WORK_DIR/party-setup-request.json" ]] || die "sign the party setup request first"
+    [[ -f "$PACKAGES_FILE" ]] || die "the package list of $NETWORK is not published yet. Ask Wormhole Labs."
+    [[ -f "$WORK_DIR/parties.json" ]] || run_quietly party_setup.sh verify "$WORK_DIR/party-setup-request.json"
+    run_quietly vet_packages.sh vet "$DAR_DIR"/*.dar
+    run_quietly watcher_user.sh create
+    touch "$STATE_DIR/party-setup.done"
+    log "The party setup is correct, and your node accepts the Wormhole packages."
+  elif [[ ! -f "$STATE_DIR/genesis.done" ]]; then
+    [[ -f "$WORK_DIR/genesis-parameters.json" ]] || die "sign the genesis request first. If genesis is complete already, run ./guardian verify genesis-request.json"
+    run_quietly genesis.sh verify "$WORK_DIR/genesis-parameters.json"
+    run_quietly vet_packages.sh unvet-genesis
+    touch "$STATE_DIR/genesis.done"
+    log "Genesis is correct."
+  else
+    run_ceremony_script vet_packages.sh status
+  fi
+  [[ ! -f "$STATE_DIR/genesis.done" ]] || write_guardiand_settings
+  print_next_step
+}
+
+# write_guardiand_settings: Go reads each certificate in the directories of SSL_CERT_DIR, beside the system bundle.
+write_guardiand_settings() {
+  local directory="$STATE_DIR/guardiand"
+  mkdir -p "$directory"
+  run_ceremony_script watcher_user.sh flags | grep -E '^  --' > "$directory/flags.txt"
+  cp "$STATE_DIR/tls/tls.crt" "$directory/canton.crt"
+  {
+    echo "GUARDIAND_CANTONAUTHCLIENTSECRET=$(cat "$STATE_DIR/secrets/guardiand-client-secret")"
+    echo "SSL_CERT_DIR=/etc/ssl/certs:$GUARDIAND_CERTIFICATE_DIR"
+  } > "$directory/environment"
+}
+
+print_next_step() {
+  local text
+  if [[ -f "$STATE_DIR/genesis.done" ]]; then text="Connect guardiand with the files in $STATE_DIR/guardiand."
+  elif [[ -f "$WORK_DIR/genesis-response.json" ]]; then text="Wait until Wormhole Labs reports genesis. Then run ./guardian verify"
+  elif [[ -f "$STATE_DIR/party-setup.done" ]]; then text="Wait for genesis-request.json. Then run ./guardian sign genesis-request.json"
+  elif [[ -f "$WORK_DIR/party-setup-response.json" ]]; then text="Wait until Wormhole Labs reports the party setup. Then run ./guardian verify"
+  else text="Send $WORK_DIR/guardian-info.json. Wait for party-setup-request.json. Then run ./guardian sign party-setup-request.json"
+  fi
+  echo "Next: $text"
+}
+
+# ---------------------------------------------------------------- operations
+
+run_status() {
+  local balance
+  require_onboarded
+  prepare_state
+  compose ps --format 'table {{.Service}}\t{{.Status}}'
+  node_is_ready || die "the node is not ready. If it does not become ready in 10 minutes, run ./guardian up"
+  echo "node: ready"
+  refresh_tokens
+  echo "party: $(validator_api /v0/validator-user | jq -r .party_id)"
+  balance="$(validator_api /v0/wallet/balance | jq -r .effective_unlocked_qty)" || balance=unknown
+  echo "Canton Coin balance: $balance"
+  echo "disk: $(df -Ph "$STATE_DIR" | awk 'NR == 2 {print $4 " free, " $5 " used"}')"
+  echo "last backup: $(newest_backup || echo none)"
+  print_next_step
+}
+
+newest_backup() {
+  local newest
+  newest="$(find "$BACKUP_DIR" -maxdepth 1 -name "$PROJECT-*.tar" 2> /dev/null | sort | tail -n 1)"
+  [[ -n "$newest" ]] && echo "$newest"
+}
+
+run_backup() {
+  local name partial
+  require_onboarded
+  prepare_state
+  name="$PROJECT-$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$BACKUP_DIR"
+  # What an interrupted backup left.
+  find "$BACKUP_DIR" -maxdepth 1 -type d -name 'partial.*' -exec rm -rf {} +
+  partial="$(mktemp -d "$BACKUP_DIR/partial.XXXXXX")"
+  # shellcheck disable=SC2064 # expand now
+  trap "rm -rf '$partial'" EXIT
+  date -u +%s > "$partial/created-at"
+  # The backup of the validator app must be older than the backup of the participant.
+  compose exec -T database pg_dump -U cnadmin -Fc validator > "$partial/validator.dump"
+  compose exec -T database pg_dump -U cnadmin -Fc participant > "$partial/participant.dump"
+  tar cf "$partial/state.tar" -C "$STATE_DIR" --exclude ./tokens .
+  tar cf "$partial/backup.tar" -C "$partial" created-at validator.dump participant.dump state.tar
+  mv "$partial/backup.tar" "$BACKUP_DIR/$name.tar"
+  rm -rf "$partial"
+  find "$BACKUP_DIR" -maxdepth 1 -name "$PROJECT-*.tar" | sort -r | tail -n "+$((BACKUPS_TO_KEEP + 1))" | while read -r old; do rm -f "$old"; done
+  log "Wrote $BACKUP_DIR/$name.tar. It holds private keys. Copy it to encrypted storage on another machine."
+}
+
+# remove_incomplete_restore: only what an interrupted restore made. The archive still has everything.
+remove_incomplete_restore() {
+  log "Removing the restore that did not finish"
+  docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | while read -r container; do docker rm -f "$container" > /dev/null; done
+  docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" | while read -r volume; do docker volume rm "$volume" > /dev/null; done
+  rm -rf "$STATE_DIR"
+}
+
+run_restore() {
+  local archive="${1:-}" database unpacked age_days answer
+  [[ -f "$archive" ]] || die "'$archive' is not a file"
+  [[ ! -f "$STATE_DIR/restore-incomplete" ]] || remove_incomplete_restore
+  [[ ! -e "$STATE_DIR" ]] || die "$STATE_DIR exists. Restore only to a new server."
+  ! has_database_volume || die "this server has a database of $NAME. Restore only to a new server."
+  if [[ "${2:-}" != --old-node-is-stopped ]]; then
+    read -r -p "Two running copies of one node can lose data. Type STOPPED when the old node is off: " answer
+    [[ "$answer" == STOPPED ]] || die "stop the old node first"
+  fi
+  mkdir -p "$STATE_DIR/restore"
+  touch "$STATE_DIR/restore-incomplete"
+  unpacked="$STATE_DIR/restore"
+  tar xf "$archive" -C "$unpacked" created-at validator.dump participant.dump state.tar
+  age_days=$((($(date -u +%s) - $(cat "$unpacked/created-at")) / 86400))
+  ((age_days < RESTORE_MAX_AGE_DAYS)) || die "the backup is $age_days days old. The network accepts less than $RESTORE_MAX_AGE_DAYS days."
+  tar xf "$unpacked/state.tar" -C "$STATE_DIR"
+  check_version_is_not_older
+  prepare_state
+  compose up -d --wait --quiet-pull database
+  for database in validator participant; do
+    compose exec -T database pg_restore -U cnadmin -d "$database" --single-transaction < "$unpacked/$database.dump"
+  done
+  rm -rf "$unpacked" "$STATE_DIR/restore-incomplete"
+  echo "$SPLICE_VERSION" > "$STATE_DIR/splice-version"
+  start_node
+  log "Restored $NAME from a backup of $age_days days ago"
+  print_next_step
+}
+
+run_check() {
+  local problems=0 cpus memory_gb disk_gb scans reachable=0 total=0 url network_version
+  report() { if [[ "$1" == ok ]]; then echo "ok       $2"; else echo "PROBLEM  $2"; problems=$((problems + 1)); fi; }
+  at_least() { if (($2 >= $3)); then report ok "$1: $2"; else report problem "$1: $2, needs $3"; fi; }
+  is_onboarded || check_onboarding_secret_file
+  report ok "settings of $NAME on $NETWORK"
+  cpus="$(docker info --format '{{.NCPU}}')" memory_gb="$(($(docker info --format '{{.MemTotal}}') / 1000000000))"
+  disk_gb="$(df -Pk "$(dirname "$STATE_DIR")" | awk 'NR == 2 {print int($4 / 1000000)}')"
+  at_least "CPUs" "$cpus" "$MIN_CPUS"
+  at_least "memory in GB" "$memory_gb" "$MIN_MEMORY_GB"
+  is_onboarded || at_least "free disk in GB" "$disk_gb" "$MIN_DISK_GB"
+  if [[ "$NETWORK" != local ]]; then
+    echo "         outbound IP address: $(curl -fsS -m 10 https://checkip.amazonaws.com || echo unknown). Wormhole Labs must have it."
+  fi
+  if scans="$(curl -fsS -m 10 "$SCAN_URL_FROM_HOST/api/scan/v0/scans" | jq -r '.scans[].scans[].publicUrl')"; then
+    for url in $scans; do
+      total=$((total + 1))
+      [[ "$NETWORK" != local ]] || url="$SCAN_URL_FROM_HOST"
+      curl -fsS -m 5 -o /dev/null "$url/api/scan/version" 2> /dev/null && reachable=$((reachable + 1))
+    done
+  fi
+  # The network tolerates a third of its operators being wrong, so the node needs answers from more than a third.
+  if ((total > 0 && reachable * 3 > total)); then
+    report ok "network operators that answer: $reachable of $total"
+  else
+    report problem "network operators that answer: $reachable of $total, needs more than a third. The allowlist can take 2 to 7 days."
+  fi
+  # A new node starts on the minor version of the network. The date of a network upgrade can move after a release.
+  network_version="$(curl -fsS -m 10 "$SCAN_URL_FROM_HOST/api/scan/version" 2> /dev/null | jq -er .version)" || network_version=unknown
+  if [[ "${network_version%.*}" == "${SPLICE_VERSION%.*}" ]]; then
+    report ok "Splice $SPLICE_VERSION, and the network runs $network_version"
+  else
+    report problem "this release installs Splice $SPLICE_VERSION, but the network runs $network_version. Ask Wormhole Labs for the correct release."
+  fi
+  ((problems == 0)) || die "$problems problem(s). Fix them before ./guardian up"
+  echo "Next: ./guardian up"
+}
+
+# lock <seconds>: one command at a time changes the node, for example when cron starts a backup during `up`.
+lock() {
+  command -v flock > /dev/null || { [[ "$(uname)" != Linux ]] && return 0; die "flock is not installed"; }
+  mkdir -p "$(dirname "$STATE_DIR")"
+  exec 9> "$STATE_DIR.lock"
+  flock -w "$1" 9 || die "another ./guardian command is running"
+}
+
+# ---------------------------------------------------------------- main
+
+command_name="${1:-}"
+shift || true
+case "$command_name" in
+  setup | check | up | sign | verify | backup | status | logs | stop | restore | settings) ;;
+  *) usage; exit 2 ;;
+esac
+[[ "${BASH_VERSINFO[0]}" -ge 4 ]] || die "bash 4 or later is needed"
+for tool in docker curl jq openssl unzip od tar; do
+  command -v "$tool" > /dev/null || die "$tool is not installed"
+done
+if [[ "$command_name" == setup ]]; then run_setup; exit; fi
+load_settings
+check_settings
+case "$command_name" in
+  up | sign | verify | backup | status)
+    [[ ! -f "$STATE_DIR/restore-incomplete" ]] || die "the restore did not finish. Run ./guardian restore <backup.tar> again."
+    ;;
+esac
+case "$command_name" in
+  up | sign | verify | restore) lock 5 ;;
+  backup) lock "$BACKUP_LOCK_SECONDS" ;;
+esac
+case "$command_name" in
+  settings) check_onboarding_secret_file; echo "The settings are valid." ;;
+  check) run_check ;;
+  up) run_up ;;
+  sign) run_sign "$@" ;;
+  verify) run_verify "$@" ;;
+  backup) run_backup ;;
+  status) run_status ;;
+  logs) docker logs --tail 80 "$PROJECT-${1:-validator}-1" 2>&1 | cut -c1-400 ;;
+  stop) docker ps -q --filter "label=com.docker.compose.project=$PROJECT" | xargs docker stop -t 60 > /dev/null; log "Stopped" ;;
+  restore) run_restore "$@" ;;
+esac
