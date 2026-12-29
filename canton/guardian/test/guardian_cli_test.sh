@@ -77,6 +77,18 @@ expect refuses "a verify step before up" "./guardian up" "" verify
 expect refuses "a restore of a missing file" "is not a file" "" restore "$TEST_DIR/none"
 expect refuses "a verify step without the used secret file" "./guardian up" "ONBOARDING_SECRET_FILE=$TEST_DIR/none" verify
 
+# The stub docker stops `up` after it writes the login realm.
+expect refuses "up without docker" "docker" "" up
+realm="$TEST_DIR/state/keycloak/canton-realm.json"
+if [[ "$(jq -c '[.clients[].clientId]' "$realm")" == '["validator","guardiand","wormholescan-feed"]' ]] &&
+  jq -e '([.clients[].secret] | unique | length == 3) and ([.users[].id] | unique | length == 3)' "$realm" > /dev/null &&
+  [[ "$(jq -r '.users[] | select(.serviceAccountClientId == "wormholescan-feed").id' "$realm")" == "$(cat "$TEST_DIR/state/secrets/wormholescan-feed-user")" ]]; then
+  echo "PASS each login has its own secret and user"
+else
+  echo "FAIL each login has its own secret and user"; failures=$((failures + 1))
+fi
+rm -rf "$TEST_DIR/state"
+
 # A node that ran a newer Splice version. Its databases are changed already.
 mkdir -p "$TEST_DIR/state" && echo '{}' > "$TEST_DIR/state/identities.json" && echo 9.0.0 > "$TEST_DIR/state/splice-version"
 expect refuses "an older Splice version" "older than" "" up
