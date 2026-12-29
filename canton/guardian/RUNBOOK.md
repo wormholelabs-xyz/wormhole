@@ -13,14 +13,26 @@ the use of a cloud KMS. A node cannot move to a KMS later.
 | Server | Linux, 4 CPUs, 16 GB of memory (32 GB is better), 200 GB SSD |
 | Software | Docker with the Compose plugin, `bash`, `curl`, `jq`, `openssl`, `unzip`, `flock` |
 | Network | One static outbound IP address, and outbound access to port 443. Open no inbound port to the internet. |
-| Owner key | A new ML-DSA-65 key, which is safe against quantum computers. See [step 1](#1-make-your-owner-key). Do not use your guardian key. |
+| Owner key | A new ML-DSA-65 key, which is safe against quantum computers. See [section 1](#1-make-your-owner-key). Do not use your guardian key. |
 
-1. Send the outbound IP address to Wormhole Labs. The approval takes 2 to 7 days.
-2. Get your onboarding secret from Wormhole Labs. It works once and expires after 48 hours.
+Send the outbound IP address to Wormhole Labs now. The approval takes 2 to 7 days. Do not ask for your onboarding secret
+yet: it expires after 48 hours. Section 2 tells you when to ask for it.
+
+## Schedule
+
+*The dates in italics are proposals and are open for discussion. The last date cannot move.*
+
+| Date | Step |
+| - | - |
+| *By January 8, 2027* | Send your outbound IP address to Wormhole Labs |
+| *By January 15* | Make your owner key and prepare the server |
+| *January 18 to 22* | Install the node and set up backups |
+| *Week of January 25* | Party setup, then genesis |
+| **February 3** | Last day for genesis |
 
 ## 1. Make your owner key
 
-Choose one of the three ways. The result is the file `owner.der`, which you need in step 2.
+Choose one of the three ways. The result is the file `owner.der`, which you need in section 2.
 
 The owner key controls your part of the shared Wormhole identity on Canton. Keep it off the Canton server. Make a copy
 of it in a second safe place. `sign` always checks and compares a request before it asks for a signature.
@@ -29,7 +41,8 @@ of it in a second safe place. `sign` always checks and compares a request before
 
 1. Make the key: `aws kms create-key --key-spec ML_DSA_65 --key-usage SIGN_VERIFY`
 2. Save the public key: `aws kms get-public-key --key-id <key id> --query PublicKey --output text | base64 -d > owner.der`
-3. After step 2, set this in `guardian.conf`: `OWNER_SIGN_COMMAND=("$GUARDIAN_DIR/signers/aws_kms.sh" <key id>)`.
+3. When you complete [section 2](#2-install-the-node), set this in `guardian.conf`:
+   `OWNER_SIGN_COMMAND=("$GUARDIAN_DIR/signers/aws_kms.sh" <key id>)`.
 4. Give the Canton server the permission `kms:Sign` for this key. Remove it after the ceremonies.
 
 ### Offline computer with OpenSSL
@@ -62,12 +75,13 @@ hex.
    5/5 Onboarding secret. It stays hidden. Press Enter if you do not have it yet:
    ```
 
-   The guardian address is the address of your key in the Wormhole guardian set. If the secret arrives later, run
-   `./guardian setup` again. Then it asks only for the secret.
-4. Run `./guardian check`. Fix each line that starts with `PROBLEM`. You can run it before the secret arrives, for
-   example to see if the approval of your IP address is active.
-5. Run `./guardian up`. The first start can take 30 minutes. You can run this command again at any time.
-6. Send the file `guardian-info.json` to Wormhole Labs. The command prints its path. The file holds no secret.
+   The guardian address is the address of your key in the Wormhole guardian set. Press Enter at question 5.
+4. Run `./guardian check`. Fix each line that starts with `PROBLEM`. When there is no such line, the approval of your IP
+   address is active.
+5. Ask Wormhole Labs for your onboarding secret. It works once and expires after 48 hours.
+6. Run `./guardian setup` again. Now it asks only for the secret.
+7. Run `./guardian up`. The first start can take 30 minutes. You can run this command again at any time.
+8. Send the file `guardian-info.json` to Wormhole Labs. The command prints its path. The file holds no secret.
 
 ## 3. Set up backups
 
