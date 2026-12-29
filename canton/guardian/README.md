@@ -57,6 +57,22 @@ cp guardian.env.example guardian.env && chmod 600 guardian.env   # then fill it 
 ./fetch_console_jar.sh       # once
 ```
 
+### Path to a sequencer
+
+The steps `info`, `review`, `sign` and `load` of `party_setup.sh` read the parameters of the synchronizer from a
+sequencer. A sequencer accepts only the allowlisted IP address of your validator. `connect.sh` forwards only the ports
+of your participant. Thus, when this host has another outbound address, also forward a port to one sequencer through your
+validator:
+
+1. Take the host name of one sequencer from `<scan url>/api/scan/v0/dso-sequencers`.
+2. Forward the local port 5008 to port 443 of that host.
+   - Validator on a server: `ssh -N -L 127.0.0.1:5008:<sequencer host>:443 <server>`.
+   - Validator on Kubernetes: `kubectl port-forward` reaches only pods. Run a TCP relay to `<sequencer host>:443` in a pod
+     that has the outbound address of the validator, then forward 5008 to that pod.
+3. Set `SEQUENCER_PUBLIC_API_URL=https://127.0.0.1:5008` and `SEQUENCER_PUBLIC_API_TLS_NAME=<sequencer host>` in `guardian.env`.
+
+TLS goes from the console to the sequencer, and the console checks the certificate against the TLS name.
+
 ## Steps
 
 Each step is one command. A step that fails prints the reason and changes nothing more.

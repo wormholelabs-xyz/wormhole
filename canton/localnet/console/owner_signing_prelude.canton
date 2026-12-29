@@ -78,28 +78,51 @@ def checkSynchronizerSupportsMlDsa65(
     s"synchronizer does not support ML-DSA-65: $synchronizerDescription requires the signing keys ${keys.mkString(",")}")
 }
 val sequencerPublicApiMaxSeconds = 30L
+// openSequencerChannel: tlsName replaces the host in the TLS name check, for a port that a tunnel forwards.
+// trustedCertificates: PEM certificates that replace the JVM trust store.
+def openSequencerChannel(host: String, port: Int, useTransportSecurity: Boolean, tlsName: Option[String],
+    trustedCertificates: Option[ByteString]): io.grpc.ManagedChannel = {
+  val credentials: io.grpc.ChannelCredentials =
+    if (useTransportSecurity) {
+      val tlsCredentials = io.grpc.TlsChannelCredentials.newBuilder()
+      trustedCertificates.foreach(certificates => tlsCredentials.trustManager(certificates.newInput()))
+      tlsCredentials.build()
+    } else io.grpc.InsecureChannelCredentials.create()
+  val channelBuilder = io.grpc.Grpc.newChannelBuilderForAddress(host, port, credentials)
+  tlsName.foreach(name => channelBuilder.overrideAuthority(name))
+  channelBuilder.build()
+}
 // readSynchronizerStaticParameters: the static parameters from the sequencer public API. The endpoints come from the
 // synchronizer connection of the participant. SEQUENCER_PUBLIC_API_URL (http:// or https://<host>:<port>) replaces them.
+// SEQUENCER_PUBLIC_API_TLS_NAME is the host name of the sequencer when that URL is a forwarded port.
 def readSynchronizerStaticParameters(participantReference: com.digitalasset.canton.console.ParticipantReference,
     synchronizerAlias: String): com.digitalasset.canton.admin.api.client.data.StaticSynchronizerParameters = {
   val sequencerUrlPattern = "^(http|https)://([A-Za-z0-9.-]+):([0-9]{1,5})$".r
-  val sequencerEndpoints: Seq[(String, Int, Boolean)] = sys.env.get("SEQUENCER_PUBLIC_API_URL").map(_.trim).filter(_.nonEmpty) match {
-    case Some(sequencerUrlPattern(scheme, host, port)) => Seq((host, port.toInt, scheme == "https"))
+  val sequencerTlsName = sys.env.get("SEQUENCER_PUBLIC_API_TLS_NAME").map(_.trim).filter(_.nonEmpty)
+  lazy val grpcConnections: Seq[com.digitalasset.canton.admin.api.client.data.GrpcSequencerConnection] =
+    participantReference.synchronizers.config(com.digitalasset.canton.SynchronizerAlias.tryCreate(synchronizerAlias))
+      .getOrElse(throw new IllegalArgumentException(s"no synchronizer connection with the alias $synchronizerAlias"))
+      .sequencerConnections.connections.forgetNE.toSeq
+      .collect { case grpcConnection: com.digitalasset.canton.admin.api.client.data.GrpcSequencerConnection => grpcConnection }
+  // Host, port, TLS, and the trust certificates of the participant connection to that host.
+  val sequencerEndpoints: Seq[(String, Int, Boolean, Option[ByteString])] = sys.env.get("SEQUENCER_PUBLIC_API_URL").map(_.trim).filter(_.nonEmpty) match {
+    case Some(sequencerUrlPattern(scheme, host, port)) =>
+      val useTransportSecurity = scheme == "https"
+      require(useTransportSecurity || sequencerTlsName.isEmpty, "SEQUENCER_PUBLIC_API_TLS_NAME needs an https SEQUENCER_PUBLIC_API_URL")
+      val trustedCertificates =
+        if (useTransportSecurity) grpcConnections.find(_.endpoints.forgetNE.exists(_.host == sequencerTlsName.getOrElse(host))).flatMap(_.customTrustCertificates).map(_.pem)
+        else None
+      Seq((host, port.toInt, useTransportSecurity, trustedCertificates))
     case Some(other) => throw new IllegalArgumentException(s"SEQUENCER_PUBLIC_API_URL is not http(s)://<host>:<port>: $other")
     case None =>
-      val connectionConfig = participantReference.synchronizers.config(com.digitalasset.canton.SynchronizerAlias.tryCreate(synchronizerAlias))
-        .getOrElse(throw new IllegalArgumentException(s"no synchronizer connection with the alias $synchronizerAlias"))
-      connectionConfig.sequencerConnections.connections.forgetNE.toSeq.flatMap {
-        case grpcConnection: com.digitalasset.canton.admin.api.client.data.GrpcSequencerConnection =>
-          grpcConnection.endpoints.forgetNE.toSeq.map(endpoint => (endpoint.host, endpoint.port.unwrap, grpcConnection.transportSecurity))
-        case _ => Seq.empty
-      }
+      require(sequencerTlsName.isEmpty, "SEQUENCER_PUBLIC_API_TLS_NAME needs SEQUENCER_PUBLIC_API_URL")
+      grpcConnections.flatMap(connection => connection.endpoints.forgetNE.toSeq.map(endpoint =>
+        (endpoint.host, endpoint.port.unwrap, connection.transportSecurity, connection.customTrustCertificates.map(_.pem))))
   }
   require(sequencerEndpoints.nonEmpty, s"synchronizer $synchronizerAlias has no gRPC sequencer endpoint")
   val readErrors = scala.collection.mutable.ArrayBuffer.empty[String]
-  sequencerEndpoints.iterator.map { case (host, port, useTransportSecurity) =>
-    val channelBuilder = io.grpc.ManagedChannelBuilder.forAddress(host, port)
-    val channel = (if (useTransportSecurity) channelBuilder.useTransportSecurity() else channelBuilder.usePlaintext()).build()
+  sequencerEndpoints.iterator.map { case (host, port, useTransportSecurity, trustedCertificates) =>
+    val channel = openSequencerChannel(host, port, useTransportSecurity, sequencerTlsName, trustedCertificates)
     try {
       val response = com.digitalasset.canton.sequencer.api.v30.SequencerConnectServiceGrpc.blockingStub(channel)
         .withDeadlineAfter(sequencerPublicApiMaxSeconds, java.util.concurrent.TimeUnit.SECONDS)

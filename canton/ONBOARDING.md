@@ -325,6 +325,7 @@ Recommended values are **TBD** until we measure the cost of one confirmation on 
 cd canton/guardian
 cp guardian.env.example guardian.env && chmod 600 guardian.env   # then fill it in
 ./connect.sh               # kubectl port-forward to the three ports; keep it running
+                           # your host also needs a path to a sequencer: guardian/README.md, "Path to a sequencer"
 ./fetch_console_jar.sh     # the Canton console of your participant's release
 ./party_setup.sh info      # writes guardian-info.json
 ```
