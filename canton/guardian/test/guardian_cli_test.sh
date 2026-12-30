@@ -164,6 +164,7 @@ cat > "$TEST_DIR/node-bin/df" <<'STUB'
 #!/bin/bash
 kilobytes=500000000
 [[ "$*" != */docker-data* ]] || kilobytes="${STUB_DOCKER_DISK:-500000000}"
+[[ "$*" != */backups* ]] || kilobytes="${STUB_BACKUP_DISK:-500000000}"
 printf 'Filesystem\nstub 1 1 %s 1%% /\n' "$kilobytes"
 STUB
 cat > "$TEST_DIR/node-bin/curl" <<'STUB'
@@ -269,6 +270,54 @@ expect passes "status before up of a new release" "node: ready" "" status
 expect passes "backup before up of a new release" "Wrote " "" backup
 passes "sign and verify before up of a new release" in_guardian load_state
 mv "$TEST_DIR/node-directory" "$TEST_DIR/state/node"
+
+# A node can run a newer version than the network, but not join one.
+STUB_VERSION=0.10.6 expect passes "a check of a node that upgrades before the network" "the network runs 0.10.6" "SPLICE_VERSION=0.11.0" check
+STUB_VERSION=0.11.0 expect refuses "a check of a node that is behind the network" "but the network runs 0.11.0" "SPLICE_VERSION=0.10.6" check
+
+# The commands that do not use the owner public key.
+no_owner_key="OWNER_PUBLIC_KEY_FILE=$TEST_DIR/none"
+expect passes "status without the owner key file" "node: ready" "$no_owner_key" status
+expect passes "backup without the owner key file" "Wrote " "$no_owner_key" backup
+expect passes "logs without the owner key file" "" "$no_owner_key" logs
+expect passes "stop without the owner key file" "Stopped" "$no_owner_key" stop
+for command in check up "sign $TEST_DIR/secret" verify vet; do
+  # shellcheck disable=SC2086 # a command and its argument
+  expect refuses "${command%% *} without the owner key file" "OWNER_PUBLIC_KEY_FILE is not a file" "$no_owner_key" $command
+done
+
+# The disk of the backups.
+STUB_BACKUP_DISK=1 expect refuses "a backup without free disk space" "free space" "" backup
+passes "a refused backup leaves no partial files" test -z "$(find "$TEST_DIR/backups" -name 'partial.*')"
+expect passes "status shows the disk of the backups" "disk of BACKUP_DIR: " "" status
+
+# Backups of a node whose name starts with the name of this node.
+other_backup="$TEST_DIR/backups/canton-guardian-1-b-20990101T000000Z.tar"
+old_other_backup="$TEST_DIR/backups/canton-guardian-1-b-20000101T000000Z.tar"
+touch "$other_backup" "$old_other_backup"
+for minute in {10..29}; do touch "$TEST_DIR/backups/canton-guardian-1-20000101T00${minute}00Z.tar"; done
+expect passes "a backup beside the backups of another node" "Wrote " "" backup
+passes "it keeps the backups of the other node" test -f "$old_other_backup" -a -f "$other_backup"
+passes "it keeps 12 backups of this node" test "$(find "$TEST_DIR/backups" -name 'canton-guardian-1-2*.tar' | wc -l)" -eq 12
+newest="$(in_guardian newest_backup)"
+passes "the newest backup is of this node" test "${newest##*/canton-guardian-1-}" != "$newest" -a "${newest##*-b-}" = "$newest"
+
+# guardiand trusts the certificate for each host, so it must not be able to sign other certificates.
+certificate="$TEST_DIR/state/tls/tls.crt"
+is_ca_certificate() { openssl x509 -in "$certificate" -noout -text | grep -q CA:TRUE; }
+is_no_ca_certificate() { openssl x509 -in "$certificate" -noout -text | grep -q CA:FALSE && ! is_ca_certificate; }
+passes "the certificate is not a CA" is_no_ca_certificate
+passes "the certificate has the addresses of the gateway" grep -q "IP Address:127.0.0.1, IP Address:127.0.0.1, DNS:localhost" <<<"$(openssl x509 -in "$certificate" -noout -text)"
+passes "the certificate verifies with itself" openssl verify -CAfile "$certificate" "$certificate"
+serial="$(openssl x509 -in "$certificate" -noout -serial)"
+in_guardian make_state
+passes "a valid certificate stays" test "$(openssl x509 -in "$certificate" -noout -serial)" = "$serial"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1825 -subj /CN=old -addext "subjectAltName=IP:127.0.0.1" \
+  -keyout "$TEST_DIR/state/tls/tls.key" -out "$certificate" 2> /dev/null
+passes "the certificate of an earlier release is a CA" is_ca_certificate
+expect passes "status reports a certificate of an earlier release" "TLS certificate needs a renewal" "" status
+in_guardian make_state
+passes "make_state replaces the certificate of an earlier release" is_no_ca_certificate
 
 # A new certificate gives the gateway a new container.
 passes "a new certificate changes the gateway" test "$(in_guardian 'load_state; echo "$GATEWAY_SHA256"')" != \

@@ -96,6 +96,9 @@ hex.
 
 4. Copy each new file off the server. The server keeps the last 12.
 
+The files grow with the database. A backup needs free space of two times its size, and it stops when there is less. `status`
+shows the free space of `BACKUP_DIR`.
+
 ## 4. First ceremony: party setup
 
 This ceremony creates the shared Wormhole identity on Canton. Every guardian must sign.
@@ -152,7 +155,9 @@ to port 5001 must fail.
 | Accept new Wormhole packages | `./guardian vet`, only as a part of a [package upgrade](#package-upgrade) |
 
 `status` fails when the node is not ready, has no connection to the Canton network, or when the validator app cannot read its wallet, for example after a login problem. The health in `docker ps` does not show the last two problems. Run `status` from your monitoring. It can fail for a short time while the node starts, so send an alert only after some failures in sequence. After a restart of the server, the node starts
-again without a command. That takes about 3 minutes. Do not leave the node off for more than 30 days. After that time it cannot join again from its own data. `up` makes a backup before it changes the version.
+again without a command. That takes about 3 minutes. Do not leave the node off for more than 30 days. After that time it cannot join again from its own data. `up` makes a backup before it changes the version. You can install
+a new version before the network changes, and some network upgrades require that. The node cannot go back to the old version. For
+that, you need the backup.
 
 ### Traffic
 
