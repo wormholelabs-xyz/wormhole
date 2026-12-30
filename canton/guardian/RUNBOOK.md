@@ -3,8 +3,9 @@
 You install one Canton node on one Linux server. Then you take part in two short ceremonies with the other guardians.
 The work needs six commands: `setup`, `check`, `up`, `sign`, `verify` and `backup`.
 
-**Draft. Do not use this runbook for MainNet yet.** Wormhole Labs must first publish the MainNet settings and decide on
-the use of a cloud KMS. A node cannot move to a KMS later.
+**For DevNet and TestNet only. Do not use this runbook for MainNet.** It installs the node with Docker Compose. A MainNet
+guardian runs the node on Kubernetes, with its keys in a cloud KMS. Use [RUNBOOK_MAINNET.md](RUNBOOK_MAINNET.md). A node cannot
+move to a KMS later.
 
 ## Before you start
 

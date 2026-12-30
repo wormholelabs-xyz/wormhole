@@ -1,0 +1,54 @@
+# The login provider and the network rules of a guardian node.
+apiVersion: v1
+kind: Service
+metadata: { name: keycloak }
+spec:
+  selector: { app: keycloak }
+  ports: [{ name: http, port: 8080 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: keycloak }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: keycloak } }
+  template:
+    metadata:
+      labels: { app: keycloak }
+      # A changed realm restarts the pod, which imports it again. There is no admin account.
+      annotations: { wormhole.com/realm-sha256: REALM_SHA256 }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.8.1@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332
+          args: [start, --import-realm, --db=dev-file, --http-enabled=true, "--hostname=http://keycloak:8080"]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          ports: [{ containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /realms/canton/protocol/openid-connect/certs, port: 8080 }
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources: { requests: { cpu: 100m, memory: 768Mi }, limits: { memory: 1Gi } }
+          volumeMounts: [{ name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }]
+      volumes: [{ name: realm, secret: { secretName: canton-login-realm } }]
+---
+# Pods accept connections only from this namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: only-this-namespace }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress: [{ from: [{ podSelector: {} }] }]
+---
+# guardiand and the Wormholescan feed can be in another namespace. Each connection needs TLS and a login.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: canton-gateway }
+spec:
+  podSelector: { matchLabels: { app: canton-gateway } }
+  policyTypes: [Ingress]
+  ingress: [{ ports: [{ port: 5001 }, { port: 7575 }, { port: 8443 }] }]

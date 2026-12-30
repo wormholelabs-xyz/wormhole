@@ -101,6 +101,8 @@ Prerequisites: Java 21, `curl`, `jq`, `psql`, and the PQS jar of Daml SDK 3.7.2 
 | `JSON_LEDGER_API_CAFILE` | Optional. The CA bundle of an https `JSON_LEDGER_API_URL`, in place of the system roots. |
 | `LEDGER_ACCESS_TOKEN_FILE` | The access token file of the ledger user (Section 3.1) |
 | `PQS_OAUTH_TOKEN_ENDPOINT`, `PQS_OAUTH_CLIENT_ID`, `PQS_OAUTH_CLIENT_SECRET_FILE` | Client credentials of the ledger user, in place of the token file. PQS gets new tokens. |
+| `PQS_OAUTH_CAFILE` | Optional. The CA bundle of the token endpoint, in place of the system roots. |
+| `PQS_OAUTH_SCOPE` | Optional. The scope that PQS requests. The default of PQS is `daml_ledger_api`. `None` requests no scope. |
 | `PQS_HEALTH_PORT` | The local health port of PQS |
 | `FEED_ID` | The feed id from Wormholescan |
 | `WHSCAN_PGHOST`, `WHSCAN_PGPORT`, `WHSCAN_PGDATABASE`, `WHSCAN_PGSSLROOTCERT` | The feed database from Wormholescan and its CA certificate |
@@ -120,6 +122,23 @@ PQS reads a token from `LEDGER_ACCESS_TOKEN_FILE` one time, at its start. After 
 - A token without an `exp` claim (an opaque token) gets no time limit.
 
 Prefer client credentials. Then PQS gets new tokens itself.
+
+### 3.2 A node from `./guardian`
+
+`./guardian up` makes a login for the feed. On a node that already runs, run `./guardian up` one time to add it. `<STATE_DIR>` is the setting in `guardian.conf`.
+
+| Item | Value |
+| - | - |
+| Ledger user id for step 2 | The content of `<STATE_DIR>/secrets/wormholescan-feed-user` |
+| `PQS_OAUTH_CLIENT_ID` | `wormholescan-feed` |
+| `PQS_OAUTH_CLIENT_SECRET_FILE` | A copy of `<STATE_DIR>/secrets/wormholescan-feed-client-secret` that only the feed user can read |
+| `PQS_OAUTH_TOKEN_ENDPOINT` | `https://127.0.0.1:<GATEWAY_LOGIN_PORT>/realms/canton/protocol/openid-connect/token` |
+| `PQS_OAUTH_CAFILE`, `LEDGER_API_CAFILE` | `<STATE_DIR>/tls/tls.crt` |
+| `PQS_OAUTH_SCOPE` | `None` |
+| `LEDGER_API_HOST`, `LEDGER_API_PORT` | `127.0.0.1` and `<GATEWAY_LEDGER_PORT>` |
+| `JSON_LEDGER_API_URL` | `http://127.0.0.1:<JSON_API_PORT>` |
+
+The JSON Ledger API of this node listens only on `127.0.0.1`. Thus the feed must run on the same server, with its own OS user.
 
 ## 4. Monitor the feed
 

@@ -221,7 +221,7 @@ jwt_with_exp() {
 jwt_with_exp 7200 >"$WORK_DIR/token-2h"
 prepare_case start-token-expiry
 invoke_feed start LEDGER_ACCESS_TOKEN_FILE="$WORK_DIR/token-2h" || fail_case "start-token-expiry: exit not 0"
-grep -qxE '69[0-9]{2}s' "$STUB_LOG_DIR/timeout.args" 2>/dev/null \
+grep -qxE '(68[0-9]{2}|6900)s' "$STUB_LOG_DIR/timeout.args" 2>/dev/null \
   || fail_case "start-token-expiry: no time limit of about 6900s: $(tr '\n' ' ' <"$STUB_LOG_DIR/timeout.args" 2>/dev/null)"
 expect_line start-token-expiry timeout.args "--signal=TERM"
 expect_line start-token-expiry java.args "postgres-document"
@@ -287,6 +287,20 @@ expect_line start-client java.args "https://auth.example/oauth/token"
 expect_line start-client java.env "PQS_PIPELINE_OAUTH_CLIENTSECRET=client-secret"
 expect_no_text start-client java.args "client-secret"
 expect_no_text start-client java.env "PQS_PIPELINE_OAUTH_ACCESSTOKEN"
+expect_no_text start-client java.args "--pipeline-oauth-cafile"
+expect_no_text start-client java.args "--pipeline-oauth-scope"
+expect_no_text start-client curl.args "--cacert"
+
+prepare_case start-client-own-ca
+invoke_feed start LEDGER_ACCESS_TOKEN_FILE= PQS_OAUTH_TOKEN_ENDPOINT=https://auth.example/oauth/token \
+  PQS_OAUTH_CLIENT_ID=feed-client PQS_OAUTH_CLIENT_SECRET_FILE="$WORK_DIR/client_secret" \
+  PQS_OAUTH_CAFILE="$WORK_DIR/ca.pem" PQS_OAUTH_SCOPE=None \
+  || fail_case "start-client-own-ca: exit not 0"
+expect_line start-client-own-ca curl.args "--cacert"
+expect_line start-client-own-ca java.args "--pipeline-oauth-cafile"
+expect_line start-client-own-ca java.args "$WORK_DIR/ca.pem"
+expect_line start-client-own-ca java.args "--pipeline-oauth-scope"
+expect_line start-client-own-ca java.args "None"
 
 expect_exit start-missing 2 "missing required variables: GG_PARTY" start GG_PARTY=
 expect_exit start-two-credentials 2 "not both" start PQS_OAUTH_TOKEN_ENDPOINT=https://auth.example/oauth/token \
@@ -294,6 +308,12 @@ expect_exit start-two-credentials 2 "not both" start PQS_OAUTH_TOKEN_ENDPOINT=ht
 expect_exit start-plain-token-endpoint 2 "https" start LEDGER_ACCESS_TOKEN_FILE= \
   PQS_OAUTH_TOKEN_ENDPOINT=http://auth.example/oauth/token PQS_OAUTH_CLIENT_ID=feed-client \
   PQS_OAUTH_CLIENT_SECRET_FILE="$WORK_DIR/client_secret"
+expect_exit start-missing-token-ca 2 "PQS_OAUTH_CAFILE" start LEDGER_ACCESS_TOKEN_FILE= \
+  PQS_OAUTH_TOKEN_ENDPOINT=https://auth.example/oauth/token PQS_OAUTH_CLIENT_ID=feed-client \
+  PQS_OAUTH_CLIENT_SECRET_FILE="$WORK_DIR/client_secret" PQS_OAUTH_CAFILE="$WORK_DIR/none"
+expect_exit start-bad-scope 2 "PQS_OAUTH_SCOPE" start LEDGER_ACCESS_TOKEN_FILE= \
+  PQS_OAUTH_TOKEN_ENDPOINT=https://auth.example/oauth/token PQS_OAUTH_CLIENT_ID=feed-client \
+  PQS_OAUTH_CLIENT_SECRET_FILE="$WORK_DIR/client_secret" PQS_OAUTH_SCOPE="two scopes"
 for override in PQS_PIPELINE_FILTER_CONTRACTS='*' PQS_PIPELINE_FILTER_METADATA='*' PQS_PIPELINE_DATASOURCE=TransactionStream \
   PQS_TARGET_POSTGRES_TLS_MODE=Disable PQS_CONFIG=/tmp/pqs.conf JAVA_TOOL_OPTIONS=-Dx=y; do
   expect_exit "start-override-${override%%=*}" 2 "${override%%=*} is set" start "$override"

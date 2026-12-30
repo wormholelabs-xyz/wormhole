@@ -1,0 +1,52 @@
+# The TLS gateway for guardiand and the Wormholescan feed. Its nginx needs the service of the participant to start.
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: canton-gateway }
+data:
+  nginx.conf: |
+    worker_processes 1;
+    pid /tmp/nginx.pid;
+    error_log /dev/stderr notice;
+    events { worker_connections 1024; }
+    stream {
+      ssl_certificate /tls/tls.crt;
+      ssl_certificate_key /tls/tls.key;
+      ssl_protocols TLSv1.2 TLSv1.3;
+      # The Ledger API. gRPC clients require ALPN h2. The transaction stream can be quiet for a long time.
+      server { listen 5001 ssl; ssl_alpn h2; proxy_pass participant:5001; proxy_timeout 24h; }
+      # The JSON Ledger API, for the Wormholescan feed.
+      server { listen 7575 ssl; proxy_pass participant:7575; }
+      # The login provider.
+      server { listen 8443 ssl; proxy_pass keycloak:8080; }
+    }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: canton-gateway }
+spec:
+  selector: { app: canton-gateway }
+  ports: [{ name: ledger-api, port: 5001 }, { name: json-api, port: 7575 }, { name: login, port: 8443 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: canton-gateway }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: canton-gateway } }
+  template:
+    metadata: { labels: { app: canton-gateway }, annotations: { wormhole.com/tls-sha256: TLS_SHA256 } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: nginx
+          image: docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          ports: [{ containerPort: 5001 }, { containerPort: 7575 }, { containerPort: 8443 }]
+          resources: { requests: { cpu: 50m, memory: 32Mi }, limits: { memory: 128Mi } }
+          volumeMounts:
+            - { name: configuration, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true }
+            - { name: tls, mountPath: /tls, readOnly: true }
+      volumes:
+        - { name: configuration, configMap: { name: canton-gateway } }
+        - { name: tls, secret: { secretName: canton-gateway-tls } }

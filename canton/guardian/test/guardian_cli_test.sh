@@ -65,6 +65,23 @@ expect refuses "an RSA owner key" "ML-DSA-65" "OWNER_PUBLIC_KEY_FILE=$TEST_DIR/r
 expect refuses "a private key as the owner key" "ML-DSA-65" "OWNER_PUBLIC_KEY_FILE=$TEST_DIR/owner.pem" settings
 expect refuses "a missing owner key" "OWNER_PUBLIC_KEY_FILE" "OWNER_PUBLIC_KEY_FILE=$TEST_DIR/none" settings
 expect refuses "a secret file that others can read" "chmod 600" "ONBOARDING_SECRET_FILE=$TEST_DIR/open-secret" settings
+# MainNet runs on Kubernetes only.
+expect refuses "MainNet with Docker" "PLATFORM=kubernetes" $'NETWORK=mainnet\nSPLICE_VERSION=0.11.0' settings
+expect refuses "an unknown platform" "PLATFORM" "PLATFORM=nomad" settings
+for tool in kubectl helm; do printf '#!/bin/sh\necho "%s called: $*" >&2\nexit 1\n' "$tool" > "$TEST_DIR/bin/$tool" && chmod +x "$TEST_DIR/bin/$tool"; done
+kubernetes_settings=$'PLATFORM=kubernetes\nSPLICE_VERSION=0.11.0\nKUBE_CONTEXT=test\nDATABASE_HOST=db.invalid\nKMS_REGION=us-east-2\nSTORAGE_CLASS=gp3\n'"DATABASE_PASSWORD_FILE=$TEST_DIR/secret"
+expect passes  "Kubernetes settings" "settings are valid" "$kubernetes_settings" settings
+expect passes  "MainNet on Kubernetes" "settings are valid" "$kubernetes_settings"$'\nNETWORK=mainnet' settings
+for setting in KUBE_CONTEXT DATABASE_HOST DATABASE_PASSWORD_FILE KMS_REGION STORAGE_CLASS; do
+  expect refuses "Kubernetes without $setting" "$setting is" "$kubernetes_settings"$'\n'"$setting=" settings
+done
+expect refuses "a KMS region that is not a region" "KMS_REGION" "$kubernetes_settings"$'\nKMS_REGION=ohio' settings
+expect refuses "a namespace with capitals" "KUBE_NAMESPACE" "$kubernetes_settings"$'\nKUBE_NAMESPACE=Canton' settings
+expect refuses "a release without charts" "no Kubernetes charts" "$kubernetes_settings"$'\nSPLICE_VERSION=0.10.6' settings
+mkdir -p "$TEST_DIR/state" && echo "test other-namespace db.invalid" > "$TEST_DIR/state/restore-incomplete"
+expect refuses "a second restore to a different namespace" "Set the same cluster, namespace" "$kubernetes_settings" restore "$TEST_DIR/secret"
+rm -r "$TEST_DIR/state"
+expect refuses "a sign step on Kubernetes before up" "./guardian up" "$kubernetes_settings" sign "$TEST_DIR/secret"
 # The stub docker stops these checks after the first lines.
 expect refuses "a check before the secret arrives" "onboarding secret: not here yet" "ONBOARDING_SECRET_FILE=$TEST_DIR/none" check
 expect refuses "a check on DevNet without a secret" "the sponsor gives one" $'NETWORK=devnet\nONBOARDING_SECRET_FILE=' check
@@ -103,11 +120,11 @@ good_key="$TEST_DIR/new settings/owner key.der"
 expect_setup "setup without answers" "no valid answer" 1 ""
 [[ ! -e "$TEST_DIR/new settings/guardian.conf" ]] || { echo "FAIL a stopped setup leaves a settings file"; failures=$((failures + 1)); }
 expect_setup "setup on DevNet asks for no secret" "DevNet needs no onboarding secret" 0 \
-  "guardian-1\ndevnet\n$good_key\n0xbefa429d57cd18b7f8a4d91a2da9ab4af05d0fbe\n"
+  "guardian-1\ndevnet\ncompose\n$good_key\n0xbefa429d57cd18b7f8a4d91a2da9ab4af05d0fbe\n"
 grep -qx "ONBOARDING_SECRET_FILE=''" "$TEST_DIR/new settings/guardian.conf" || { echo "FAIL setup on DevNet names a secret file"; failures=$((failures + 1)); }
 rm "$TEST_DIR/new settings/guardian.conf"
 expect_setup "setup that asks again after wrong answers" "Wrote" 0 \
-  "Guardian 1\nguardian-1\nmoonnet\ntestnet\n$TEST_DIR/none\n$good_key\nbefa\n0xbefa429d57cd18b7f8a4d91a2da9ab4af05d0fbe\none-time-secret\n"
+  "Guardian 1\nguardian-1\nmoonnet\ntestnet\nnomad\ncompose\n$TEST_DIR/none\n$good_key\nbefa\n0xbefa429d57cd18b7f8a4d91a2da9ab4af05d0fbe\none-time-secret\n"
 sed -i.bak 's/^CONTACT=.*/CONTACT=kept/' "$TEST_DIR/new settings/guardian.conf"
 expect_setup "a second setup without a new secret" "Nothing changed" 0 "\n"
 printf old > "$TEST_DIR/new settings/onboarding-secret"
@@ -205,12 +222,22 @@ passes() { if "${@:2}"; then echo "PASS $1"; else echo "FAIL $1"; failures=$((fa
 passes "the node keeps its full history" test -z "$(grep -i pruning "$(dirname "$GUARDIAN_COMMAND")/node/compose.yaml")"
 
 in_guardian make_state
+realm="$TEST_DIR/state/keycloak/canton-realm.json"
+if [[ "$(jq -c '[.clients[].clientId]' "$realm")" == '["validator","guardiand","wormholescan-feed"]' ]] &&
+  jq -e '([.clients[].secret] | unique | length == 3) and ([.users[].id] | unique | length == 3)' "$realm" > /dev/null &&
+  [[ "$(jq -r '.users[] | select(.serviceAccountClientId == "wormholescan-feed").id' "$realm")" == "$(cat "$TEST_DIR/state/secrets/wormholescan-feed-user")" ]]; then
+  echo "PASS each login has its own secret and user"
+else
+  echo "FAIL each login has its own secret and user"; failures=$((failures + 1))
+fi
 echo '{"id":"PAR::guardian-1::1220ab","keys":[1]}' > "$TEST_DIR/state/identities.json"
 mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
 passes "the containers can read the database script" test "$(mode_of "$TEST_DIR/state/node/create-databases.sh")" = 755
 passes "the containers can read the gateway settings" test "$(mode_of "$TEST_DIR/state/node/gateway.conf")" = 644
 passes "other users cannot read the private files" test "$(mode_of "$TEST_DIR/state")" = 700
 
+expect refuses "status without a backup" "there is no backup" "" status
+mkdir -p "$TEST_DIR/backups" && touch "$TEST_DIR/backups/canton-guardian-1-$(date -u +%Y%m%dT%H%M%SZ).tar"
 touch "$TEST_DIR/before-status"
 sleep 1
 expect passes "status" "purchased traffic: 600 bytes left" "" status

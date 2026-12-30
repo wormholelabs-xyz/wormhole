@@ -1,0 +1,27 @@
+# Your settings for the splice-validator chart. Copy this file and change each value.
+
+# Your guardian name, the same in both fields and in the participant file.
+nodeIdentifier: my-guardian
+validatorPartyHint: my-guardian
+
+# The network. These are the TestNet addresses.
+svSponsorAddress: https://sv.sv-1.test.global.canton.network.sync.global
+scanClient:
+  seedUrls:
+    - https://scan.sv-1.test.global.canton.network.sync.global
+
+persistence:
+  host: postgres.example.internal
+
+# A storage class of your cluster.
+pvc:
+  volumeStorageClass: gp3
+
+# The ID of the validator login, and a contact address for the operators of the Canton network.
+validatorWalletUsers:
+  - 00000000-0000-0000-0000-000000000000
+contactPoint: ""
+
+auth:
+  audience: https://canton.network.global
+  jwksUrl: http://keycloak.canton-login:8080/realms/canton/protocol/openid-connect/certs

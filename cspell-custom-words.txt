@@ -31,6 +31,7 @@ bytecodes
 callstack
 CANTONAUTHCLIENTSECRET
 cantongrpc
+cantonnet
 ccqlistener
 CCTP
 celestia
@@ -116,6 +117,7 @@ initialised
 initialiser
 injective
 Injective
+inkey
 inotify
 intcblock
 interprocedural
@@ -127,6 +129,7 @@ journalctl
 karura
 Karura
 Keccak
+keyform
 keypair
 kevm
 KEVM
@@ -136,6 +139,7 @@ klaytn
 Klaytn
 kompiled
 kompiles
+kubeconfig
 Kudelski
 kujira
 Kujira
@@ -187,6 +191,7 @@ permissioned
 permissionless
 permissionlessly
 pkey
+pkeyutl
 Polkachu
 Polkadot
 Positionals
@@ -203,6 +208,7 @@ protoc
 protos
 prototxt
 psql
+pubin
 pubkey
 pubkeys
 publicrpc
@@ -215,6 +221,7 @@ pythnet
 QUIC
 quickstart
 ramfs
+rawin
 readyz
 refetched
 REDTEAM
@@ -247,6 +254,7 @@ seievm
 Sepolia
 serde
 setcap
+sigfile
 snaxchain
 SnaxChain
 solana
@@ -257,6 +265,7 @@ spydk
 Starport
 statesync
 stdlib
+storageclass
 strconv
 struct
 structs
@@ -318,6 +327,7 @@ varints
 vimdiff
 vout
 vphash
+waitlist
 wasmhooks
 wasms
 WebSocket
