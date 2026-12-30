@@ -36,7 +36,8 @@ GUARDIAND_HOST=
 GUARDIAND_LISTEN_IP=127.0.0.1
 
 # Optional: your signer program and its arguments. The command appends the bytes to sign as hex, and reads the
-# 3309-byte ML-DSA-65 signature as hex. Without it, `sign` prints the hashes and you sign them by hand.
+# 3309-byte ML-DSA-65 signature as hex. Without it, `sign` writes to-sign.json
+# and you sign it on the computer that has the owner key. On MainNet, keep it empty.
 OWNER_SIGN_COMMAND=()
 
 # Optional: where the node keeps its files and its backups.
