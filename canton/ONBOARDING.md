@@ -2,7 +2,7 @@
 
 This guide is for Wormhole guardian operators. It lists everything you need to run a Canton validator for the Wormhole integration, where each item comes from, and how to set it up.
 
-This guide uses the public Canton docs and the Wormhole `integration/canton` branch as of 2026-11-30. On that date DevNet ran Splice 0.10.3, TestNet 0.10.2 and MainNet 0.10.1. Check the linked Canton pages for the current version before you deploy. Items marked **TBD** are not set yet. Wormhole Labs owns them, and [Open items](#open-items) lists them.
+This guide uses the public Canton docs and the Wormhole `integration/canton` branch as of 2026-11-30. On that date DevNet ran Splice 0.10.3, TestNet 0.10.2 and MainNet 0.10.1. The guardian owner keys are ML-DSA-65, which needs Canton 3.7.7 (Splice 0.10.6) or later on your participant and on the global synchronizer. Check the linked Canton pages for the current version before you deploy. Items marked **TBD** are not set yet. Wormhole Labs owns them, and [Open items](#open-items) lists them.
 
 This guide gets you from nothing to a running node and watcher. The procedures you follow afterwards (package upgrades, key rotation, adding a guardian, fee withdrawals) are in the guardian operations runbook, [`docs/canton_guardian_operations.md`](../docs/canton_guardian_operations.md). Section numbers in this guide that start with "runbook" refer to it.
 
@@ -90,7 +90,7 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 | Hostname and ingress | A domain for the wallet and name-service web UIs, for example `wallet.validator.<your-hostname>`. Only your own operators use them, so the ingress can stay on a private network or behind a VPN. |
 | TLS endpoint for the Ledger API | A private gRPC endpoint with TLS in front of the participant's Ledger API, for `guardiand` (step 12). Its certificate must chain to a CA in the trust store of the `guardiand` host. |
 | Participant key storage | Plan for an external KMS (AWS or GCP). Whether MainNet requires one is **TBD**. Do not deploy your MainNet node until Wormhole Labs gives this rule. Canton does not support moving an existing participant to a KMS: the only path is a fresh node with a new identity, which after step 9 means a new hosting ceremony. |
-| Namespace owner key | An Ed25519 key held in your HSM, KMS or offline signer. It is separate from your guardian signing key and from the participant's keys. |
+| Namespace owner key | An ML-DSA-65 key (FIPS 204, pure mode, empty context) held in your HSM, KMS or offline signer. It is separate from your guardian signing key and from the participant's keys. Runbook Section 5.1 gives the custody options. |
 | Canton Coin (CC) for traffic | **TBD** whether you fund this or Wormhole Labs tops up your node. Your node sends a confirmation for every Wormhole publish on Canton, and each confirmation uses traffic, so the cost rises with message volume. A node without traffic cannot confirm and counts as offline. |
 
 ### You choose
@@ -325,6 +325,7 @@ Recommended values are **TBD** until we measure the cost of one confirmation on 
 cd canton/guardian
 cp guardian.env.example guardian.env && chmod 600 guardian.env   # then fill it in
 ./connect.sh               # kubectl port-forward to the three ports; keep it running
+                           # your host also needs a path to a sequencer: guardian/README.md, "Path to a sequencer"
 ./fetch_console_jar.sh     # the Canton console of your participant's release
 ./party_setup.sh info      # writes guardian-info.json
 ```
@@ -337,9 +338,9 @@ Do not schedule this step, step 10 or step 11 inside a synchronizer upgrade free
 
 **Namespace owner key.** The guardian parties are controlled by a threshold of guardian-held keys, in the same way the guardian set controls Wormhole elsewhere.
 
-- Generate an Ed25519 key in your custody system. Do not import it into the Canton node, and do not export the private key.
-- Export the public key as DER-encoded X.509 SubjectPublicKeyInfo and send it to Wormhole Labs.
-- Sign in your own system. The coordinator sends you each transaction; you check it, sign its hash with your signer and send back only the signature. Nobody else runs your signer. The signature is the raw 64-byte Ed25519 signature as lowercase hex.
+- Generate an ML-DSA-65 key in your custody system. Do not import it into the Canton node, and do not export the private key.
+- Export the public key as DER-encoded X.509 SubjectPublicKeyInfo (1974 bytes) and send it to Wormhole Labs.
+- Sign in your own system. The coordinator sends you each transaction; you check it, sign its hash with your signer and send back only the signature. Nobody else runs your signer. The signature is the raw 3309-byte ML-DSA-65 signature as lowercase hex (6618 characters).
 
 **The ceremony.** The guardians jointly sign these topology transactions:
 
@@ -524,7 +525,7 @@ The rest can be settled while you deploy.
 | Whether a guardian can be added as a host between the ceremony and genesis | Step 9 |
 | Procedure for a compromised participant key or OIDC client secret | Ongoing operations |
 | Whether and how guardians accept third-party token registries into `nttCustody` custody | Step 10 |
-| Which Splice versions the watcher is validated against (it is built against Canton 3.7.3, Splice 0.10.2) | Step 12 |
+| The Splice versions that Wormhole Labs tests the watcher with (the watcher uses the Canton 3.7.3 protos; LocalNet runs Canton 3.7.7, Splice 0.10.6) | Step 12 |
 | Where package IDs, party IDs and the genesis parameters are published, and how you authenticate them | Steps 10 to 12 |
 | Package IDs and party IDs for MainNet | Steps 10 to 12 |
 | Which guardian runs the public disclosure services | One guardian |

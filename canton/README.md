@@ -1604,7 +1604,7 @@ switch first, no watcher reads it. The gate replaces a fixed wait. The drain tim
 Read the parameters with the Canton Console command
 `topology.synchronizer_parameters.get_dynamic_synchronizer_parameters`.
 
-The values on LocalNet (Canton 3.7.3, Splice 0.10.2) are:
+The values on LocalNet (Canton 3.7.7, Splice 0.10.6) are:
 
 | Parameter | Value |
 | - | - |
@@ -2070,8 +2070,8 @@ The script builds every topology transaction **unsigned**
 (`topology.transactions.generate`). Each owner's external signer signs it. Only
 then does the script submit it (`topology.transactions.load`). The participant
 never holds an owner's private key, as in real guardian custody (HSM/KMS/offline signer).
-`devnet/guardian_key_tool.js` is a small Ed25519 keypair/signing helper (Node's
-built-in `crypto` module only, no dependencies) that stands in for that custody
+`devnet/guardian_key_tool.js` is a small ML-DSA-65 keypair and signing helper (Node's
+built-in `crypto` module only, Node 24.7 or later, no dependencies) that stands in for that custody
 system locally; production wires `GG_OWNER_SIGN_ARGV_1/2/3` to the real one
 instead. Each is a JSON array of strings (program, then arguments), so no shell
 splits a key path (see the script's header for the full environment-variable contract).
@@ -2263,7 +2263,7 @@ makes it a `guardianGovernance` host.
    `UpdateService.GetUpdates` / `GetUpdateById` / `StateService.GetLedgerEnd`
    shift slightly across Canton releases (e.g. `begin_exclusive`/`end_inclusive`,
    `Update` one-of members). The vendored proto subset targets a specific release
-   — pinned to Daml SDK 3.7.3 / Canton 3.7.3 (Splice 0.10.2).
+   — pinned to Daml SDK 3.7.3 / Canton 3.7.3. LocalNet runs Canton 3.7.7 (Splice 0.10.6).
 2. **`guardianGovernance` threshold party.** `guardianGovernance` signs
    `CoreState` (§4.1), so it anchors guardian-set integrity.
    §9's `guardianGovernance` external-party bootstrap

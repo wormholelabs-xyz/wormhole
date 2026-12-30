@@ -12,7 +12,7 @@ readonly GUARDIAN4_DATABASE_CONTAINER="guardian4-postgres"
 readonly LOCALNET_NETWORK="localnet"
 readonly CANTON_IMAGE_NAME="ghcr.io/digital-asset/decentralized-canton-sync/docker/canton"
 readonly POSTGRES_IMAGE_NAME="postgres"
-readonly POSTGRES_IMAGE_TAG="18.6-trixie"
+readonly POSTGRES_IMAGE_TAG="18.7-trixie"
 readonly READY_MAX_ATTEMPTS=90
 
 # locked_image_reference <image name> <tag>: <name>:<tag>@<digest> from images.lock.

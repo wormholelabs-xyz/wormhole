@@ -126,3 +126,14 @@ check_genesis_request_shape() {
     and (.preparedTransaction | type == "string" and length > 0) and (.preparedTransactionHash | type == "string" and length > 0)' \
     "$1" > /dev/null || die "$1 is not a genesis request with the hashing scheme version 2"
 }
+
+# check_genesis_response_shape <response-file> <request-hash-hex> <parties-file>: the response of a guardian is for this
+# request and has an ML-DSA-65 signature (3309 bytes, 6618 lowercase hex characters) by an owner key of the namespace.
+check_genesis_response_shape() {
+  local response_file="$1" request_hash_hex="$2" parties_file="$3"
+  [[ -f "$response_file" ]] || die "$response_file is not a file"
+  jq -e --arg hash "$request_hash_hex" --slurpfile parties "$parties_file" 'keys == ["guardian", "hash", "ownerFingerprint", "signature", "version"]
+    and .version == 1 and .hash == $hash and (.signature | type == "string" and length == 6618 and test("^[0-9a-f]+$"))
+    and (.ownerFingerprint as $fingerprint | $parties[0].ownerFingerprints | index($fingerprint) != null)' "$response_file" > /dev/null ||
+    die "$response_file is not a response for this request by an owner key of the namespace"
+}

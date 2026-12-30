@@ -21,12 +21,13 @@
 //   GG_ROTATION_PARTY_IDS                 Comma-separated ids of each party in the namespace, guardianGovernance last.
 //   GG_ROTATION_MODE                      fresh or resume.
 //   GG_ROTATION_SIGNED_TRANSACTIONS_FILE  Signed changes: written in fresh mode, read in resume mode.
-//   GG_KEPT_OWNER_PUBKEY_1/2              DER SPKI Ed25519 public keys of the two owners that stay.
+//   GG_KEPT_OWNER_PUBKEY_1/2              DER SPKI ML-DSA-65 public keys of the two owners that stay.
 //   GG_KEPT_OWNER_SIGN_ARGV_1/2           Signer commands of those owners, each a JSON array of strings. The hash
 //                                         hex is appended as the last argument; stdout is a hex signature.
 //   GG_REMOVED_OWNER_PUBKEY               Public key of the owner to remove.
 //   GG_ADDED_OWNER_PUBKEY                 Public key of the new owner.
 //   GG_ADDED_OWNER_SIGN_ARGV              Signer command of the new owner.
+//   GG_ADDED_OWNER_FINGERPRINT_FILE       Output: the Canton fingerprint of the new owner key, written before the sign phase.
 // Rehearsal faults and measurements (owner_key_input_checks.sh lists them):
 //   GG_ROTATION_FAULT_OMIT_PARTY_OF=<party name>          Load 2 omits that PartyToParticipant on each attempt.
 //   GG_ROTATION_FAULT_UNSIGNED_BY_ADDED_OF=<party name>   Load 2 sends that PartyToParticipant without the
@@ -68,6 +69,8 @@ val addedOwner = loadOwnerKey("GG_ADDED_OWNER_PUBKEY", "GG_ADDED_OWNER_SIGN_ARGV
 require(keptOwners.map(_.namespace).distinct.size == 2, "kept owners must differ")
 require(!keptOwners.map(_.namespace).contains(removedOwnerNamespace), "removed owner is also a kept owner")
 require(!(keptOwners.map(_.namespace) :+ removedOwnerNamespace).contains(addedOwner.namespace), "added owner is already an owner")
+Files.write(Paths.get(requiredEnvironmentVariable("GG_ADDED_OWNER_FINGERPRINT_FILE")),
+  (addedOwner.publicKey.fingerprint.toProtoPrimitive + "\n").getBytes("US-ASCII"))
 
 val participant = participants.remote.find(_.name == "app-provider").getOrElse(throw new RuntimeException("app-provider not bound"))
 val synchronizerId = participant.synchronizers.list_connected().find(_.synchronizerAlias.unwrap == "global")

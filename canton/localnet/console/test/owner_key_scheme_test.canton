@@ -1,0 +1,159 @@
+// Table test of the ML-DSA-65 owner key scheme: key parsing, signature format, signature check, fingerprint and the
+// synchronizer signing specs. console_table_test.sh runs it twice: after owner_signing_prelude.canton (the owner signer
+// block) and after guardian/console/prelude.canton. Both define the functions under test with the same names.
+// Environment: OWNER_KEY_FIXTURE_DIR: path of console/test/fixtures.
+import com.digitalasset.canton.admin.api.client.data.{crypto => adminCrypto}
+
+val bouncyCastleTestProvider = new org.bouncycastle.jce.provider.BouncyCastleProvider()
+def generateTestKeyPair(algorithmName: String): java.security.KeyPair =
+  java.security.KeyPairGenerator.getInstance(algorithmName, bouncyCastleTestProvider).generateKeyPair()
+def signWithTestKey(algorithmName: String, privateKey: java.security.PrivateKey, signedBytes: Array[Byte]): Array[Byte] = {
+  val signer = java.security.Signature.getInstance(algorithmName, bouncyCastleTestProvider)
+  signer.initSign(privateKey)
+  signer.update(signedBytes)
+  signer.sign()
+}
+def hexFieldOfFixture(fixtureFileName: String, fieldName: String): Array[Byte] = {
+  val fixturePath = Paths.get(requiredEnvironmentVariable("OWNER_KEY_FIXTURE_DIR"), fixtureFileName)
+  val fixtureJson = io.circe.parser.parse(new String(Files.readAllBytes(fixturePath), "UTF-8"))
+    .fold(parseError => throw new RuntimeException(s"$fixtureFileName is not JSON: ${parseError.getMessage}"), identity)
+  val fieldHex = fixtureJson.hcursor.downField(fieldName).as[String]
+    .fold(decodeError => throw new RuntimeException(s"$fixtureFileName has no field $fieldName: ${decodeError.getMessage}"), identity)
+  fieldHex.grouped(2).map(Integer.parseInt(_, 16).toByte).toArray
+}
+def writeTemporaryKeyFile(keyBytes: Array[Byte]): String = {
+  val keyFile = Files.createTempFile("owner-key-scheme-", ".pub")
+  Files.write(keyFile, keyBytes)
+  keyFile.toString
+}
+def sha256OfBytes(bytes: Array[Byte]*): Array[Byte] = {
+  val digest = java.security.MessageDigest.getInstance("SHA-256")
+  bytes.foreach(digest.update)
+  digest.digest()
+}
+def flipFirstBit(bytes: Array[Byte]): Array[Byte] = {
+  val flipped = bytes.clone()
+  flipped(0) = (flipped(0) ^ 1).toByte
+  flipped
+}
+
+val nodePublicKeyDer = hexFieldOfFixture("node_mldsa65_signature.json", "publicKeySpkiHex")
+val nodeSignedBytes = hexFieldOfFixture("node_mldsa65_signature.json", "signedBytesHex")
+val nodeSignature = hexFieldOfFixture("node_mldsa65_signature.json", "signatureHex")
+val acvpFailPublicKeyDer = hexFieldOfFixture("acvp_mldsa65_sigver_fail.json", "publicKeySpkiHex")
+val acvpFailMessage = hexFieldOfFixture("acvp_mldsa65_sigver_fail.json", "messageHex")
+val acvpFailSignature = hexFieldOfFixture("acvp_mldsa65_sigver_fail.json", "signatureHex")
+val bouncyCastleOwnerKeyPair = generateTestKeyPair("ML-DSA-65")
+val otherOwnerKeyPair = generateTestKeyPair("ML-DSA-65")
+val ed25519KeyPair = java.security.KeyPairGenerator.getInstance("Ed25519", bouncyCastleTestProvider).generateKeyPair()
+
+checkTableCase("fixture-sizes-are-exact", None) {
+  require(nodePublicKeyDer.length == 1974, s"Node SPKI has ${nodePublicKeyDer.length} bytes")
+  require(nodeSignature.length == 3309, s"Node signature has ${nodeSignature.length} bytes")
+  require(acvpFailPublicKeyDer.length == 1974, s"ACVP SPKI has ${acvpFailPublicKeyDer.length} bytes")
+  require(acvpFailSignature.length == 3309, s"ACVP signature has ${acvpFailSignature.length} bytes")
+  require(mlDsa65PublicKeyLengthBytes == 1974 && mlDsa65SignatureLengthBytes == 3309, "scheme constants")
+}
+
+// Owner public keys.
+checkTableCase("key-accept-bouncy-castle-ml-dsa-65", None) {
+  require(parseOwnerPublicKey(bouncyCastleOwnerKeyPair.getPublic.getEncoded, "test key").keySpec == SigningKeySpec.MlDsa65)
+}
+checkTableCase("key-accept-node-ml-dsa-65", None) {
+  require(parseOwnerPublicKey(nodePublicKeyDer, "test key").keySpec == SigningKeySpec.MlDsa65)
+}
+checkTableCase("key-fingerprint-is-1220-sha256-of-purpose-and-spki", None) {
+  val expectedFingerprint = "1220" + bytesToHex(sha256OfBytes(Array[Byte](0, 0, 0, 12), nodePublicKeyDer))
+  val actualFingerprint = parseOwnerPublicKey(nodePublicKeyDer, "test key").fingerprint.toProtoPrimitive
+  require(actualFingerprint == expectedFingerprint, s"fingerprint $actualFingerprint, expected $expectedFingerprint")
+}
+checkTableCase("key-reject-ed25519", Some("is not an ML-DSA-65 public key")) {
+  parseOwnerPublicKey(ed25519KeyPair.getPublic.getEncoded, "test key")
+}
+checkTableCase("key-reject-ml-dsa-44", Some("is not an ML-DSA-65 public key")) {
+  parseOwnerPublicKey(generateTestKeyPair("ML-DSA-44").getPublic.getEncoded, "test key")
+}
+checkTableCase("key-reject-ml-dsa-87", Some("is not an ML-DSA-65 public key")) {
+  parseOwnerPublicKey(generateTestKeyPair("ML-DSA-87").getPublic.getEncoded, "test key")
+}
+checkTableCase("key-reject-one-byte-short", Some("is not an ML-DSA-65 public key")) {
+  parseOwnerPublicKey(nodePublicKeyDer.dropRight(1), "test key")
+}
+checkTableCase("key-reject-one-trailing-byte", Some("is not an ML-DSA-65 public key")) {
+  parseOwnerPublicKey(nodePublicKeyDer :+ 0.toByte, "test key")
+}
+checkTableCase("key-file-accept-node-ml-dsa-65", None) {
+  val (ownerKey, ownerKeyDer) = loadOwnerPublicKeyFile(writeTemporaryKeyFile(nodePublicKeyDer))
+  require(ownerKey.keySpec == SigningKeySpec.MlDsa65 && ownerKeyDer.sameElements(nodePublicKeyDer))
+}
+checkTableCase("key-file-reject-over-4096-bytes", Some("larger than 4096 bytes")) {
+  loadOwnerPublicKeyFile(writeTemporaryKeyFile(new Array[Byte](4097)))
+}
+
+// Signature hex from a signer.
+checkTableCase("signature-hex-accept-6618-lowercase", None) {
+  require(parseMlDsa65SignatureHex("ab" * 3309, "test").size == 3309)
+}
+checkTableCase("signature-hex-reject-6616", Some("expected 6618 lowercase hex")) { parseMlDsa65SignatureHex("ab" * 3308, "test") }
+checkTableCase("signature-hex-reject-6620", Some("expected 6618 lowercase hex")) { parseMlDsa65SignatureHex("ab" * 3310, "test") }
+checkTableCase("signature-hex-reject-128-ed25519", Some("expected 6618 lowercase hex")) { parseMlDsa65SignatureHex("ab" * 64, "test") }
+checkTableCase("signature-hex-reject-uppercase", Some("expected 6618 lowercase hex")) { parseMlDsa65SignatureHex("AB" * 3309, "test") }
+checkTableCase("signature-hex-reject-trailing-text", Some("expected 6618 lowercase hex")) {
+  parseMlDsa65SignatureHex("ab" * 3309 + " ab", "test")
+}
+
+// Signature check: ML-DSA-65 (FIPS 204, pure, empty context) with the Bouncy Castle provider.
+checkTableCase("verify-accept-node-signature", None) {
+  require(ownerSignatureIsValid(nodePublicKeyDer, nodeSignedBytes, nodeSignature), "the Node signature does not verify")
+}
+checkTableCase("verify-accept-bouncy-castle-signature", None) {
+  val signature = signWithTestKey("ML-DSA-65", bouncyCastleOwnerKeyPair.getPrivate, nodeSignedBytes)
+  require(signature.length == 3309, s"signature has ${signature.length} bytes")
+  require(ownerSignatureIsValid(bouncyCastleOwnerKeyPair.getPublic.getEncoded, nodeSignedBytes, signature), "does not verify")
+}
+checkTableCase("verify-reject-flipped-bit", None) {
+  require(!ownerSignatureIsValid(nodePublicKeyDer, nodeSignedBytes, flipFirstBit(nodeSignature)), "verifies")
+}
+checkTableCase("verify-reject-other-key", None) {
+  require(!ownerSignatureIsValid(otherOwnerKeyPair.getPublic.getEncoded, nodeSignedBytes, nodeSignature), "verifies")
+}
+checkTableCase("verify-reject-other-hash", None) {
+  require(!ownerSignatureIsValid(nodePublicKeyDer, flipFirstBit(nodeSignedBytes), nodeSignature), "verifies")
+}
+checkTableCase("verify-reject-3308-bytes", None) {
+  require(!ownerSignatureIsValid(nodePublicKeyDer, nodeSignedBytes, nodeSignature.dropRight(1)), "verifies")
+}
+checkTableCase("verify-reject-3310-bytes", None) {
+  require(!ownerSignatureIsValid(nodePublicKeyDer, nodeSignedBytes, nodeSignature :+ 0.toByte), "verifies")
+}
+checkTableCase("verify-reject-ed25519-signature", None) {
+  val ed25519Signature = signWithTestKey("Ed25519", ed25519KeyPair.getPrivate, nodeSignedBytes)
+  require(!ownerSignatureIsValid(nodePublicKeyDer, nodeSignedBytes, ed25519Signature), "verifies")
+}
+checkTableCase("verify-reject-acvp-sigver-fail-vector", None) {
+  require(!ownerSignatureIsValid(acvpFailPublicKeyDer, acvpFailMessage, acvpFailSignature), "verifies")
+}
+
+// Signing specs of the synchronizer.
+def requiredSigningSpecsOf(algorithms: Set[adminCrypto.SigningAlgorithmSpec], keys: Set[adminCrypto.SigningKeySpec]) =
+  adminCrypto.RequiredSigningSpecs(NonEmpty.from(algorithms).get, NonEmpty.from(keys).get)
+checkTableCase("synchronizer-accept-ml-dsa-65-algorithm-and-key", None) {
+  checkSynchronizerSupportsMlDsa65(requiredSigningSpecsOf(
+    Set(adminCrypto.SigningAlgorithmSpec.Ed25519, adminCrypto.SigningAlgorithmSpec.MlDsa65),
+    Set(adminCrypto.SigningKeySpec.EcCurve25519, adminCrypto.SigningKeySpec.MlDsa65)), "test synchronizer")
+}
+checkTableCase("synchronizer-reject-without-ml-dsa-65-algorithm", Some("synchronizer does not support ML-DSA-65")) {
+  checkSynchronizerSupportsMlDsa65(requiredSigningSpecsOf(
+    Set(adminCrypto.SigningAlgorithmSpec.Ed25519),
+    Set(adminCrypto.SigningKeySpec.EcCurve25519, adminCrypto.SigningKeySpec.MlDsa65)), "test synchronizer")
+}
+checkTableCase("synchronizer-reject-without-ml-dsa-65-key", Some("synchronizer does not support ML-DSA-65")) {
+  checkSynchronizerSupportsMlDsa65(requiredSigningSpecsOf(
+    Set(adminCrypto.SigningAlgorithmSpec.Ed25519, adminCrypto.SigningAlgorithmSpec.MlDsa65),
+    Set(adminCrypto.SigningKeySpec.EcCurve25519)), "test synchronizer")
+}
+checkTableCase("synchronizer-reject-ed25519-only", Some("synchronizer does not support ML-DSA-65")) {
+  checkSynchronizerSupportsMlDsa65(requiredSigningSpecsOf(
+    Set(adminCrypto.SigningAlgorithmSpec.Ed25519), Set(adminCrypto.SigningKeySpec.EcCurve25519)), "test synchronizer")
+}
+finishTable(requiredEnvironmentVariable("OWNER_KEY_SCHEME_TABLE_NAME"))

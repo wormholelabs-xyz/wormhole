@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Local end-to-end test of the guardianGovernance external-party bootstrap.
-# Starts (or reuses) a `dpm sandbox`, runs setup_guardian_governance.sh, then asserts:
-#   - rejected setups (hosting participants, confirmation threshold, owner signature shape) fail before the first
-#     topology load
+# Starts (or reuses) a Canton sandbox, runs setup_guardian_governance.sh, then asserts:
+#   - rejected setups (hosting participants, confirmation threshold, owner key scheme, owner signature shape and
+#     validity) fail before the first topology load
 #   - namespace: 3 owners, threshold 2
 #   - party guardianGovernance::<namespace> hosted at Confirmation with 2-of-3 signing keys; feeCustody and
 #     nttCustody allocated in the same namespace
@@ -13,19 +13,21 @@
 #   - a rerun finds the CoreState and stops
 #
 # Usage: test_guardian_governance.sh
-#   Needs no `dpm sandbox` on :6865/:6864: the script starts one in a scratch directory and stops it on exit.
+#   Needs no sandbox on :6865/:6864: the script starts one in a scratch directory and stops it on exit.
+#   The sandbox and the console are the Canton jar of canton/localnet/env.sh (CANTON_CONSOLE_JAR, Canton 3.7.7): the
+#   dpm SDK 3.7.3 sandbox cannot verify ML-DSA-65 signatures. dpm builds the DARs.
 #   GG_TEST_REUSE_SANDBOX=1 reuses a running sandbox and skips start and stop.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-# dpm runs outside a daml.yaml project (sandbox, canton-console) use the core/daml.yaml SDK, not the active one.
-DPM_SDK_VERSION="$(sed -n 's/^sdk-version: //p' "${REPO_ROOT}/canton/core/daml.yaml")"
-if [[ ! "${DPM_SDK_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "canton/core/daml.yaml sdk-version '${DPM_SDK_VERSION}' is not MAJOR.MINOR.PATCH" >&2
+# shellcheck source=../localnet/env.sh
+source "${SCRIPT_DIR}/../localnet/env.sh"
+if [ ! -f "${CANTON_CONSOLE_JAR}" ]; then
+  echo "missing ${CANTON_CONSOLE_JAR}; run canton/localnet/console_jar_from_image.sh" >&2
   exit 1
 fi
-export DPM_SDK_VERSION
+export GG_CANTON_JAR="${CANTON_CONSOLE_JAR}"
 WORK_DIR="$(mktemp -d /tmp/guardian-governance-test.XXXXXX)"
 SANDBOX_PID=""
 FAILURES=0
@@ -34,7 +36,7 @@ log() { echo "[test-guardian-governance] $*"; }
 pass() { log "PASS: $*"; }
 fail() { log "FAIL: $*"; FAILURES=$((FAILURES + 1)); }
 
-# Max process-tree depth walked under the started `dpm` process.
+# Max process-tree depth walked under the started sandbox process.
 MAX_SANDBOX_TREE_DEPTH=8
 
 # Prints SANDBOX_PID and its descendants, parents first.
@@ -72,8 +74,9 @@ if [ "${GG_TEST_REUSE_SANDBOX:-0}" != "1" ]; then
     log "port 6865 is already in use; stop that ledger or set GG_TEST_REUSE_SANDBOX=1"
     exit 1
   fi
-  log "starting dpm sandbox in ${WORK_DIR}"
-  (cd "${WORK_DIR}" && exec dpm sandbox --no-tty -C canton.participants.sandbox.ledger-api.address=0.0.0.0) \
+  log "starting the Canton ${CANTON_RELEASE} sandbox in ${WORK_DIR}"
+  (cd "${WORK_DIR}" && exec java -XX:-UseBASE64Intrinsics -jar "${CANTON_CONSOLE_JAR}" sandbox --no-tty \
+    -C canton.participants.sandbox.ledger-api.address=0.0.0.0) \
     > "${WORK_DIR}/sandbox.log" 2>&1 &
   SANDBOX_PID=$!
 fi
@@ -84,7 +87,7 @@ fi
 # NTT repository (NTT_REPO_DIR, default ../ntt) carries ntt and
 # token-cip0056. ---
 log "building wormhole-core DAR"
-(cd "${REPO_ROOT}/canton" && env -u DPM_SDK_VERSION dpm build --all >/dev/null)
+(cd "${REPO_ROOT}/canton" && dpm build --all >/dev/null)
 CORE_VERSION="$(awk '/^version:/ {print $2}' "${REPO_ROOT}/canton/core/daml.yaml")"
 CORE_DAR="${REPO_ROOT}/canton/core/.daml/dist/wormhole-core-${CORE_VERSION}.dar"
 # pinned_value_in_ntt_lib <readonly-name>: the value of that pin in canton/localnet/ntt_lib.sh.
@@ -112,7 +115,8 @@ EOF
 # The Ledger API port opens before the participant connects to its built-in synchronizer; DAR upload needs one to vet. Retry.
 GG_CORE_PACKAGE_ID=""
 for _ in $(seq 1 15); do
-  UPLOAD_OUT="$(dpm canton-console --no-tty --bootstrap "${UPLOAD_SCRIPT}" < /dev/null 2>&1)"
+  UPLOAD_OUT="$(java -XX:-UseBASE64Intrinsics -jar "${CANTON_CONSOLE_JAR}" sandbox-console --no-tty \
+    --bootstrap "${UPLOAD_SCRIPT}" < /dev/null 2>&1)"
   GG_CORE_PACKAGE_ID="$(echo "${UPLOAD_OUT}" | grep -oE '^PACKAGE_ID=[a-f0-9]+' | cut -d= -f2)"
   GG_GENESIS_PACKAGE_ID="$(echo "${UPLOAD_OUT}" | grep -oE 'GENESIS_PACKAGE_ID=[a-f0-9]+' | cut -d= -f2)"
   [ -n "${GG_CORE_PACKAGE_ID}" ] && [ -n "${GG_GENESIS_PACKAGE_ID}" ] && break
@@ -194,9 +198,11 @@ done
 repeat_text() { local repeated="" _; for _ in $(seq 1 "$2"); do repeated="${repeated}$1"; done; printf '%s' "${repeated}"; }
 # Columns: case | stub output | expected message
 SIGNATURE_CASES=(
-  "signature-63-bytes|$(repeat_text ab 63)|printed 126 hex characters, expected 128"
-  "signature-65-bytes|$(repeat_text ab 65)|printed 130 hex characters, expected 128"
-  "signature-uppercase-hex|$(repeat_text AB 64)|expected 128 lowercase hex"
+  "signature-3308-bytes|$(repeat_text ab 3308)|printed 6616 hex characters, expected 6618"
+  "signature-3310-bytes|$(repeat_text ab 3310)|printed 6620 hex characters, expected 6618"
+  "signature-64-bytes-ed25519|$(repeat_text ab 64)|printed 128 hex characters, expected 6618"
+  "signature-uppercase-hex|$(repeat_text AB 3309)|expected 6618 lowercase hex"
+  "signature-not-valid-ml-dsa-65|$(repeat_text ab 3309)|is not a valid ML-DSA-65 signature"
   "signature-empty|EMPTY|printed 0 hex characters"
 )
 for signature_case in "${SIGNATURE_CASES[@]}"; do
@@ -227,6 +233,26 @@ for signer_argv_case in "${SIGNER_ARGV_CASES[@]}"; do
   expect_setup_rejected "${case_name}" "${expected_message}" GG_GENERATE_TEST_KEYS=0 \
     GG_OWNER_PUBKEY_1="${STUB_KEY_DIR}/owner1.pub" GG_OWNER_PUBKEY_2="${STUB_KEY_DIR}/owner2.pub" \
     GG_OWNER_PUBKEY_3="${STUB_KEY_DIR}/owner3.pub" GG_OWNER_SIGN_ARGV_1="${signer_argv}" \
+    GG_OWNER_SIGN_ARGV_2="$(key_tool_signer_argv "${STUB_KEY_DIR}/owner2.key")" \
+    GG_OWNER_SIGN_ARGV_3="$(key_tool_signer_argv "${STUB_KEY_DIR}/owner3.key")"
+done
+
+# Owner keys are ML-DSA-65 only. Columns: case | key file | expected message
+node -e '
+  const crypto = require("crypto");
+  const fs = require("fs");
+  for (const [keyType, fileName] of [["ed25519", "owner1-ed25519.pub"], ["ml-dsa-44", "owner1-ml-dsa-44.pub"]]) {
+    fs.writeFileSync(`${process.argv[1]}/${fileName}`, crypto.generateKeyPairSync(keyType).publicKey.export({ type: "spki", format: "der" }));
+  }' "${STUB_KEY_DIR}"
+KEY_SCHEME_CASES=(
+  "owner-key-ed25519|${STUB_KEY_DIR}/owner1-ed25519.pub|is not an ML-DSA-65 public key"
+  "owner-key-ml-dsa-44|${STUB_KEY_DIR}/owner1-ml-dsa-44.pub|is not an ML-DSA-65 public key"
+)
+for key_scheme_case in "${KEY_SCHEME_CASES[@]}"; do
+  IFS='|' read -r case_name owner_key_file expected_message <<<"${key_scheme_case}"
+  expect_setup_rejected "${case_name}" "${expected_message}" GG_GENERATE_TEST_KEYS=0 \
+    GG_OWNER_PUBKEY_1="${owner_key_file}" GG_OWNER_PUBKEY_2="${STUB_KEY_DIR}/owner2.pub" \
+    GG_OWNER_PUBKEY_3="${STUB_KEY_DIR}/owner3.pub" GG_OWNER_SIGN_ARGV_1="$(key_tool_signer_argv "${STUB_KEY_DIR}/owner1.key")" \
     GG_OWNER_SIGN_ARGV_2="$(key_tool_signer_argv "${STUB_KEY_DIR}/owner2.key")" \
     GG_OWNER_SIGN_ARGV_3="$(key_tool_signer_argv "${STUB_KEY_DIR}/owner3.key")"
 done

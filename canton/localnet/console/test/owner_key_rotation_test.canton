@@ -102,8 +102,8 @@ val testProtocolVersion = ProtocolVersion.v37
 def testSigned[M <: TopologyMapping](mapping: M, serial: Int): GenericSignedTopologyTransaction = {
   val unsigned = TopologyTransaction.create(TopologyChangeOp.Replace, PositiveInt.tryCreate(serial), mapping, testProtocolVersion)
     .fold(error => sys.error(error), identity)
-  val placeholderSignature = Signature.fromExternalSigning(SignatureFormat.fromSigningAlgoSpec(SigningAlgorithmSpec.Ed25519),
-    ByteString.copyFrom(new Array[Byte](64)), keptKeys.head.fingerprint, SigningAlgorithmSpec.Ed25519)
+  val placeholderSignature = Signature.fromExternalSigning(SignatureFormat.fromSigningAlgoSpec(SigningAlgorithmSpec.MlDsa65),
+    ByteString.copyFrom(new Array[Byte](mlDsa65SignatureLengthBytes)), keptKeys.head.fingerprint, SigningAlgorithmSpec.MlDsa65)
   SignedTopologyTransaction.withSignature(unsigned, placeholderSignature, isProposal = false, testProtocolVersion)
 }
 val newOwnerNamespaces = newKeys.map(key => Namespace(key.fingerprint)).toSet

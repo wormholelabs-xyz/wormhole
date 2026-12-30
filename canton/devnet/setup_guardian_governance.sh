@@ -3,15 +3,25 @@
 # with the guardian_governance.canton console script against a running participant.
 #
 # GG_GENERATE_TEST_KEYS:
-#   1 (default)  Local test: generate three Ed25519 keypairs with guardian_key_tool.js as the owners. Not a custody model.
-#   0            Caller supplies GG_OWNER_PUBKEY_1/2/3 (DER Ed25519 public keys from guardian custody) and
+#   1 (default)  Local test: generate three ML-DSA-65 keypairs with guardian_key_tool.js as the owners. Not a custody model.
+#   0            Caller supplies GG_OWNER_PUBKEY_1/2/3 (DER ML-DSA-65 public keys from guardian custody) and
 #                GG_OWNER_SIGN_ARGV_1/2/3 (signer command per owner, JSON array; hex hash as last argument,
 #                hex signature on stdout).
+#
+# The console is the Canton jar of canton/localnet/env.sh (CANTON_CONSOLE_JAR, Canton 3.7.7 or later): the dpm SDK
+# 3.7.3 console cannot verify ML-DSA-65 signatures. GG_CANTON_JAR replaces it.
 set -euo pipefail
 
 HOST="${CANTON_HOST:-localhost}"
 PORT="${CANTON_LEDGER_API_PORT:-6865}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../localnet/env.sh
+source "${SCRIPT_DIR}/../localnet/env.sh"
+CANTON_JAR="${GG_CANTON_JAR:-${CANTON_CONSOLE_JAR}}"
+if [ ! -f "${CANTON_JAR}" ]; then
+  echo "[guardian-governance] missing ${CANTON_JAR}; run canton/localnet/console_jar_from_image.sh or set GG_CANTON_JAR" >&2
+  exit 1
+fi
 
 GENERATE_TEST_KEYS="${GG_GENERATE_TEST_KEYS:-1}"
 KEY_DIR="${GG_KEY_DIR:-/tmp/guardian-governance-keys}"
@@ -60,7 +70,9 @@ if [ -n "${GG_CANTON_CONSOLE_CONFIG:-}" ]; then
 fi
 
 echo "[guardian-governance] running guardian_governance.canton"
-dpm canton-console --no-tty "${CONSOLE_CONFIG_ARGS[@]}" --bootstrap "${SCRIPT_DIR}/guardian_governance.canton" < /dev/null
+# SECURITY: -XX:-UseBASE64Intrinsics is the CVE-2026-114938 stopgap of canton/localnet/canton_console.sh.
+java -XX:-UseBASE64Intrinsics -jar "${CANTON_JAR}" sandbox-console --no-tty "${CONSOLE_CONFIG_ARGS[@]}" \
+  --bootstrap "${SCRIPT_DIR}/guardian_governance.canton" < /dev/null
 
 echo "[guardian-governance] artifacts:"
 cat "${GG_ARTIFACTS_FILE}"

@@ -96,25 +96,43 @@ lazy val synchronizerTopologyStore: TopologyStoreId.Synchronizer = TopologyStore
 lazy val protocolVersion = physicalSynchronizerId.protocolVersion
 
 // --- Owner keys ---
-val ed25519SignatureLengthBytes = 64
-def parseOwnerPublicKey(publicKeyDer: Array[Byte], description: String): SigningPublicKey =
-  SigningPublicKey
-    .create(CryptoKeyFormat.DerX509Spki, ByteString.copyFrom(publicKeyDer), SigningKeySpec.EcCurve25519, SigningKeyUsage.All)
-    .getOrElse(stop(s"$description is not an Ed25519 public key in DER X.509 SubjectPublicKeyInfo format"))
+// Owner keys are ML-DSA-65 (FIPS 204, pure, empty context): SPKI 1974 bytes, signature 3309 bytes.
+val mlDsa65PublicKeyLengthBytes = 1974
+val mlDsa65SignatureLengthBytes = 3309
+val ownerPublicKeyFileMaxBytes = 4096
+// Name the provider: the JDK SUN provider also serves ML-DSA-65. This is the provider of the Canton jar.
+val ownerKeyBouncyCastleProvider = new org.bouncycastle.jce.provider.BouncyCastleProvider()
+def parseOwnerPublicKey(publicKeyDer: Array[Byte], description: String): SigningPublicKey = {
+  check(publicKeyDer.length == mlDsa65PublicKeyLengthBytes,
+    s"$description is not an ML-DSA-65 public key: ${publicKeyDer.length} bytes, expected $mlDsa65PublicKeyLengthBytes")
+  val publicKey = SigningPublicKey
+    .create(CryptoKeyFormat.DerX509Spki, ByteString.copyFrom(publicKeyDer), SigningKeySpec.MlDsa65, SigningKeyUsage.All)
+    .getOrElse(stop(s"$description is not an ML-DSA-65 public key in DER X.509 SubjectPublicKeyInfo format"))
+  check(publicKey.keySpec == SigningKeySpec.MlDsa65, s"$description is not an ML-DSA-65 public key: ${publicKey.keySpec}")
+  publicKey
+}
 def loadOwnerPublicKeyFile(fileName: String): (SigningPublicKey, Array[Byte]) = {
   val path = Paths.get(fileName)
   check(Files.isRegularFile(path), s"owner public key file $fileName is not a file")
-  check(Files.size(path) <= 1024, s"owner public key file $fileName is larger than 1024 bytes")
+  check(Files.size(path) <= ownerPublicKeyFileMaxBytes, s"owner public key file $fileName is larger than $ownerPublicKeyFileMaxBytes bytes")
   val publicKeyDer = Files.readAllBytes(path)
   (parseOwnerPublicKey(publicKeyDer, s"owner public key file $fileName"), publicKeyDer)
 }
 // hashToSign: the bytes that an owner key signs for a Canton hash, as lowercase hex (34 bytes: multihash prefix and SHA-256).
 def hashToSignHex(hash: Hash): String = bytesToHex(hash.getCryptographicEvidence.toByteArray)
-// ownerSignatureIsValid: checks an Ed25519 signature with the JDK, without the participant.
+// parseMlDsa65SignatureHex: the signature bytes of exactly 6618 lowercase hex characters.
+def parseMlDsa65SignatureHex(signatureHex: String, description: String): Array[Byte] = {
+  check(signatureHex.matches(s"^[0-9a-f]{${mlDsa65SignatureLengthBytes * 2}}$$"),
+    s"the signature of $description has ${signatureHex.length} characters, expected ${mlDsa65SignatureLengthBytes * 2} lowercase hex")
+  val signatureBytes = hexToBytes(signatureHex, s"signature of $description")
+  check(signatureBytes.length == mlDsa65SignatureLengthBytes, s"the signature of $description has ${signatureBytes.length} bytes")
+  signatureBytes
+}
+// ownerSignatureIsValid: the same check as Canton JcePureCrypto, without the participant.
 def ownerSignatureIsValid(publicKeyDer: Array[Byte], signedBytes: Array[Byte], signatureBytes: Array[Byte]): Boolean = {
-  val publicKey = java.security.KeyFactory.getInstance("Ed25519")
+  val publicKey = java.security.KeyFactory.getInstance("ML-DSA-65", ownerKeyBouncyCastleProvider)
     .generatePublic(new java.security.spec.X509EncodedKeySpec(publicKeyDer))
-  val verifier = java.security.Signature.getInstance("Ed25519")
+  val verifier = java.security.Signature.getInstance("ML-DSA-65", ownerKeyBouncyCastleProvider)
   verifier.initVerify(publicKey)
   verifier.update(signedBytes)
   try verifier.verify(signatureBytes)
@@ -122,11 +140,94 @@ def ownerSignatureIsValid(publicKeyDer: Array[Byte], signedBytes: Array[Byte], s
 }
 def ownerSignature(signatureBytes: Array[Byte], ownerFingerprint: Fingerprint): Signature =
   Signature.fromExternalSigning(
-    SignatureFormat.fromSigningAlgoSpec(SigningAlgorithmSpec.Ed25519),
+    SignatureFormat.fromSigningAlgoSpec(SigningAlgorithmSpec.MlDsa65),
     ByteString.copyFrom(signatureBytes),
     ownerFingerprint,
-    SigningAlgorithmSpec.Ed25519,
+    SigningAlgorithmSpec.MlDsa65,
   )
+
+// --- Synchronizer signing specs ---
+// checkSynchronizerSupportsMlDsa65: the synchronizer accepts ML-DSA-65 owner keys and signatures.
+def checkSynchronizerSupportsMlDsa65(
+    requiredSigningSpecs: com.digitalasset.canton.admin.api.client.data.crypto.RequiredSigningSpecs,
+    synchronizerDescription: String): Unit = {
+  val algorithms = requiredSigningSpecs.algorithms.forgetNE
+  val keys = requiredSigningSpecs.keys.forgetNE
+  check(algorithms.contains(com.digitalasset.canton.admin.api.client.data.crypto.SigningAlgorithmSpec.MlDsa65),
+    s"synchronizer does not support ML-DSA-65: $synchronizerDescription requires the signing algorithms ${algorithms.mkString(",")}")
+  check(keys.contains(com.digitalasset.canton.admin.api.client.data.crypto.SigningKeySpec.MlDsa65),
+    s"synchronizer does not support ML-DSA-65: $synchronizerDescription requires the signing keys ${keys.mkString(",")}")
+}
+val sequencerPublicApiMaxSeconds = 30L
+// openSequencerChannel: tlsName replaces the host in the TLS name check, for a port that a tunnel forwards.
+// trustedCertificates: PEM certificates that replace the JVM trust store.
+def openSequencerChannel(host: String, port: Int, useTransportSecurity: Boolean, tlsName: Option[String],
+    trustedCertificates: Option[ByteString]): io.grpc.ManagedChannel = {
+  val credentials: io.grpc.ChannelCredentials =
+    if (useTransportSecurity) {
+      val tlsCredentials = io.grpc.TlsChannelCredentials.newBuilder()
+      trustedCertificates.foreach(certificates => tlsCredentials.trustManager(certificates.newInput()))
+      tlsCredentials.build()
+    } else io.grpc.InsecureChannelCredentials.create()
+  val channelBuilder = io.grpc.Grpc.newChannelBuilderForAddress(host, port, credentials)
+  tlsName.foreach(name => channelBuilder.overrideAuthority(name))
+  channelBuilder.build()
+}
+// readSynchronizerStaticParameters: the static parameters of the connected synchronizer from the sequencer public API.
+// The endpoints come from the synchronizer connection of your participant. SEQUENCER_PUBLIC_API_URL
+// (http:// or https://<host>:<port>) replaces them.
+// SEQUENCER_PUBLIC_API_TLS_NAME is the host name of the sequencer when that URL is a forwarded port.
+def readSynchronizerStaticParameters(): com.digitalasset.canton.admin.api.client.data.StaticSynchronizerParameters = {
+  val synchronizerAlias = connectedSynchronizer.synchronizerAlias
+  val sequencerUrlPattern = "^(http|https)://([A-Za-z0-9.-]+):([0-9]{1,5})$".r
+  val sequencerTlsName = optionalEnvironmentVariable("SEQUENCER_PUBLIC_API_TLS_NAME")
+  lazy val grpcConnections: Seq[com.digitalasset.canton.admin.api.client.data.GrpcSequencerConnection] =
+    participant.synchronizers.config(synchronizerAlias)
+      .getOrElse(stop(s"your participant has no synchronizer connection with the alias ${synchronizerAlias.unwrap}"))
+      .sequencerConnections.connections.forgetNE.toSeq
+      .collect { case grpcConnection: com.digitalasset.canton.admin.api.client.data.GrpcSequencerConnection => grpcConnection }
+  // Host, port, TLS, and the trust certificates of the participant connection to that host.
+  val sequencerEndpoints: Seq[(String, Int, Boolean, Option[ByteString])] = optionalEnvironmentVariable("SEQUENCER_PUBLIC_API_URL") match {
+    case Some(sequencerUrlPattern(scheme, host, port)) =>
+      val useTransportSecurity = scheme == "https"
+      check(useTransportSecurity || sequencerTlsName.isEmpty, "SEQUENCER_PUBLIC_API_TLS_NAME needs an https SEQUENCER_PUBLIC_API_URL")
+      val trustedCertificates =
+        if (useTransportSecurity) grpcConnections.find(_.endpoints.forgetNE.exists(_.host == sequencerTlsName.getOrElse(host))).flatMap(_.customTrustCertificates).map(_.pem)
+        else None
+      Seq((host, port.toInt, useTransportSecurity, trustedCertificates))
+    case Some(other) => stop(s"SEQUENCER_PUBLIC_API_URL is not http(s)://<host>:<port>: $other")
+    case None =>
+      check(sequencerTlsName.isEmpty, "SEQUENCER_PUBLIC_API_TLS_NAME needs SEQUENCER_PUBLIC_API_URL")
+      grpcConnections.flatMap(connection => connection.endpoints.forgetNE.toSeq.map(endpoint =>
+        (endpoint.host, endpoint.port.unwrap, connection.transportSecurity, connection.customTrustCertificates.map(_.pem))))
+  }
+  check(sequencerEndpoints.nonEmpty, s"the synchronizer ${synchronizerAlias.unwrap} has no gRPC sequencer endpoint")
+  val readErrors = scala.collection.mutable.ArrayBuffer.empty[String]
+  sequencerEndpoints.iterator.map { case (host, port, useTransportSecurity, trustedCertificates) =>
+    val channel = openSequencerChannel(host, port, useTransportSecurity, sequencerTlsName, trustedCertificates)
+    try {
+      val response = com.digitalasset.canton.sequencer.api.v30.SequencerConnectServiceGrpc.blockingStub(channel)
+        .withDeadlineAfter(sequencerPublicApiMaxSeconds, java.util.concurrent.TimeUnit.SECONDS)
+        .getSynchronizerParameters(com.digitalasset.canton.sequencer.api.v30.SequencerConnect.GetSynchronizerParametersRequest())
+      val parametersV32 = response.parameters.v32.getOrElse(stop(s"$host:$port sent no v32 static parameters"))
+      Some(com.digitalasset.canton.admin.api.client.data.StaticSynchronizerParameters.fromProtoV32(parametersV32)
+        .fold(error => stop(s"$host:$port sent invalid static parameters: $error"), identity))
+    } catch {
+      case readError: io.grpc.StatusRuntimeException =>
+        readErrors += s"$host:$port: ${readError.getStatus}"
+        None
+    } finally channel.shutdownNow()
+  }.collectFirst { case Some(parameters) => parameters }
+    .getOrElse(stop(s"cannot read the static parameters of ${synchronizerAlias.unwrap}. The sequencers accept only the allowlisted IP address of your " +
+      s"validator; see the section Path to a sequencer in canton/guardian/README.md. ${readErrors.mkString("; ")}"))
+}
+// checkConnectedSynchronizerSupportsMlDsa65: run before each topology change, so that a synchronizer without ML-DSA-65
+// stops the ceremony before anything is signed or written.
+def checkConnectedSynchronizerSupportsMlDsa65(): Unit = {
+  checkSynchronizerSupportsMlDsa65(readSynchronizerStaticParameters().requiredSigningSpecs,
+    s"the synchronizer ${connectedSynchronizer.synchronizerAlias.unwrap}")
+  say(s"the synchronizer ${connectedSynchronizer.synchronizerAlias.unwrap} supports ML-DSA-65")
+}
 
 // --- Owner signer ---
 // Two sources, in this order:
@@ -135,7 +236,7 @@ def ownerSignature(signatureBytes: Array[Byte], ownerFingerprint: Fingerprint): 
 //                          last argument, runs the program without a shell and reads the signature hex from stdout.
 // OWNER_SIGNER_MAX_SECONDS (default 30, at most 3600) stops a signer that does not finish.
 val ownerSignerMaxSecondsLimit = 3600
-val ownerSignerMaxOutputCharacters = 1024
+val ownerSignerMaxOutputCharacters = 8192
 lazy val ownerSignerMaxSeconds: Int = {
   val text = optionalEnvironmentVariable("OWNER_SIGNER_MAX_SECONDS").getOrElse("30")
   val seconds = text.toIntOption.getOrElse(stop(s"OWNER_SIGNER_MAX_SECONDS is not an integer: $text"))
@@ -183,11 +284,9 @@ def signWithOwnerKey(hash: Hash, ownerKey: SigningPublicKey, ownerKeyDer: Array[
       signatures.getOrElse(hashHex, stop(s"the owner signatures file has no signature of $hashHex ($description)"))
     case None => runOwnerSigner(hashHex)
   }
-  check(signatureHex.matches(s"^[0-9a-f]{${ed25519SignatureLengthBytes * 2}}$$"),
-    s"the signature of $description has ${signatureHex.length} characters, expected ${ed25519SignatureLengthBytes * 2} lowercase hex")
-  val signatureBytes = hexToBytes(signatureHex, s"signature of $description")
+  val signatureBytes = parseMlDsa65SignatureHex(signatureHex, description)
   check(ownerSignatureIsValid(ownerKeyDer, hash.getCryptographicEvidence.toByteArray, signatureBytes),
-    s"the signature of $description is not a valid Ed25519 signature of $hashHex by your owner key ${ownerKey.fingerprint.toProtoPrimitive}")
+    s"the signature of $description is not a valid ML-DSA-65 signature of $hashHex by your owner key ${ownerKey.fingerprint.toProtoPrimitive}")
   ownerSignature(signatureBytes, ownerKey.fingerprint)
 }
 

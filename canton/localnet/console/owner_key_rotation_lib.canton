@@ -190,7 +190,7 @@ def rotationLoadOrder(storedTransactions: Seq[GenericSignedTopologyTransaction],
   RotationLoadOrder(rootDelegations.headOption, partyChanges ++ namespaceChanges)
 }
 
-// Canton 3.7.3 gives each transaction of one load call its own effective time, in load order (LocalNet spread about
+// Canton 3.7.3 and 3.7.7 give each transaction of one load call its own effective time, in load order (LocalNet spread about
 // 1 s). Until the last mapping is effective, the later mappings accept the removed key. The bound turns a stalled
 // load into a failure.
 val maxRotationEffectiveTimeSpread = java.time.Duration.ofSeconds(30)

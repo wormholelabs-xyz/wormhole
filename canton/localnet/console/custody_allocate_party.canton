@@ -4,7 +4,7 @@
 // Environment:
 //   GG_PARTY_ID                   guardianGovernance party id. Gives the namespace and the hosting to copy.
 //   CUSTODY_PARTY_NAME            Name of the new party, for example nttCustody.
-//   CUSTODY_OWNER_PUBKEY_1/2/3    DER SPKI Ed25519 public keys of the current namespace owners.
+//   CUSTODY_OWNER_PUBKEY_1/2/3    DER SPKI ML-DSA-65 public keys of the current namespace owners.
 //   CUSTODY_OWNER_SIGN_ARGV_1/2/3 Signer commands of those owners, each a JSON array of strings. The hash hex
 //                                 is appended as the last argument; stdout is a hex signature.
 //   CUSTODY_ARTIFACTS_FILE        Output JSON: party id, namespace, hosts, thresholds, signing-key fingerprints.

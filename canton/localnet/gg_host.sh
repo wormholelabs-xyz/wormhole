@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Host guardianGovernance (decentralized namespace, 3 Ed25519 owner keys, threshold 2) on all three
+# Host guardianGovernance (decentralized namespace, 3 ML-DSA-65 owner keys, threshold 2) on all three
 # LocalNet participants at Confirmation with confirmation threshold 2. Upload and vet the core DARs on all three
 # participants. Allocate the local party LabsOperator on app-provider (the operator: genesis offer, onboarding fee
 # admin), and the local parties CorePublisher, CoreVerifier and GovernanceRelayer on sv.
@@ -43,7 +43,7 @@ run_party_setup() {
   done
   GG_PARTY_NAME="$party_name" GG_THRESHOLD="$threshold" GG_HOSTING_PARTICIPANTS="$hosts" \
     GG_CONFIRMATION_THRESHOLD="$confirmation_threshold" GG_SYNCHRONIZER_ALIAS=global \
-    GG_ARTIFACTS_FILE="$artifacts_file" \
+    GG_ARTIFACTS_FILE="$artifacts_file" SEQUENCER_PUBLIC_API_URL="$LOCALNET_SEQUENCER_PUBLIC_API_URL" \
     "$LOCALNET_SCRIPT_DIR/canton_console.sh" "$CONSOLE_SCRIPT"
   if [[ ! -f "$artifacts_file" ]]; then
     echo "Console script did not write $artifacts_file" >&2

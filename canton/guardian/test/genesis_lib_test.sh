@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Table test of check_first_genesis_parameters in genesis_lib.sh: the onboarding fee bounds and form, and the message
-# fee governance timestamp of a first genesis.
+# Table test of genesis_lib.sh: check_first_genesis_parameters (the onboarding fee bounds and form, and the message
+# fee governance timestamp of a first genesis) and check_genesis_response_shape (the owner signature of a response).
 # Needs bash and jq.
 # Usage: canton/guardian/test/genesis_lib_test.sh
 set -uo pipefail
@@ -122,5 +122,40 @@ for timestamp_case in "${MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]}"; do
     echo "ok: $case_name"
   fi
 done
-echo "$(( ${#FEE_CASES[@]} + 2 * ${#ONBOARDING_FEE_FORM_CASES[@]} + ${#MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]} )) cases, $failure_count failed"
+# check_genesis_response_shape: an ML-DSA-65 owner signature is exactly 3309 bytes, 6618 lowercase hex characters.
+readonly RESPONSE_HASH_HEX="$(printf '5a%.0s' $(seq 1 32))"
+readonly RESPONSE_OWNER_FINGERPRINT="1220$(printf 'dd%.0s' $(seq 1 32))"
+readonly RESPONSE_SIGNATURE_HEX="$(printf 'ab%.0s' $(seq 1 3309))"
+response_parties_file="$(mktemp)"
+response_file="$(mktemp)"
+trap 'rm -f "$GENESIS_TEST_STDERR" "$response_parties_file" "$response_file"' EXIT
+jq -n --arg fingerprint "$RESPONSE_OWNER_FINGERPRINT" '{ownerFingerprints: [$fingerprint]}' > "$response_parties_file"
+# Columns: case | jq update of a valid response | expected status
+readonly GENESIS_RESPONSE_CASES=(
+  "signature of 6618 lowercase hex|.|0"
+  "signature of 128 hex (Ed25519)|.signature = .signature[0:128]|1"
+  "signature of 6616 hex|.signature = .signature[0:6616]|1"
+  "signature of 6620 hex|.signature = .signature + \"ab\"|1"
+  "signature in uppercase|.signature = (\"AB\" * 3309)|1"
+  "signature with a trailing line end|.signature = .signature + \"\\n\"|1"
+  "another hash|.hash = (\"00\" + .hash[2:])|1"
+  "owner key outside the namespace|.ownerFingerprint = (\"1220\" + (\"ee\" * 32))|1"
+  "version 2|.version = 2|1"
+  "unknown key|.extra = 1|1"
+)
+for response_case in "${GENESIS_RESPONSE_CASES[@]}"; do
+  IFS='|' read -r case_name response_update expected_status <<<"$response_case"
+  jq -n --arg hash "$RESPONSE_HASH_HEX" --arg fingerprint "$RESPONSE_OWNER_FINGERPRINT" --arg signature "$RESPONSE_SIGNATURE_HEX" \
+    '{version: 1, guardian: "guardian-1", ownerFingerprint: $fingerprint, hash: $hash, signature: $signature}' |
+    jq "$response_update" > "$response_file"
+  actual_status=0
+  ( check_genesis_response_shape "$response_file" "$RESPONSE_HASH_HEX" "$response_parties_file" ) > /dev/null 2>&1 || actual_status=$?
+  if [[ "$actual_status" == "$expected_status" ]]; then
+    echo "ok: response $case_name"
+  else
+    echo "FAIL: response $case_name: status $actual_status, expected $expected_status" >&2
+    failure_count=$((failure_count + 1))
+  fi
+done
+echo "$(( ${#FEE_CASES[@]} + 2 * ${#ONBOARDING_FEE_FORM_CASES[@]} + ${#MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]} + ${#GENESIS_RESPONSE_CASES[@]} )) cases, $failure_count failed"
 (( failure_count == 0 ))

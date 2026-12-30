@@ -148,15 +148,20 @@ token_subject() {
 }
 
 # api <admin|watcher> <GET|POST|PATCH> <path> [json-body]: one bounded JSON Ledger API call. Fails on an HTTP error
-# and prints the response body of the error.
+# and prints the response body of the error. The body goes through a file: a genesis execute body with ML-DSA-65
+# signatures is larger than the 128 KiB that Linux allows for one argument.
 api() {
-  local role="$1" method="$2" path="$3" header_file body_arguments=()
+  local role="$1" method="$2" path="$3" header_file body_file="" body_arguments=() curl_status=0
   header_file="$(auth_header_file "$role")" || exit 1
   if [[ $# -ge 4 ]]; then
-    body_arguments=(-H 'Content-Type: application/json' -d "$4")
+    body_file="$(mktemp "$SESSION_DIR/api-body-XXXXXX")"
+    printf '%s' "$4" > "$body_file"
+    body_arguments=(-H 'Content-Type: application/json' --data-binary "@$body_file")
   fi
   curl -sS --fail-with-body --connect-timeout "$CURL_CONNECT_TIMEOUT_SECONDS" --max-time "$CURL_MAX_TIME_SECONDS" \
-    -X "$method" "$PARTICIPANT_JSON_API_URL$path" -H "@$header_file" "${body_arguments[@]}"
+    -X "$method" "$PARTICIPANT_JSON_API_URL$path" -H "@$header_file" "${body_arguments[@]}" || curl_status=$?
+  [[ -z "$body_file" ]] || rm -f "$body_file"
+  return "$curl_status"
 }
 
 # participant_id: the id of your participant, from the Ledger API.

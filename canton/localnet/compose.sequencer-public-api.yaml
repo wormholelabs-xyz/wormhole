@@ -1,0 +1,6 @@
+# Publishes the sequencer public API (canton:5008) on the host loopback. The owner-key scripts read the static
+# synchronizer parameters there before the first topology change (SEQUENCER_PUBLIC_API_URL).
+services:
+  canton:
+    ports:
+      - "${HOST_BIND_IP}:${LOCALNET_SEQUENCER_PUBLIC_API_PORT}:5008"

@@ -1,11 +1,11 @@
-# LocalNet images (Splice 0.10.2, commit e214318836feb7cee420dee33e85c7a6abbc7c04).
-# Recorded on 2026-11-16 from 'docker images --digests' after 'docker compose pull'.
+# LocalNet images (Splice 0.10.6, commit ee9fc67451d55fef0eb2672d2b95ae1e0cd9f001).
+# Recorded on 2026-12-11 from 'docker image inspect' after 'docker pull'.
 # repository	tag	digest
-ghcr.io/digital-asset/decentralized-canton-sync/docker/ans-web-ui	0.10.2	sha256:b30c29c665d0bb4b8fdb6b2c15ff7e776ab8c03e3576ef6e1b7a9923c477e3fa
-ghcr.io/digital-asset/decentralized-canton-sync/docker/canton	0.10.2	sha256:cfffb5da55ee34e18a6c9683d792d61e3f666292101fde68cb6a2596fe53e429
-ghcr.io/digital-asset/decentralized-canton-sync/docker/scan-web-ui	0.10.2	sha256:e201c9f939e16b40c07f561bfbd56bd9d737145d801306327f8c88aa0ce84324
-ghcr.io/digital-asset/decentralized-canton-sync/docker/splice-app	0.10.2	sha256:31851f5a6ef976f5d11067be8ad3141f9579e7cf0233f0530c1b63270ad6a555
-ghcr.io/digital-asset/decentralized-canton-sync/docker/sv-web-ui	0.10.2	sha256:430d5b55fc4f5ea5975d970047d715611627d0f547f4877f5167fb19663f7669
-ghcr.io/digital-asset/decentralized-canton-sync/docker/wallet-web-ui	0.10.2	sha256:2659b2518c8a98547f45a76ad41e2b55011887f9fd18454cc00acbb53879bb58
-nginx/nginx-unprivileged	1.30.6-alpine-slim	sha256:984a21e29bb10d4c0e122374b97b89a2101823a9331e0f3c6c04bc285ccf447f
-postgres	18.6-trixie	sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6
+ghcr.io/digital-asset/decentralized-canton-sync/docker/ans-web-ui	0.10.6	sha256:2c7c21e573db9d73369d46257eefe03cd1d0123240dc46380a2ebfdc69e0c30e
+ghcr.io/digital-asset/decentralized-canton-sync/docker/canton	0.10.6	sha256:2c0717fa7ce80eca0aa91fa2edf2c50b060fc10831c2ade2295ee2b9f61c3c58
+ghcr.io/digital-asset/decentralized-canton-sync/docker/scan-web-ui	0.10.6	sha256:929df635daa2b0490c56ee2024c73c8f4a0f55e69517b2f34d204c234332c1f9
+ghcr.io/digital-asset/decentralized-canton-sync/docker/splice-app	0.10.6	sha256:80736c588468ff4b2cea9afc308c1927f5133bfaa73da26a6eeab5473ce98aa9
+ghcr.io/digital-asset/decentralized-canton-sync/docker/sv-web-ui	0.10.6	sha256:c6fb9d3e9cd466fc4164c4a1c1c20bb51e2ad8f59ef06ec629187abbe4f75b23
+ghcr.io/digital-asset/decentralized-canton-sync/docker/wallet-web-ui	0.10.6	sha256:df4aa1a2e788acc4a22b127ea1c85a76c2309b19504271b5a436111f983c6475
+nginx/nginx-unprivileged	1.31.10-alpine-slim	sha256:9e566993fed30927f10e31dfceb22912b5390f1d8b475f7a804ae38d9fdeb69c
+postgres	18.7-trixie	sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
