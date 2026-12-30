@@ -77,6 +77,18 @@ expect refuses "a verify step before up" "./guardian up" "" verify
 expect refuses "a restore of a missing file" "is not a file" "" restore "$TEST_DIR/none"
 expect refuses "a verify step without the used secret file" "./guardian up" "ONBOARDING_SECRET_FILE=$TEST_DIR/none" verify
 
+# The stub docker stops `up` after it writes the login realm.
+expect refuses "up without docker" "docker" "" up
+realm="$TEST_DIR/state/keycloak/canton-realm.json"
+if [[ "$(jq -c '[.clients[].clientId]' "$realm")" == '["validator","guardiand","wormholescan-feed"]' ]] &&
+  jq -e '([.clients[].secret] | unique | length == 3) and ([.users[].id] | unique | length == 3)' "$realm" > /dev/null &&
+  [[ "$(jq -r '.users[] | select(.serviceAccountClientId == "wormholescan-feed").id' "$realm")" == "$(cat "$TEST_DIR/state/secrets/wormholescan-feed-user")" ]]; then
+  echo "PASS each login has its own secret and user"
+else
+  echo "FAIL each login has its own secret and user"; failures=$((failures + 1))
+fi
+rm -rf "$TEST_DIR/state"
+
 # An installed node behind stubs. curl answers from $NODE_ANSWERS by the last part of the URL. A missing answer is an HTTP error.
 NODE_ANSWERS="$TEST_DIR/answers"
 mkdir -p "$TEST_DIR/node-bin" "$NODE_ANSWERS" "$TEST_DIR/state"

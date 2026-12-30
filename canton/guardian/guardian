@@ -188,15 +188,18 @@ random_uuid() {
 }
 
 # write_realm: the login realm. It pins the signing key and the user ids, so that a new container accepts old tokens.
-# Clients: `validator` administers the participant. `guardiand` only reads.
+# Clients: `validator` administers the participant. `guardiand` only reads. `wormholescan-feed` has no rights until the
+# operator creates its ledger user (docs/canton_wormholescan_feed.md).
 write_realm() {
   local key="$STATE_DIR/secrets/signing.key" certificate="$STATE_DIR/secrets/signing.crt"
   write_once "$key" openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048
   write_once "$certificate" openssl req -x509 -new -key "$key" -sha256 -days 3650 -subj /CN=canton
   jq -n --arg audience "$AUDIENCE" --rawfile key "$key" --rawfile certificate "$certificate" \
     --arg validatorId "$ADMIN_USER" --rawfile validatorSecret "$STATE_DIR/secrets/validator-client-secret" \
-    --arg guardiandId "$WATCHER_USER" --rawfile guardiandSecret "$STATE_DIR/secrets/guardiand-client-secret" '
-    [{name: "validator", id: $validatorId, secret: ($validatorSecret | rtrimstr("\n"))}, {name: "guardiand", id: $guardiandId, secret: ($guardiandSecret | rtrimstr("\n"))}] as $clients
+    --arg guardiandId "$WATCHER_USER" --rawfile guardiandSecret "$STATE_DIR/secrets/guardiand-client-secret" \
+    --arg feedId "$(cat "$STATE_DIR/secrets/wormholescan-feed-user")" --rawfile feedSecret "$STATE_DIR/secrets/wormholescan-feed-client-secret" '
+    [{name: "validator", id: $validatorId, secret: ($validatorSecret | rtrimstr("\n"))}, {name: "guardiand", id: $guardiandId, secret: ($guardiandSecret | rtrimstr("\n"))},
+     {name: "wormholescan-feed", id: $feedId, secret: ($feedSecret | rtrimstr("\n"))}] as $clients
     | {realm: "canton", enabled: true, accessTokenLifespan: 3600, sslRequired: "none",
        components: {"org.keycloak.keys.KeyProvider": [{name: "canton-rs256", providerId: "rsa", subComponents: {},
          config: {priority: ["200"], enabled: ["true"], active: ["true"], algorithm: ["RS256"], privateKey: [$key], certificate: [$certificate]}}]},
@@ -227,10 +230,10 @@ prepare_state() {
   local secrets="$STATE_DIR/secrets" name
   mkdir -p "$STATE_DIR"/{secrets,keycloak,tls,work,tokens}
   chmod 700 "$STATE_DIR"
-  for name in database-password validator-client-secret guardiand-client-secret; do
+  for name in database-password validator-client-secret guardiand-client-secret wormholescan-feed-client-secret; do
     write_once "$secrets/$name" openssl rand -hex 32
   done
-  for name in validator-user guardiand-user; do write_once "$secrets/$name" random_uuid; done
+  for name in validator-user guardiand-user wormholescan-feed-user; do write_once "$secrets/$name" random_uuid; done
   DATABASE_PASSWORD="$(cat "$secrets/database-password")"
   VALIDATOR_CLIENT_SECRET="$(cat "$secrets/validator-client-secret")"
   ADMIN_USER="$(cat "$secrets/validator-user")" WATCHER_USER="$(cat "$secrets/guardiand-user")"

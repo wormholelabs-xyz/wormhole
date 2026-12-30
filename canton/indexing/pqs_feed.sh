@@ -12,6 +12,8 @@
 #
 # Ledger credential (exactly one), used by PQS and by this script, so the checked user is the PQS user:
 #   LEDGER_ACCESS_TOKEN_FILE, or PQS_OAUTH_TOKEN_ENDPOINT (https) + PQS_OAUTH_CLIENT_ID + PQS_OAUTH_CLIENT_SECRET_FILE.
+#   Optional with the client credentials: PQS_OAUTH_CAFILE, the CA bundle of the token endpoint, and PQS_OAUTH_SCOPE,
+#   the scope that PQS requests (PQS default: daml_ledger_api; None requests no scope).
 # Both commands: JSON_LEDGER_API_URL, PQS_HEALTH_PORT, FEED_ID, WHSCAN_PGHOST, WHSCAN_PGPORT, WHSCAN_PGDATABASE,
 #   WHSCAN_PGSSLROOTCERT.
 # start: PQS_JAR_PATH, PQS_JAR_SHA256, GG_PARTY, LEDGER_API_HOST, LEDGER_API_PORT, WHSCAN_PQS_PGUSER,
@@ -38,7 +40,7 @@ readonly PQS_JAVA_MAX_HEAP=1g
 # The templates Wormholescan reads. Their exercises need the tree data source.
 readonly PQS_TEMPLATE_FILTER="Wormhole.Core.State.Emitter | Wormhole.Core.State.CoreState | Wormhole.Ntt.Manager.NttManager"
 # Inputs of this script that start with PQS_. Every other PQS_* variable can override a fixed PQS flag.
-readonly SCRIPT_PQS_VARIABLES=" PQS_JAR_PATH PQS_JAR_SHA256 PQS_HEALTH_PORT PQS_OAUTH_TOKEN_ENDPOINT PQS_OAUTH_CLIENT_ID PQS_OAUTH_CLIENT_SECRET_FILE "
+readonly SCRIPT_PQS_VARIABLES=" PQS_JAR_PATH PQS_JAR_SHA256 PQS_HEALTH_PORT PQS_OAUTH_TOKEN_ENDPOINT PQS_OAUTH_CLIENT_ID PQS_OAUTH_CLIENT_SECRET_FILE PQS_OAUTH_CAFILE PQS_OAUTH_SCOPE "
 readonly JAVA_OVERRIDE_VARIABLES=(JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS)
 
 fail() {
@@ -99,6 +101,8 @@ check_common_inputs() {
   fi
   require_variables PQS_OAUTH_TOKEN_ENDPOINT PQS_OAUTH_CLIENT_ID PQS_OAUTH_CLIENT_SECRET_FILE
   check_pattern PQS_OAUTH_TOKEN_ENDPOINT '^https://[^[:space:]]+$' "an https URL"
+  [[ -z "${PQS_OAUTH_CAFILE:-}" || -f "$PQS_OAUTH_CAFILE" ]] || usage_error "PQS_OAUTH_CAFILE is not a file: '$PQS_OAUTH_CAFILE'"
+  [[ -z "${PQS_OAUTH_SCOPE:-}" ]] || check_pattern PQS_OAUTH_SCOPE '^[A-Za-z0-9._:/-]+$' "one scope name, or None"
 }
 
 PRIVATE_DIR="$(umask 077 && mktemp -d)"
@@ -119,9 +123,10 @@ ledger_access_token() {
     read_secret_file LEDGER_ACCESS_TOKEN_FILE
     return
   fi
-  local request_file response token
+  local request_file response token ca_flags=()
+  [[ -z "${PQS_OAUTH_CAFILE:-}" ]] || ca_flags=(--cacert "$PQS_OAUTH_CAFILE")
   request_file="$(private_file "grant_type=client_credentials&client_id=$(jq -rn --arg value "$PQS_OAUTH_CLIENT_ID" '$value|@uri')&client_secret=$(jq -rn --arg value "$(read_secret_file PQS_OAUTH_CLIENT_SECRET_FILE)" '$value|@uri')")"
-  response="$(curl -sS --fail --connect-timeout "$CURL_CONNECT_SECONDS" --max-time "$CURL_MAX_SECONDS" --data "@$request_file" "$PQS_OAUTH_TOKEN_ENDPOINT")" \
+  response="$(curl -sS --fail --connect-timeout "$CURL_CONNECT_SECONDS" --max-time "$CURL_MAX_SECONDS" ${ca_flags[@]+"${ca_flags[@]}"} --data "@$request_file" "$PQS_OAUTH_TOKEN_ENDPOINT")" \
     || fail "cannot get a token from $PQS_OAUTH_TOKEN_ENDPOINT"
   token="$(jq -er '.access_token | select(type == "string" and length > 0)' <<<"$response")" \
     || fail "the token response has no access_token"
@@ -296,6 +301,8 @@ start_feed() {
     fi
   else
     credential_flags=(--pipeline-oauth-clientid "$PQS_OAUTH_CLIENT_ID" --pipeline-oauth-endpoint "$PQS_OAUTH_TOKEN_ENDPOINT")
+    [[ -z "${PQS_OAUTH_CAFILE:-}" ]] || credential_flags+=(--pipeline-oauth-cafile "$PQS_OAUTH_CAFILE")
+    [[ -z "${PQS_OAUTH_SCOPE:-}" ]] || credential_flags+=(--pipeline-oauth-scope "$PQS_OAUTH_SCOPE")
     credential_environment=("PQS_PIPELINE_OAUTH_CLIENTSECRET=$(read_secret_file PQS_OAUTH_CLIENT_SECRET_FILE)")
   fi
 
