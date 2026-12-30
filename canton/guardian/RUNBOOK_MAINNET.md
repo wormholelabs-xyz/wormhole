@@ -213,8 +213,8 @@ Then prepare the database, the settings and the KMS access:
 1. Make a Postgres server with the user `cnadmin` and the database `cantonnet`. Use it only for this node.
 2. Allow connections to it only from the cluster.
 3. Write the password of `cnadmin` to a file. Run `chmod 600` on the file.
-4. Get the release that Wormhole Labs names, and go to its directory `canton/guardian`. Now you can
-   [test your owner key](#test-your-owner-key).
+4. Get the release that Wormhole Labs names, and keep all its files. The ceremonies also use files outside the directory
+   `canton/guardian`. Go to that directory. Now you can [test your owner key](#test-your-owner-key).
 5. Run `./guardian setup`. It asks for each setting, checks each answer and writes `guardian.conf`.
 6. If `guardiand` runs outside the cluster, set `GUARDIAND_HOST` in `guardian.conf` to the name that you chose.
 7. Run `./kubernetes/aws_kms_access.sh create <EKS cluster name>`. It makes an AWS role that only the Canton participant can use.
@@ -256,8 +256,8 @@ after one year the database has 98 GB and 12 backups need 275 GB. A node with re
 A backup also needs free space of two times its size, and it stops when there is less. Thus a disk of 300 GB is enough for
 approximately 10 months at that rate. `status` shows the free space. Make the disk larger before it is full.
 
-A restore needs a backup that is less than 30 days old, and the same KMS keys. If a restore stops before the end, run the same
-command again.
+A restore needs a backup that is less than 30 days old, and the same KMS keys. In the test, a restore of 1.5 GB took 7 minutes.
+If a restore stops before the end, run the same command again.
 
 ## 5. First ceremony: party setup
 
@@ -297,7 +297,7 @@ This ceremony starts the Wormhole contracts. The request has an execution time. 
 4. Sign `to-sign.json` with your owner key and run the command again, as in steps 5 and 6 of the first ceremony.
 5. Send `genesis-response.json` to Wormhole Labs.
 6. Wait until Wormhole Labs reports genesis. Then run `./guardian verify`. If you did not sign in time, run
-   `./guardian verify genesis-request.json` instead.
+   `./guardian verify genesis-request.json` instead. This command asks for the digest of another guardian.
 
 Compare the parameters with values that do not come from the request:
 
