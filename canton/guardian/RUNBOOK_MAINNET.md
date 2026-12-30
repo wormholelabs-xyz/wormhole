@@ -31,20 +31,22 @@ without it. See the next section.
 
 ## Apply to the Canton Foundation
 
-The Canton Foundation must approve each organization that runs a node on MainNet. Each guardian applies for its own
-organization. If your organization already has this approval, tell Wormhole (Adam) and start at step 4.
+The Canton Foundation must approve each organization that runs its own node on MainNet. Each guardian sends its own application.
+**Send it by Monday, January 4, 2027.**
 
-1. Agree on your answers with Wormhole (Adam), because your application is public.
+If your organization already runs a Canton validator, you still apply, because this node is a second one. Write in the application
+that it is a dedicated node for the Wormhole integration. It gets its own allocation and its own onboarding secret.
+
+1. Tell Wormhole (Adam) that you apply, and agree on your answers. Wormhole sends the Foundation one list of all guardians.
 2. Fill in the [Validator Request form](https://canton.foundation/apply-to-set-up-a-validator-node/) of the Canton Foundation.
    See the table below.
 3. Wait for the approval. The Foundation sends it to the email address in your application.
-4. Send the outbound IP address of the cluster to Wormhole (Adam). You do not have to wait for the approval. The
-   Foundation is your sponsor, and asks the network operators to accept the address. This usually takes 2 to 7 days. Use an address
-   that you do not use for a Canton node on DevNet or TestNet.
-5. Wait for your MainNet allocation. The Foundation limits the number of new MainNet nodes each week. It usually gives the
-   allocation together with the approval, but there can be a waitlist.
-6. Tell Wormhole (Adam) when you have the approval and the allocation. The Foundation makes your onboarding secret only after the
-   allocation. Do not ask for the secret yet, because it expires after 48 hours. [Section 3](#3-install-the-node) tells you when.
+4. On the day of the approval, send the outbound IP address of the cluster with the
+   allowlisting form of the Foundation. Wormhole (Adam) gives you the link. Tell Adam when you did this. Use an address that you do
+   not use for a Canton node on DevNet or TestNet.
+5. Wait for your MainNet allocation. Do not request one yourself. The Foundation looks at the allocations of all guardians together.
+6. Tell Wormhole (Adam) when you have the allocation. The Foundation makes your onboarding secret only after that. Do not ask for
+   the secret yourself, because it expires after 48 hours. [Section 3](#3-install-the-node) tells you when you need it.
 
 **Your application is public.** The Foundation publishes your name and your answers on its
 [mailing list](https://lists.sync.global/g/tokenomics-announce/topics). If a part must stay confidential, write to
@@ -56,12 +58,22 @@ organization. If your organization already has this approval, tell Wormhole (Ada
 | Email address | The business address of one person. The Foundation rejects shared addresses, such as `ops@` or `support@`, and personal ones, such as Gmail. |
 | Other emails for the Slack channel | The persons who operate the node |
 | Short description of the institution | One or two sentences about your organization |
-| Why you qualify, and why you do not use an existing operator | Your experience with validators and guardian nodes. A guardian must control its own node and keys. |
-| Contact at the Super Validator that sponsors you | Ask Wormhole (Adam) for the name and email address to write here |
+| Why you qualify, and why you do not use an existing operator | Your experience with validators and guardian nodes. A guardian must control its own node and keys. Write that the node is for the Wormhole integration of CIP-0065. |
+| Contact at the Super Validator that sponsors you | `Canton Foundation`. Ask Wormhole (Adam) for the name and email address to write here |
 | How you heard about the Foundation, and how you plan to contribute | The text that you agreed with Wormhole |
 
-**How long it takes.** The Foundation says that the approval takes at least 2 to 3 weeks. It publishes new applications one time
-each week, usually on Wednesday. Then everyone has one week to raise a concern. Without a concern, the application is approved.
+**How long it takes.** This is the usual process for an application that the Foundation has by January 4:
+
+| Step | Usual time | Date |
+| - | - | - |
+| The committee of the Foundation gets the application | Each Wednesday | January 6 |
+| The committee can raise a concern | One week | Until January 13 |
+| The network operators accept your IP address | Up to 7 days | Until January 20 |
+| MainNet allocation | Each Monday | January 18 or 25 |
+| Onboarding secret | Up to 48 hours after the allocation | January 20 or 27 |
+
+The Foundation does not guarantee these dates. An application that misses January 6 waits one more week. Then the secret can come as
+late as February 3, which is the last day for genesis.
 
 The Foundation describes the process in its [onboarding guide](https://guide.canton.foundation/#step-7) and in the
 [Canton documentation](https://docs.canton.network/global-synchronizer/deployment/onboarding-process).
@@ -72,11 +84,11 @@ The Foundation describes the process in its [onboarding guide](https://guide.can
 
 | Date | Step |
 | - | - |
-| *By January 5, 2027* | [Apply to the Canton Foundation](#apply-to-the-canton-foundation) |
-| *By January 8* | Send your outbound IP address to Wormhole (Adam) |
+| **By January 4, 2027** | [Apply to the Canton Foundation](#apply-to-the-canton-foundation) |
+| On the day of the approval, about January 13 | Send your outbound IP address with the allowlisting form |
 | *By January 15* | Make your owner key. Prepare the cluster and the database. |
-| *January 18 to 22* | Install the node and set up backups |
-| *Week of January 25* | Party setup, then genesis |
+| *January 20 to 27* | Install the node when you get the onboarding secret. Set up backups. |
+| *January 28 to February 2* | Party setup, then genesis |
 | **February 3** | Last day for genesis |
 
 ## 1. Make your owner key
@@ -362,7 +374,7 @@ computer:
 | Message | Action |
 | - | - |
 | `the cluster has no storage class` | Make the class, or correct `STORAGE_CLASS` in `guardian.conf`. See [section 2](#2-prepare-the-database-and-the-kms-access). |
-| `network operators that answer: 0` | The network operators do not accept your IP address yet. Wait, then run `./guardian check` again. The approval of the Canton Foundation does not include this. |
+| `network operators that answer: 0` | The network operators do not accept your IP address yet. Did you send the address with the allowlisting form after your approval? If yes, wait, then run `./guardian check` again. |
 | `this release installs Splice ..., but the network runs ...` | Do not run `./guardian up`. Before the MainNet upgrade on January 18, this is expected: wait, then run `./guardian check` again. After the upgrade, ask Wormhole Labs for the correct release. |
 | `the sponsor rejected the onboarding secret` | Ask Wormhole Labs for a new secret. Run `./guardian setup` to save it. Then run `./guardian up` again. |
 | `the node is not ready` | Run `./guardian up` again. If it fails again, send the output of `./guardian logs validator` to Wormhole Labs. |

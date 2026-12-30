@@ -139,6 +139,7 @@ klaytn
 Klaytn
 kompiled
 kompiles
+kubeconfig
 Kudelski
 kujira
 Kujira
@@ -264,6 +265,7 @@ spydk
 Starport
 statesync
 stdlib
+storageclass
 strconv
 struct
 structs
