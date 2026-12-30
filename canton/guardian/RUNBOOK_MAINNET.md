@@ -15,9 +15,10 @@ operator for all three nodes, and it did not have the fourth party `onboardingFe
 | Network policies | Turn them on, because EKS does not enforce them by default. See the instructions for the [VPC CNI add-on](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html) or for [EKS Auto Mode](https://docs.aws.amazon.com/eks/latest/userguide/auto-net-pol.html). |
 | Storage class | A class of the type `gp3`. A new EKS cluster has only the old class `gp2`. See [section 2](#2-prepare-the-database-and-the-kms-access). |
 | Database | Postgres 15 or later with 2 CPUs, 8 GB of memory and 200 GB of storage. Turn on automatic storage growth. |
-| Network | One static outbound IP address for the cluster, and outbound access to port 443. Open no inbound port to the internet. |
+| Network | One static outbound IP address for the cluster, and outbound access to port 443. Open no inbound port to the internet. You can [reserve the address](#apply-to-the-canton-foundation) before the cluster exists. |
 | Path to `guardiand` | When `guardiand` runs outside the cluster: a private network path from it to the cluster, and a private load balancer |
 | Control computer | One Linux computer that is always on, in the AWS region of the cluster, with 300 GB of disk. It has `kubectl`, `helm` 3.17 or later, `aws`, `bash` 4 or later, `curl`, `jq`, `openssl`, `shasum`, `unzip` |
+| Login of the control computer | An AWS role that is attached to the computer, with access to the cluster. The backups run day and night, and a personal login expires. See [section 2](#2-prepare-the-database-and-the-kms-access). |
 | Owner key | A new ML-DSA-65 key. See [section 1](#1-make-your-owner-key). Do not use your guardian key. |
 
 `./guardian check` tests three of these items with small test pods: the participant gets an AWS login, the storage class makes a
@@ -37,15 +38,25 @@ The Canton Foundation must approve each organization that runs its own node on M
 If your organization already runs a Canton validator, you still apply, because this node is a second one. Write in the application
 that it is a dedicated node for the Wormhole integration. It gets its own allocation and its own onboarding secret.
 
+**Why a second node.** The signing keys of this node must be ML-DSA-65 keys in AWS KMS from its first start, and a node cannot change
+its root key later. The node also needs its own database, backups and upgrades. Thus you cannot use a validator that you already have.
+
 1. Tell Wormhole (Adam) that you apply, and agree on your answers. Wormhole sends the Foundation one list of all guardians.
 2. Fill in the [Validator Request form](https://canton.foundation/apply-to-set-up-a-validator-node/) of the Canton Foundation.
    See the table below.
-3. Wait for the approval. The Foundation sends it to the email address in your application.
-4. On the day of the approval, send the outbound IP address of the cluster with the
-   allowlisting form of the Foundation. Wormhole (Adam) gives you the link. Tell Adam when you did this. Use an address that you do
-   not use for a Canton node on DevNet or TestNet.
-5. Wait for your MainNet allocation. Do not request one yourself. The Foundation looks at the allocations of all guardians together.
-6. Tell Wormhole (Adam) when you have the allocation. The Foundation makes your onboarding secret only after that. Do not ask for
+3. Reserve the outbound IP address by January 12. You do not need the cluster for this:
+   - Run `aws ec2 allocate-address --region <region of the cluster>`. Later, use this address for the NAT gateway of the cluster. All
+     connections from the cluster to the internet must leave through it.
+   - Use the address only for this node. Do not use the address of another Canton node, also not of a validator that you already run
+     on MainNet.
+   - Do not release the address. A new address needs a new approval.
+   - If you install the node on a cluster that you already have, tell Wormhole (Adam) before you choose the address. Such a cluster
+     can have more than one outbound address, for example one for each zone.
+4. Wait for the approval. The Foundation sends it to the email address in your application.
+5. On the day of the approval, send the outbound IP address with the allowlisting form of the Foundation. Wormhole (Adam) gives
+   you the link. Tell Adam when you did this.
+6. Wait for your MainNet allocation. Do not request one yourself. The Foundation looks at the allocations of all guardians together.
+7. Tell Wormhole (Adam) when you have the allocation. The Foundation makes your onboarding secret only after that. Do not ask for
    the secret yourself, because it expires after 48 hours. [Section 3](#3-install-the-node) tells you when you need it.
 
 **Your application is public.** The Foundation publishes your name and your answers on its
@@ -73,7 +84,8 @@ that it is a dedicated node for the Wormhole integration. It gets its own alloca
 | Onboarding secret | Up to 48 hours after the allocation | January 20 or 27 |
 
 The Foundation does not guarantee these dates. An application that misses January 6 waits one more week. Then the secret can come as
-late as February 3, which is the last day for genesis.
+late as February 3. That is too late, because the party setup starts on January 28 and needs every guardian. If you cannot apply by
+January 4, tell Wormhole (Adam) immediately.
 
 The Foundation describes the process in its [onboarding guide](https://guide.canton.foundation/#step-7) and in the
 [Canton documentation](https://docs.canton.network/global-synchronizer/deployment/onboarding-process).
@@ -85,6 +97,7 @@ The Foundation describes the process in its [onboarding guide](https://guide.can
 | Date | Step |
 | - | - |
 | **By January 4, 2027** | [Apply to the Canton Foundation](#apply-to-the-canton-foundation) |
+| *By January 12* | Reserve your outbound IP address |
 | On the day of the approval, about January 13 | Send your outbound IP address with the allowlisting form |
 | *By January 15* | Make your owner key. Prepare the cluster and the database. |
 | *January 20 to 27* | Install the node when you get the onboarding secret. Set up backups. |
@@ -166,13 +179,17 @@ Decide these two values first:
 - **The name of the gateway.** You need it only when `guardiand` runs outside the cluster. Choose a private DNS name, for example
   `canton.example.internal`. The certificate of the node contains this name.
 
-First, prepare `kubectl` and the storage class on the control computer:
+First, prepare the login, `kubectl` and the storage class on the control computer:
 
-1. Run `aws eks update-kubeconfig --region <region> --name <EKS cluster name>`.
-2. Run `aws eks list-addons --cluster-name <EKS cluster name>`. Without EKS Auto Mode, the list must contain
+1. Attach an AWS role to the control computer, with the permissions `eks:DescribeCluster` and `eks:ListAddons`. Give this role an
+   [access entry](https://docs.aws.amazon.com/eks/latest/userguide/access-policies.html) in the cluster, with the policy
+   `AmazonEKSClusterAdminPolicy`. The login of such a role renews itself, so that the scheduled backups continue.
+2. Run `aws eks update-kubeconfig --region <region> --name <EKS cluster name>`. Use the role of the computer, not your own login.
+3. Run `aws eks list-addons --cluster-name <EKS cluster name>`. Without EKS Auto Mode, the list must contain
    `eks-pod-identity-agent`, `aws-ebs-csi-driver` and `vpc-cni`.
-3. Run `kubectl get storageclass`. If no class uses `ebs.csi.aws.com` or `ebs.csi.eks.amazonaws.com`, write this text to
-   `gp3.yaml`. With EKS Auto Mode, use `ebs.csi.eks.amazonaws.com` as the provisioner.
+4. Run `kubectl get storageclass`. If a class uses `ebs.csi.aws.com` or `ebs.csi.eks.amazonaws.com`, use the name of that class in
+   `setup`, and continue with the database. If there is none, write this text to `gp3.yaml`. With EKS Auto Mode, use
+   `ebs.csi.eks.amazonaws.com` as the provisioner.
 
    ```
    apiVersion: storage.k8s.io/v1
@@ -184,7 +201,7 @@ First, prepare `kubectl` and the storage class on the control computer:
    allowVolumeExpansion: true
    ```
 
-4. Run `kubectl apply -f gp3.yaml`. The name of the class is `gp3`. `setup` asks for it.
+5. Run `kubectl apply -f gp3.yaml`. The name of the class is `gp3`. `setup` asks for it.
 
 Then prepare the database, the settings and the KMS access:
 
@@ -196,6 +213,8 @@ Then prepare the database, the settings and the KMS access:
 5. Run `./guardian setup`. It asks for each setting, checks each answer and writes `guardian.conf`.
 6. If `guardiand` runs outside the cluster, set `GUARDIAND_HOST` in `guardian.conf` to the name that you chose.
 7. Run `./kubernetes/aws_kms_access.sh create <EKS cluster name>`. It makes an AWS role that only the Canton participant can use.
+   Each `aws_kms_access.sh` command changes AWS permissions. Run it with your own administrator login, for example with
+   `AWS_PROFILE=<your profile>` before the command. Do not give these rights to the role of the control computer.
 
 ## 3. Install the node
 
