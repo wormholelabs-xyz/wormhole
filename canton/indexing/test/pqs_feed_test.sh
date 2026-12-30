@@ -221,7 +221,7 @@ jwt_with_exp() {
 jwt_with_exp 7200 >"$WORK_DIR/token-2h"
 prepare_case start-token-expiry
 invoke_feed start LEDGER_ACCESS_TOKEN_FILE="$WORK_DIR/token-2h" || fail_case "start-token-expiry: exit not 0"
-grep -qxE '69[0-9]{2}s' "$STUB_LOG_DIR/timeout.args" 2>/dev/null \
+grep -qxE '(68[0-9]{2}|6900)s' "$STUB_LOG_DIR/timeout.args" 2>/dev/null \
   || fail_case "start-token-expiry: no time limit of about 6900s: $(tr '\n' ' ' <"$STUB_LOG_DIR/timeout.args" 2>/dev/null)"
 expect_line start-token-expiry timeout.args "--signal=TERM"
 expect_line start-token-expiry java.args "postgres-document"

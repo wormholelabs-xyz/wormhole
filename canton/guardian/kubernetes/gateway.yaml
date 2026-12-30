@@ -34,7 +34,7 @@ spec:
   replicas: 1
   selector: { matchLabels: { app: canton-gateway } }
   template:
-    metadata: { labels: { app: canton-gateway } }
+    metadata: { labels: { app: canton-gateway }, annotations: { wormhole.com/tls-sha256: TLS_SHA256 } }
     spec:
       automountServiceAccountToken: false
       securityContext: { runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, seccompProfile: { type: RuntimeDefault } }

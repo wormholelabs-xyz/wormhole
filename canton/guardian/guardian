@@ -12,6 +12,7 @@
 #   ./guardian logs [service]         The last log lines: validator, participant, keycloak, database or gateway.
 #   ./guardian stop                   Stops the node. `up` starts it again.
 #   ./guardian restore <backup.tar>   Rebuilds the node on a new server.
+#   ./guardian recover-state <file>   Rebuilds the local files of a running node on Kubernetes from a backup.
 #   ./guardian vet                    Accepts the new Wormhole packages of this release. Only in a package upgrade.
 #   ./guardian settings               Checks only the settings file.
 #
@@ -30,13 +31,13 @@ readonly GUARDIAND_CERTIFICATE_DIR=/etc/wormhole-canton
 readonly MIN_CPUS=4 MIN_MEMORY_GB=15 MIN_DISK_GB=180
 # The first Splice version with ML-DSA-65 keys (Canton 3.7.7).
 readonly MIN_NETWORK_VERSION=0.10.6
-readonly BACKUPS_TO_KEEP=12 BACKUP_LOCK_SECONDS=3600
+readonly BACKUPS_TO_KEEP=12 BACKUP_MAX_AGE_SECONDS=86400
 readonly RESTORE_MAX_AGE_DAYS=30
 readonly CERTIFICATE_DAYS=1825 CERTIFICATE_RENEW_SECONDS=5184000
 
 die() { echo "error: $*" >&2; exit 1; }
 log() { echo "==> $*"; }
-usage() { echo "usage:" >&2; sed -n '4,19s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" >&2; }
+usage() { echo "usage:" >&2; sed -n '4,20s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" >&2; }
 
 # ---------------------------------------------------------------- settings
 
@@ -751,6 +752,8 @@ run_status() {
   problem="$(check_platform_status)"
   [[ -z "$problem" ]] || status_problems+=("$problem")
   echo "last backup: $(newest_backup || echo none)"
+  problem="$(backup_problem)"
+  [[ -z "$problem" ]] || status_problems+=("$problem")
   print_next_step
   [[ "${#status_problems[@]}" -gt 0 ]] || return 0
   for problem in "${status_problems[@]}"; do log "PROBLEM: $problem."; done
@@ -777,22 +780,46 @@ newest_backup() {
   [[ -n "$newest" ]] && echo "$newest"
 }
 
+# backup_problem: the name of a backup has the time of its start.
+backup_problem() {
+  local newest oldest_accepted
+  newest="$(newest_backup)" || { echo "there is no backup. Run ./guardian backup"; return; }
+  oldest_accepted="$(jq -nr --argjson age "$BACKUP_MAX_AGE_SECONDS" 'now - $age | strftime("%Y%m%dT%H%M%SZ")')"
+  [[ ! "$(basename "$newest" .tar)" < "$PROJECT-$oldest_accepted" ]] ||
+    echo "the last backup is older than $((BACKUP_MAX_AGE_SECONDS / 3600)) hours. Run ./guardian backup"
+}
+
+# make_partial_directory: sets PARTIAL_DIR, which has the process id of this backup in its name.
+make_partial_directory() {
+  local directory process
+  PARTIAL_DIR="$BACKUP_DIR/partial.$$"
+  mkdir -p "$PARTIAL_DIR"
+  for directory in "$BACKUP_DIR"/partial.*; do
+    process="${directory##*.}"
+    [[ "$process" != "$$" ]] || continue
+    if [[ "$process" =~ ^[0-9]+$ && "$(ps -o command= -p "$process" 2> /dev/null)" == *guardian* ]]; then
+      rm -rf "$PARTIAL_DIR"
+      die "another backup is running"
+    fi
+    rm -rf "$directory"
+  done
+}
+
 run_backup() {
   local name partial
   require_onboarded
   load_state
   name="$PROJECT-$(date -u +%Y%m%dT%H%M%SZ)"
   mkdir -p "$BACKUP_DIR"
-  # What an interrupted backup left.
-  find "$BACKUP_DIR" -maxdepth 1 -type d -name 'partial.*' -exec rm -rf {} +
-  partial="$(mktemp -d "$BACKUP_DIR/partial.XXXXXX")"
+  make_partial_directory
+  partial="$PARTIAL_DIR"
   # shellcheck disable=SC2064 # expand now
   trap "rm -rf '$partial'" EXIT
   date -u +%s > "$partial/created-at"
   # The backup of the validator app must be older than the backup of the participant.
   compose exec -T database pg_dump -U cnadmin -Fc validator > "$partial/validator.dump"
   compose exec -T database pg_dump -U cnadmin -Fc participant > "$partial/participant.dump"
-  tar cf "$partial/state.tar" -C "$STATE_DIR" --exclude ./tokens .
+  with_node_lock tar cf "$partial/state.tar" -C "$STATE_DIR" --exclude ./tokens .
   tar cf "$partial/backup.tar" -C "$partial" created-at validator.dump participant.dump state.tar
   mv "$partial/backup.tar" "$BACKUP_DIR/$name.tar"
   rm -rf "$partial"
@@ -919,20 +946,41 @@ run_check() {
 show_logs() { docker logs --tail 80 "$PROJECT-$1-1" 2>&1 | cut -c1-400; }
 stop_node() { docker ps -q --filter "label=com.docker.compose.project=$PROJECT" | xargs docker stop -t 60 > /dev/null; }
 
-# lock <seconds>: one command at a time changes the node, for example when cron starts a backup during `up`.
-lock() {
-  command -v flock > /dev/null || { [[ "$(uname)" != Linux ]] && return 0; die "flock is not installed"; }
+has_flock() {
+  command -v flock > /dev/null || { [[ "$(uname)" != Linux ]] && return 1; die "flock is not installed"; }
   mkdir -p "$(dirname "$STATE_DIR")"
+}
+
+# lock_node <seconds>: one command at a time changes the node or its files.
+lock_node() {
+  has_flock || return 0
   exec 9> "$STATE_DIR.lock"
   flock -w "$1" 9 || die "another ./guardian command is running"
 }
+
+# lock_backup: `up` and `restore` exclude a backup. `sign` and `verify` do not: a backup can take hours.
+lock_backup() {
+  has_flock || return 0
+  exec 8> "$STATE_DIR.backup.lock"
+  flock -w 5 8 || die "a backup, ./guardian up or ./guardian restore is running"
+}
+
+# with_node_lock <command...>: for the part of a backup that reads the files of the node. `up` has the lock already.
+with_node_lock() {
+  if [[ "$command_name" != backup ]]; then "$@"; return; fi
+  lock_node 600
+  "$@"
+  exec 9>&-
+}
+
+run_recover_state() { die "recover-state is only for PLATFORM=kubernetes"; }
 
 # ---------------------------------------------------------------- main
 
 command_name="${1:-}"
 shift || true
 case "$command_name" in
-  setup | check | up | sign | verify | backup | status | logs | stop | restore | vet | settings) ;;
+  setup | check | up | sign | verify | backup | status | logs | stop | restore | recover-state | vet | settings) ;;
   *) usage; exit 2 ;;
 esac
 [[ "${BASH_VERSINFO[0]}" -ge 4 ]] || die "bash 4 or later is needed"
@@ -947,8 +995,9 @@ case "$command_name" in
     ;;
 esac
 case "$command_name" in
-  up | sign | verify | restore | vet) lock 5 ;;
-  backup) lock "$BACKUP_LOCK_SECONDS" ;;
+  up | restore) lock_node 5; lock_backup ;;
+  sign | verify | vet | recover-state) lock_node 5 ;;
+  backup) lock_backup ;;
 esac
 case "$command_name" in
   settings) check_onboarding_secret_file; echo "The settings are valid." ;;
@@ -961,5 +1010,6 @@ case "$command_name" in
   logs) show_logs "${1:-validator}" ;;
   stop) stop_node; log "Stopped" ;;
   restore) run_restore "$@" ;;
+  recover-state) run_recover_state "$@" ;;
   vet) run_vet ;;
 esac

@@ -4,10 +4,11 @@
 
 readonly KUBERNETES_DIR="$GUARDIAN_DIR/kubernetes"
 readonly CHART_REPOSITORY=oci://ghcr.io/digital-asset/decentralized-canton-sync/helm
-readonly PARTICIPANT_TIMEOUT=10m TASK_POD_MAX_SECONDS=7200
+readonly PARTICIPANT_TIMEOUT=10m DATABASE_COPY_SECONDS=86400
+TASK_POD_SECONDS=7200
 readonly LOGIN_SECRET=canton-login
 readonly LOGIN_FILES=(validator-client-secret guardiand-client-secret wormholescan-feed-client-secret validator-user guardiand-user
-  wormholescan-feed-user signing.key signing.crt tls.key tls.crt)
+  wormholescan-feed-user signing.key signing.crt tls.key tls.crt installation-id)
 # Two commands can run at the same time, for example a backup and a status check. Each has its own login files.
 LOGIN_DIR="$STATE_DIR/run-$$"
 readonly TOOLS_IMAGE=docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
@@ -52,6 +53,8 @@ check_platform_settings() {
 leave_platform() {
   stop_forwards
   rm -rf "$LOGIN_DIR"
+  # A command that was refused leaves no empty directories.
+  rmdir "$STATE_DIR/work" "$STATE_DIR" 2> /dev/null || true
 }
 
 load_login_files() {
@@ -71,11 +74,52 @@ make_login_files() {
   done
   openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 > "$secrets/signing.key"
   openssl req -x509 -new -key "$secrets/signing.key" -sha256 -days 3650 -subj /CN=canton > "$secrets/signing.crt"
-  openssl req -x509 -newkey rsa:2048 -nodes -days "$CERTIFICATE_DAYS" -subj "/CN=canton-gateway" \
-    -addext "subjectAltName=DNS:$GUARDIAND_HOST,DNS:canton-gateway,DNS:localhost,IP:127.0.0.1" \
-    -keyout "$secrets/tls.key" -out "$secrets/tls.crt" 2> /dev/null
+  write_certificate
+  make_installation_id
   for file in "${LOGIN_FILES[@]}"; do arguments+=("--from-file=$file=$secrets/$file"); done
   kube create secret generic "$LOGIN_SECRET" "${arguments[@]}" > /dev/null
+}
+
+write_certificate() {
+  openssl req -x509 -newkey rsa:2048 -nodes -days "$CERTIFICATE_DAYS" -subj "/CN=canton-gateway" \
+    -addext "subjectAltName=DNS:$GUARDIAND_HOST,DNS:canton-gateway,DNS:localhost,IP:127.0.0.1" \
+    -keyout "$LOGIN_DIR/secrets/tls.key" -out "$LOGIN_DIR/secrets/tls.crt" 2> /dev/null
+}
+
+# renew_certificate: makes a new certificate when GUARDIAND_HOST changed or the certificate expires soon.
+renew_certificate() {
+  local file arguments=() certificate="$LOGIN_DIR/secrets/tls.crt"
+  if openssl x509 -in "$certificate" -noout -checkend "$CERTIFICATE_RENEW_SECONDS" > /dev/null &&
+    openssl x509 -in "$certificate" -noout -checkhost "$GUARDIAND_HOST" | grep -q 'does match'; then
+    return 0
+  fi
+  write_certificate
+  for file in "${LOGIN_FILES[@]}"; do arguments+=("--from-file=$file=$LOGIN_DIR/secrets/$file"); done
+  kube create secret generic "$LOGIN_SECRET" "${arguments[@]}" --dry-run=client -o yaml | kube replace -f - > /dev/null
+  log "Made a new TLS certificate for $GUARDIAND_HOST"
+}
+
+report_new_certificate() {
+  [[ -f "$STATE_DIR/genesis.done" ]] && ! cmp -s "$LOGIN_DIR/tls/tls.crt" "$STATE_DIR/guardiand/canton.crt" || return 0
+  log "guardiand does not have the TLS certificate of the node. Run ./guardian verify, copy the files in $STATE_DIR/guardiand, then restart guardiand."
+}
+
+# The installation id is in the cluster and in STATE_DIR. It shows that STATE_DIR belongs to the node of the cluster.
+make_installation_id() {
+  random_uuid > "$LOGIN_DIR/secrets/installation-id"
+  cp "$LOGIN_DIR/secrets/installation-id" "$STATE_DIR/installation-id"
+}
+check_state_belongs_to_node() {
+  cmp -s "$LOGIN_DIR/secrets/installation-id" "$STATE_DIR/installation-id" || refuse_node_of_other_state
+}
+refuse_node_of_other_state() {
+  die "the namespace $KUBE_NAMESPACE has a node, but $STATE_DIR does not belong to it. Use the computer that installed the node. If its files are lost, run ./guardian recover-state <backup.tar>"
+}
+
+require_onboarded() {
+  ! is_onboarded || return 0
+  [[ -s "$STATE_DIR/installation-id" || -z "$(kube get secret "$LOGIN_SECRET" --ignore-not-found -o name 2> /dev/null)" ]] || refuse_node_of_other_state
+  die "the node is not installed yet. Run ./guardian up"
 }
 
 make_login_directory() {
@@ -84,11 +128,17 @@ make_login_directory() {
   trap leave_platform EXIT
 }
 
-# make_state: makes the namespace and the login secrets when they are missing. Only `up` calls it.
+# make_state: makes the namespace and the login secrets when they are missing. Only `up` and `restore` call it.
 make_state() {
   make_login_directory
   kube get namespace "$KUBE_NAMESPACE" > /dev/null 2>&1 || kube create namespace "$KUBE_NAMESPACE" > /dev/null
-  load_login_files || make_login_files
+  if load_login_files; then
+    check_state_belongs_to_node
+    renew_certificate
+  else
+    ! is_onboarded || die "the namespace $KUBE_NAMESPACE has no node, but $STATE_DIR has the files of one. Are KUBE_CONTEXT and KUBE_NAMESPACE correct?"
+    make_login_files
+  fi
   use_login_files
 }
 
@@ -96,6 +146,7 @@ make_state() {
 load_state() {
   make_login_directory
   load_login_files || die "the namespace $KUBE_NAMESPACE has no node. Are KUBE_CONTEXT and KUBE_NAMESPACE correct?"
+  check_state_belongs_to_node
   use_login_files
 }
 
@@ -220,6 +271,9 @@ install_support() {
   kube rollout status deployment/keycloak --timeout=5m > /dev/null || die "the login provider does not start. See ./guardian logs keycloak"
 }
 
+# gateway_manifest: nginx reads its certificate only at its start, so a new certificate needs a new pod.
+gateway_manifest() { sed "s/TLS_SHA256/$(sha256_of "$LOGIN_DIR/tls/tls.crt")/" "$KUBERNETES_DIR/gateway.yaml"; }
+
 # check_node_keys: writes the ids of the KMS keys to a file, for aws_kms_access.sh.
 check_node_keys() {
   local output
@@ -244,7 +298,7 @@ start_node() {
   write_guardian_values
   install_support
   install_chart participant --wait --timeout "$PARTICIPANT_TIMEOUT" || die "the participant does not start. See ./guardian logs participant"
-  kube apply -f "$KUBERNETES_DIR/gateway.yaml" > /dev/null
+  gateway_manifest | kube apply -f - > /dev/null
   start_forwards
   check_keys_are_in_the_kms
   if ! is_onboarded; then
@@ -284,7 +338,7 @@ run_in_pod() (
   name="guardian-task-$RANDOM$RANDOM"
   trap 'kube delete pod "$name" --now --ignore-not-found > /dev/null 2>&1' EXIT
   overrides='{"spec": {"automountServiceAccountToken": false}}'
-  kube run "$name" --image="$1" --restart=Never --overrides="${3:-$overrides}" --command -- sleep "$TASK_POD_MAX_SECONDS" > /dev/null
+  kube run "$name" --image="$1" --restart=Never --overrides="${3:-$overrides}" --command -- sleep "$TASK_POD_SECONDS" > /dev/null
   kube wait --for=condition=Ready "pod/$name" --timeout=3m > /dev/null
   # A new cluster node can refuse `exec` for a short time after its first pod is ready.
   for ((attempt = 0; attempt < 12; attempt++)); do
@@ -347,6 +401,7 @@ run_up() {
   fi
   log "The node is ready"
   update_guardian_info
+  report_new_certificate
   print_next_step
 }
 
@@ -362,7 +417,7 @@ check_platform_status() {
 
 # database_pod <script>: runs it with the Postgres tools. The password comes from the secret of the node.
 database_pod() {
-  run_in_pod "$POSTGRES_IMAGE" "$1" "$(jq -nc --arg image "$POSTGRES_IMAGE" --arg host "$DATABASE_HOST" --arg seconds "$TASK_POD_MAX_SECONDS" \
+  run_in_pod "$POSTGRES_IMAGE" "$1" "$(jq -nc --arg image "$POSTGRES_IMAGE" --arg host "$DATABASE_HOST" --arg seconds "$TASK_POD_SECONDS" \
     '{spec: {automountServiceAccountToken: false, containers: [{name: "postgres", image: $image, command: ["sleep", $seconds], env: [
       {name: "PGHOST", value: $host}, {name: "PGUSER", value: "cnadmin"},
       {name: "PGPASSWORD", valueFrom: {secretKeyRef: {name: "postgres-secrets", key: "postgresPassword"}}}]}]}}')"
@@ -373,16 +428,17 @@ run_backup() {
   require_onboarded
   load_state
   name="$PROJECT-$(date -u +%Y%m%dT%H%M%SZ)"
+  TASK_POD_SECONDS="$DATABASE_COPY_SECONDS"
   mkdir -p "$BACKUP_DIR"
-  find "$BACKUP_DIR" -maxdepth 1 -type d -name 'partial.*' -exec rm -rf {} +
-  partial="$(mktemp -d "$BACKUP_DIR/partial.XXXXXX")"
+  make_partial_directory
+  partial="$PARTIAL_DIR"
   date -u +%s > "$partial/created-at"
   # The backup of the validator app must be older than the backup of the participant.
   for database in validator participant; do
     database_pod "pg_dump -Fc $database" < /dev/null > "$partial/$database.dump"
     [[ "$(head -c 5 "$partial/$database.dump")" == PGDMP ]] || die "the backup of the database $database failed"
   done
-  tar cf "$partial/state.tar" -C "$STATE_DIR" --exclude './run-*' --exclude ./charts . -C "$LOGIN_DIR" secrets
+  with_node_lock tar cf "$partial/state.tar" -C "$STATE_DIR" --exclude './run-*' --exclude ./charts . -C "$LOGIN_DIR" secrets
   tar cf "$partial/backup.tar" -C "$partial" created-at validator.dump participant.dump state.tar
   mv "$partial/backup.tar" "$BACKUP_DIR/$name.tar"
   rm -rf "$partial"
@@ -422,6 +478,7 @@ run_restore() {
     read -r -p "Two running copies of one node can lose data. Type STOPPED when the old node is off: " answer
     [[ "$answer" == STOPPED ]] || die "stop the old node first"
   fi
+  TASK_POD_SECONDS="$DATABASE_COPY_SECONDS"
   unpacked="$STATE_DIR/restore"
   mkdir -p "$unpacked"
   restore_target > "$STATE_DIR/restore-incomplete"
@@ -432,11 +489,12 @@ run_restore() {
   trap leave_platform EXIT
   mkdir -p "$LOGIN_DIR"
   mv "$STATE_DIR/secrets" "$LOGIN_DIR/secrets"
+  make_installation_id
   check_version_is_not_older
   kube get namespace "$KUBE_NAMESPACE" > /dev/null 2>&1 || kube create namespace "$KUBE_NAMESPACE" > /dev/null
   for file in "${LOGIN_FILES[@]}"; do arguments+=("--from-file=$file=$LOGIN_DIR/secrets/$file"); done
   kube create secret generic "$LOGIN_SECRET" "${arguments[@]}" > /dev/null
-  load_state
+  make_state
   apply_node_secrets
   databases="$(database_pod "psql -d postgres -Atc 'select datname from pg_database'" < /dev/null)" || die "cannot read the databases of $DATABASE_HOST"
   for database in validator participant; do
@@ -454,6 +512,32 @@ run_restore() {
   print_next_step
 }
 
+# run_recover_state <backup.tar>: for a node that still runs, when the computer with STATE_DIR is lost.
+run_recover_state() {
+  local archive="${1:-}" target="$STATE_DIR" expected actual version
+  [[ -f "$archive" ]] || die "'$archive' is not a file"
+  [[ ! -e "$target" ]] || die "$target exists. Recover only on a computer without the files of this node."
+  STATE_DIR="$(mktemp -d "$target.recover.XXXXXX")"
+  WORK_DIR="$STATE_DIR/work" LOGIN_DIR="$STATE_DIR/run-$$"
+  make_login_directory
+  trap 'leave_platform; rm -rf "$STATE_DIR"' EXIT
+  tar xOf "$archive" state.tar | tar xf - --exclude 'secrets*' -C "$STATE_DIR"
+  load_login_files || die "the namespace $KUBE_NAMESPACE has no node. To build the node again, run ./guardian restore."
+  use_login_files
+  ADMIN_TOKEN="$(fetch_token validator)" || exit 1
+  expected="$(jq -er .id "$STATE_DIR/identities.json")" || die "'$archive' has no node identity"
+  actual="$(participant_api /v2/parties/participant-id | jq -er .participantId)" || die "the participant does not answer. Run ./guardian logs participant"
+  [[ "${expected#PAR::}" == "${actual#PAR::}" ]] || die "'$archive' is the backup of another node. It has ${expected#PAR::}, and the cluster has ${actual#PAR::}."
+  # The node can have a newer version than the backup.
+  version="$(helm_command list --filter '^validator$' -o json | jq -er '.[0].chart | ltrimstr("splice-validator-")')" || die "cannot read the version of the node"
+  echo "$version" > "$STATE_DIR/splice-version"
+  cp "$LOGIN_DIR/secrets/installation-id" "$STATE_DIR/installation-id"
+  leave_platform
+  mv "$STATE_DIR" "$target"
+  log "Recovered $target from $archive"
+  log "If you signed a request or ran verify after this backup, do that step again."
+}
+
 run_check() {
   local problems=0 problem permission network_answer database_version total reachable network_version outbound_ip node_memory
   report() { if [[ "$1" == ok ]]; then echo "ok       $2"; else echo "PROBLEM  $2"; problems=$((problems + 1)); fi; }
@@ -468,7 +552,8 @@ run_check() {
   node_memory="$(kube get nodes -o json | jq '[.items[].status.allocatable.memory | rtrimstr("Ki") | tonumber / 1000000 | floor] | max')"
   if ((node_memory >= MIN_MEMORY_GB)); then report ok "memory of the largest cluster node in GB: $node_memory"; else report problem "memory of the largest cluster node in GB: $node_memory, needs $MIN_MEMORY_GB"; fi
   kube get namespace "$KUBE_NAMESPACE" > /dev/null 2>&1 || kube create namespace "$KUBE_NAMESPACE" > /dev/null
-  mkdir -p "$LOGIN_DIR/secrets" && trap leave_platform EXIT
+  make_login_directory
+  if load_login_files; then check_state_belongs_to_node; fi
   apply_secret postgres-secrets postgresPassword "$(tr -d '\r\n' < "$DATABASE_PASSWORD_FILE")"
   if database_version="$(database_pod 'psql -d postgres -Atc "show server_version_num"' < /dev/null 2> /dev/null)" && ((database_version >= 150000)); then
     report ok "Postgres $((database_version / 10000)) answers"

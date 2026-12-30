@@ -311,6 +311,7 @@ change_onboarding_fee() {
 run_fee_change() {
   local user
   step "Fee change by the onboardingFeeAdmin party"
+  guardian guardian-1 backup
   guardian guardian-1 status > /dev/null
   user="$(cat "$REHEARSAL_DIR/guardian-1/secrets/validator-user")"
   guardian_1_api POST "/v2/users/$user/rights" -d "$(jq -n --arg user "$user" --arg admin "$(guardian_party onboardingFeeAdmin)" --arg gg "$(guardian_party guardianGovernance)" '{userId: $user, identityProviderId: "",

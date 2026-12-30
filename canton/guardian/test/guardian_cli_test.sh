@@ -235,6 +235,8 @@ passes "the containers can read the database script" test "$(mode_of "$TEST_DIR/
 passes "the containers can read the gateway settings" test "$(mode_of "$TEST_DIR/state/node/gateway.conf")" = 644
 passes "other users cannot read the private files" test "$(mode_of "$TEST_DIR/state")" = 700
 
+expect refuses "status without a backup" "there is no backup" "" status
+mkdir -p "$TEST_DIR/backups" && touch "$TEST_DIR/backups/canton-guardian-1-$(date -u +%Y%m%dT%H%M%SZ).tar"
 touch "$TEST_DIR/before-status"
 sleep 1
 expect passes "status" "purchased traffic: 600 bytes left" "" status
