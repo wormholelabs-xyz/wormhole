@@ -20,7 +20,8 @@ operator for all three nodes, and it did not have the fourth party `onboardingFe
 | Control computer | One Linux computer that is always on, in the AWS region of the cluster, with 300 GB of disk. It has `kubectl`, `helm` 3.17 or later, `aws`, `bash` 4 or later, `curl`, `jq`, `openssl`, `shasum`, `unzip` |
 | Owner key | A new ML-DSA-65 key. See [section 1](#1-make-your-owner-key). Do not use your guardian key. |
 
-`./guardian check` does not test the cluster add-ons and the network policies. Check them yourself.
+`./guardian check` tests three of these items with small test pods: the participant gets an AWS login, the storage class makes a
+disk, and the cluster enforces a network rule. It cannot test the rights of the AWS role in the KMS.
 
 **Run each `./guardian` command on the control computer.** It holds the files that belong to your node, and it makes the
 backups. The commands refuse to change the node from a different computer. Keep the owner key on another computer.

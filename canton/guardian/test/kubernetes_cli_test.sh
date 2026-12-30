@@ -40,11 +40,26 @@ case "$*" in
     if [[ "$*" == *"-o name"* ]]; then echo "secret/$3"; else cat "$STUB_DIR/$3.json"; fi
     exit ;;
   "get deployment "*) jq -nc '{metadata: {generation: 1}, status: {observedGeneration: 1, replicas: 1, updatedReplicas: 1, readyReplicas: 1}} | {items: [., .]}'; exit ;;
-  "get "*) exit ;;
+  "get persistentvolumeclaim "*volumeName*) echo pvc-stub; exit ;;
+  "get storageclass "*reclaimPolicy*) echo "${STUB_RECLAIM_POLICY:-Delete}"; exit ;;
+  "get persistentvolumeclaim "*) [[ -n "${STUB_NO_DISK:-}" ]] && echo Pending || echo Bound; exit ;;
+  "get events "*) echo "stub event"; exit ;;
+  "get nodes "*) echo '{"items":[{"status":{"allocatable":{"memory":"32000000Ki"}}}]}'; exit ;;
   "port-forward "*) exec sleep 60 ;;
-  "run "*) echo "$*" >> "$STUB_DIR/pods"; exit ;;
-  "wait "* | "delete pod "* | "auth "* | version) exit ;;
+  "get "*) exit ;;
+  "run "*) echo "$2" >> "$STUB_DIR/created"; [[ -z "${STUB_NO_POD:-}" ]] || { echo "exceeded quota: stub" >&2; exit 1; }; echo "$*" >> "$STUB_DIR/pods"; exit ;;
+  "wait "*-disk*) [[ -z "${STUB_NO_DISK:-}${STUB_NO_ATTACH:-}" ]]; exit ;;
+  "delete pod "*) echo "$*" >> "$STUB_DIR/removed"; exit ;;
+  "patch persistentvolume "*) echo "Forbidden: stub" >&2; exit 1 ;;
+  "delete persistentvolumeclaim "* | "delete networkpolicy "*) echo "$*" >> "$STUB_DIR/removed"; exit ;;
+  "auth can-i "*) echo yes; exit ;;
+  "wait "* | version) exit ;;
   "exec "*pg_dump*) [[ -z "${STUB_DUMP_SECONDS:-}" ]] || sleep "$STUB_DUMP_SECONDS"; echo PGDMP; exit ;;
+  "exec "*server_version_num*) echo 180000; exit ;;
+  "exec "*checkip*) printf 'ip 192.0.2.1\nversion {"version":"0.11.0"}\nscan yes\n'; exit ;;
+  "exec "*AWS_CONTAINER_CREDENTIALS_FULL_URI*) echo "${STUB_AWS_LOGIN:-aws login yes}"; exit ;;
+  "exec "*"connection before"*) echo "${STUB_BEFORE_RULE:-connection before the rule}"; exit ;;
+  "exec "*"connection blocked"*) echo "${STUB_BLOCKED_POD:-connection blocked}"; exit ;;
   "exec "*pg_database_size*) echo "${STUB_DATABASE_KB:-1000}"; exit ;;
   "exec "*) exit ;;
 esac
@@ -135,7 +150,27 @@ install_node() {
   echo 0.11.0 > "$STATE_DIR/splice-version"
 }
 
+# --- What the cluster must have
+use_computer first
+expect passes "check of a good cluster" "Next: ./guardian up" check
+removes_its_objects() { [[ "$(grep -c "delete pod" "$STUB_DIR/removed")" == "$(($(wc -l < "$STUB_DIR/created") + 1))" && "$(grep -c "persistentvolumeclaim guardian-.*-disk" "$STUB_DIR/removed"):$(grep -c "networkpolicy guardian-.*-blocked" "$STUB_DIR/removed")" == 1:1 ]]; }
+passes "check removes its disk and its network rule" removes_its_objects
+# On EKS, a network rule can apply to each pod with the same name before the last hyphen.
+passes "no two pods have the same name before the last hyphen" [ -z "$(awk '{print $2}' "$STUB_DIR/pods" | sed 's/-[^-]*$//' | sort | uniq -d)" ]
+STUB_AWS_LOGIN="aws login not configured" expect refuses "a cluster without a KMS role for the participant" "PROBLEM  the pods of canton-participant have no AWS role. Run ./kubernetes/aws_kms_access.sh create" check
+STUB_AWS_LOGIN="aws login no answer" expect refuses "a cluster without the Pod Identity Agent" "PROBLEM  the EKS Pod Identity Agent gives no AWS login" check
+rm "$STUB_DIR/removed" "$STUB_DIR/created"
+STUB_NO_DISK=1 expect refuses "a storage class that makes no disk" "PROBLEM  the storage class gp3 made no disk in 3 minutes. Kubernetes reports: stub event" check
+passes "check removes its objects after a failure" removes_its_objects
+STUB_NO_ATTACH=1 expect refuses "a disk that the pod does not get" "PROBLEM  the test of the storage class did not finish: stub event" check
+STUB_RECLAIM_POLICY=Retain expect passes "a storage class that keeps deleted disks" "delete the volume pvc-stub of this test yourself" check
+STUB_BLOCKED_POD="connection open" expect refuses "a cluster that ignores network rules" "PROBLEM  the cluster does not enforce network policies" check
+STUB_BLOCKED_POD=" " expect refuses "a network rule test without an answer" "PROBLEM  the test of the network policies did not finish" check
+STUB_BEFORE_RULE="no connection" expect refuses "a cluster that blocks each pod" "PROBLEM  the test of the network policies did not finish" check
+STUB_NO_POD=1 expect refuses "a cluster that refuses the test pods" "PROBLEM  the test of the AWS login did not finish: exceeded quota: stub" check
+
 # --- Whose node it is
+rm -rf "$STUB_DIR"/*.json "$STUB_CALLS"
 use_computer first
 in_guardian make_state
 installation="$(login_field installation-id)"

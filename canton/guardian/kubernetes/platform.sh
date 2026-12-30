@@ -259,12 +259,13 @@ install_chart() {
     -f "$KUBERNETES_DIR/$chart.yaml" -f "$STATE_DIR/$chart.values.json" "$@" > /dev/null
 }
 
+create_service_account() { kube create serviceaccount "$1" --dry-run=client -o yaml | kube apply -f - > /dev/null; }
+
 install_support() {
-  local realm_sha256 account
+  local realm_sha256
   realm_sha256="$(openssl dgst -sha256 -r "$LOGIN_DIR/keycloak/canton-realm.json" | cut -d' ' -f1)"
-  for account in canton-participant canton-validator; do
-    kube create serviceaccount "$account" --dry-run=client -o yaml | kube apply -f - > /dev/null
-  done
+  create_service_account canton-participant
+  create_service_account canton-validator
   apply_node_secrets
   sed "s/REALM_SHA256/$realm_sha256/" "$KUBERNETES_DIR/support.yaml" | kube apply -f - > /dev/null
   kube rollout status deployment/keycloak --timeout=5m > /dev/null || die "the login provider does not start. See ./guardian logs keycloak"
@@ -331,19 +332,26 @@ restart_validator() {
   kube rollout status deployment/validator-app --timeout=3m > /dev/null 2>&1 || true
 }
 
+# start_task_pod <name> <image> <overrides>: starts a pod that waits. On EKS, a network rule for one pod can also apply to the
+# other pods of the cluster node that have the same name before the last hyphen. So each name needs a unique part before it.
+start_task_pod() {
+  local attempt
+  kube run "$1" --image="$2" --restart=Never --overrides="$3" --command -- sleep "$TASK_POD_SECONDS" > /dev/null
+  kube wait --for=condition=Ready "pod/$1" --timeout=3m > /dev/null
+  # A new cluster node can refuse `exec` for a short time after its first pod is ready.
+  for ((attempt = 0; attempt < 12; attempt++)); do
+    ! kube exec "$1" -- true > /dev/null 2>&1 || break
+    sleep 5
+  done
+}
+
 # run_in_pod <image> <script> [overrides]: runs a script in a new pod, with the outbound address of the node. It uses
 # `exec` in a ready pod: `kubectl run -i` can lose or repeat output.
 run_in_pod() (
-  name="guardian-task-$RANDOM$RANDOM"
+  name="guardian-$RANDOM$RANDOM-task"
   trap 'kube delete pod "$name" --now --ignore-not-found > /dev/null 2>&1' EXIT
   overrides='{"spec": {"automountServiceAccountToken": false}}'
-  kube run "$name" --image="$1" --restart=Never --overrides="${3:-$overrides}" --command -- sleep "$TASK_POD_SECONDS" > /dev/null
-  kube wait --for=condition=Ready "pod/$name" --timeout=3m > /dev/null
-  # A new cluster node can refuse `exec` for a short time after its first pod is ready.
-  for ((attempt = 0; attempt < 12; attempt++)); do
-    kube exec "$name" -- true > /dev/null 2>&1 && break
-    sleep 5
-  done
+  start_task_pod "$name" "$1" "${3:-$overrides}"
   kube exec -i "$name" -- sh -c "$2"
 )
 
@@ -551,13 +559,116 @@ run_recover_state() {
   log "If you signed a request or ran verify after this backup, do that step again."
 }
 
+# test_aws_login: asks for the AWS login of the participant pod.
+test_aws_login() {
+  # shellcheck disable=SC2016 # the variables are those of the pod
+  run_in_pod "$TOOLS_IMAGE" '[ -n "$AWS_CONTAINER_CREDENTIALS_FULL_URI" ] || { echo "aws login not configured"; exit; }
+    for attempt in 1 2 3 4 5; do
+      ! curl -fsS -m 5 -o /dev/null -H "Authorization: $(cat "$AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")" "$AWS_CONTAINER_CREDENTIALS_FULL_URI" || { echo "aws login yes"; exit; }
+      sleep 3
+    done
+    echo "aws login no answer"' \
+    '{"spec": {"serviceAccountName": "canton-participant", "automountServiceAccountToken": false}}'
+}
+
+# last_event <kind> <name>: what Kubernetes reported last about an object.
+last_event() {
+  kube get events --field-selector "involvedObject.name=$2,involvedObject.kind=$1" --sort-by=.lastTimestamp \
+    -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' | tail -n 1 | cut -c1-300
+}
+
+# test_storage_class: makes a disk of 1 GB, and removes it.
+test_storage_class() (
+  name="guardian-$RANDOM$RANDOM-disk"
+  trap 'kube delete pod "$name" --now --ignore-not-found > /dev/null 2>&1
+    kube delete persistentvolumeclaim "$name" --wait=false --ignore-not-found > /dev/null 2>&1' EXIT
+  jq -nc --arg name "$name" --arg class "$STORAGE_CLASS" --arg image "$TOOLS_IMAGE" '{apiVersion: "v1", kind: "List", items: [
+    {apiVersion: "v1", kind: "PersistentVolumeClaim", metadata: {name: $name},
+      spec: {accessModes: ["ReadWriteOnce"], storageClassName: $class, resources: {requests: {storage: "1Gi"}}}},
+    {apiVersion: "v1", kind: "Pod", metadata: {name: $name}, spec: {automountServiceAccountToken: false,
+      containers: [{name: "disk", image: $image, command: ["sleep", "600"], volumeMounts: [{name: "disk", mountPath: "/disk"}]}],
+      volumes: [{name: "disk", persistentVolumeClaim: {claimName: $name}}]}}]}' | kube apply -f - > /dev/null
+  kube wait --for=condition=Ready "pod/$name" --timeout=3m > /dev/null || {
+    if [[ "$(kube get persistentvolumeclaim "$name" -o jsonpath='{.status.phase}')" == Bound ]]; then last_event Pod "$name" >&2; exit 1; fi
+    echo "no disk: $(last_event PersistentVolumeClaim "$name")"
+    exit
+  }
+  echo "disk ready"
+  if [[ "$(kube get storageclass "$STORAGE_CLASS" -o jsonpath='{.reclaimPolicy}')" == Retain ]]; then
+    volume="$(kube get persistentvolumeclaim "$name" -o jsonpath='{.spec.volumeName}')"
+    kube patch persistentvolume "$volume" -p '{"spec": {"persistentVolumeReclaimPolicy": "Delete"}}' > /dev/null || echo "kept $volume"
+  fi
+)
+
+# test_network_policies: a pod connects to the cluster API. Then a rule blocks all connections of this pod.
+test_network_policies() (
+  name="guardian-$RANDOM$RANDOM-blocked"
+  trap 'kube delete networkpolicy "$name" --ignore-not-found > /dev/null 2>&1
+    kube delete pod "$name" --now --ignore-not-found > /dev/null 2>&1' EXIT
+  start_task_pod "$name" "$TOOLS_IMAGE" "$(jq -nc --arg name "$name" '{metadata: {labels: {"guardian-check": $name}}, spec: {automountServiceAccountToken: false}}')"
+  # shellcheck disable=SC2016 # the variables are those of the pod
+  kube exec "$name" -- sh -c 'for attempt in 1 2 3 4 5; do
+      ! curl -ksS -m 3 -o /dev/null "https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT" || { echo "connection before the rule"; exit; }
+      sleep 2
+    done' | grep -q "connection before the rule" || { echo "a pod without a network rule cannot connect to the cluster API" >&2; exit 1; }
+  jq -nc --arg name "$name" '{apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: $name},
+    spec: {podSelector: {matchLabels: {"guardian-check": $name}}, policyTypes: ["Egress"], egress: []}}' | kube apply -f - > /dev/null
+  # The network add-on can need some seconds to apply the rule. One failure alone can have a different cause.
+  # shellcheck disable=SC2016
+  kube exec "$name" -- sh -c 'failures=0
+    for attempt in $(seq 25); do
+      if curl -ksS -m 3 -o /dev/null "https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT" 2> /dev/null; then failures=0; else failures=$((failures + 1)); fi
+      [ "$failures" -lt 3 ] || { echo "connection blocked"; exit; }
+      sleep 2
+    done
+    echo "connection open"'
+)
+
+# check_cluster_features: tests what an EKS cluster gets from its add-ons or from EKS Auto Mode. Uses `report` of run_check.
+check_cluster_features() {
+  local results="$LOGIN_DIR/cluster-features" result feature processes=()
+  mkdir -p "$results"
+  create_service_account canton-participant
+  for feature in aws_login storage_class network_policies; do
+    "test_$feature" < /dev/null > "$results/$feature" 2> "$results/$feature.errors" &
+    processes+=("$!")
+  done
+  # The results show a failed test.
+  wait "${processes[@]}" || true
+  # did_not_finish <feature>
+  did_not_finish() { echo "did not finish: $(tail -n 1 "$results/$1.errors" | cut -c1-300 | grep . || echo "no answer from the test pod")"; }
+
+  result="$(cat "$results/aws_login")"
+  case "$result" in
+    "aws login yes") report ok "the pods of canton-participant get an AWS login" ;;
+    "aws login not configured") report problem "the pods of canton-participant have no AWS role. Run ./kubernetes/aws_kms_access.sh create. If you ran it in the last minute, run ./guardian check again" ;;
+    "aws login no answer") report problem "the EKS Pod Identity Agent gives no AWS login. Install the add-on eks-pod-identity-agent. EKS Auto Mode includes it" ;;
+    *) report problem "the test of the AWS login $(did_not_finish aws_login)" ;;
+  esac
+  result="$(cat "$results/storage_class")"
+  case "$result" in
+    "disk ready"*)
+      report ok "the storage class $STORAGE_CLASS makes disks"
+      [[ "$result" != *"kept "* ]] || echo "         the storage class keeps deleted disks: delete the volume ${result##*kept } of this test yourself"
+      ;;
+    "no disk: "*) report problem "the storage class $STORAGE_CLASS made no disk in 3 minutes. Kubernetes reports: ${result#no disk: }" ;;
+    *) report problem "the test of the storage class $(did_not_finish storage_class)" ;;
+  esac
+  result="$(cat "$results/network_policies")"
+  case "$result" in
+    "connection blocked") report ok "the cluster enforces network policies" ;;
+    "connection open") report problem "the cluster does not enforce network policies. Turn them on in the settings of the cluster network" ;;
+    *) report problem "the test of the network policies $(did_not_finish network_policies)" ;;
+  esac
+}
+
 run_check() {
   local problems=0 problem permission network_answer database_version total reachable network_version outbound_ip node_memory
   report() { if [[ "$1" == ok ]]; then echo "ok       $2"; else echo "PROBLEM  $2"; problems=$((problems + 1)); fi; }
   is_onboarded || show_onboarding_secret
   report ok "settings of $NAME on $NETWORK"
   kubectl --context "$KUBE_CONTEXT" version > /dev/null 2>&1 || die "cannot reach the cluster $KUBE_CONTEXT"
-  for permission in "create deployments" "create secrets" "create networkpolicies.networking.k8s.io" "create pods/portforward"; do
+  for permission in "create deployments" "create secrets" "create networkpolicies.networking.k8s.io" "create persistentvolumeclaims" "create serviceaccounts" "create pods/portforward"; do
     # shellcheck disable=SC2086 # two words
     if [[ "$(kube auth can-i $permission 2> /dev/null)" == yes ]]; then report ok "right to $permission"; else report problem "no right to $permission in $KUBE_NAMESPACE"; fi
   done
@@ -573,6 +684,7 @@ run_check() {
   else
     report problem "Postgres on $DATABASE_HOST does not answer the user cnadmin, or is older than 15"
   fi
+  check_cluster_features
   # The network accepts the address of the cluster, not the address of this computer.
   network_answer="$(run_in_pod "$TOOLS_IMAGE" "echo ip \$(curl -fsS -m 10 https://checkip.amazonaws.com)
     echo version \$(curl -fsS -m 10 $SCAN_URL/api/scan/version)
