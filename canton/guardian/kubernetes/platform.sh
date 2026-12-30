@@ -81,18 +81,17 @@ make_login_files() {
 }
 
 write_certificate() {
-  openssl req -x509 -newkey rsa:2048 -nodes -days "$CERTIFICATE_DAYS" -subj "/CN=canton-gateway" \
-    -addext "subjectAltName=DNS:$GUARDIAND_HOST,DNS:canton-gateway,DNS:localhost,IP:127.0.0.1" \
+  openssl req -x509 -newkey rsa:2048 -nodes -days "$CERTIFICATE_DAYS" \
+    -config <(certificate_config canton-gateway "DNS:$GUARDIAND_HOST,DNS:canton-gateway,DNS:localhost,IP:127.0.0.1") \
     -keyout "$LOGIN_DIR/secrets/tls.key" -out "$LOGIN_DIR/secrets/tls.crt" 2> /dev/null
 }
 
-# renew_certificate: makes a new certificate when GUARDIAND_HOST changed or the certificate expires soon.
+certificate_has_gateway_address() { openssl x509 -in "$1" -noout -checkhost "$GUARDIAND_HOST" | grep -q 'does match'; }
+
+# renew_certificate: makes a new certificate when the one in the cluster is not current.
 renew_certificate() {
-  local file arguments=() certificate="$LOGIN_DIR/secrets/tls.crt"
-  if openssl x509 -in "$certificate" -noout -checkend "$CERTIFICATE_RENEW_SECONDS" > /dev/null &&
-    openssl x509 -in "$certificate" -noout -checkhost "$GUARDIAND_HOST" | grep -q 'does match'; then
-    return 0
-  fi
+  local file arguments=()
+  ! certificate_is_current "$LOGIN_DIR/secrets/tls.crt" || return 0
   write_certificate
   for file in "${LOGIN_FILES[@]}"; do arguments+=("--from-file=$file=$LOGIN_DIR/secrets/$file"); done
   kube create secret generic "$LOGIN_SECRET" "${arguments[@]}" --dry-run=client -o yaml | kube replace -f - > /dev/null
@@ -411,6 +410,7 @@ show_processes() { kube get pods | awk '{print $1, $2, $3, $4}' | column -t; }
 show_storage() { :; }
 # A node without access to its KMS keys passes each other check.
 check_platform_status() {
+  [[ -f "$OWNER_PUBLIC_KEY_FILE" ]] || { echo "OWNER_PUBLIC_KEY_FILE is not a file, so the test of the KMS keys did not run"; return; }
   (check_node_keys) > /dev/null 2>&1 && return 0
   echo "the node cannot sign with its KMS keys. Check the access of the service account canton-participant to the KMS"
 }
@@ -423,8 +423,18 @@ database_pod() {
       {name: "PGPASSWORD", valueFrom: {secretKeyRef: {name: "postgres-secrets", key: "postgresPassword"}}}]}]}}')"
 }
 
+# expected_backup_kb: the size of the last backup. Before the first one, half of the databases. In our test it was a quarter.
+expected_backup_kb() {
+  local previous
+  if previous="$(newest_backup)"; then
+    echo "$(($(wc -c < "$previous") / 1024 + 1))"
+  else
+    database_pod "psql -d postgres -Atc \"select (pg_database_size('validator') + pg_database_size('participant')) / 2048\"" < /dev/null
+  fi
+}
+
 run_backup() {
-  local name partial database
+  local name partial database expected_kb
   require_onboarded
   load_state
   name="$PROJECT-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -432,6 +442,9 @@ run_backup() {
   mkdir -p "$BACKUP_DIR"
   make_partial_directory
   partial="$PARTIAL_DIR"
+  trap 'rm -rf "$PARTIAL_DIR"; leave_platform' EXIT
+  expected_kb="$(expected_backup_kb)" && [[ "$expected_kb" =~ ^[0-9]+$ ]] || die "cannot read the size of the databases"
+  check_backup_disk_space "$expected_kb"
   date -u +%s > "$partial/created-at"
   # The backup of the validator app must be older than the backup of the participant.
   for database in validator participant; do
@@ -442,7 +455,7 @@ run_backup() {
   tar cf "$partial/backup.tar" -C "$partial" created-at validator.dump participant.dump state.tar
   mv "$partial/backup.tar" "$BACKUP_DIR/$name.tar"
   rm -rf "$partial"
-  find "$BACKUP_DIR" -maxdepth 1 -name "$PROJECT-*.tar" | sort -r | tail -n "+$((BACKUPS_TO_KEEP + 1))" | while read -r old; do rm -f "$old"; done
+  list_backups | sort -r | tail -n "+$((BACKUPS_TO_KEEP + 1))" | while read -r old; do rm -f "$old"; done
   log "Wrote $BACKUP_DIR/$name.tar. It holds login secrets. Copy it to encrypted storage. A restore also needs your KMS keys."
 }
 

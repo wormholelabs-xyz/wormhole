@@ -45,6 +45,7 @@ case "$*" in
   "run "*) echo "$*" >> "$STUB_DIR/pods"; exit ;;
   "wait "* | "delete pod "* | "auth "* | version) exit ;;
   "exec "*pg_dump*) [[ -z "${STUB_DUMP_SECONDS:-}" ]] || sleep "$STUB_DUMP_SECONDS"; echo PGDMP; exit ;;
+  "exec "*pg_database_size*) echo "${STUB_DATABASE_KB:-1000}"; exit ;;
   "exec "*) exit ;;
 esac
 echo "$*" >> "$STUB_CALLS"
@@ -67,6 +68,10 @@ case "$*" in
   *validator-user*) cat > /dev/null; echo '{"party_id":"guardian-1::1220ab"}' ;;
   *wallet/balance*) cat > /dev/null; echo '{"effective_unlocked_qty":"5.0"}' ;;
 esac
+STUB
+cat > "$TEST_DIR/bin/df" <<'STUB'
+#!/usr/bin/env bash
+printf 'Filesystem\nstub 1 1 %s 1%% /\n' "${STUB_FREE_KB:-100000000}"
 STUB
 # macOS has no flock. This one takes the same kind of lock.
 command -v flock > /dev/null || cat > "$TEST_DIR/bin/flock" <<'STUB'
@@ -154,6 +159,7 @@ expect refuses "up with an installed node and an empty cluster" "has no node" up
 passes "and it installs nothing" cluster_is_unchanged
 mv "$TEST_DIR/login" "$STUB_DIR/canton-login.json"
 
+STUB_DATABASE_KB=4000000 STUB_FREE_KB=3000000 expect refuses "a first backup that does not fit on the disk" "BACKUP_DIR has" backup
 expect passes "backup" "Wrote " backup
 archive="$(find "$TEST_DIR/first-backups" -name '*.tar')"
 use_computer second
@@ -172,6 +178,7 @@ printf 'guardian-1::1220ab' > "$STUB_DIR/participant"
 
 # --- Backups
 use_computer first
+STUB_FREE_KB=5 expect refuses "a backup that does not fit on the disk" "BACKUP_DIR has" backup
 passes "the pod of a backup can run for 24 hours" grep -q 'sleep.*86400' "$STUB_DIR/pods"
 STUB_DUMP_SECONDS=8 "$GUARDIAN_DIR/guardian" backup > "$TEST_DIR/long-backup" 2>&1 &
 long_backup=$!
@@ -191,11 +198,22 @@ status_has_no_problem() { local output; output="$(in_guardian "$status_stubs run
 passes "status with a new backup" status_has_no_problem
 mkdir "$TEST_DIR/new-backups" && mv "$TEST_DIR/first-backups"/*.tar "$TEST_DIR/new-backups/"
 passes "status without a backup" status_problem "there is no backup"
+touch "$TEST_DIR/first-backups/canton-guardian-1-b-$(date -u +%Y%m%dT%H%M%SZ).tar"
+passes "the backup of a node with a similar name does not count" status_problem "there is no backup"
 touch "$TEST_DIR/first-backups/canton-guardian-1-$(jq -nr 'now - 90000 | strftime("%Y%m%dT%H%M%SZ")').tar"
 passes "status with a backup of 25 hours ago" status_problem "the last backup is older than 24 hours"
 touch "$TEST_DIR/first-backups/canton-guardian-1-$(jq -nr 'now - 82800 | strftime("%Y%m%dT%H%M%SZ")').tar"
 passes "status with a backup of 23 hours ago" status_has_no_problem
 
+certificate_text() { openssl x509 -noout -text <<<"$(login_field tls.crt)"; }
+passes "the certificate cannot sign other certificates" grep -q 'CA:FALSE' <<<"$(certificate_text)"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1825 -subj /CN=canton-gateway -addext "subjectAltName=DNS:canton-gateway.canton.svc.cluster.local" \
+  -addext basicConstraints=critical,CA:TRUE -keyout "$TEST_DIR/ca.key" -out "$TEST_DIR/ca.crt" 2> /dev/null
+jq -c --arg certificate "$(base64 < "$TEST_DIR/ca.crt" | tr -d '\n')" '.data["tls.crt"] = $certificate' "$STUB_DIR/canton-login.json" > "$TEST_DIR/login"
+mv "$TEST_DIR/login" "$STUB_DIR/canton-login.json"
+passes "status with a CA certificate" grep -q "certificate needs a renewal" <<<"$(in_guardian "$status_stubs run_status")"
+in_guardian make_state
+passes "a CA certificate is replaced" grep -q 'CA:FALSE' <<<"$(certificate_text)"
 certificate="$(login_field tls.crt)"
 in_guardian make_state
 passes "the same name keeps the certificate" test "$(login_field tls.crt)" = "$certificate"
@@ -212,7 +230,7 @@ sed -i.bak 's/^readonly CERTIFICATE_DAYS=1825 /readonly CERTIFICATE_DAYS=30 /' "
 use_computer first GUARDIAND_HOST=canton.example.net
 in_guardian make_state
 sed -i.bak 's/^readonly CERTIFICATE_DAYS=30 /readonly CERTIFICATE_DAYS=1825 /' "$TEST_DIR/functions.sh"
-passes "status with a certificate that expires soon" grep -q "certificate expires soon" <<<"$(in_guardian "$status_stubs run_status")"
+passes "status with a certificate that expires soon" grep -q "certificate needs a renewal" <<<"$(in_guardian "$status_stubs run_status")"
 certificate="$(login_field tls.crt)"
 in_guardian make_state
 passes "a certificate that expires soon is renewed" test "$(login_field tls.crt)" != "$certificate"
@@ -221,5 +239,9 @@ use_computer first GUARDIAND_HOST=canton.example.org
 passes "a new certificate gives the gateway a new pod" test "$(in_guardian 'make_state; gateway_manifest')" != "$first_gateway"
 touch "$STATE_DIR/genesis.done"
 passes "after genesis, up tells to update guardiand" grep -q "restart guardiand" <<<"$(in_guardian 'make_state; report_new_certificate')"
+
+use_computer first OWNER_PUBLIC_KEY_FILE=/none
+expect passes "backup without the owner public key" "Wrote " backup
+passes "status names the missing owner public key" grep -q "PROBLEM: OWNER_PUBLIC_KEY_FILE" <<<"$("$GUARDIAN_DIR/guardian" status 2>&1)"
 
 ((failures == 0)) && echo "all passed" || { echo "$failures failed"; exit 1; }

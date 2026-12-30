@@ -129,6 +129,9 @@ ML-DSA-65 key in the KMS.
 The node keeps its full history, so the database and the backups grow. An idle test node grew by 0.25 GB each day. At that rate,
 after one year the database has 98 GB and 12 backups need 275 GB. A node with real messages grows faster.
 
+A backup also needs free space of two times its size, and it stops when there is less. Thus a disk of 300 GB is enough for
+approximately 10 months at that rate. `status` shows the free space. Make the disk larger before it is full.
+
 A restore needs a backup that is less than 30 days old, and the same KMS keys. If a restore stops before the end, run the same
 command again.
 
@@ -223,6 +226,9 @@ starts after genesis. Tell Wormhole Labs if you want to run it.
 Use `./guardian status` for your monitoring, not only the health checks of Kubernetes. A node without access to its KMS keys
 looks healthy to Kubernetes, but cannot sign. Do not leave the node off for more than 30 days.
 
+You can install a new version before the network changes, and some network upgrades require that. The node cannot go back to the
+old version. For that, you need the backup that `up` makes before the upgrade.
+
 The node repairs itself in these cases. These are the times from the DevNet test:
 
 | Failure | Result |
@@ -263,6 +269,8 @@ The node continues to run without the control computer. Do these steps on a new 
 | `the node has no connection to the Canton network` | Check the outbound connection of the cluster. The node connects again without a command. |
 | `the node cannot sign with its KMS keys` | Check the role of the service account `canton-participant`. |
 | `the last backup is older than 24 hours` | Run `./guardian backup`, and find out why the scheduler did not. |
+| `BACKUP_DIR has ... MB of free space` | Move old backups to other storage, or make the disk larger. |
+| `The TLS certificate needs a renewal` | Run `./guardian up`, then `./guardian verify`. Copy the new `canton.crt` and restart `guardiand`. |
 | `does not belong to it` | This is not the control computer of your node. See [Replace the control computer](#replace-the-control-computer). |
 | `the digests differ` | Stop. Tell the other guardians and Wormhole Labs. |
 | `is not in the KMS`, or `not ML-DSA-65` | Stop. Do not use the onboarding secret. Send the output to Wormhole Labs. |
