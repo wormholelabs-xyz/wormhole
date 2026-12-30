@@ -184,7 +184,6 @@ STUB_VERSION=0.11.0 expect refuses "a check of a network with another minor vers
 STUB_DOCKER_DISK=20000000 expect refuses "a small disk for the databases" "databases in GB: 20" "" check
 STUB_VERSION=0.10.1 expect refuses "an installation on a network without ML-DSA-65" "need 0.10.6 or later" "" up
 [[ ! -e "$TEST_DIR/state" ]] || { echo "FAIL a refused installation makes files"; failures=$((failures + 1)); }
-expect refuses "a short pruning retention" "PRUNING_RETENTION_DAYS" "PRUNING_RETENTION_DAYS=29" settings
 expect refuses "a traffic setting that is not a number" "TRAFFIC_TOPUP" "TRAFFIC_TOPUP_BYTES_PER_SECOND=1.5" settings
 expect refuses "new packages before the installation" "./guardian up" "" vet
 
@@ -199,6 +198,8 @@ in_guardian() {
 sed -i.bak -e '/^GUARDIAN_DIR=/d' -e '/^readonly GUARDIAN_DIR$/d' -e '/^readonly NODE_DIR=/d' "$TEST_DIR/functions.sh"
 # passes <description> <command...>
 passes() { if "${@:2}"; then echo "PASS $1"; else echo "FAIL $1"; failures=$((failures + 1)); fi; }
+
+passes "the node keeps its full history" test -z "$(grep -i pruning "$(dirname "$GUARDIAN_COMMAND")/node/compose.yaml")"
 
 in_guardian make_state
 echo '{"id":"PAR::guardian-1::1220ab","keys":[1]}' > "$TEST_DIR/state/identities.json"

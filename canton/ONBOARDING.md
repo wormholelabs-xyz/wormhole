@@ -84,7 +84,7 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 |---|---|
 | Kubernetes cluster | Version 1.27 or newer, with admin access to create namespaces. `kubectl` 1.26.1+ and `helm` 3.11.1+ (3.17+ recommended) on your workstation. Canton also offers a Docker Compose deployment, but it does not support an external KMS, so this guide covers Kubernetes only. |
 | Compute | The Canton docs give about 2 CPU and 8 GB RAM for a low-activity participant and validator app together. The Helm charts request more by default: 2 CPU and 16 Gi for the participant, 1 CPU and 4 Gi for the validator app. Size your nodes for the defaults or override `resources` (step 6). |
-| PostgreSQL | An instance outside the Splice charts, for example a managed database, in the same region and zone as the cluster. About 2 CPU, 4 GB RAM and 10 GB disk to start. The participant keeps all history unless you enable pruning (step 6), so let the disk grow. The bundled `splice-postgres` chart has been unsupported since 2026-11-12; do not use it. |
+| PostgreSQL | An instance outside the Splice charts, for example a managed database, in the same region and zone as the cluster. About 2 CPU, 4 GB RAM and 10 GB disk to start. The participant keeps all history (step 6), so let the disk grow. The bundled `splice-postgres` chart has been unsupported since 2026-11-12; do not use it. |
 | Storage class | A storage class for the validator app's volume. The chart default, `standard-rwo`, exists only on GKE. |
 | Static egress IP | At least one per network; the SVs accept up to three. All traffic from the node to the SVs must leave from an allowlisted IP. |
 | Outbound access | Port 443 to all SVs, to your OIDC provider and to `ghcr.io` for the charts and images. The Canton network needs no inbound access to your node. |
@@ -268,14 +268,7 @@ In the participant values and the validator values:
 - Replace `OPERATOR_WALLET_USER_ID`, `YOUR_CONTACT_POINT`, `OIDC_AUTHORITY_URL` and `OIDC_AUTHORITY_VALIDATOR_AUDIENCE`.
 - Set `pvc.volumeStorageClass` to a storage class of your cluster, unless you run on GKE.
 - Set the traffic top-up block (see step 8).
-- Enable participant pruning, or the database grows without limit. Do not go below 30 days: a node that is down for longer than its retention can be corrupted when it restarts. The retention guardians need for reobservation is an [open item](#open-items), so treat 30 days as the minimum for now.
-
-  ```yaml
-  participantPruningSchedule:
-    cron: 0 /10 * * * ?
-    maxDuration: 5m
-    retention: 30d
-  ```
+- Do not set `participantPruningSchedule`. `guardiand` can observe an old message again only from the full history of your participant. Let the disk of the database grow.
 
 ### 7. Deploy
 

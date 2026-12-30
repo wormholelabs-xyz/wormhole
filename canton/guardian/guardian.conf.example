@@ -33,6 +33,3 @@ CONTACT=
 # node has only the free allowance: 200000 bytes in 20 minutes on MainNet and TestNet, 400000 on DevNet. Above that, the network
 # refuses the transactions that the node submits. Confirmations are free. Wormhole Labs gives the value.
 TRAFFIC_TOPUP_BYTES_PER_SECOND=0
-
-# How many days of history the node keeps, 30 or more. guardiand can observe an old message again only in this time.
-PRUNING_RETENTION_DAYS=90

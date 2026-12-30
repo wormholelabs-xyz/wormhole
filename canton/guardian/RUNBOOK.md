@@ -162,8 +162,8 @@ Labs gives you, and run `./guardian up`. `status` shows the Canton Coin balance 
 
 ### History
 
-The node deletes history that is older than `PRUNING_RETENTION_DAYS`, 90 days by default. `guardiand` cannot observe a deleted
-message again. A lower value saves disk space. You cannot get deleted history back.
+The node keeps its full history, because `guardiand` can observe an old message again only from that history. Do not turn on
+participant pruning. The database grows, so monitor the disk that `status` shows and make it larger in time.
 
 ### Package upgrade
 

@@ -142,12 +142,6 @@ services:
       ADDITIONAL_CONFIG_BFT_SCAN: |
         canton.validator-apps.validator_backend.scan-client.type = "bft"
         canton.validator-apps.validator_backend.scan-client.seed-urls = [ "${SCAN_URL}" ]
-      ADDITIONAL_CONFIG_PARTICIPANT_PRUNING: |
-        canton.validator-apps.validator_backend.participant-pruning-schedule {
-          cron = "0 0/10 * * * ?"
-          max-duration = 5m
-          retention = ${PRUNING_RETENTION_DAYS}d
-        }
       ADDITIONAL_CONFIG_TOPUPS: |
         canton.validator-apps.validator_backend.domains.global.buy-extra-traffic.target-throughput = ${TRAFFIC_TOPUP_BYTES_PER_SECOND}
         canton.validator-apps.validator_backend.domains.global.buy-extra-traffic.min-topup-interval = 1h
