@@ -268,7 +268,9 @@ load_state() {
   read_secrets
   # A container with new files is a new container: Keycloak and the gateway read their files only when they start.
   REALM_SHA256="$(sha256_of "$STATE_DIR/keycloak/canton-realm.json")"
-  GATEWAY_SHA256="$(sha256_of "$STATE_DIR/node/gateway.conf" "$STATE_DIR/tls/tls.crt")"
+  # A node of an earlier release has no gateway.conf here until `up` makes it. Only `up` and `restore` start the gateway.
+  GATEWAY_SHA256=none
+  [[ ! -f "$STATE_DIR/node/gateway.conf" ]] || GATEWAY_SHA256="$(sha256_of "$STATE_DIR/node/gateway.conf" "$STATE_DIR/tls/tls.crt")"
   KEY_DOWNLOAD=no ONBOARDING_SECRET=""
   export STATE_DIR NAME NETWORK CONTACT AUDIENCE SPONSOR_URL SCAN_URL DATABASE_PASSWORD VALIDATOR_CLIENT_SECRET ADMIN_USER REALM_SHA256 GATEWAY_SHA256
   export KEY_DOWNLOAD ONBOARDING_SECRET PARTICIPANT_IMAGE VALIDATOR_IMAGE PARTICIPANT_MEMORY VALIDATOR_MEMORY TRAFFIC_TOPUP_BYTES_PER_SECOND PRUNING_RETENTION_DAYS
@@ -670,7 +672,7 @@ run_status() {
   balance="$(validator_api /v0/wallet/balance | jq -r .effective_unlocked_qty)" || balance=unknown
   echo "Canton Coin balance: $balance"
   echo "purchased traffic: $(purchased_traffic || echo unknown)"
-  [[ "$TRAFFIC_TOPUP_BYTES_PER_SECOND" != 0 ]] || echo "traffic purchases: off. Above the free allowance, the node stops confirming. See TRAFFIC_TOPUP_BYTES_PER_SECOND."
+  [[ "$TRAFFIC_TOPUP_BYTES_PER_SECOND" != 0 ]] || echo "traffic purchases: off. Above the free allowance, the network refuses the transactions that the node submits. See TRAFFIC_TOPUP_BYTES_PER_SECOND."
   echo "disk of the databases: $(disk_use "$(docker_directory)" || echo unknown)"
   echo "disk of STATE_DIR: $(disk_use "$STATE_DIR")"
   openssl x509 -in "$STATE_DIR/tls/tls.crt" -noout -checkend "$CERTIFICATE_RENEW_SECONDS" > /dev/null ||

@@ -30,7 +30,8 @@ BACKUP_DIR="$HOME/wormhole-canton-backups"
 CONTACT=
 
 # How much network traffic the node buys, in bytes per second, with the Canton Coin of its wallet. 0 buys nothing. Then the
-# node has only the free allowance, 400000 bytes in 20 minutes. Above that it stops confirming. Wormhole Labs gives the value.
+# node has only the free allowance: 200000 bytes in 20 minutes on MainNet and TestNet, 400000 on DevNet. Above that, the network
+# refuses the transactions that the node submits. Confirmations are free. Wormhole Labs gives the value.
 TRAFFIC_TOPUP_BYTES_PER_SECOND=0
 
 # How many days of history the node keeps, 30 or more. guardiand can observe an old message again only in this time.

@@ -225,6 +225,13 @@ wait
 unset GUARDIAN_CONF
 passes "15 backups while status runs" test "$failed_backups" = 0
 
+# A node that an earlier release installed has no node directory until `up` runs.
+mv "$TEST_DIR/state/node" "$TEST_DIR/node-directory"
+expect passes "status before up of a new release" "node: ready" "" status
+expect passes "backup before up of a new release" "Wrote " "" backup
+passes "sign and verify before up of a new release" in_guardian load_state
+mv "$TEST_DIR/node-directory" "$TEST_DIR/state/node"
+
 # A new certificate gives the gateway a new container.
 passes "a new certificate changes the gateway" test "$(in_guardian 'load_state; echo "$GATEWAY_SHA256"')" != \
   "$(in_guardian 'rm "$STATE_DIR/tls/tls.crt"; make_state; echo "$GATEWAY_SHA256"')"

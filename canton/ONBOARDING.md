@@ -316,7 +316,7 @@ With an external KMS the backup holds no private keys, and the endpoint works as
 
 **Schedule database backups.** Back up PostgreSQL at least every 4 hours. Always take the validator app's database before the participant's. A node restored from a backup older than 30 days cannot catch up with the network. Test a restore on DevNet.
 
-**Tune traffic top-ups.** Every participant gets a free allowance of 400,000 bytes per 20 minutes. Beyond that, traffic is bought with CC, at 60 USD per MB in the docs' sample values. The sample default below buys up to 1.2 MB per minute, which is far more than a guardian node needs:
+**Tune traffic top-ups.** Every participant gets a free allowance per 20 minutes: 200,000 bytes on MainNet and TestNet, 400,000 bytes on DevNet. Beyond that, traffic is bought with CC, at 60 USD per MB in the docs' sample values. The sample default below buys up to 1.2 MB per minute, which is far more than a guardian node needs:
 
 ```yaml
 topup:
@@ -325,7 +325,7 @@ topup:
   minTopupInterval: "1m"
 ```
 
-Recommended values are **TBD** until we measure the cost of one confirmation on DevNet. Alert on both your traffic balance and your CC balance: a node that runs out of traffic stops confirming.
+Recommended values are **TBD**. Confirmation responses are free since Splice 0.5.11 (CIP-0104), so traffic pays only for what your node submits. Alert on both your traffic balance and your CC balance: the network refuses the submissions of a node that runs out of traffic.
 
 **Send Wormhole Labs your participant ID.** It is needed for the next step.
 

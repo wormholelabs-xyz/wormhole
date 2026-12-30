@@ -155,8 +155,9 @@ again without a command. That takes about 3 minutes. Do not leave the node off f
 
 ### Traffic
 
-Each confirmation of your node uses network traffic. A small allowance is free. Above it, the node must buy traffic with Canton
-Coin, or it stops confirming. Before MainNet, set `TRAFFIC_TOPUP_BYTES_PER_SECOND` in `guardian.conf` to the value that Wormhole
+The confirmations of your node are free. The transactions that it submits use network traffic. A small allowance is free: 200,000
+bytes in 20 minutes on MainNet and TestNet, 400,000 on DevNet. Above it, the node must buy traffic with Canton Coin, or the
+network refuses its transactions. Before MainNet, set `TRAFFIC_TOPUP_BYTES_PER_SECOND` in `guardian.conf` to the value that Wormhole
 Labs gives you, and run `./guardian up`. `status` shows the Canton Coin balance and the purchased traffic that is left.
 
 ### History
@@ -170,12 +171,14 @@ Wormhole Labs announces a new version of the Wormhole packages. All guardians ch
 when Wormhole Labs asks for it. The full procedure is in section 6.7 of
 [`canton_guardian_operations.md`](../../docs/canton_guardian_operations.md).
 
-1. Install the new release, and run `./guardian up`.
-2. Run `./guardian vet`. Your node then accepts the old and the new packages.
-3. At the agreed time, remove the old packages as Wormhole Labs describes.
-4. Do the checks of section 6.7. Then run `./guardian verify`, install the new `flags.txt` and restart `guardiand`.
+1. Install the `guardiand` release that Wormhole Labs names. It approves the old and the new core package. Keep the current
+   `flags.txt`.
+2. Install the new release of this directory, and run `./guardian up`.
+3. Run `./guardian vet`. Your node then accepts the old and the new packages.
+4. At the agreed time, remove the old packages as Wormhole Labs describes.
+5. Do the checks of section 6.7. Then run `./guardian verify`, install the new `flags.txt` and restart `guardiand`.
 
-Between steps 2 and 3, `verify` fails and does not change the `guardiand` settings. This is correct.
+Between steps 2 and 4, `verify` fails and does not change the `guardiand` settings. This is correct.
 
 ## Move to a new server
 
