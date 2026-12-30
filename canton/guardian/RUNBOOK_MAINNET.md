@@ -16,8 +16,8 @@ operator for all three nodes, and it did not have the fourth party `onboardingFe
 | Workstation | `kubectl`, `helm` 3.17 or later, `aws`, `bash` 4 or later, `curl`, `jq`, `openssl`, `unzip` |
 | Owner key | A new ML-DSA-65 key. See [section 1](#1-make-your-owner-key). Do not use your guardian key. |
 
-Send the outbound IP address of the cluster to Wormhole Labs now. The approval takes 2 to 7 days. Do not ask for your
-onboarding secret yet: it expires after 48 hours.
+Send the outbound IP address of the cluster to Wormhole (Adam) now. The approval and onboarding can take up to 3 weeks.
+Do not ask for your onboarding secret yet. Wormhole will reach out when this is due.
 
 ## Schedule
 
@@ -25,7 +25,7 @@ onboarding secret yet: it expires after 48 hours.
 
 | Date | Step |
 | - | - |
-| *By January 8, 2027* | Send your outbound IP address to Wormhole Labs |
+| *By January 8, 2027* | Send your outbound IP address to Wormhole (Adam) |
 | *By January 15* | Make your owner key. Prepare the cluster and the database. |
 | *January 18 to 22* | Install the node and set up backups |
 | *Week of January 25* | Party setup, then genesis |
@@ -99,7 +99,8 @@ Decide these two values first:
 
 1. Run `./guardian check`. Fix each line that starts with `PROBLEM`. When there is no such line, the approval of your IP
    address is active.
-2. Ask Wormhole Labs for your onboarding secret. It works once and expires after 48 hours.
+2. Tell Wormhole that `check` shows no problem. Wormhole sends you the onboarding secret when it is due. It works once and
+   expires after 48 hours.
 3. Run `./guardian setup` again. Now it asks only for the secret.
 4. Run `./guardian up`. The first start can take 30 minutes. You can run this command again at any time.
 5. Run `./kubernetes/aws_kms_access.sh lock`. From now on, the node can use only its own four keys, and can make none.
