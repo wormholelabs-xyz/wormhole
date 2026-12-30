@@ -1,0 +1,23 @@
+// The first start of the validator app makes the keys and then the identity of the participant.
+val keysDeadline = System.currentTimeMillis + 8 * 60 * 1000
+while (!participant.health.initialized() && System.currentTimeMillis < keysDeadline) Thread.sleep(3000)
+check(participant.health.initialized(), "the participant has no identity after 8 minutes")
+
+val heldKeys = participant.keys.secret.list()
+val nodeSigningKeys = heldKeys.map(_.publicKey).collect { case key: SigningPublicKey => key }
+check(nodeSigningKeys.nonEmpty, "the participant shows no signing keys")
+nodeSigningKeys.foreach(key => check(key.keySpec == SigningKeySpec.MlDsa65, s"the signing key ${key.fingerprint.toProtoPrimitive} is ${key.keySpec}, not ML-DSA-65"))
+heldKeys.foreach(key => check(key.kmsKeyId.isDefined, s"the key ${key.publicKey.fingerprint.toProtoPrimitive} is not in the KMS"))
+val rootFingerprint = participant.id.uid.namespace.fingerprint
+val rootKey = nodeSigningKeys.find(_.fingerprint == rootFingerprint).getOrElse(sys.error("the participant does not hold its root key"))
+heldKeys.foreach(key => say(s"KMS key ${key.kmsKeyId.map(_.unwrap).getOrElse("")}"))
+
+// The root key signs its own delegation in a temporary store, which this script deletes.
+val signatureTestStore = participant.topology.stores.create_temporary_topology_store(s"kms-check-${System.currentTimeMillis}", com.digitalasset.canton.version.ProtocolVersion.latest)
+try {
+  val signed = participant.topology.namespace_delegations.propose_delegation(
+    participant.id.uid.namespace, rootKey, com.digitalasset.canton.topology.transaction.DelegationRestriction.CanSignAllMappings, store = signatureTestStore)
+  check(signed.signatures.exists(_.authorizingLongTermKey == rootFingerprint), "the KMS did not sign with the root key")
+} finally participant.topology.stores.drop_temporary_topology_store(signatureTestStore)
+say(s"all ${nodeSigningKeys.size} signing keys are ML-DSA-65 keys in the KMS, and the root key signs")
+finished("node-keys")

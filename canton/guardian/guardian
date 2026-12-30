@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs the Canton node of a Wormhole guardian on one Linux server with Docker.
+# Runs the Canton node of a Wormhole guardian: on Kubernetes, or on one Linux server with Docker for tests.
 #
-#   ./guardian setup                  Asks five questions and writes the settings file. Run it again for a new secret.
+#   ./guardian setup                  Asks for your settings and writes the settings file. Run it again for a new secret.
 #   ./guardian check                  Checks this server, your settings and the network access.
 #   ./guardian up                     Installs, starts or updates the node. Safe to run again.
 #   ./guardian sign <request.json>    Reviews a ceremony request, compares its digest and signs it.
@@ -42,6 +42,7 @@ load_settings() {
   NAME="" NETWORK="" ONBOARDING_SECRET_FILE="" OWNER_PUBLIC_KEY_FILE="" GUARDIAN_ADDRESS="" CONTACT="" SPONSOR_URL=""
   GUARDIAND_LISTEN_IP=127.0.0.1 OWNER_SIGN_COMMAND=()
   STATE_DIR="$HOME/wormhole-canton" BACKUP_DIR="$HOME/wormhole-canton-backups"
+  PLATFORM=compose KUBE_CONTEXT="" KUBE_NAMESPACE=canton DATABASE_HOST="" DATABASE_PASSWORD_FILE="" KMS_REGION="" STORAGE_CLASS="" GUARDIAND_HOST=""
   PORT_OFFSET=0 PARTICIPANT_MEMORY=8g VALIDATOR_MEMORY=3g TRAFFIC_TOPUP_BYTES_PER_SECOND=0
   AUDIENCE=https://canton.network.global
   # shellcheck disable=SC1090
@@ -55,10 +56,25 @@ load_settings() {
   source "$conf"
   SCAN_URL_FROM_HOST="${SCAN_URL_FROM_HOST:-$SCAN_URL}"
   WORK_DIR="$STATE_DIR/work"
+  LOGIN_DIR="$STATE_DIR"
   PROJECT="canton-$NAME"
   JSON_API_PORT=$((7575 + PORT_OFFSET)) VALIDATOR_API_PORT=$((5003 + PORT_OFFSET)) LOGIN_PORT=$((5004 + PORT_OFFSET))
   GATEWAY_LEDGER_PORT=$((5001 + PORT_OFFSET)) GATEWAY_LOGIN_PORT=$((8443 + PORT_OFFSET))
+  case "$PLATFORM" in
+    compose) ;;
+    kubernetes)
+      # shellcheck source=kubernetes/platform.sh
+      source "$GUARDIAN_DIR/kubernetes/platform.sh"
+      ;;
+    *) check_platform ;;
+  esac
 }
+
+require_tools() {
+  local tool
+  for tool in "$@"; do command -v "$tool" > /dev/null || die "$tool is not installed"; done
+}
+require_platform_tools() { require_tools docker; }
 
 is_private_ip() {
   [[ "$1" =~ ^(127|10)(\.[0-9]{1,3}){3}$ || "$1" =~ ^192\.168(\.[0-9]{1,3}){2}$ || "$1" =~ ^172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}$ ]]
@@ -71,6 +87,13 @@ check_name() {
 check_network() {
   [[ "$NETWORK" =~ ^[a-z]+$ && -f "$NODE_DIR/networks/$NETWORK.conf" ]] || die "NETWORK is not mainnet, testnet or devnet: '$NETWORK'"
 }
+
+check_platform() { [[ "$PLATFORM" == kubernetes || "$PLATFORM" == compose ]] || die "PLATFORM is not kubernetes or compose: '$PLATFORM'"; }
+check_kube_context() { [[ -n "$KUBE_CONTEXT" ]] || die "KUBE_CONTEXT is empty. Kubernetes needs it."; }
+check_storage_class() { [[ "$STORAGE_CLASS" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die "STORAGE_CLASS is not a Kubernetes name: '$STORAGE_CLASS'"; }
+check_database_host() { [[ "$DATABASE_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || die "DATABASE_HOST is not a host name: '$DATABASE_HOST'"; }
+check_database_password_file() { [[ -s "$DATABASE_PASSWORD_FILE" ]] || die "DATABASE_PASSWORD_FILE is not a file: '$DATABASE_PASSWORD_FILE'"; }
+check_kms_region() { [[ "$KMS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "KMS_REGION is not an AWS region: '$KMS_REGION'"; }
 
 check_owner_public_key() {
   [[ -f "$OWNER_PUBLIC_KEY_FILE" ]] || die "OWNER_PUBLIC_KEY_FILE is not a file: '$OWNER_PUBLIC_KEY_FILE'"
@@ -97,6 +120,11 @@ check_settings() {
   source "$release"
   check_owner_public_key
   check_guardian_address
+  check_platform_settings
+}
+
+check_platform_settings() {
+  [[ "$NETWORK" != mainnet ]] || die "MainNet needs PLATFORM=kubernetes"
   is_private_ip "$GUARDIAND_LISTEN_IP" || die "GUARDIAND_LISTEN_IP is not a private IP address: '$GUARDIAND_LISTEN_IP'"
 }
 
@@ -144,20 +172,32 @@ run_setup() {
     return
   fi
   ONBOARDING_SECRET_FILE="$(cd "$(dirname "$conf")" && pwd)/onboarding-secret"
-  ask NAME check_name "1/5 Name of your guardian, for example my-guardian. It is permanent:"
-  ask NETWORK check_network "2/5 Network (mainnet, testnet or devnet):"
-  ask OWNER_PUBLIC_KEY_FILE check_owner_public_key "3/5 Path of your owner public key, for example ~/owner.der:"
+  PLATFORM=kubernetes KUBE_CONTEXT="" STORAGE_CLASS="" DATABASE_HOST="" DATABASE_PASSWORD_FILE="" KMS_REGION=""
+  ask NAME check_name "Name of your guardian, for example my-guardian. It is permanent:"
+  ask NETWORK check_network "Network (mainnet, testnet or devnet):"
+  if [[ "$NETWORK" != mainnet ]]; then
+    ask PLATFORM check_platform "Platform (kubernetes, or compose for a test with Docker):"
+  fi
+  if [[ "$PLATFORM" == kubernetes ]]; then
+    ask KUBE_CONTEXT check_kube_context "Name of your cluster in kubectl (see: kubectl config get-contexts):"
+    ask STORAGE_CLASS check_storage_class "Storage class (see: kubectl get storageclass):"
+    ask DATABASE_HOST check_database_host "Host name of your Postgres server:"
+    ask DATABASE_PASSWORD_FILE check_database_password_file "Path of a file with the password of the Postgres user cnadmin:"
+    DATABASE_PASSWORD_FILE="$(cd "$(dirname "$DATABASE_PASSWORD_FILE")" && pwd)/$(basename "$DATABASE_PASSWORD_FILE")"
+    ask KMS_REGION check_kms_region "AWS region for the keys of the node, for example us-east-2. It is permanent:"
+  fi
+  ask OWNER_PUBLIC_KEY_FILE check_owner_public_key "Path of your owner public key, for example ~/owner.der:"
   OWNER_PUBLIC_KEY_FILE="$(cd "$(dirname "$OWNER_PUBLIC_KEY_FILE")" && pwd)/$(basename "$OWNER_PUBLIC_KEY_FILE")"
-  ask GUARDIAN_ADDRESS check_guardian_address "4/5 Your guardian address (0x and 40 characters):"
+  ask GUARDIAN_ADDRESS check_guardian_address "Your guardian address (0x and 40 characters):"
   if [[ "$NETWORK" == devnet ]]; then
     ONBOARDING_SECRET_FILE=""
-    echo "5/5 DevNet needs no onboarding secret from you."
+    echo "DevNet needs no onboarding secret from you."
   else
-    ask_onboarding_secret "5/5 Onboarding secret."
+    ask_onboarding_secret "Onboarding secret."
   fi
   while IFS= read -r line; do
     case "$line" in
-      NAME=* | NETWORK=* | OWNER_PUBLIC_KEY_FILE=* | GUARDIAN_ADDRESS=* | ONBOARDING_SECRET_FILE=*)
+      NAME=* | NETWORK=* | PLATFORM=* | KUBE_CONTEXT=* | STORAGE_CLASS=* | DATABASE_HOST=* | DATABASE_PASSWORD_FILE=* | KMS_REGION=* | OWNER_PUBLIC_KEY_FILE=* | GUARDIAN_ADDRESS=* | ONBOARDING_SECRET_FILE=*)
         line="${line%%=*}"
         printf '%s=%q\n' "$line" "${!line}"
         ;;
@@ -191,13 +231,13 @@ random_uuid() {
 # Clients: `validator` administers the participant. `guardiand` only reads. `wormholescan-feed` has no rights until the
 # operator creates its ledger user (docs/canton_wormholescan_feed.md).
 write_realm() {
-  local key="$STATE_DIR/secrets/signing.key" certificate="$STATE_DIR/secrets/signing.crt"
+  local key="$LOGIN_DIR/secrets/signing.key" certificate="$LOGIN_DIR/secrets/signing.crt"
   write_once "$key" openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048
   write_once "$certificate" openssl req -x509 -new -key "$key" -sha256 -days 3650 -subj /CN=canton
   jq -n --arg audience "$AUDIENCE" --rawfile key "$key" --rawfile certificate "$certificate" \
-    --arg validatorId "$ADMIN_USER" --rawfile validatorSecret "$STATE_DIR/secrets/validator-client-secret" \
-    --arg guardiandId "$WATCHER_USER" --rawfile guardiandSecret "$STATE_DIR/secrets/guardiand-client-secret" \
-    --arg feedId "$(cat "$STATE_DIR/secrets/wormholescan-feed-user")" --rawfile feedSecret "$STATE_DIR/secrets/wormholescan-feed-client-secret" '
+    --arg validatorId "$ADMIN_USER" --rawfile validatorSecret "$LOGIN_DIR/secrets/validator-client-secret" \
+    --arg guardiandId "$WATCHER_USER" --rawfile guardiandSecret "$LOGIN_DIR/secrets/guardiand-client-secret" \
+    --arg feedId "$(cat "$LOGIN_DIR/secrets/wormholescan-feed-user")" --rawfile feedSecret "$LOGIN_DIR/secrets/wormholescan-feed-client-secret" '
     [{name: "validator", id: $validatorId, secret: ($validatorSecret | rtrimstr("\n"))}, {name: "guardiand", id: $guardiandId, secret: ($guardiandSecret | rtrimstr("\n"))},
      {name: "wormholescan-feed", id: $feedId, secret: ($feedSecret | rtrimstr("\n"))}] as $clients
     | {realm: "canton", enabled: true, accessTokenLifespan: 3600, sslRequired: "none",
@@ -208,27 +248,27 @@ write_realm() {
          protocolMappers: [{name: "audience", protocol: "openid-connect", protocolMapper: "oidc-audience-mapper",
            config: {"included.custom.audience": $audience, "access.token.claim": "true", "id.token.claim": "false"}}]}],
        users: [$clients[] | {id, username: "service-account-\(.name)", enabled: true, serviceAccountClientId: .name}]}' \
-    > "$STATE_DIR/realm.new"
-  chmod 644 "$STATE_DIR/realm.new"
-  mv "$STATE_DIR/realm.new" "$STATE_DIR/keycloak/canton-realm.json"
+    > "$LOGIN_DIR/realm.new"
+  chmod 644 "$LOGIN_DIR/realm.new"
+  mv "$LOGIN_DIR/realm.new" "$LOGIN_DIR/keycloak/canton-realm.json"
 }
 
 write_certificate() {
-  local certificate="$STATE_DIR/tls/tls.crt"
+  local certificate="$LOGIN_DIR/tls/tls.crt"
   if openssl x509 -in "$certificate" -noout -checkend "$CERTIFICATE_RENEW_SECONDS" > /dev/null 2>&1 &&
     openssl x509 -in "$certificate" -noout -checkip "$GUARDIAND_LISTEN_IP" | grep -q 'does match'; then
     return 0
   fi
   openssl req -x509 -newkey rsa:2048 -nodes -days "$CERTIFICATE_DAYS" -subj "/CN=$PROJECT" \
     -addext "subjectAltName=IP:$GUARDIAND_LISTEN_IP,IP:127.0.0.1,DNS:localhost" \
-    -keyout "$STATE_DIR/tls/tls.key" -out "$certificate" 2> /dev/null
+    -keyout "$LOGIN_DIR/tls/tls.key" -out "$certificate" 2> /dev/null
   [[ ! -f "$STATE_DIR/genesis.done" ]] || log "Made a new TLS certificate. Run ./guardian verify, then restart guardiand."
 }
 
 # prepare_state: makes the files that are missing, and exports the variables of compose.yaml.
 prepare_state() {
-  local secrets="$STATE_DIR/secrets" name
-  mkdir -p "$STATE_DIR"/{secrets,keycloak,tls,work,tokens}
+  local secrets="$LOGIN_DIR/secrets" name
+  mkdir -p "$LOGIN_DIR"/{secrets,keycloak,tls,tokens} "$STATE_DIR/work"
   chmod 700 "$STATE_DIR"
   for name in database-password validator-client-secret guardiand-client-secret wormholescan-feed-client-secret; do
     write_once "$secrets/$name" openssl rand -hex 32
@@ -240,9 +280,9 @@ prepare_state() {
   write_realm
   write_certificate
   # The containers read these two directories as other users. STATE_DIR keeps other users of this server out.
-  chmod 755 "$STATE_DIR/keycloak" "$STATE_DIR/tls"
-  chmod 644 "$STATE_DIR"/keycloak/* "$STATE_DIR"/tls/*
-  REALM_SHA256="$(openssl dgst -sha256 -r "$STATE_DIR/keycloak/canton-realm.json" | cut -d' ' -f1)"
+  chmod 755 "$LOGIN_DIR/keycloak" "$LOGIN_DIR/tls"
+  chmod 644 "$LOGIN_DIR"/keycloak/* "$LOGIN_DIR"/tls/*
+  REALM_SHA256="$(openssl dgst -sha256 -r "$LOGIN_DIR/keycloak/canton-realm.json" | cut -d' ' -f1)"
   KEY_DOWNLOAD=no ONBOARDING_SECRET=""
   export NODE_DIR STATE_DIR NAME NETWORK CONTACT AUDIENCE SPONSOR_URL SCAN_URL DATABASE_PASSWORD VALIDATOR_CLIENT_SECRET ADMIN_USER REALM_SHA256
   export KEY_DOWNLOAD ONBOARDING_SECRET PARTICIPANT_IMAGE VALIDATOR_IMAGE PARTICIPANT_MEMORY VALIDATOR_MEMORY TRAFFIC_TOPUP_BYTES_PER_SECOND
@@ -261,17 +301,17 @@ write_token() {
 
 # refresh_tokens: the ceremony scripts read these files. A token lives one hour.
 refresh_tokens() {
-  local secrets="$STATE_DIR/secrets"
+  local secrets="$LOGIN_DIR/secrets"
   # curl keeps a line end of the file as a part of the secret.
-  printf '%s' "$(cat "$secrets/validator-client-secret")" > "$STATE_DIR/tokens/validator-secret"
-  printf '%s' "$(cat "$secrets/guardiand-client-secret")" > "$STATE_DIR/tokens/guardiand-secret"
-  write_token validator "$STATE_DIR/tokens/validator-secret" "$STATE_DIR/tokens/admin"
-  write_token guardiand "$STATE_DIR/tokens/guardiand-secret" "$STATE_DIR/tokens/watcher"
-  printf 'authorization: Bearer %s' "$(cat "$STATE_DIR/tokens/admin")" > "$STATE_DIR/tokens/admin-header"
+  printf '%s' "$(cat "$secrets/validator-client-secret")" > "$LOGIN_DIR/tokens/validator-secret"
+  printf '%s' "$(cat "$secrets/guardiand-client-secret")" > "$LOGIN_DIR/tokens/guardiand-secret"
+  write_token validator "$LOGIN_DIR/tokens/validator-secret" "$LOGIN_DIR/tokens/admin"
+  write_token guardiand "$LOGIN_DIR/tokens/guardiand-secret" "$LOGIN_DIR/tokens/watcher"
+  printf 'authorization: Bearer %s' "$(cat "$LOGIN_DIR/tokens/admin")" > "$LOGIN_DIR/tokens/admin-header"
 }
 
 validator_api() {
-  curl -fsS -m 30 -H "@$STATE_DIR/tokens/admin-header" "http://127.0.0.1:$VALIDATOR_API_PORT/api/validator$1"
+  curl -fsS -m 30 -H "@$LOGIN_DIR/tokens/admin-header" "http://127.0.0.1:$VALIDATOR_API_PORT/api/validator$1"
 }
 
 # ---------------------------------------------------------------- node
@@ -283,7 +323,7 @@ node_is_ready() {
 
 # is_connected_to_network: the readiness checks still pass when the participant loses every sequencer.
 is_connected_to_network() {
-  curl -fsS -m 10 -H "@$STATE_DIR/tokens/admin-header" "http://127.0.0.1:$JSON_API_PORT/v2/state/connected-synchronizers" |
+  curl -fsS -m 10 -H "@$LOGIN_DIR/tokens/admin-header" "http://127.0.0.1:$JSON_API_PORT/v2/state/connected-synchronizers" |
     jq -e 'any(.connectedSynchronizers[]; .synchronizerAlias == "global")' > /dev/null
 }
 
@@ -297,6 +337,8 @@ validator_start_failure() {
     | if any($failures[]; .message | endswith("Initialization failed"))
       then $failures[0] | "\(.message): \(.stack_trace // "" | split("\n")[0])" else halt_error(1) end' 2> /dev/null
 }
+
+restart_validator() { docker restart -t 30 "$PROJECT-validator-1" > /dev/null; }
 
 has_database_volume() { [[ -n "$(docker volume ls -q --filter "name=^${PROJECT}_database$")" ]]; }
 
@@ -312,7 +354,7 @@ wait_until_ready() {
       ((restarts < VALIDATOR_MAX_RESTARTS)) || die "the validator app does not start: $failure"
       restarts=$((restarts + 1))
       log "The validator app did not start. Restart $restarts of $VALIDATOR_MAX_RESTARTS. Reason: $failure"
-      docker restart -t 30 "$PROJECT-validator-1" > /dev/null
+      restart_validator
     fi
     if ((SECONDS - started >= next_message)); then
       log "Still starting after $((next_message / 60)) min.$(is_onboarded || echo " The first start can take 30 minutes.")"
@@ -365,7 +407,7 @@ installed_version() { cat "$STATE_DIR/splice-version" 2> /dev/null || true; }
 
 run_up() {
   check_version_is_not_older
-  [[ -f "$STATE_DIR/secrets/database-password" ]] || ! has_database_volume ||
+  [[ -f "$LOGIN_DIR/secrets/database-password" ]] || ! has_database_volume ||
     die "this server has a database of $NAME, but $STATE_DIR does not belong to it. Is STATE_DIR correct?"
   prepare_state
   if is_onboarded && [[ "$(installed_version)" != "$SPLICE_VERSION" ]]; then
@@ -393,6 +435,14 @@ run_up() {
 
 # ---------------------------------------------------------------- ceremonies
 
+# platform_ceremony_settings: how the scripts reach the participant, and how guardiand reaches it.
+platform_ceremony_settings() {
+  printf '%s=%q\n' PARTICIPANT_LEDGER_API 127.0.0.1:5001 PARTICIPANT_ADMIN_API 127.0.0.1:5002 \
+    CANTON_CONSOLE_IMAGE "$PARTICIPANT_IMAGE" CANTON_CONSOLE_NETWORK "container:$PROJECT-participant-1" \
+    WATCHER_CANTON_RPC "$GUARDIAND_LISTEN_IP:$GATEWAY_LEDGER_PORT" \
+    OIDC_TOKEN_URL "https://$GUARDIAND_LISTEN_IP:$GATEWAY_LOGIN_PORT/$REALM_URL_PATH/token"
+}
+
 # run_ceremony_script <script> [arguments]: one of the scripts beside this file, against this node.
 run_ceremony_script() {
   local script="$1"
@@ -401,14 +451,13 @@ run_ceremony_script() {
   cp "$OWNER_PUBLIC_KEY_FILE" "$WORK_DIR/owner.der"
   {
     printf '%s=%q\n' GUARDIAN_NAME "$NAME" WORK_DIR "$WORK_DIR" PARTICIPANT_JSON_API_URL "http://127.0.0.1:$JSON_API_PORT" \
-      PARTICIPANT_LEDGER_API 127.0.0.1:5001 PARTICIPANT_ADMIN_API 127.0.0.1:5002 SYNCHRONIZER_ALIAS global \
-      CANTON_CONSOLE_IMAGE "$PARTICIPANT_IMAGE" CANTON_CONSOLE_NETWORK "container:$PROJECT-participant-1" \
-      ADMIN_TOKEN_FILE "$STATE_DIR/tokens/admin" WATCHER_TOKEN_FILE "$STATE_DIR/tokens/watcher" \
+      SYNCHRONIZER_ALIAS global \
+      ADMIN_TOKEN_FILE "$LOGIN_DIR/tokens/admin" WATCHER_TOKEN_FILE "$LOGIN_DIR/tokens/watcher" \
       OWNER_PUBLIC_KEY_FILE "$WORK_DIR/owner.der" GUARDIAN_ADDRESS "$GUARDIAN_ADDRESS" PACKAGES_FILE "$PACKAGES_FILE" \
-      WATCHER_CANTON_RPC "$GUARDIAND_LISTEN_IP:$GATEWAY_LEDGER_PORT" WATCHER_CLIENT_ID guardiand OIDC_AUDIENCE "$AUDIENCE" \
-      OIDC_TOKEN_URL "https://$GUARDIAND_LISTEN_IP:$GATEWAY_LOGIN_PORT/$REALM_URL_PATH/token"
-  } > "$STATE_DIR/ceremony.conf"
-  GUARDIAN_ENV_FILE="$STATE_DIR/ceremony.conf" "$GUARDIAN_DIR/$script" "$@"
+      WATCHER_CLIENT_ID guardiand OIDC_AUDIENCE "$AUDIENCE"
+    platform_ceremony_settings
+  } > "$LOGIN_DIR/ceremony.conf"
+  GUARDIAN_ENV_FILE="$LOGIN_DIR/ceremony.conf" "$GUARDIAN_DIR/$script" "$@"
 }
 
 # run_quietly <script> [arguments]: shows the output only when the script fails.
@@ -567,9 +616,9 @@ write_guardiand_settings() {
   local directory="$STATE_DIR/guardiand"
   mkdir -p "$directory"
   run_ceremony_script watcher_user.sh flags | grep -E '^  --' > "$directory/flags.txt"
-  cp "$STATE_DIR/tls/tls.crt" "$directory/canton.crt"
+  cp "$LOGIN_DIR/tls/tls.crt" "$directory/canton.crt"
   {
-    echo "GUARDIAND_CANTONAUTHCLIENTSECRET=$(cat "$STATE_DIR/secrets/guardiand-client-secret")"
+    echo "GUARDIAND_CANTONAUTHCLIENTSECRET=$(cat "$LOGIN_DIR/secrets/guardiand-client-secret")"
     echo "SSL_CERT_DIR=/etc/ssl/certs:$GUARDIAND_CERTIFICATE_DIR"
   } > "$directory/environment"
 }
@@ -587,17 +636,22 @@ print_next_step() {
 
 # ---------------------------------------------------------------- operations
 
+show_processes() { compose ps --format 'table {{.Service}}\t{{.Status}}'; }
+show_storage() { echo "disk: $(df -Ph "$STATE_DIR" | awk 'NR == 2 {print $4 " free, " $5 " used"}')"; }
+# check_platform_status: prints a problem that only this platform can have.
+check_platform_status() { :; }
+
 run_status() {
   local balance problem status_problems=()
   require_onboarded
   prepare_state
-  compose ps --format 'table {{.Service}}\t{{.Status}}'
+  show_processes
   node_is_ready || die "the node is not ready. If it does not become ready in 10 minutes, run ./guardian up"
   echo "node: ready"
   refresh_tokens
   if is_connected_to_network; then echo "network: connected"; else
     echo "network: not connected"
-    status_problems+=("the node has no connection to the Canton network. Check the outbound connection of this server and its approved IP address. The node connects again without a command")
+    status_problems+=("the node has no connection to the Canton network. Check the outbound connection of the node and its approved IP address. The node connects again without a command")
   fi
   echo "party: $(validator_api /v0/validator-user | jq -r .party_id)"
   # The participant checks the login of the validator app for this request.
@@ -606,7 +660,9 @@ run_status() {
     status_problems+=("the validator app cannot read the wallet. If this continues for 10 minutes, run ./guardian stop, then ./guardian up")
   }
   echo "Canton Coin balance: $balance"
-  echo "disk: $(df -Ph "$STATE_DIR" | awk 'NR == 2 {print $4 " free, " $5 " used"}')"
+  show_storage
+  problem="$(check_platform_status)"
+  [[ -z "$problem" ]] || status_problems+=("$problem")
   echo "last backup: $(newest_backup || echo none)"
   print_next_step
   [[ "${#status_problems[@]}" -gt 0 ]] || return 0
@@ -733,6 +789,9 @@ run_check() {
   echo "Next: ./guardian up"
 }
 
+show_logs() { docker logs --tail 80 "$PROJECT-$1-1" 2>&1 | cut -c1-400; }
+stop_node() { docker ps -q --filter "label=com.docker.compose.project=$PROJECT" | xargs docker stop -t 60 > /dev/null; }
+
 # lock <seconds>: one command at a time changes the node, for example when cron starts a backup during `up`.
 lock() {
   command -v flock > /dev/null || { [[ "$(uname)" != Linux ]] && return 0; die "flock is not installed"; }
@@ -750,11 +809,10 @@ case "$command_name" in
   *) usage; exit 2 ;;
 esac
 [[ "${BASH_VERSINFO[0]}" -ge 4 ]] || die "bash 4 or later is needed"
-for tool in docker curl jq openssl unzip od tar; do
-  command -v "$tool" > /dev/null || die "$tool is not installed"
-done
+require_tools curl jq openssl unzip od tar
 if [[ "$command_name" == setup ]]; then run_setup; exit; fi
 load_settings
+require_platform_tools
 check_settings
 case "$command_name" in
   up | sign | verify | backup | status)
@@ -773,7 +831,7 @@ case "$command_name" in
   verify) run_verify "$@" ;;
   backup) run_backup ;;
   status) run_status ;;
-  logs) docker logs --tail 80 "$PROJECT-${1:-validator}-1" 2>&1 | cut -c1-400 ;;
-  stop) docker ps -q --filter "label=com.docker.compose.project=$PROJECT" | xargs docker stop -t 60 > /dev/null; log "Stopped" ;;
+  logs) show_logs "${1:-validator}" ;;
+  stop) stop_node; log "Stopped" ;;
   restore) run_restore "$@" ;;
 esac

@@ -1,0 +1,34 @@
+# Fixed settings of a guardian for the splice-participant chart 0.11.0. Do not change them.
+# Your own settings go in a copy of participant.guardian.example.yaml.
+
+# The participant makes its keys in AWS KMS at its first start. Its root key cannot change later.
+kms:
+  type: aws
+  audit-logging: true
+additionalEnvVars:
+  - name: ADDITIONAL_CONFIG_USE_ML_DSA
+    value: canton.participants.participant.crypto.signing { algorithms.default = ml-dsa-65, keys.default = ml-dsa-65 }
+  # Session signing keys are always Ed25519.
+  - name: ADDITIONAL_CONFIG_SESSION_SIGNING_KEYS
+    value: canton.participants.participant.crypto.session-signing-keys.enabled = false
+
+# Only this service account gets the KMS role.
+serviceAccountName: canton-participant
+
+participantAdminUserNameFrom:
+  secretKeyRef:
+    name: splice-app-validator-ledger-api-auth
+    key: ledger-api-user
+    optional: false
+
+persistence:
+  secretName: postgres-secrets
+  databaseName: participant
+  schema: participant
+
+resources:
+  requests:
+    cpu: "1"
+    memory: 8Gi
+  limits:
+    memory: 16Gi

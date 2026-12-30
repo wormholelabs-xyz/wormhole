@@ -1,0 +1,44 @@
+# Fixed settings of a guardian for the splice-validator chart 0.11.0. Do not change them.
+# Your own settings go in a copy of validator.guardian.example.yaml.
+
+serviceAccountName: canton-validator
+participantAddress: participant
+
+onboardingSecretFrom:
+  secretKeyRef:
+    name: splice-app-validator-onboarding-validator
+    key: secret
+    optional: false
+
+persistence:
+  secretName: postgres-secrets
+  databaseName: validator
+  schema: validator
+
+# Automatic traffic purchases. Fund the node with Canton Coin before you enable them: without coin, the validator app
+# stops its own tasks.
+topup:
+  enabled: false
+  targetThroughput: 20000
+  minTopupInterval: 1m
+
+scanClient:
+  scanType: bft
+synchronizer:
+  connectionType: bft
+
+validatorWebUi:
+  enabled: false
+ansWebUi:
+  enabled: false
+
+logLevel: INFO
+
+# https://github.com/global-synchronizer-foundation/configs/blob/main/configs/ui-config-values.yaml
+spliceInstanceNames:
+  networkName: Canton Network
+  networkFaviconUrl: https://www.canton.network/hubfs/cn-favicon-05%201-1.png
+  amuletName: Canton Coin
+  amuletNameAcronym: CC
+  nameServiceName: Canton Name Service
+  nameServiceNameAcronym: CNS

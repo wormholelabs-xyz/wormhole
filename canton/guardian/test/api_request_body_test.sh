@@ -30,6 +30,9 @@ class LedgerApiStub(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_POST(self):
+        if self.path == "/unavailable":
+            self.send_error(503)
+            return
         length = int(self.headers.get("Content-Length", "0"))
         if length > max_request_bytes:
             self.send_error(413)
@@ -83,5 +86,15 @@ for body_case in "${BODY_CASES[@]}"; do
     failure_count=$((failure_count + 1))
   fi
 done
-echo "${#BODY_CASES[@]} cases, $failure_count failed"
+# A refused submission: the guardian sees what to do.
+if api admin POST /unavailable '{}' > /dev/null 2> "$work_dir/api.err"; then
+  echo "FAIL: HTTP 503: api did not fail" >&2
+  failure_count=$((failure_count + 1))
+elif ! grep -q "wait 20 minutes" "$work_dir/api.err"; then
+  echo "FAIL: HTTP 503: no advice in: $(head -c 300 "$work_dir/api.err")" >&2
+  failure_count=$((failure_count + 1))
+else
+  echo "ok: HTTP 503 gives the advice to wait"
+fi
+echo "$((${#BODY_CASES[@]} + 1)) cases, $failure_count failed"
 (( failure_count == 0 ))

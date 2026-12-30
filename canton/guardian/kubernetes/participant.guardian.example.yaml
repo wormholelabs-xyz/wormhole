@@ -1,0 +1,20 @@
+# Your settings for the splice-participant chart. Copy this file and change each value.
+
+# Your guardian name. It becomes part of your permanent Canton identity. Use the same name in the validator file.
+nodeIdentifier: my-guardian
+
+kms:
+  region: us-east-2
+
+persistence:
+  host: postgres.example.internal
+
+# The login provider. The user is the ID of the validator login.
+auth:
+  jwksUrl: http://keycloak.canton-login:8080/realms/canton/protocol/openid-connect/certs
+  targetAudience: https://canton.network.global
+adminApi:
+  auth:
+    jwksUrl: http://keycloak.canton-login:8080/realms/canton/protocol/openid-connect/certs
+    targetAudience: https://canton.network.global
+    user: 00000000-0000-0000-0000-000000000000

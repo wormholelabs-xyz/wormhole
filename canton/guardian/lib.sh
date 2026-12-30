@@ -9,6 +9,7 @@ readonly CURL_CONNECT_TIMEOUT_SECONDS=10
 # The signer time limit of prelude.canton (ownerSignerMaxSecondsLimit).
 readonly OWNER_SIGNER_MAX_SECONDS_LIMIT=3600
 # The longest console step is `party_setup.sh sign` with the slowest signer: six hashes, and 600 s for the console.
+readonly CONSOLE_POD_START_MAX_SECONDS=300
 readonly CONSOLE_MAX_TIMEOUT_SECONDS=$(( OWNER_SIGNER_MAX_SECONDS_LIMIT * 6 + 600 ))
 
 # The variables that the console scripts read. A console in a container gets these and no others.
@@ -157,16 +158,21 @@ token_subject() {
 # and prints the response body of the error. The body goes through a file: a genesis execute body with ML-DSA-65
 # signatures is larger than the 128 KiB that Linux allows for one argument.
 api() {
-  local role="$1" method="$2" path="$3" header_file body_file="" body_arguments=() curl_status=0
+  local role="$1" method="$2" path="$3" header_file response_headers_file body_file="" body_arguments=() curl_status=0
   header_file="$(auth_header_file "$role")" || exit 1
   if [[ $# -ge 4 ]]; then
     body_file="$(mktemp "$SESSION_DIR/api-body-XXXXXX")"
     printf '%s' "$4" > "$body_file"
     body_arguments=(-H 'Content-Type: application/json' --data-binary "@$body_file")
   fi
-  curl -sS --fail-with-body --connect-timeout "$CURL_CONNECT_TIMEOUT_SECONDS" --max-time "$CURL_MAX_TIME_SECONDS" \
+  response_headers_file="$(mktemp "$SESSION_DIR/api-headers-XXXXXX")"
+  curl -sS --fail-with-body -D "$response_headers_file" --connect-timeout "$CURL_CONNECT_TIMEOUT_SECONDS" --max-time "$CURL_MAX_TIME_SECONDS" \
     -X "$method" "$PARTICIPANT_JSON_API_URL$path" -H "@$header_file" "${body_arguments[@]}" || curl_status=$?
-  [[ -z "$body_file" ]] || rm -f "$body_file"
+  # A participant without free network traffic answers 503.
+  if (( curl_status != 0 )) && grep -qE '^HTTP/[0-9.]+ 503' "$response_headers_file"; then
+    log "The node cannot send to the network now. If ./guardian status shows no problem, wait 20 minutes for new free traffic. Then run the same command again."
+  fi
+  rm -f "$response_headers_file" "$body_file"
   return "$curl_status"
 }
 
@@ -235,20 +241,58 @@ vetted_packages() {
   die "the vetted package list has more than $VETTING_MAX_PAGES pages"
 }
 
+console_kubectl() { kubectl --context "$CANTON_CONSOLE_KUBE_CONTEXT" --namespace "$CANTON_CONSOLE_KUBE_NAMESPACE" "$@"; }
+
+# run_console_in_pod <timeout-seconds> <java-arguments> <console-argument>...: the console reads the public API of the
+# network operators, which accept only the outbound address of the cluster. The pod gets a copy of WORK_DIR at the same
+# path. The new files of the console come back.
+run_console_in_pod() (
+  timeout_seconds="$1" java_arguments="$2"
+  shift 2
+  pod="guardian-console-$RANDOM$RANDOM"
+  trap 'console_kubectl delete pod "$pod" --now --ignore-not-found --wait=false' EXIT
+  console_environment=("HOME=$PWD")
+  for name in "${CONSOLE_ENVIRONMENT[@]}"; do [[ -z "${!name:-}" ]] || console_environment+=("$name=${!name}"); done
+  jq -n --arg pod "$pod" --arg image "$CANTON_CONSOLE_IMAGE" --arg directory "$WORK_DIR" --arg seconds "$((timeout_seconds + CONSOLE_POD_START_MAX_SECONDS))" '
+    {apiVersion: "v1", kind: "Pod", metadata: {name: $pod}, spec: {restartPolicy: "Never", automountServiceAccountToken: false,
+      securityContext: {runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001, seccompProfile: {type: "RuntimeDefault"}},
+      containers: [{name: "console", image: $image, command: ["sleep", $seconds], volumeMounts: [{name: "work", mountPath: $directory}],
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}},
+        resources: {requests: {cpu: "100m", memory: "1Gi"}, limits: {memory: "2Gi"}}}],
+      volumes: [{name: "work", emptyDir: {medium: "Memory"}}]}}' | console_kubectl create -f -
+  console_kubectl wait --for=condition=Ready "pod/$pod" --timeout="$CONSOLE_POD_START_MAX_SECONDS"s
+  # The image has BusyBox tar.
+  work_files=("$WORK_DIR"/*)
+  work_files=("${work_files[@]##*/}")
+  COPYFILE_DISABLE=1 tar -C "$WORK_DIR" --no-xattrs --exclude logs -cf - "${work_files[@]}" | console_kubectl exec -i "$pod" -- tar -C "$WORK_DIR" -oxf -
+  # shellcheck disable=SC2016 # the pod expands this
+  console_kubectl exec "$pod" -- env "${console_environment[@]}" timeout -k 10 "$timeout_seconds" sh -c \
+    'cd "$HOME" && exec java '"$java_arguments"' "-Duser.home=$HOME" -jar /app/lib/canton-open-source-*.jar "$@"' sh "$@" < /dev/null || true
+  # The log goes to stdout, so the archive goes to a file.
+  # shellcheck disable=SC2016
+  console_kubectl exec "$pod" -- sh -c 'cd "$1" && tar --exclude "session-*/console" -cf - *' sh "$WORK_DIR" > "$PWD/console-files.tar"
+  tar -C "$WORK_DIR" -xf "$PWD/console-files.tar"
+)
+
 # run_console <timeout-seconds> <name> <console-script>...: runs the scripts as one bootstrap script against your
 # participant, after prelude.canton. Shows the GUARDIAN lines. The complete console output goes to
 # $WORK_DIR/logs/<name>-<time>.log. Fails unless the script reached its last line.
 # Each run gets a new admin token. Each path in the environment of a script must be absolute.
-# With CANTON_CONSOLE_IMAGE the console runs in that image, in the Docker network CANTON_CONSOLE_NETWORK. Then each
-# path must also be in WORK_DIR.
+# With CANTON_CONSOLE_IMAGE the console runs in that image, in the Docker network CANTON_CONSOLE_NETWORK, or in a new pod
+# of CANTON_CONSOLE_KUBE_NAMESPACE. Then each path must also be in WORK_DIR.
 run_console() {
   local timeout_seconds="$1" name="$2" log_file bootstrap_script console_config admin_token run_marker timeout_command=()
   shift 2
   require_tools openssl
   require_vars PARTICIPANT_ADMIN_API PARTICIPANT_LEDGER_API
   if [[ -n "${CANTON_CONSOLE_IMAGE:-}" ]]; then
-    require_tools docker
-    require_vars CANTON_CONSOLE_NETWORK
+    if [[ -n "${CANTON_CONSOLE_KUBE_NAMESPACE:-}" ]]; then
+      require_tools kubectl
+      require_vars CANTON_CONSOLE_KUBE_CONTEXT
+    else
+      require_tools docker
+      require_vars CANTON_CONSOLE_NETWORK
+    fi
   else
     require_tools java
     require_vars CANTON_CONSOLE_JAR
@@ -298,7 +342,9 @@ EOF
     export SYNCHRONIZER_ALIAS GUARDIAN_RUN_MARKER="$run_marker"
     java_arguments=(-XX:-UseBASE64Intrinsics "-Xmx${CANTON_CONSOLE_HEAP:-1g}")
     console_arguments=(--no-tty -c "$console_config" --bootstrap "$bootstrap_script")
-    if [[ -n "${CANTON_CONSOLE_IMAGE:-}" ]]; then
+    if [[ -n "${CANTON_CONSOLE_KUBE_NAMESPACE:-}" ]]; then
+      run_console_in_pod "$timeout_seconds" "${java_arguments[*]}" "${console_arguments[@]}"
+    elif [[ -n "${CANTON_CONSOLE_IMAGE:-}" ]]; then
       "${timeout_command[@]}" docker run --rm --init --network "$CANTON_CONSOLE_NETWORK" --user "$(id -u):$(id -g)" \
         "${CONSOLE_ENVIRONMENT[@]/#/--env=}" --env=HOME="$SESSION_DIR/console" --volume "$WORK_DIR:$WORK_DIR" --workdir "$SESSION_DIR/console" \
         --entrypoint sh "$CANTON_CONSOLE_IMAGE" -c 'exec java '"${java_arguments[*]}"' "-Duser.home=$HOME" -jar /app/lib/canton-open-source-*.jar "$@"' \

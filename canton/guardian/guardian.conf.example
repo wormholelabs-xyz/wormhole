@@ -16,7 +16,23 @@ OWNER_PUBLIC_KEY_FILE=
 # The address of your key in the Wormhole guardian set, 40 hex characters.
 GUARDIAN_ADDRESS=
 
-# The private IP address of this server that guardiand connects to. Keep 127.0.0.1 when guardiand runs on this server.
+# kubernetes, or compose for a test with Docker on one server. MainNet needs kubernetes.
+PLATFORM=kubernetes
+
+# The seven settings of Kubernetes. KUBE_CONTEXT is a name from `kubectl config get-contexts`.
+KUBE_CONTEXT=
+KUBE_NAMESPACE=canton
+# A storage class from `kubectl get storageclass`.
+STORAGE_CLASS=
+# Postgres 15 or later with the user cnadmin and the database cantonnet. The file holds the password of cnadmin (mode 0600).
+DATABASE_HOST=
+DATABASE_PASSWORD_FILE=
+# The AWS region of the KMS keys of the node, for example us-east-2. It is permanent.
+KMS_REGION=
+# Optional: the name that guardiand uses for the gateway. Default: canton-gateway.<KUBE_NAMESPACE>.svc.cluster.local.
+GUARDIAND_HOST=
+
+# Only for compose. The private IP address of this server that guardiand connects to. Keep 127.0.0.1 when guardiand runs on this server.
 GUARDIAND_LISTEN_IP=127.0.0.1
 
 # Optional: your signer program and its arguments. The command appends the bytes to sign as hex, and reads the
