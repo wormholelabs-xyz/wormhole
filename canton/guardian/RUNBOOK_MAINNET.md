@@ -3,8 +3,8 @@
 You install one Canton node on your Kubernetes cluster. Then you take part in two short ceremonies with the other
 guardians. The keys of the node are ML-DSA-65 keys, which are safe against quantum computers. AWS KMS makes and holds them.
 
-**Draft.** On December 30, 2026, three test nodes completed sections 2 to 6 on DevNet with version 0.11.0. The test used one
-operator for all three nodes, and it did not have the fourth party `onboardingFeeAdmin`. Text that is marked as a proposal is not final.
+**Draft.** On December 30, 2026, three test nodes completed sections 2 to 6 on DevNet with version 0.11.0. The test had all
+four shared parties, but one operator for all three nodes. Text that is marked as a proposal is not final.
 
 ## Before you start
 
