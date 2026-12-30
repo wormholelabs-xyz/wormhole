@@ -9,6 +9,8 @@
 #                      package id of its main package, and the id of each Wormhole package that it carries.
 #   vet <dar>...       Run check. Upload each DAR. Vet the packages of the DARs that your participant does not vet.
 #                      Then run status. Appends each change to $WORK_DIR/vetting-record.jsonl.
+#   vet-upgrade <dar>...  For a package upgrade (Section 6.7, steps 5 and 6). As vet, but it skips a "genesisOnly" DAR, and
+#                      it accepts that the old version of a package stays vetted. You unvet that one at the agreed time.
 #   status             List the Wormhole packages that your participant vets. Fails when it vets a Wormhole package
 #                      that is not on the allowlist, or does not vet a package of the allowlist.
 #   unvet-genesis      After genesis: unvet each package that the allowlist marks with "genesisOnly".
@@ -19,7 +21,7 @@ set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-readonly USAGE="usage: vet_packages.sh <check|vet|status|unvet-genesis> [dar...]"
+readonly USAGE="usage: vet_packages.sh <check|vet|vet-upgrade|status|unvet-genesis> [dar...]"
 step="${1:?$USAGE}"
 shift
 load_config
@@ -149,6 +151,34 @@ show_status() {
   return "$status"
 }
 
+# vet_dars <dar>...: uploads each checked DAR and vets the packages that your participant does not vet.
+vet_dars() {
+  local dar all_package_ids="[]" vetted unvetted_package_ids
+  for dar in "$@"; do
+    log "upload $(basename "$dar")"
+    # No automatic vetting: the script vets exactly the packages of the checked DARs.
+    curl -sS --fail-with-body --connect-timeout "$CURL_CONNECT_TIMEOUT_SECONDS" --max-time "$CURL_MAX_TIME_SECONDS" \
+      -X POST "$PARTICIPANT_JSON_API_URL/v2/dars?vetAllPackages=false" -H "@$(auth_header_file admin)" \
+      -H 'Content-Type: application/octet-stream' --data-binary "@$dar" > /dev/null || die "the upload of $dar failed"
+    all_package_ids="$(jq -c --argjson ids "$(dar_package_ids "$dar")" '. + $ids | unique' <<<"$all_package_ids")"
+  done
+  vetted="$(vetted_packages)" || exit 1
+  unvetted_package_ids="$(jq -c --argjson vetted "$vetted" '($vetted | map(.packageId)) as $ids | [.[] | select(. as $id | $ids | index($id) | not)]' <<<"$all_package_ids")"
+  if [[ "$(jq length <<<"$unvetted_package_ids")" -eq 0 ]]; then
+    log "your participant vets each package of the DARs already"
+  else
+    log "vet $(jq length <<<"$unvetted_package_ids") packages"
+    update_vetting Vet "$unvetted_package_ids"
+    await_vetting "$unvetted_package_ids" true
+    record_vetting_change vet "$unvetted_package_ids" "${VETTING_REASON:-Wormhole packages of $(basename "$PACKAGES_FILE"): $(printf '%s ' "${@##*/}")}"
+  fi
+}
+
+# is_genesis_only <checked dar>: the allowlist marks its main package with "genesisOnly".
+is_genesis_only() {
+  jq -e --argjson main "$(dar_main_package "$1")" 'any(.[]; .packageId == $main.packageId and .genesisOnly == true)' <<<"$ALLOWLIST" > /dev/null
+}
+
 case "$step" in
   check)
     [[ $# -ge 1 ]] || die "$USAGE"
@@ -157,26 +187,20 @@ case "$step" in
   vet)
     [[ $# -ge 1 ]] || die "$USAGE"
     for dar in "$@"; do check_dar "$dar"; done
-    all_package_ids="[]"
-    for dar in "$@"; do
-      log "upload $(basename "$dar")"
-      # No automatic vetting: the script vets exactly the packages of the checked DARs.
-      curl -sS --fail-with-body --connect-timeout "$CURL_CONNECT_TIMEOUT_SECONDS" --max-time "$CURL_MAX_TIME_SECONDS" \
-        -X POST "$PARTICIPANT_JSON_API_URL/v2/dars?vetAllPackages=false" -H "@$(auth_header_file admin)" \
-        -H 'Content-Type: application/octet-stream' --data-binary "@$dar" > /dev/null || die "the upload of $dar failed"
-      all_package_ids="$(jq -c --argjson ids "$(dar_package_ids "$dar")" '. + $ids | unique' <<<"$all_package_ids")"
-    done
-    vetted="$(vetted_packages)" || exit 1
-    unvetted_package_ids="$(jq -c --argjson vetted "$vetted" '($vetted | map(.packageId)) as $ids | [.[] | select(. as $id | $ids | index($id) | not)]' <<<"$all_package_ids")"
-    if [[ "$(jq length <<<"$unvetted_package_ids")" -eq 0 ]]; then
-      log "your participant vets each package of the DARs already"
-    else
-      log "vet $(jq length <<<"$unvetted_package_ids") packages"
-      update_vetting Vet "$unvetted_package_ids"
-      await_vetting "$unvetted_package_ids" true
-      record_vetting_change vet "$unvetted_package_ids" "${VETTING_REASON:-Wormhole packages of $(basename "$PACKAGES_FILE"): $(printf '%s ' "${@##*/}")}"
-    fi
+    vet_dars "$@"
     show_status
+    ;;
+  vet-upgrade)
+    [[ $# -ge 1 ]] || die "$USAGE"
+    for dar in "$@"; do check_dar "$dar"; done
+    upgrade_dars=()
+    for dar in "$@"; do is_genesis_only "$dar" || upgrade_dars+=("$dar"); done
+    [[ "${#upgrade_dars[@]}" -gt 0 ]] || die "each DAR is for genesis only"
+    vet_dars "${upgrade_dars[@]}"
+    vetted="$(vetted_packages)" || exit 1
+    jq -r --argjson allowlist "$ALLOWLIST" '.[] | . as $package | select(any($allowlist[]; .name == $package.name))
+      | if any($allowlist[]; .packageId == $package.packageId) then "  \(.name) \(.version) \(.packageId)"
+        else "  \(.name) \(.version) \(.packageId) (not on the new list: unvet it at the agreed time)" end' <<<"$vetted"
     ;;
   status)
     [[ $# -eq 0 ]] || die "$USAGE"

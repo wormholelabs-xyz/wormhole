@@ -4,6 +4,8 @@ This guide is for Wormhole guardian operators. It lists everything you need to r
 
 This guide uses the public Canton docs and the Wormhole `integration/canton` branch as of 2026-11-30. On that date DevNet ran Splice 0.10.3, TestNet 0.10.2 and MainNet 0.10.1. The guardian owner keys are ML-DSA-65, which needs Canton 3.7.7 (Splice 0.10.6) or later on your participant and on the global synchronizer. Check the linked Canton pages for the current version before you deploy. Items marked **TBD** are not set yet. Wormhole Labs owns them, and [Open items](#open-items) lists them.
 
+**The short path.** To run the node on one Linux server with Docker, follow [`guardian/RUNBOOK.md`](guardian/RUNBOOK.md). Its six commands do steps 4 to 11 of this guide and write the `guardiand` settings of step 12. Use this guide for a Kubernetes deployment, for a cloud KMS and for the reasons behind each step.
+
 This guide gets you from nothing to a running node and watcher. The procedures you follow afterwards (package upgrades, key rotation, adding a guardian, fee withdrawals) are in the guardian operations runbook, [`docs/canton_guardian_operations.md`](../docs/canton_guardian_operations.md). Section numbers in this guide that start with "runbook" refer to it.
 
 ## What you will run
@@ -34,7 +36,7 @@ The bridge contracts have no operator: none of them is signed, controlled or obs
 
 | Stage | Setup steps | Who acts | Typical wait |
 |---|---|---|---|
-| Validator application approved by the Canton Foundation Tokenomics Committee | 1 | Guardian | 2–4 weeks |
+| IntellectEU requests a validator allocation for the guardian | 1 | Wormhole Labs, IntellectEU | Issued on Mondays |
 | Provision a static egress IP and send it to Wormhole Labs | 2 | Guardian | — |
 | Super Validators (SVs) add the IP to their allowlists | 3 | SVs | 2–7 days |
 | Prepare the database, cluster, OIDC provider and config | 4–6 | Guardian | — |
@@ -49,7 +51,7 @@ You can go straight to MainNet; running on TestNet first is not required.
 
 The same steps apply to DevNet and TestNet, with three differences:
 
-- DevNet needs no committee approval.
+- DevNet needs no validator allocation.
 - On DevNet you can generate the onboarding secret yourself (it is then valid for 1 hour, not 48).
 - DevNet and TestNet are reset roughly every 3 months. A reset deletes the node and changes its identity, so you redeploy from step 5, take a new identities backup, and the guardians repeat steps 9 to 11.
 
@@ -65,7 +67,7 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 
 | Item | Source | Notes |
 |---|---|---|
-| Committee approval | [Canton Foundation application form](https://canton.foundation/apply-to-set-up-a-validator-node/) | Required for TestNet and MainNet. |
+| Validator allocation | IntellectEU, requested through Wormhole Labs | Required for MainNet. |
 | `SPONSOR_SV_URL` | IntellectEU, the sponsoring SV | URL of the sponsor's SV app, of the form `https://sv.sv-1.global.canton.network.<sponsor>`. It starts with `sv.`, not `scan.`. Wormhole Labs will share the exact URL. |
 | `ONBOARDING_SECRET` | IntellectEU, requested through Wormhole Labs | One-time use. Expires 48 hours after it is issued. |
 | `TRUSTED_SCAN_URL` | Canton Foundation | Seed URL for network discovery, for example `https://scan.sv-1.global.canton.network.sync.global`. |
@@ -82,7 +84,7 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 |---|---|
 | Kubernetes cluster | Version 1.27 or newer, with admin access to create namespaces. `kubectl` 1.26.1+ and `helm` 3.11.1+ (3.17+ recommended) on your workstation. Canton also offers a Docker Compose deployment, but it does not support an external KMS, so this guide covers Kubernetes only. |
 | Compute | The Canton docs give about 2 CPU and 8 GB RAM for a low-activity participant and validator app together. The Helm charts request more by default: 2 CPU and 16 Gi for the participant, 1 CPU and 4 Gi for the validator app. Size your nodes for the defaults or override `resources` (step 6). |
-| PostgreSQL | An instance outside the Splice charts, for example a managed database, in the same region and zone as the cluster. About 2 CPU, 4 GB RAM and 10 GB disk to start. The participant keeps all history unless you enable pruning (step 6), so let the disk grow. The bundled `splice-postgres` chart has been unsupported since 2026-11-12; do not use it. |
+| PostgreSQL | An instance outside the Splice charts, for example a managed database, in the same region and zone as the cluster. About 2 CPU, 4 GB RAM and 10 GB disk to start. The participant keeps all history (step 6), so let the disk grow. The bundled `splice-postgres` chart has been unsupported since 2026-11-12; do not use it. |
 | Storage class | A storage class for the validator app's volume. The chart default, `standard-rwo`, exists only on GKE. |
 | Static egress IP | At least one per network; the SVs accept up to three. All traffic from the node to the SVs must leave from an allowlisted IP. |
 | Outbound access | Port 443 to all SVs, to your OIDC provider and to `ghcr.io` for the charts and images. The Canton network needs no inbound access to your node. |
@@ -106,9 +108,9 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 
 Canton reference for steps 1 to 8: [Kubernetes-based validator deployment](https://docs.canton.network/global-synchronizer/deployment/validator-kubernetes). That page still installs the bundled Postgres chart; follow this guide for the database instead.
 
-### 1. Application
+### 1. Validator allocation
 
-Each guardian submits its own application through the [Canton Foundation form](https://canton.foundation/apply-to-set-up-a-validator-node/). Committee approval is required before TestNet and MainNet. The form does not ask for your egress IP.
+You do not apply to the Canton Foundation. IntellectEU onboards the guardians and requests one allocation for each. The Foundation issues allocations on Mondays. Wormhole Labs tells you when yours is ready.
 
 ### 2. Static egress IP
 
@@ -148,7 +150,7 @@ for url in $(curl -fsS -m 5 --connect-timeout 5 https://scan.sv-1.global.canton.
 done)
 ```
 
-A version number or `"status": "SERVING"` means that SV has allowlisted you. A timeout means it has not yet. The node needs at least two thirds of the SVs to be reachable.
+A version number or `"status": "SERVING"` means that SV has allowlisted you. A timeout means it has not yet. The node needs more than one third of the SVs to be reachable, in each of the two lists.
 
 ### 4. OIDC provider
 
@@ -232,6 +234,14 @@ In the participant values and the validator values:
 
 - Replace `OIDC_AUTHORITY_LEDGER_API_AUDIENCE` and `OIDC_AUTHORITY_URL`. Use the JWKS URL from step 4.
 - From Splice 0.11.0 only: replace `YOUR_NODE_IDENTIFIER`. The 0.10.x file has no such placeholder.
+- Make the participant sign with ML-DSA-65. Add this before the first start, because the root key of a participant cannot change later. Canton reference: [Using ML-DSA signing keys](https://docs.canton.network/global-synchronizer/production-operations/validator-security#using-ml-dsa-signing-keys).
+
+  ```yaml
+  additionalEnvVars:
+    - name: ADDITIONAL_CONFIG_USE_ML_DSA
+      value: canton.participants.participant.crypto.signing { algorithms.default = ml-dsa-65, keys.default = ml-dsa-65 }
+  ```
+
 - If you use an external KMS, add its configuration here before the first start. Canton reference: [Validator security](https://docs.canton.network/global-synchronizer/production-operations/validator-security).
 
 `standalone-participant-values.yaml`:
@@ -258,14 +268,7 @@ In the participant values and the validator values:
 - Replace `OPERATOR_WALLET_USER_ID`, `YOUR_CONTACT_POINT`, `OIDC_AUTHORITY_URL` and `OIDC_AUTHORITY_VALIDATOR_AUDIENCE`.
 - Set `pvc.volumeStorageClass` to a storage class of your cluster, unless you run on GKE.
 - Set the traffic top-up block (see step 8).
-- Enable participant pruning, or the database grows without limit. Do not go below 30 days: a node that is down for longer than its retention can be corrupted when it restarts. The retention guardians need for reobservation is an [open item](#open-items), so treat 30 days as the minimum for now.
-
-  ```yaml
-  participantPruningSchedule:
-    cron: 0 /10 * * * ?
-    maxDuration: 5m
-    retention: 30d
-  ```
+- Do not set `participantPruningSchedule`. `guardiand` can observe an old message again only from the full history of your participant. Let the disk of the database grow.
 
 ### 7. Deploy
 
@@ -306,7 +309,7 @@ With an external KMS the backup holds no private keys, and the endpoint works as
 
 **Schedule database backups.** Back up PostgreSQL at least every 4 hours. Always take the validator app's database before the participant's. A node restored from a backup older than 30 days cannot catch up with the network. Test a restore on DevNet.
 
-**Tune traffic top-ups.** Every participant gets a free allowance of 400,000 bytes per 20 minutes. Beyond that, traffic is bought with CC, at 60 USD per MB in the docs' sample values. The sample default below buys up to 1.2 MB per minute, which is far more than a guardian node needs:
+**Tune traffic top-ups.** Every participant gets a free allowance per 20 minutes: 200,000 bytes on MainNet and TestNet, 400,000 bytes on DevNet. Beyond that, traffic is bought with CC, at 60 USD per MB in the docs' sample values. The sample default below buys up to 1.2 MB per minute, which is far more than a guardian node needs:
 
 ```yaml
 topup:
@@ -315,7 +318,7 @@ topup:
   minTopupInterval: "1m"
 ```
 
-Recommended values are **TBD** until we measure the cost of one confirmation on DevNet. Alert on both your traffic balance and your CC balance: a node that runs out of traffic stops confirming.
+Recommended values are **TBD**. Confirmation responses are free since Splice 0.5.11 (CIP-0104), so traffic pays only for what your node submits. Alert on both your traffic balance and your CC balance: the network refuses the submissions of a node that runs out of traffic.
 
 **Send Wormhole Labs your participant ID.** It is needed for the next step.
 
@@ -531,4 +534,4 @@ The rest can be settled while you deploy.
 | Which guardian runs the public disclosure services | One guardian |
 | How long participants must keep history for reobservation | Ongoing operations |
 | Alert thresholds for the traffic balance and the number of guardian nodes online | Ongoing operations |
-| Expected monthly cost of a node, and what to state in the committee application | Step 1 |
+| Expected monthly cost of a node | Step 1 |

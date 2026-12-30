@@ -1,0 +1,35 @@
+# Settings of the ./guardian command. `./guardian setup` asks for the first five and writes guardian.conf.
+
+# Your guardian name. Characters: a-z 0-9 and -. It becomes part of your permanent Canton identity.
+NAME=
+
+# mainnet, testnet or devnet.
+NETWORK=mainnet
+
+# A file with the onboarding secret from Wormhole Labs (mode 0600). A secret works once and expires after 48 hours.
+ONBOARDING_SECRET_FILE=
+
+# The ML-DSA-65 public key of your owner key, as a DER file (SubjectPublicKeyInfo).
+# The private key stays in your HSM, KMS or offline signer.
+OWNER_PUBLIC_KEY_FILE=
+
+# The address of your key in the Wormhole guardian set, 40 hex characters.
+GUARDIAN_ADDRESS=
+
+# The private IP address of this server that guardiand connects to. Keep 127.0.0.1 when guardiand runs on this server.
+GUARDIAND_LISTEN_IP=127.0.0.1
+
+# Optional: your signer program and its arguments. The command appends the bytes to sign as hex, and reads the
+# 3309-byte ML-DSA-65 signature as hex. Without it, `sign` prints the hashes and you sign them by hand.
+OWNER_SIGN_COMMAND=()
+
+# Optional: where the node keeps its files and its backups.
+STATE_DIR="$HOME/wormhole-canton"
+BACKUP_DIR="$HOME/wormhole-canton-backups"
+# A contact address for the operators of the Canton network.
+CONTACT=
+
+# How much network traffic the node buys, in bytes per second, with the Canton Coin of its wallet. 0 buys nothing. Then the
+# node has only the free allowance: 200000 bytes in 20 minutes on MainNet and TestNet, 400000 on DevNet. Above that, the network
+# refuses the transactions that the node submits. Confirmations are free. Wormhole Labs gives the value.
+TRAFFIC_TOPUP_BYTES_PER_SECOND=0

@@ -1,0 +1,7 @@
+// Test: each signing key that the participant holds is ML-DSA-65, its root key included.
+val participantSigningKeys = participant.keys.secret.list().map(_.publicKey).collect { case key: SigningPublicKey => key }
+check(participantSigningKeys.nonEmpty, "the participant shows no signing keys")
+participantSigningKeys.foreach(key => check(key.keySpec == SigningKeySpec.MlDsa65, s"the signing key ${key.fingerprint.toProtoPrimitive} is ${key.keySpec}"))
+check(participantSigningKeys.exists(_.fingerprint == participant.id.uid.namespace.fingerprint), "the participant does not hold its root key")
+say(s"all ${participantSigningKeys.size} signing keys of the participant are ML-DSA-65")
+finished("node-signing-keys")

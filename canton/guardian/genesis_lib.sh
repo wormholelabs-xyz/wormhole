@@ -72,7 +72,8 @@ check_first_genesis_parameters() {
     expect(.initialMessageFee == "0"; "initialMessageFee is \(.initialMessageFee), expected 0"),
     expect((.registrationFee | onboarding_fee) and (.replayRootClaimFee | onboarding_fee);
       "an onboarding fee is outside 1 to 10000000000000000: registrationFee \(.registrationFee), replayRootClaimFee \(.replayRootClaimFee)"),
-    expect((.feeInstrument | type == "object" and keys == ["admin", "id"]) and (.feeInstrument.admin | party); "feeInstrument is not {admin, id}"),
+    expect((.feeInstrument | type == "object" and keys == ["admin", "id"]) and (.feeInstrument.admin | party)
+        and (.feeInstrument.id | type == "string" and test("\\A[A-Za-z0-9._-]{1,64}\\z")); "feeInstrument is not {admin, id}"),
     expect(.feeInstrument.admin != $gg and .feeInstrument.admin != $fee; "the feeInstrument admin is guardianGovernance or feeCustody"),
     expect(.genesisKind == {tag: "FirstGenesis", value: {}}; "genesisKind is \(.genesisKind | tojson), expected FirstGenesis"),
     expect(.firstEmitterId == "0" and .firstNttManagerId == "0"; "firstEmitterId or firstNttManagerId is not 0"),
