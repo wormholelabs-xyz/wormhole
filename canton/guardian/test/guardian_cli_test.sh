@@ -221,6 +221,14 @@ passes() { if "${@:2}"; then echo "PASS $1"; else echo "FAIL $1"; failures=$((fa
 passes "the node keeps its full history" test -z "$(grep -i pruning "$(dirname "$GUARDIAN_COMMAND")/node/compose.yaml")"
 
 in_guardian make_state
+realm="$TEST_DIR/state/keycloak/canton-realm.json"
+if [[ "$(jq -c '[.clients[].clientId]' "$realm")" == '["validator","guardiand","wormholescan-feed"]' ]] &&
+  jq -e '([.clients[].secret] | unique | length == 3) and ([.users[].id] | unique | length == 3)' "$realm" > /dev/null &&
+  [[ "$(jq -r '.users[] | select(.serviceAccountClientId == "wormholescan-feed").id' "$realm")" == "$(cat "$TEST_DIR/state/secrets/wormholescan-feed-user")" ]]; then
+  echo "PASS each login has its own secret and user"
+else
+  echo "FAIL each login has its own secret and user"; failures=$((failures + 1))
+fi
 echo '{"id":"PAR::guardian-1::1220ab","keys":[1]}' > "$TEST_DIR/state/identities.json"
 mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
 passes "the containers can read the database script" test "$(mode_of "$TEST_DIR/state/node/create-databases.sh")" = 755
