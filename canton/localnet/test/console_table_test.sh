@@ -18,6 +18,8 @@ readonly CONSOLE_TABLES=(
   "owner-signer owner_signer_test.canton 19 localnet"
   "owner-key-scheme owner_key_scheme_test.canton 30 localnet"
   "guardian-owner-key-scheme owner_key_scheme_test.canton 30 guardian"
+  "sequencer-channel sequencer_channel_test.canton 5 localnet"
+  "guardian-sequencer-channel sequencer_channel_test.canton 5 guardian"
   "hosting-policy hosting_policy_test.canton 18 localnet"
   "owner-key-rotation owner_key_rotation_test.canton 54 localnet"
   "rotation-safety-stop rotation_safety_stop_test.canton 14 localnet"
@@ -30,6 +32,9 @@ trap 'rm -rf "$work_dir"' EXIT
 mkdir -p "$work_dir/directory with space"
 printf '#!/bin/sh\nprintf %%s %s\n' "$(printf 'ef%.0s' $(seq 1 3309))" > "$work_dir/directory with space/signer"
 chmod +x "$work_dir/directory with space/signer"
+mkdir "$work_dir/sequencer-tls"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=sequencer.test -addext subjectAltName=DNS:sequencer.test \
+  -keyout "$work_dir/sequencer-tls/server.key" -out "$work_dir/sequencer-tls/server.crt" 2> /dev/null
 
 selected_tables=("$@")
 failed_tables=0
@@ -52,7 +57,8 @@ for table_row in "${CONSOLE_TABLES[@]}"; do
   esac
   run_offline_console "$work_dir/$table_name.out" \
     OWNER_SIGNER_STUB_IN_DIRECTORY_WITH_SPACE="$work_dir/directory with space/signer" \
-    OWNER_KEY_FIXTURE_DIR="$CONSOLE_DIR/test/fixtures" OWNER_KEY_SCHEME_TABLE_NAME="$table_name" -- \
+    OWNER_KEY_FIXTURE_DIR="$CONSOLE_DIR/test/fixtures" OWNER_KEY_SCHEME_TABLE_NAME="$table_name" \
+    SEQUENCER_TLS_DIR="$work_dir/sequencer-tls" -- \
     "${table_preludes[@]}" "$CONSOLE_DIR/test/$test_file" \
     || console_status=$?
   grep -E '^CASE ' "$work_dir/$table_name.out" || true
