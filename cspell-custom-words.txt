@@ -117,6 +117,7 @@ initialised
 initialiser
 injective
 Injective
+inkey
 inotify
 intcblock
 interprocedural
@@ -128,6 +129,7 @@ journalctl
 karura
 Karura
 Keccak
+keyform
 keypair
 kevm
 KEVM
@@ -188,6 +190,7 @@ permissioned
 permissionless
 permissionlessly
 pkey
+pkeyutl
 Polkachu
 Polkadot
 Positionals
@@ -204,6 +207,7 @@ protoc
 protos
 prototxt
 psql
+pubin
 pubkey
 pubkeys
 publicrpc
@@ -216,6 +220,7 @@ pythnet
 QUIC
 quickstart
 ramfs
+rawin
 readyz
 refetched
 REDTEAM
@@ -248,6 +253,7 @@ seievm
 Sepolia
 serde
 setcap
+sigfile
 snaxchain
 SnaxChain
 solana
@@ -319,6 +325,7 @@ varints
 vimdiff
 vout
 vphash
+waitlist
 wasmhooks
 wasms
 WebSocket

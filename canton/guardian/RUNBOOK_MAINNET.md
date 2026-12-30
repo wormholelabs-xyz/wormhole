@@ -11,17 +11,58 @@ operator for all three nodes, and it did not have the fourth party `onboardingFe
 | Item | Requirement |
 | - | - |
 | Kubernetes | An EKS cluster with a version in EKS standard support, preferably 1.36, with one free node of 4 CPUs and 32 GB of memory |
+| Cluster add-ons | The [EKS Pod Identity Agent](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html), and the [Amazon EBS CSI driver](https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html) with its IAM role. EKS Auto Mode includes both. |
+| Network policies | Turn them on, because EKS does not enforce them by default. See the instructions for the [VPC CNI add-on](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html) or for [EKS Auto Mode](https://docs.aws.amazon.com/eks/latest/userguide/auto-net-pol.html). |
 | Database | Postgres 15 or later with 2 CPUs, 8 GB of memory and 200 GB of storage. Turn on automatic storage growth. |
 | Network | One static outbound IP address for the cluster, and outbound access to port 443. Open no inbound port to the internet. |
 | Path to `guardiand` | When `guardiand` runs outside the cluster: a private network path from it to the cluster, and a private load balancer |
-| Control computer | One Linux computer that is always on, in the AWS region of the cluster, with 300 GB of disk. It has `kubectl`, `helm` 3.17 or later, `aws`, `bash` 4 or later, `curl`, `jq`, `openssl`, `unzip` |
+| Control computer | One Linux computer that is always on, in the AWS region of the cluster, with 300 GB of disk. It has `kubectl`, `helm` 3.17 or later, `aws`, `bash` 4 or later, `curl`, `jq`, `openssl`, `shasum`, `unzip` |
 | Owner key | A new ML-DSA-65 key. See [section 1](#1-make-your-owner-key). Do not use your guardian key. |
+
+`./guardian check` does not test the cluster add-ons and the network policies. Check them yourself.
 
 **Run each `./guardian` command on the control computer.** It holds the files that belong to your node, and it makes the
 backups. The commands refuse to change the node from a different computer. Keep the owner key on another computer.
 
-Send the outbound IP address of the cluster to Wormhole (Adam) now. The approval and onboarding can take up to 2 weeks.
-Do not ask for your onboarding secret yet. Wormhole will reach out when this is due.
+**Start now with the application to the Canton Foundation.** It has the longest wait of all steps, and no node can join MainNet
+without it. See the next section.
+
+## Apply to the Canton Foundation
+
+The Canton Foundation must approve each organization that runs a node on MainNet. Each guardian applies for its own
+organization. If your organization already has this approval, tell Wormhole (Adam) and start at step 4.
+
+1. Agree on your answers with Wormhole (Adam), because your application is public.
+2. Fill in the [Validator Request form](https://canton.foundation/apply-to-set-up-a-validator-node/) of the Canton Foundation.
+   See the table below.
+3. Wait for the approval. The Foundation sends it to the email address in your application.
+4. Send the outbound IP address of the cluster to Wormhole (Adam). You do not have to wait for the approval. The
+   Foundation is your sponsor, and asks the network operators to accept the address. This usually takes 2 to 7 days. Use an address
+   that you do not use for a Canton node on DevNet or TestNet.
+5. Wait for your MainNet allocation. The Foundation limits the number of new MainNet nodes each week. It usually gives the
+   allocation together with the approval, but there can be a waitlist.
+6. Tell Wormhole (Adam) when you have the approval and the allocation. The Foundation makes your onboarding secret only after the
+   allocation. Do not ask for the secret yet, because it expires after 48 hours. [Section 3](#3-install-the-node) tells you when.
+
+**Your application is public.** The Foundation publishes your name and your answers on its
+[mailing list](https://lists.sync.global/g/tokenomics-announce/topics). If a part must stay confidential, write to
+`operations@canton.foundation` before you submit the form.
+
+| Field | What to write |
+| - | - |
+| Name, website and country of incorporation | Those of the organization that runs the node |
+| Email address | The business address of one person. The Foundation rejects shared addresses, such as `ops@` or `support@`, and personal ones, such as Gmail. |
+| Other emails for the Slack channel | The persons who operate the node |
+| Short description of the institution | One or two sentences about your organization |
+| Why you qualify, and why you do not use an existing operator | Your experience with validators and guardian nodes. A guardian must control its own node and keys. |
+| Contact at the Super Validator that sponsors you | Ask Wormhole (Adam) for the name and email address to write here |
+| How you heard about the Foundation, and how you plan to contribute | The text that you agreed with Wormhole |
+
+**How long it takes.** The Foundation says that the approval takes at least 2 to 3 weeks. It publishes new applications one time
+each week, usually on Wednesday. Then everyone has one week to raise a concern. Without a concern, the application is approved.
+
+The Foundation describes the process in its [onboarding guide](https://guide.canton.foundation/#step-7) and in the
+[Canton documentation](https://docs.canton.network/global-synchronizer/deployment/onboarding-process).
 
 ## Schedule
 
@@ -29,7 +70,8 @@ Do not ask for your onboarding secret yet. Wormhole will reach out when this is 
 
 | Date | Step |
 | - | - |
-| *By January 8, 2027* | Send your outbound IP address to Wormhole (Adam) |
+| *By January 5, 2027* | [Apply to the Canton Foundation](#apply-to-the-canton-foundation) |
+| *By January 8* | Send your outbound IP address to Wormhole (Adam) |
 | *By January 15* | Make your owner key. Prepare the cluster and the database. |
 | *January 18 to 22* | Install the node and set up backups |
 | *Week of January 25* | Party setup, then genesis |
@@ -65,7 +107,8 @@ First, write this policy to `owner-key-policy.json`. Use the ID of the owner acc
    `./signers/sign_file.sh to-sign.json ./signers/aws_kms.sh <key ARN>`. Use the full ARN. [Section 5](#5-first-ceremony-party-setup)
    has all the steps.
 
-The policy lets only your login sign, and nobody can delete or disable the key. Do not allow the cluster or the control computer.
+The policy lets only your login sign, and it blocks the commands that delete or disable the key. An administrator of the owner
+account can change the policy, so keep the number of administrators small. Do not allow the cluster or the control computer.
 
 ### Offline computer with OpenSSL
 
@@ -83,6 +126,23 @@ This computer needs OpenSSL 3.5 or later. Check it with `openssl version`.
 Use your program with `./signers/sign_file.sh to-sign.json <your program>`. It gets the bytes to sign as hex, and prints the
 3309-byte ML-DSA-65 signature as hex.
 
+### Test your owner key
+
+Do this test when you have the release, before you install the node. Without it, a problem with the key shows only in the first
+ceremony, where all guardians must sign. Run these commands in `canton/guardian` on the computer that signs, with `owner.der` in
+the same directory:
+
+```
+echo '{"74657374": ""}' > test-sign.json
+./signers/sign_file.sh test-sign.json ./signers/aws_kms.sh <key ARN>
+printf test > test.txt
+printf '%b' "$(jq -r '.[]' test-sign.json | sed 's/../\\x&/g')" > test.sig
+openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey owner.der -in test.txt -sigfile test.sig
+```
+
+For another type of key, use its signer in the second command. The last command must print `Signature Verified Successfully`. It
+needs OpenSSL 3.5 or later. You can run it on another computer that has `owner.der`, `test.txt` and `test.sig`.
+
 ## 2. Prepare the database and the KMS access
 
 Decide these two values first:
@@ -95,17 +155,19 @@ Decide these two values first:
 1. Make a Postgres server with the user `cnadmin` and the database `cantonnet`. Use it only for this node.
 2. Allow connections to it only from the cluster.
 3. Write the password of `cnadmin` to a file. Run `chmod 600` on the file.
-4. Get the release that Wormhole Labs names, and go to its directory `canton/guardian`.
+4. Get the release that Wormhole Labs names, and go to its directory `canton/guardian`. Now you can
+   [test your owner key](#test-your-owner-key).
 5. Run `./guardian setup`. It asks for each setting, checks each answer and writes `guardian.conf`.
 6. If `guardiand` runs outside the cluster, set `GUARDIAND_HOST` in `guardian.conf` to the name that you chose.
 7. Run `./kubernetes/aws_kms_access.sh create <EKS cluster name>`. It makes an AWS role that only the Canton participant can use.
 
 ## 3. Install the node
 
-1. Run `./guardian check`. Fix each line that starts with `PROBLEM`. When there is no such line, the approval of your IP
-   address is active.
-2. Tell Wormhole that `check` shows no problem. Wormhole sends you the onboarding secret when it is due. It works once and
-   expires after 48 hours.
+1. Run `./guardian check`. Fix each line that starts with `PROBLEM`. When there is no such line, the network accepts your IP
+   address. Before January 18, one `PROBLEM` line is expected: `this release installs Splice 0.11.0, but the network runs
+   0.10.6`. MainNet gets version 0.11.0 on January 18. Fix the other lines, then run `check` again after the upgrade.
+2. Tell Wormhole that `check` shows no problem. Wormhole sends you the onboarding secret when it is due. This needs your
+   approval and MainNet allocation from the Canton Foundation. The secret works once and expires after 48 hours.
 3. Run `./guardian setup` again. Now it asks only for the secret.
 4. Run `./guardian up`. The first start can take 30 minutes. You can run this command again at any time.
 5. Run `./kubernetes/aws_kms_access.sh lock`. From now on, the node can use only its own four keys, and can make none.
@@ -122,7 +184,9 @@ ML-DSA-65 key in the KMS.
 
 1. Run `./guardian backup`. The node continues to run. The command copies the full database to the computer that runs it.
    In the test, 1.5 GB took 11 minutes. A backup can run for up to 24 hours, and you can sign during a backup.
-2. Copy the file to encrypted storage. It holds the login secrets of the node and its data, but no private signing key.
+2. Copy the file to encrypted storage that is not on the control computer. It holds the login secrets of the node and its data,
+   but no private signing key. Also keep a copy of `guardian.conf`, `owner.der` and the file with the database password there. You
+   need them when you lose the control computer.
 3. Run the command every 4 hours, for example from a scheduler. The control computer keeps the last 12 files.
 4. Watch `./guardian status`. It reports a problem when the last backup is older than 24 hours.
 
@@ -243,25 +307,38 @@ The command `./guardian status` can report a network failure up to one minute la
 
 The node continues to run without the control computer. Do these steps on a new one:
 
-1. Install the same release. Copy `guardian.conf`, `owner.der`, the password file and the newest backup to it.
+1. Install the same release. From your encrypted storage, copy `guardian.conf`, `owner.der`, the password file and the newest
+   backup to it.
 2. Run `./guardian recover-state <backup.tar>`. It changes nothing in the cluster.
 3. Run `./guardian status`.
 
 ## Move to a new cluster
 
-1. Stop the old node. Two running copies of one node can lose data.
-2. Give the new cluster the same outbound IP address, or ask for the approval of a new one.
-3. Make an empty Postgres server, and set the new cluster and server in `guardian.conf`.
-4. Run `./kubernetes/aws_kms_access.sh create <EKS cluster name>`.
-5. Run `./guardian restore <backup.tar>`.
-6. Run `./kubernetes/aws_kms_access.sh lock`.
+Wormhole Labs has not tested a move to a different cluster yet. Tell Wormhole Labs before you start. Do these steps on the control
+computer:
+
+1. Prepare the new cluster as in [Before you start](#before-you-start), and an empty Postgres server. Use the same AWS account,
+   because the KMS keys of the node stay in it. Give the new cluster the same outbound IP address, or ask for the approval of a
+   new one.
+2. Stop the scheduler of the backups. Then run `./guardian stop`. Two running copies of one node can lose data, so do not start the
+   old node again.
+3. Run `./guardian backup`. This last backup has all the data of the stopped node.
+4. Move the files of the old node away: `mv ~/wormhole-canton ~/wormhole-canton.old`. If you set `STATE_DIR` in `guardian.conf`,
+   use that directory. `restore` refuses to start while the directory exists.
+5. Set the new cluster and the new database server in `guardian.conf`.
+6. Run `./kubernetes/aws_kms_access.sh create <EKS cluster name>`.
+7. Run `./guardian restore <backup.tar>` with the backup of step 3.
+8. Run `./kubernetes/aws_kms_access.sh lock`. Then run `./guardian status`, and start the scheduler again.
+9. If `guardiand` runs outside the cluster, make a private load balancer for the service `canton-gateway` in the new cluster. Then
+   point the DNS name from [section 2](#2-prepare-the-database-and-the-kms-access) to it. The node keeps its certificate, so
+   `guardiand` needs no new files.
 
 ## Problems
 
 | Message | Action |
 | - | - |
-| `network operators that answer: 0` | The approval of your IP address is not active yet. Wait, then run `./guardian check` again. |
-| `this release installs Splice ..., but the network runs ...` | Do not run `./guardian up`. Ask Wormhole Labs for the correct release. |
+| `network operators that answer: 0` | The network operators do not accept your IP address yet. Wait, then run `./guardian check` again. The approval of the Canton Foundation does not include this. |
+| `this release installs Splice ..., but the network runs ...` | Do not run `./guardian up`. Before the MainNet upgrade on January 18, this is expected: wait, then run `./guardian check` again. After the upgrade, ask Wormhole Labs for the correct release. |
 | `the sponsor rejected the onboarding secret` | Ask Wormhole Labs for a new secret. Run `./guardian setup` to save it. Then run `./guardian up` again. |
 | `the node is not ready` | Run `./guardian up` again. If it fails again, send the output of `./guardian logs validator` to Wormhole Labs. |
 | `the execution time of the request has passed` | Ask Wormhole Labs for a new genesis request. Sign the new one. |
