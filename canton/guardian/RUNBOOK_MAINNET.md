@@ -174,8 +174,9 @@ needs OpenSSL 3.5 or later. You can run it on another computer that has `owner.d
 
 Decide these two values first:
 
-- **The AWS region of the KMS for the node. You cannot change it later.** Do not use the region that most other guardians use. Ask
-  Wormhole Labs for the list.
+- **The AWS region of the KMS for the node. You cannot change it later.** You choose the region, and `setup` asks for it. It can be a
+  different region than the region of the cluster. If you can, use a region that few other guardians use. Then a failure of one
+  region does not stop too many guardians. The guardians can compare their regions in the guardian channel.
 - **The name of the gateway.** You need it only when `guardiand` runs outside the cluster. Choose a private DNS name, for example
   `canton.example.internal`. The certificate of the node contains this name.
 
@@ -213,8 +214,8 @@ Then prepare the database, the settings and the KMS access:
 5. Run `./guardian setup`. It asks for each setting, checks each answer and writes `guardian.conf`.
 6. If `guardiand` runs outside the cluster, set `GUARDIAND_HOST` in `guardian.conf` to the name that you chose.
 7. Run `./kubernetes/aws_kms_access.sh create <EKS cluster name>`. It makes an AWS role that only the Canton participant can use.
-   Each `aws_kms_access.sh` command changes AWS permissions. Run it with your own administrator login, for example with
-   `AWS_PROFILE=<your profile>` before the command. Do not give these rights to the role of the control computer.
+   Each `aws_kms_access.sh` command changes AWS permissions. Run it with your own administrator login. For example,
+   write `AWS_PROFILE=<your profile> AWS_REGION=<region of the cluster>` before the command. Do not give these rights to the role of the control computer.
 
 ## 3. Install the node
 
