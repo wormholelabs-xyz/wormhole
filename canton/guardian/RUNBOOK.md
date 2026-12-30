@@ -153,7 +153,7 @@ to port 5001 must fail.
 | Stop the node | `./guardian stop` |
 | Accept new Wormhole packages | `./guardian vet`, only as a part of a [package upgrade](#package-upgrade) |
 
-`status` fails when the node is not ready, so your monitoring can run it. After a restart of the server, the node starts
+`status` fails when the node is not ready, has no connection to the Canton network, or when the validator app cannot read its wallet, for example after a login problem. The health in `docker ps` does not show the last two problems. Run `status` from your monitoring. It can fail for a short time while the node starts, so send an alert only after some failures in sequence. After a restart of the server, the node starts
 again without a command. That takes about 3 minutes. Do not leave the node off for more than 30 days. After that time it cannot join again from its own data. `up` makes a backup before it changes the version. You can install
 a new version before the network changes, and some network upgrades require that. The node cannot go back to the old version. For
 that, you need the backup.

@@ -165,13 +165,15 @@ case "$*" in
   */api/scan/version*) printf '{"version": "%s"}\n' "${STUB_VERSION:-0.10.6}" ;;
   *traffic-status*) echo '{"traffic_status": {"actual": {"total_consumed": 400, "total_limit": 1000}, "target": {"total_purchased": 1000}}}' ;;
   */participant-id*) cat > /dev/null; echo '{"participantId": "guardian-1::1220ab"}' ;;
-  */connected-synchronizers*) cat > /dev/null; echo '{"connectedSynchronizers": [{"synchronizerAlias": "global", "synchronizerId": "global-domain::1220cd"}]}' ;;
+  */connected-synchronizers*) cat > /dev/null; echo "$STUB_SYNCHRONIZERS" ;;
   */validator-user*) cat > /dev/null; echo '{"party_id": "guardian-1::1220ab"}' ;;
-  */wallet/balance*) cat > /dev/null; echo '{"effective_unlocked_qty": "12.5"}' ;;
+  */wallet/balance*) cat > /dev/null; [[ "$STUB_BALANCE" != refused ]] || exit 22; echo "$STUB_BALANCE" ;;
 esac
 STUB
 chmod +x "$TEST_DIR/node-bin/"*
 export STUB_CALLS="$TEST_DIR/calls"
+export STUB_SYNCHRONIZERS='{"connectedSynchronizers": [{"synchronizerAlias": "global", "synchronizerId": "global-domain::1220cd"}]}'
+export STUB_BALANCE='{"effective_unlocked_qty": "12.5"}'
 : > "$STUB_CALLS"
 export PATH="$TEST_DIR/node-bin:$PATH"
 
@@ -213,6 +215,14 @@ touch "$TEST_DIR/before-status"
 sleep 1
 expect passes "status" "purchased traffic: 600 bytes left" "" status
 expect passes "status shows that the node buys no traffic" "traffic purchases: off" "" status
+expect passes "status of a connected node" "network: connected" "" status
+expect passes "status shows the balance" "Canton Coin balance: 12.5" "" status
+no_synchronizer='{"connectedSynchronizers": []}'
+STUB_SYNCHRONIZERS="$no_synchronizer" expect refuses "status without a network connection" "no connection to the Canton network" "" status
+STUB_SYNCHRONIZERS='{"connectedSynchronizers": [{"synchronizerAlias": "other"}]}' expect refuses "status with only another network" "no connection to the Canton network" "" status
+STUB_BALANCE=refused expect refuses "status with a refused validator login" "cannot read the wallet" "" status
+STUB_BALANCE='{}' expect refuses "status with an answer that has no balance" "cannot read the wallet" "" status
+STUB_SYNCHRONIZERS="$no_synchronizer" STUB_BALANCE=refused expect refuses "status shows the next step of a node with a problem" "Next: " "" status
 passes "status writes no file" test -z "$(find "$TEST_DIR/state" -newer "$TEST_DIR/before-status")"
 passes "no secret and no token in the arguments of curl" test -z "$(grep -F -e stub.access.token -f "$TEST_DIR/state/secrets/validator-client-secret" "$STUB_CALLS")"
 

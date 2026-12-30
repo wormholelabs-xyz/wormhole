@@ -332,6 +332,12 @@ node_is_ready() {
     curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$VALIDATOR_API_PORT/api/validator/readyz" 2> /dev/null
 }
 
+# is_connected_to_network: the readiness checks still pass when the participant loses every sequencer.
+is_connected_to_network() {
+  participant_api /v2/state/connected-synchronizers |
+    jq -e 'any(.connectedSynchronizers[]; .synchronizerAlias == "global")' > /dev/null
+}
+
 # validator_start_failure: prints the reason, if the validator app gave up since its last start. It keeps running then,
 # so Docker does not restart it.
 validator_start_failure() {
@@ -670,7 +676,7 @@ print_next_step() {
 # ---------------------------------------------------------------- operations
 
 run_status() {
-  local balance
+  local balance problem status_problems=()
   require_onboarded
   # Only reads: monitoring can run it while another command works.
   load_state
@@ -678,8 +684,16 @@ run_status() {
   node_is_ready || die "the node is not ready. If it does not become ready in 10 minutes, run ./guardian up"
   echo "node: ready"
   ADMIN_TOKEN="$(fetch_token validator)" || exit 1
+  if is_connected_to_network; then echo "network: connected"; else
+    echo "network: not connected"
+    status_problems+=("the node has no connection to the Canton network. Check the outbound connection of this server and its approved IP address. The node connects again without a command")
+  fi
   echo "party: $(validator_api /v0/validator-user | jq -r .party_id)"
-  balance="$(validator_api /v0/wallet/balance | jq -r .effective_unlocked_qty)" || balance=unknown
+  # The participant checks the login of the validator app for this request.
+  balance="$(validator_api /v0/wallet/balance | jq -er .effective_unlocked_qty)" || {
+    balance=unknown
+    status_problems+=("the validator app cannot read the wallet. If this continues for 10 minutes, run ./guardian stop, then ./guardian up")
+  }
   echo "Canton Coin balance: $balance"
   echo "purchased traffic: $(purchased_traffic || echo unknown)"
   [[ "$TRAFFIC_TOPUP_BYTES_PER_SECOND" != 0 ]] || echo "traffic purchases: off. Above the free allowance, the network refuses the transactions that the node submits. See TRAFFIC_TOPUP_BYTES_PER_SECOND."
@@ -690,6 +704,9 @@ run_status() {
     echo "The TLS certificate needs a renewal. Run ./guardian up and ./guardian verify, then restart guardiand."
   echo "last backup: $(newest_backup || echo none)"
   print_next_step
+  [[ "${#status_problems[@]}" -gt 0 ]] || return 0
+  for problem in "${status_problems[@]}"; do log "PROBLEM: $problem."; done
+  exit 1
 }
 
 # purchased_traffic: the traffic that the node bought and did not use, as the network counts it.
