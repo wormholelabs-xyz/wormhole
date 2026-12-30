@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Table test of genesis_lib.sh: check_first_genesis_parameters (the onboarding fee bounds and form, and the message
-# fee governance timestamp of a first genesis) and check_genesis_response_shape (the owner signature of a response).
+# Table test of genesis_lib.sh: check_first_genesis_parameters (the onboarding fee bounds and form, the onboarding fee
+# admin, and the message fee governance timestamp of a first genesis) and check_genesis_response_shape (the owner
+# signature of a response). Also load_parties of lib.sh.
 # Needs bash and jq.
 # Usage: canton/guardian/test/genesis_lib_test.sh
 set -uo pipefail
@@ -14,9 +15,9 @@ source "$GUARDIAN_TEST_DIR/../genesis_lib.sh"
 GG_PARTY="guardianGovernance::1220$(printf 'aa%.0s' $(seq 1 32))"
 FEE_CUSTODY_PARTY="feeCustody::1220$(printf 'aa%.0s' $(seq 1 32))"
 NTT_CUSTODY_PARTY="nttCustody::1220$(printf 'aa%.0s' $(seq 1 32))"
-ONBOARDING_FEE_ADMIN="LabsOperator::1220$(printf 'bb%.0s' $(seq 1 32))"
+ONBOARDING_FEE_ADMIN_PARTY="onboardingFeeAdmin::1220$(printf 'aa%.0s' $(seq 1 32))"
 INSTRUMENT_ADMIN="DSO::1220$(printf 'cc%.0s' $(seq 1 32))"
-readonly GG_PARTY FEE_CUSTODY_PARTY NTT_CUSTODY_PARTY ONBOARDING_FEE_ADMIN INSTRUMENT_ADMIN
+readonly GG_PARTY FEE_CUSTODY_PARTY NTT_CUSTODY_PARTY ONBOARDING_FEE_ADMIN_PARTY INSTRUMENT_ADMIN
 readonly GUARDIAN_ADDRESS="befa429d57cd18b7f8a4d91a2da9ab4af05d0fbe"
 readonly GUARDIAN_PUBLIC_KEY="04d4a4629979f0c9fa0f0bb54edf33f87c8c5a1f42c0350a30d68f7e967023e34e495a8ebf5101036d0fd66e3b0a8c7c61b65fceeaf487ab3cd1b5b7b50beb7970"
 
@@ -24,7 +25,7 @@ readonly GUARDIAN_PUBLIC_KEY="04d4a4629979f0c9fa0f0bb54edf33f87c8c5a1f42c0350a30
 # parameters, apart from the fees.
 first_genesis_parameters_with_fees() {
   jq -cnS --arg gg "$GG_PARTY" --arg fee "$FEE_CUSTODY_PARTY" --arg ntt "$NTT_CUSTODY_PARTY" \
-    --arg admin "$ONBOARDING_FEE_ADMIN" --arg instrumentAdmin "$INSTRUMENT_ADMIN" --arg contract "$GOVERNANCE_CONTRACT" \
+    --arg admin "$ONBOARDING_FEE_ADMIN_PARTY" --arg instrumentAdmin "$INSTRUMENT_ADMIN" --arg contract "$GOVERNANCE_CONTRACT" \
     --arg address "$GUARDIAN_ADDRESS" --arg publicKey "$GUARDIAN_PUBLIC_KEY" \
     --arg messageFee "$1" --arg registrationFee "$2" --arg claimFee "$3" '{
       feeCustody: $fee,
@@ -100,7 +101,7 @@ for form_case in "${ONBOARDING_FEE_FORM_CASES[@]}"; do
 done
 # The JSON API returns a None field that is not last in its record as null, so a first genesis has the timestamp null.
 # Columns: case | jq update of valid parameters | expected status | stderr fragment
-readonly MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES=(
+readonly PARAMETER_CASES=(
   "timestamp null (None)|.|0|-"
   "timestamp omitted|del(.messageFeeGovernanceTimestampSeconds)|1|the parameters have the keys"
   "timestamp 1|.messageFeeGovernanceTimestampSeconds = \"1\"|1|messageFeeGovernanceTimestampSeconds is \"1\", expected null"
@@ -111,9 +112,14 @@ readonly MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES=(
   "instrument id with a final line end|.feeInstrument.id = \"Amulet\\n\"|1|feeInstrument"
   "instrument id empty|.feeInstrument.id = \"\"|1|feeInstrument"
   "instrument id not text|.feeInstrument.id = 1|1|feeInstrument"
+  "fee admin of the operator|.onboardingFeeAdmin = \"LabsOperator::1220\" + (\"bb\" * 32)|1|onboardingFeeAdmin is LabsOperator::1220"
+  "fee admin guardianGovernance|.onboardingFeeAdmin = .guardianGovernance|1|onboardingFeeAdmin is guardianGovernance::1220"
+  "fee admin feeCustody|.onboardingFeeAdmin = .feeCustody|1|onboardingFeeAdmin is feeCustody::1220"
+  "fee admin with the name in another namespace|.onboardingFeeAdmin = \"onboardingFeeAdmin::1220\" + (\"bb\" * 32)|1|your party record has $ONBOARDING_FEE_ADMIN_PARTY"
+  "fee admin null|.onboardingFeeAdmin = null|1|onboardingFeeAdmin is null"
 )
-for timestamp_case in "${MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]}"; do
-  IFS='|' read -r case_name parameter_update expected_status stderr_fragment <<<"$timestamp_case"
+for parameter_case in "${PARAMETER_CASES[@]}"; do
+  IFS='|' read -r case_name parameter_update expected_status stderr_fragment <<<"$parameter_case"
   parameters="$(first_genesis_parameters_with_fees 0 1 1 | jq -cS "$parameter_update")"
   actual_status=0
   ( check_first_genesis_parameters "$parameters" ) > /dev/null 2> "$GENESIS_TEST_STDERR" || actual_status=$?
@@ -127,6 +133,31 @@ for timestamp_case in "${MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]}"; do
     echo "ok: $case_name"
   fi
 done
+# load_parties runs in a new shell: the party variables of this shell are readonly.
+# Columns: case | jq update of a valid party record | expected status | stderr fragment
+readonly PARTY_RECORD_CASES=(
+  "four parties|.|0|-"
+  "no onboardingFeeAdmin|del(.parties.onboardingFeeAdmin)|1|has no onboardingFeeAdmin"
+  "onboardingFeeAdmin not a party id|.parties.onboardingFeeAdmin = \"onboardingFeeAdmin\"|1|onboardingFeeAdmin is not <hint>"
+  "onboardingFeeAdmin in another namespace|.parties.onboardingFeeAdmin = \"onboardingFeeAdmin::1220\" + (\"bb\" * 32)|1|are not in one namespace"
+)
+party_record_file="$(mktemp)"
+for record_case in "${PARTY_RECORD_CASES[@]}"; do
+  IFS='|' read -r case_name record_update expected_status stderr_fragment <<<"$record_case"
+  jq -n --arg gg "$GG_PARTY" --arg fee "$FEE_CUSTODY_PARTY" --arg ntt "$NTT_CUSTODY_PARTY" --arg admin "$ONBOARDING_FEE_ADMIN_PARTY" \
+    '{synchronizerId: "global-domain::1220", parties: {guardianGovernance: $gg, feeCustody: $fee, nttCustody: $ntt, onboardingFeeAdmin: $admin}}' |
+    jq "$record_update" > "$party_record_file"
+  actual_status=0
+  PARTIES_FILE="$party_record_file" bash -c 'source "$1" && load_parties && [[ "$ONBOARDING_FEE_ADMIN_PARTY" == onboardingFeeAdmin::1220* ]]' \
+    _ "$GUARDIAN_TEST_DIR/../lib.sh" > /dev/null 2> "$GENESIS_TEST_STDERR" || actual_status=$?
+  if [[ "$actual_status" == "$expected_status" ]] && { [[ "$stderr_fragment" == "-" ]] || grep -qF -- "$stderr_fragment" "$GENESIS_TEST_STDERR"; }; then
+    echo "ok: party record $case_name"
+  else
+    echo "FAIL: party record $case_name: status $actual_status, expected $expected_status: $(head -c 300 "$GENESIS_TEST_STDERR")" >&2
+    failure_count=$((failure_count + 1))
+  fi
+done
+rm -f "$party_record_file"
 # check_genesis_response_shape: an ML-DSA-65 owner signature is exactly 3309 bytes, 6618 lowercase hex characters.
 readonly RESPONSE_HASH_HEX="$(printf '5a%.0s' $(seq 1 32))"
 readonly RESPONSE_OWNER_FINGERPRINT="1220$(printf 'dd%.0s' $(seq 1 32))"
@@ -162,5 +193,5 @@ for response_case in "${GENESIS_RESPONSE_CASES[@]}"; do
     failure_count=$((failure_count + 1))
   fi
 done
-echo "$(( ${#FEE_CASES[@]} + 2 * ${#ONBOARDING_FEE_FORM_CASES[@]} + ${#MESSAGE_FEE_GOVERNANCE_TIMESTAMP_CASES[@]} + ${#GENESIS_RESPONSE_CASES[@]} )) cases, $failure_count failed"
+echo "$(( ${#FEE_CASES[@]} + 2 * ${#ONBOARDING_FEE_FORM_CASES[@]} + ${#PARAMETER_CASES[@]} + ${#PARTY_RECORD_CASES[@]} + ${#GENESIS_RESPONSE_CASES[@]} )) cases, $failure_count failed"
 (( failure_count == 0 ))
