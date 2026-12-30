@@ -1,0 +1,30 @@
+// Table test of openSequencerChannel: the TLS name of a forwarded port and the trust certificates of a connection.
+// console_table_test.sh runs it after owner_signing_prelude.canton and after guardian/console/prelude.canton.
+// Environment: SEQUENCER_TLS_DIR: a directory with server.crt and server.key, a self-signed certificate for the name
+// sequencer.test only.
+import com.digitalasset.canton.sequencer.api.v30.{SequencerConnect, SequencerConnectServiceGrpc}
+
+val sequencerTlsDirectory = Paths.get(requiredEnvironmentVariable("SEQUENCER_TLS_DIR"))
+val sequencerCertificateFile = sequencerTlsDirectory.resolve("server.crt")
+val sequencerCertificate: Option[ByteString] = Some(ByteString.copyFrom(Files.readAllBytes(sequencerCertificateFile)))
+// The stub has no methods, so it answers UNIMPLEMENTED. That status shows that the connection reached the server.
+def startStubServer(credentials: io.grpc.ServerCredentials): io.grpc.Server = {
+  val serverBuilder: io.grpc.ServerBuilder[_] = io.grpc.Grpc.newServerBuilderForPort(0, credentials)
+  serverBuilder.build().start()
+}
+val tlsServer = startStubServer(io.grpc.TlsServerCredentials.create(sequencerCertificateFile.toFile, sequencerTlsDirectory.resolve("server.key").toFile))
+val plaintextServer = startStubServer(io.grpc.InsecureServerCredentials.create())
+def statusOfCall(server: io.grpc.Server, useTransportSecurity: Boolean, tlsName: Option[String], trustedCertificates: Option[ByteString]): Unit = {
+  val channel = openSequencerChannel("127.0.0.1", server.getPort, useTransportSecurity, tlsName, trustedCertificates)
+  try SequencerConnectServiceGrpc.blockingStub(channel).withDeadlineAfter(10L, java.util.concurrent.TimeUnit.SECONDS)
+    .getSynchronizerParameters(SequencerConnect.GetSynchronizerParametersRequest())
+  finally channel.shutdownNow()
+}
+checkTableCase("plaintext", Some("UNIMPLEMENTED"))(statusOfCall(plaintextServer, false, None, None))
+checkTableCase("TLS name of a forwarded port", Some("UNIMPLEMENTED"))(statusOfCall(tlsServer, true, Some("sequencer.test"), sequencerCertificate))
+checkTableCase("forwarded port without a TLS name", Some("UNAVAILABLE"))(statusOfCall(tlsServer, true, None, sequencerCertificate))
+checkTableCase("another TLS name", Some("UNAVAILABLE"))(statusOfCall(tlsServer, true, Some("other.test"), sequencerCertificate))
+checkTableCase("private certificate without its trust certificate", Some("UNAVAILABLE"))(statusOfCall(tlsServer, true, Some("sequencer.test"), None))
+tlsServer.shutdownNow()
+plaintextServer.shutdownNow()
+finishTable(requiredEnvironmentVariable("OWNER_KEY_SCHEME_TABLE_NAME"))

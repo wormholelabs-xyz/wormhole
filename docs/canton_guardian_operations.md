@@ -596,7 +596,7 @@ Do not set the retiring flags (Section 8) in this procedure.
 
 The coordinator announces the time of step 10 and the maximum canary time.
 The maximum canary time starts at step 5.
-It must be shorter than the pruning retention of each guardian participant.
+Guardian participants do not prune (Section 8.1), so the updates of the canary time stay readable.
 Example: a maximum canary time of 72 hours.
 
 Do these steps on your guardian:
@@ -636,8 +636,7 @@ These messages get VAAs only after step 16.
 The two-id window removes this outage (Section 10.1).
 
 Step 16 reads each update from your participant.
-Participant pruning removes old updates, and then the reobservation request fails.
-Make sure that the retention of your participant is longer than the time from step 2 to step 16.
+Your participant does not prune (Section 8.1), so each update from step 2 to step 16 stays readable.
 
 After the unvet, contracts that the old version created work under the new version.
 A LocalNet rehearsal of a non-breaking upgrade shows this for `CoreState` and `Emitter`.
@@ -1630,8 +1629,10 @@ The row of your own guardian does not count.
 A request in the first seconds after a restart can reach only the bootstrap peer.
 Then the other guardians observe the message again only at the processor resubmission, after 5 minutes.
 
-Participant pruning removes old updates. A reobservation of a pruned update fails.
-Keep updates longer than the agreed reobservation period.
+Do not prune your participant. On the Splice validator chart, do not set `participantPruningSchedule`.
+Pruning removes old updates, and a reobservation of a pruned update fails.
+If enough guardians prune a message that has no VAA, that message can never get one.
+Plan the database for the full history.
 
 The watcher keeps its stream resume cursor in memory only.
 After a `guardiand` restart, the watcher starts at the ledger end.
@@ -1927,7 +1928,7 @@ Use the one-id procedure, and do not set the retiring flags, unless all guardian
 | Rehearsals with the current `wormhole-core` version | 7.5 |
 | Mapping from the 32-byte `recipient` to a Canton party | 7.6 |
 | Procedure for a participant key or OAuth2 client secret compromise | 7.7 |
-| Reobservation period and participant pruning | 8.1 |
+| Reobservation period | 8.1 |
 | Alert values for the traffic balance and the number of `gg` hosts | 8.3 |
 | Persistent offset for the watcher | 8.4 |
 | Check of the inbound rate limits of each peer chain | 9.1 |
