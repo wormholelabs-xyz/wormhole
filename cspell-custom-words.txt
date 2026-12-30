@@ -31,6 +31,7 @@ bytecodes
 callstack
 CANTONAUTHCLIENTSECRET
 cantongrpc
+cantonnet
 ccqlistener
 CCTP
 celestia
