@@ -16,7 +16,7 @@ operator for all three nodes, and it did not have the fourth party `onboardingFe
 | Workstation | `kubectl`, `helm` 3.17 or later, `aws`, `bash` 4 or later, `curl`, `jq`, `openssl`, `unzip` |
 | Owner key | A new ML-DSA-65 key. See [section 1](#1-make-your-owner-key). Do not use your guardian key. |
 
-Send the outbound IP address of the cluster to Wormhole (Adam) now. The approval and onboarding can take up to 3 weeks.
+Send the outbound IP address of the cluster to Wormhole (Adam) now. The approval and onboarding can take up to 2 weeks.
 Do not ask for your onboarding secret yet. Wormhole will reach out when this is due.
 
 ## Schedule
