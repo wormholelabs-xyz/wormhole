@@ -99,7 +99,6 @@ check_settings() {
   [[ -f "$release" ]] || die "this version of ./guardian does not support Splice $SPLICE_VERSION"
   # shellcheck disable=SC1090
   source "$release"
-  check_owner_public_key
   check_guardian_address
   [[ "$TRAFFIC_TOPUP_BYTES_PER_SECOND" =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "TRAFFIC_TOPUP_BYTES_PER_SECOND is not a whole number: '$TRAFFIC_TOPUP_BYTES_PER_SECOND'"
   is_private_ip "$GUARDIAND_LISTEN_IP" || die "GUARDIAND_LISTEN_IP is not a private IP address: '$GUARDIAND_LISTEN_IP'"
@@ -218,14 +217,25 @@ write_realm() {
   mv "$STATE_DIR/realm.new" "$STATE_DIR/keycloak/canton-realm.json"
 }
 
+# certificate_is_current <file>: long enough valid, for the address of the gateway, and not a CA certificate.
+# guardiand trusts this certificate for each host, so the holder of its key must not be able to sign other certificates.
+certificate_is_current() {
+  openssl x509 -in "$1" -noout -checkend "$CERTIFICATE_RENEW_SECONDS" > /dev/null 2>&1 &&
+    openssl x509 -in "$1" -noout -checkip "$GUARDIAND_LISTEN_IP" | grep -q 'does match' &&
+    openssl x509 -in "$1" -noout -text | grep -q 'CA:FALSE'
+}
+
+# certificate_config <common name> <subject alternative names>: the default settings of OpenSSL make a CA certificate.
+certificate_config() {
+  printf '%s\n' '[req]' 'prompt = no' 'distinguished_name = subject' 'x509_extensions = extensions' '[subject]' "CN = $1" \
+    '[extensions]' 'basicConstraints = critical,CA:FALSE' "subjectAltName = $2"
+}
+
 write_certificate() {
   local certificate="$STATE_DIR/tls/tls.crt"
-  if openssl x509 -in "$certificate" -noout -checkend "$CERTIFICATE_RENEW_SECONDS" > /dev/null 2>&1 &&
-    openssl x509 -in "$certificate" -noout -checkip "$GUARDIAND_LISTEN_IP" | grep -q 'does match'; then
-    return 0
-  fi
-  openssl req -x509 -newkey rsa:2048 -nodes -days "$CERTIFICATE_DAYS" -subj "/CN=$PROJECT" \
-    -addext "subjectAltName=IP:$GUARDIAND_LISTEN_IP,IP:127.0.0.1,DNS:localhost" \
+  ! certificate_is_current "$certificate" || return 0
+  openssl req -x509 -newkey rsa:2048 -nodes -days "$CERTIFICATE_DAYS" \
+    -config <(certificate_config "$PROJECT" "IP:$GUARDIAND_LISTEN_IP,IP:127.0.0.1,DNS:localhost") \
     -keyout "$STATE_DIR/tls.key.new" -out "$STATE_DIR/tls.crt.new" 2> /dev/null
   mv "$STATE_DIR/tls.key.new" "$STATE_DIR/tls/tls.key"
   mv "$STATE_DIR/tls.crt.new" "$certificate"
@@ -308,8 +318,10 @@ read_network_version() { curl -fsS -m 10 "$SCAN_URL_FROM_HOST/api/scan/version" 
 # version_is_older <version> <than>
 version_is_older() { [[ "$1" != "$2" && "$(printf '%s\n' "$1" "$2" | sort -V | head -n 1)" == "$1" ]]; }
 
-# network_version_problem <version of the network>: prints why a new node cannot join, or nothing.
+# network_version_problem <version of the network>: prints why this release does not fit the network, or nothing.
 network_version_problem() {
+  # An installed node can upgrade before the network does. Some network upgrades require that.
+  if is_onboarded && version_is_older "${1%.*}" "${SPLICE_VERSION%.*}"; then return 0; fi
   # A new node starts on the minor version of the network. The date of a network upgrade can move after a release.
   if [[ "${1%.*}" != "${SPLICE_VERSION%.*}" ]]; then
     echo "this release installs Splice $SPLICE_VERSION, but the network runs $1. Ask Wormhole Labs for the correct release."
@@ -676,8 +688,9 @@ run_status() {
   [[ "$TRAFFIC_TOPUP_BYTES_PER_SECOND" != 0 ]] || echo "traffic purchases: off. Above the free allowance, the network refuses the transactions that the node submits. See TRAFFIC_TOPUP_BYTES_PER_SECOND."
   echo "disk of the databases: $(disk_use "$(docker_directory)" || echo unknown)"
   echo "disk of STATE_DIR: $(disk_use "$STATE_DIR")"
-  openssl x509 -in "$STATE_DIR/tls/tls.crt" -noout -checkend "$CERTIFICATE_RENEW_SECONDS" > /dev/null ||
-    echo "The TLS certificate expires soon. Run ./guardian up and ./guardian verify, then restart guardiand."
+  echo "disk of BACKUP_DIR: $(disk_use "$BACKUP_DIR" || echo unknown)"
+  certificate_is_current "$STATE_DIR/tls/tls.crt" ||
+    echo "The TLS certificate needs a renewal. Run ./guardian up and ./guardian verify, then restart guardiand."
   echo "last backup: $(newest_backup || echo none)"
   print_next_step
 }
@@ -696,20 +709,36 @@ docker_directory() { docker info --format '{{.DockerRootDir}}'; }
 disk_use() { df -Ph "$1" 2> /dev/null | awk 'NR == 2 {print $4 " free, " $5 " used"; found = 1} END {exit !found}'; }
 free_gb() { df -Pk "$1" 2> /dev/null | awk 'NR == 2 {print int($4 / 1000000); found = 1} END {exit !found}'; }
 
+# list_backups: the backups of this node, the oldest first. The name of another node can start with the name of this one.
+list_backups() {
+  local digit='[0-9]'
+  local date_digits="$digit$digit$digit$digit$digit$digit$digit$digit" time_digits="$digit$digit$digit$digit$digit$digit"
+  find "$BACKUP_DIR" -maxdepth 1 -name "$PROJECT-${date_digits}T${time_digits}Z.tar" 2> /dev/null | sort
+}
+
 newest_backup() {
   local newest
-  newest="$(find "$BACKUP_DIR" -maxdepth 1 -name "$PROJECT-*.tar" 2> /dev/null | sort | tail -n 1)"
+  newest="$(list_backups | tail -n 1)"
   [[ -n "$newest" ]] && echo "$newest"
 }
 
+# check_backup_disk_space <expected size of the backup in KB>: the dumps and the archive exist at the same time.
+check_backup_disk_space() {
+  local needed_kb=$(($1 * 2)) free_kb
+  free_kb="$(df -Pk "$BACKUP_DIR" | awk 'NR == 2 {print $4}')"
+  ((free_kb >= needed_kb)) ||
+    die "BACKUP_DIR has $((free_kb / 1024)) MB of free space, and the backup needs $((needed_kb / 1024)) MB. Move old backups to other storage, or use a larger disk."
+}
+
 run_backup() {
-  local name partial
+  local name partial previous
   require_onboarded
   load_state
   name="$PROJECT-$(date -u +%Y%m%dT%H%M%SZ)"
   mkdir -p "$BACKUP_DIR"
   # What an interrupted backup left.
   find "$BACKUP_DIR" -maxdepth 1 -type d -name 'partial.*' -exec rm -rf {} +
+  if previous="$(newest_backup)"; then check_backup_disk_space "$(($(wc -c < "$previous") / 1024 + 1))"; fi
   partial="$(mktemp -d "$BACKUP_DIR/partial.XXXXXX")"
   # shellcheck disable=SC2064 # expand now
   trap "rm -rf '$partial'" EXIT
@@ -721,7 +750,7 @@ run_backup() {
   tar cf "$partial/backup.tar" -C "$partial" created-at validator.dump participant.dump state.tar
   mv "$partial/backup.tar" "$BACKUP_DIR/$name.tar"
   rm -rf "$partial"
-  find "$BACKUP_DIR" -maxdepth 1 -name "$PROJECT-*.tar" | sort -r | tail -n "+$((BACKUPS_TO_KEEP + 1))" | while read -r old; do rm -f "$old"; done
+  list_backups | sort -r | tail -n "+$((BACKUPS_TO_KEEP + 1))" | while read -r old; do rm -f "$old"; done
   log "Wrote $BACKUP_DIR/$name.tar. It holds private keys. Copy it to encrypted storage on another machine."
 }
 
@@ -864,6 +893,9 @@ done
 if [[ "$command_name" == setup ]]; then run_setup; exit; fi
 load_settings
 check_settings
+case "$command_name" in
+  settings | check | up | sign | verify | vet) check_owner_public_key ;;
+esac
 case "$command_name" in
   up | sign | verify | backup | status | vet)
     [[ ! -f "$STATE_DIR/restore-incomplete" ]] || die "the restore did not finish. Run ./guardian restore <backup.tar> again."
