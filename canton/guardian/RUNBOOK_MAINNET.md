@@ -33,7 +33,7 @@ without it. See the next section.
 ## Apply to the Canton Foundation
 
 The Canton Foundation must approve each organization that runs its own node on MainNet. Each guardian sends its own application.
-**Send it by Monday, January 4, 2027.**
+**Send it by Friday, January 8, 2027.**
 
 If your organization already runs a Canton validator, you still apply, because this node is a second one. Write in the application
 that it is a dedicated node for the Wormhole integration. It gets its own allocation and its own onboarding secret.
@@ -76,19 +76,20 @@ its root key later. The node also needs its own database, backups and upgrades. 
 | Contact at the Super Validator that sponsors you | `Canton Foundation, operations@canton.foundation` |
 | How you heard about the Foundation, and how you plan to contribute | The text that you agreed with Wormhole |
 
-**How long it takes.** This is the usual process for an application that the Foundation has by January 4:
+**How long it takes.** This is the usual process for an application that the Foundation has by January 8:
 
 | Step | Usual time | Date |
 | - | - | - |
-| The committee of the Foundation gets the application | Each Wednesday | January 6 |
-| The committee can raise a concern | One week | Until January 13 |
-| The network operators accept your IP address | Up to 7 days | Until January 20 |
-| MainNet allocation | Each Monday | January 18 or 25 |
-| Onboarding secret | Up to 48 hours after the allocation | January 20 or 27 |
+| The committee of the Foundation gets the application | Each Wednesday | January 13 |
+| The committee can raise a concern | One week | Until January 20 |
+| The network operators accept your IP address | Up to 7 days | Until January 27 |
+| MainNet allocation | Each Monday | January 25 or February 1 |
+| Onboarding secret | Up to 48 hours after the allocation | January 27 or February 3 |
 
-The Foundation does not guarantee these dates. An application that misses January 6 waits one more week. Then the secret can come as
-late as February 3. That is too late, because the party setup starts on January 28 and needs every guardian. If you cannot apply by
-January 4, tell Wormhole (Adam) immediately.
+The Foundation does not guarantee these dates. The party setup needs every guardian, so one late guardian stops all. An allocation on
+February 1 can be too late, because the secret can then come on February 3, the last day for genesis. **Apply earlier than January 8
+if you can.** The Foundation reviews an application that it has by January 6 one week earlier. If you cannot apply by January 8, tell
+Wormhole (Adam) immediately.
 
 The Foundation describes the process in its [onboarding guide](https://guide.canton.foundation/#step-7) and in the
 [Canton documentation](https://docs.canton.network/global-synchronizer/deployment/onboarding-process).
@@ -99,12 +100,12 @@ The Foundation describes the process in its [onboarding guide](https://guide.can
 
 | Date | Step |
 | - | - |
-| **By January 4, 2027** | [Apply to the Canton Foundation](#apply-to-the-canton-foundation) |
+| **By January 8, 2027** | [Apply to the Canton Foundation](#apply-to-the-canton-foundation) |
 | *By January 12* | Reserve your outbound IP address |
-| On the day of the approval, about January 13 | Send your outbound IP address with the allowlisting form |
+| On the day of the approval, about January 20 | Send your outbound IP address with the allowlisting form |
 | *By January 15* | Make your owner key. Prepare the cluster and the database. |
-| *January 20 to 27* | Install the node when you get the onboarding secret. Set up backups. |
-| *January 28 to February 2* | Party setup, then genesis |
+| *January 27 to February 1* | Install the node when you get the onboarding secret. Set up backups. |
+| *February 2 to 3* | Party setup, then genesis |
 | **February 3** | Last day for genesis |
 
 ## 1. Make your owner key
