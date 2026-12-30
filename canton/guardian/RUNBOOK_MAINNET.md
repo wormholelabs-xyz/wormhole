@@ -13,6 +13,7 @@ operator for all three nodes, and it did not have the fourth party `onboardingFe
 | Kubernetes | An EKS cluster with a version in EKS standard support, preferably 1.36, with one free node of 4 CPUs and 32 GB of memory |
 | Cluster add-ons | The [EKS Pod Identity Agent](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html), and the [Amazon EBS CSI driver](https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html) with its IAM role. EKS Auto Mode includes both. |
 | Network policies | Turn them on, because EKS does not enforce them by default. See the instructions for the [VPC CNI add-on](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html) or for [EKS Auto Mode](https://docs.aws.amazon.com/eks/latest/userguide/auto-net-pol.html). |
+| Storage class | A class of the type `gp3`. A new EKS cluster has only the old class `gp2`. See [section 2](#2-prepare-the-database-and-the-kms-access). |
 | Database | Postgres 15 or later with 2 CPUs, 8 GB of memory and 200 GB of storage. Turn on automatic storage growth. |
 | Network | One static outbound IP address for the cluster, and outbound access to port 443. Open no inbound port to the internet. |
 | Path to `guardiand` | When `guardiand` runs outside the cluster: a private network path from it to the cluster, and a private load balancer |
@@ -151,6 +152,28 @@ Decide these two values first:
   Wormhole Labs for the list.
 - **The name of the gateway.** You need it only when `guardiand` runs outside the cluster. Choose a private DNS name, for example
   `canton.example.internal`. The certificate of the node contains this name.
+
+First, prepare `kubectl` and the storage class on the control computer:
+
+1. Run `aws eks update-kubeconfig --region <region> --name <EKS cluster name>`.
+2. Run `aws eks list-addons --cluster-name <EKS cluster name>`. Without EKS Auto Mode, the list must contain
+   `eks-pod-identity-agent`, `aws-ebs-csi-driver` and `vpc-cni`.
+3. Run `kubectl get storageclass`. If no class uses `ebs.csi.aws.com` or `ebs.csi.eks.amazonaws.com`, write this text to
+   `gp3.yaml`. With EKS Auto Mode, use `ebs.csi.eks.amazonaws.com` as the provisioner.
+
+   ```
+   apiVersion: storage.k8s.io/v1
+   kind: StorageClass
+   metadata: {name: gp3}
+   provisioner: ebs.csi.aws.com
+   parameters: {type: gp3, encrypted: "true"}
+   volumeBindingMode: WaitForFirstConsumer
+   allowVolumeExpansion: true
+   ```
+
+4. Run `kubectl apply -f gp3.yaml`. The name of the class is `gp3`. `setup` asks for it.
+
+Then prepare the database, the settings and the KMS access:
 
 1. Make a Postgres server with the user `cnadmin` and the database `cantonnet`. Use it only for this node.
 2. Allow connections to it only from the cluster.
@@ -337,6 +360,7 @@ computer:
 
 | Message | Action |
 | - | - |
+| `the cluster has no storage class` | Make the class, or correct `STORAGE_CLASS` in `guardian.conf`. See [section 2](#2-prepare-the-database-and-the-kms-access). |
 | `network operators that answer: 0` | The network operators do not accept your IP address yet. Wait, then run `./guardian check` again. The approval of the Canton Foundation does not include this. |
 | `this release installs Splice ..., but the network runs ...` | Do not run `./guardian up`. Before the MainNet upgrade on January 18, this is expected: wait, then run `./guardian check` again. After the upgrade, ask Wormhole Labs for the correct release. |
 | `the sponsor rejected the onboarding secret` | Ask Wormhole Labs for a new secret. Run `./guardian setup` to save it. Then run `./guardian up` again. |
