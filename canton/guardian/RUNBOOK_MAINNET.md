@@ -15,7 +15,7 @@ operator for all three nodes, and it did not have the fourth party `onboardingFe
 | Network policies | Turn them on, because EKS does not enforce them by default. See the instructions for the [VPC CNI add-on](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html) or for [EKS Auto Mode](https://docs.aws.amazon.com/eks/latest/userguide/auto-net-pol.html). |
 | Storage class | A class of the type `gp3`. A new EKS cluster has only the old class `gp2`. See [section 2](#2-prepare-the-database-and-the-kms-access). |
 | Database | Postgres 15 or later with 2 CPUs, 8 GB of memory and 200 GB of storage. Turn on automatic storage growth. |
-| Network | One static outbound IP address for the cluster, and outbound access to port 443. Open no inbound port to the internet. You can [reserve the address](#apply-to-the-canton-foundation) before the cluster exists. |
+| Network | One static public IPv4 address for all outbound connections of the cluster, and outbound access to port 443. Open no inbound port to the internet. You can [reserve the address](#apply-to-the-canton-foundation) before the cluster exists. |
 | Path to `guardiand` | When `guardiand` runs outside the cluster: a private network path from it to the cluster, and a private load balancer |
 | Control computer | One Linux computer that is always on, in the AWS region of the cluster, with 300 GB of disk. It has `kubectl`, `helm` 3.17 or later, `aws`, `bash` 4 or later, `curl`, `jq`, `openssl`, `shasum`, `unzip` |
 | Login of the control computer | An AWS role that is attached to the computer, with access to the cluster. The backups run day and night, and a personal login expires. See [section 2](#2-prepare-the-database-and-the-kms-access). |
@@ -44,7 +44,7 @@ its root key later. The node also needs its own database, backups and upgrades. 
 1. Tell Wormhole (Adam) that you apply, and agree on your answers. Wormhole sends the Foundation one list of all guardians.
 2. Fill in the [Validator Request form](https://canton.foundation/apply-to-set-up-a-validator-node/) of the Canton Foundation.
    See the table below.
-3. Reserve the outbound IP address by January 12. You do not need the cluster for this:
+3. Reserve the outbound IPv4 address by January 12. You do not need the cluster for this:
    - Run `aws ec2 allocate-address --region <region of the cluster>`. Later, use this address for the NAT gateway of the cluster. All
      connections from the cluster to the internet must leave through it.
    - Use the address only for this node. Do not use the address of another Canton node, also not of a validator that you already run
@@ -55,6 +55,9 @@ its root key later. The node also needs its own database, backups and upgrades. 
 4. Wait for the approval. The Foundation sends it to the email address in your application.
 5. On the day of the approval, send the outbound IP address with the allowlisting form of the Foundation. Wormhole (Adam) gives
    you the link. Tell Adam when you did this.
+   In the form, use the same company name as in your application, and fill in only the field for the MainNet address. The normal
+   rule is one address for each company on a network. If you already run a MainNet validator, write in the last field that this is a
+   second, dedicated node for the Wormhole integration.
 6. Wait for your MainNet allocation. Do not request one yourself. The Foundation looks at the allocations of all guardians together.
 7. Tell Wormhole (Adam) when you have the allocation. The Foundation makes your onboarding secret only after that. Do not ask for
    the secret yourself, because it expires after 48 hours. [Section 3](#3-install-the-node) tells you when you need it.
@@ -70,7 +73,7 @@ its root key later. The node also needs its own database, backups and upgrades. 
 | Other emails for the Slack channel | The persons who operate the node |
 | Short description of the institution | One or two sentences about your organization |
 | Why you qualify, and why you do not use an existing operator | Your experience with validators and guardian nodes. A guardian must control its own node and keys. Write that the node is for the Wormhole integration of CIP-0065. |
-| Contact at the Super Validator that sponsors you | `Canton Foundation`. Ask Wormhole (Adam) for the name and email address to write here |
+| Contact at the Super Validator that sponsors you | `Canton Foundation, operations@canton.foundation` |
 | How you heard about the Foundation, and how you plan to contribute | The text that you agreed with Wormhole |
 
 **How long it takes.** This is the usual process for an application that the Foundation has by January 4:
