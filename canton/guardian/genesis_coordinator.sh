@@ -6,7 +6,7 @@
 #   offer <parameters.json>      The operator party creates one WormholeGenesisOffer with the agreed parameters.
 #                                A rerun finds the active offer and creates no second one.
 #   rights                       Give the Ledger API user of the admin token the rights that prepare and execute need:
-#                                CanReadAs and CanExecuteAs for the three parties. These rights do not let the user
+#                                CanReadAs and CanExecuteAs for the three genesis parties. These rights do not let the user
 #                                act for a party: each party is external and needs its owner signatures.
 #   prepare <parameters.json> <minutes>
 #                                Prepare AcceptGenesis on the offer for guardianGovernance, feeCustody and nttCustody,
@@ -69,7 +69,7 @@ case "$step" in
       --arg gg "$GG_PARTY" --arg fee "$FEE_CUSTODY_PARTY" --arg ntt "$NTT_CUSTODY_PARTY" '{userId: $user, identityProviderId: "",
         rights: [$gg, $fee, $ntt | {kind: {CanReadAs: {value: {party: .}}}}, {kind: {CanExecuteAs: {value: {party: .}}}}]}')" > /dev/null ||
       die "cannot grant the rights to $user_id"
-    log "the user $user_id has CanReadAs and CanExecuteAs for the three parties"
+    log "the user $user_id has CanReadAs and CanExecuteAs for guardianGovernance, feeCustody and nttCustody"
     ;;
   offer)
     [[ $# -eq 1 ]] || die "$USAGE"
@@ -159,7 +159,7 @@ case "$step" in
     if (( wait_seconds > 0 )); then
       sleep "$wait_seconds"
     fi
-    # The three parties have the same owner keys, so each owner signature counts for each party.
+    # The three genesis parties have the same owner keys, so each owner signature counts for each party.
     executed="$(api admin POST /v2/interactive-submission/executeAndWaitForTransaction "$(jq -n \
       --slurpfile request "$request_file" --arg hashingSchemeVersion "$(jq -r .hashingSchemeVersion "$request_file")" \
       --arg submissionId "$(jq -r .commandId "$request_file")-execute" --arg user "$user_id" --slurpfile signatures "$signatures_file" \

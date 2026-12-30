@@ -38,6 +38,9 @@ For general guardian operation, refer to [`operations.md`](operations.md).
 Two guardian parties exist from genesis: `guardianGovernance` (`gg`) and `feeCustody`.
 Each guardian participant hosts the two parties. `feeCustody` is in the `gg` namespace.
 The NTT custody deployment adds the party `nttCustody` in the `gg` namespace (Section 10.1).
+The party setup of the guardians also makes the party `onboardingFeeAdmin` in the `gg` namespace.
+It controls only `SetRegistrationFee` and `SetClaimFee`. It holds no funds and signs no contract.
+The rules of this section for a custody party also apply to `onboardingFeeAdmin`.
 Each custody party copies the hosts, the confirmation threshold and the owner keys of `gg` (Section 7.4).
 This rule applies at all times, also after a hosting change or a key change (Section 10.1, "Hosting of `feeCustody`").
 `feeCustody` signs `CoreState`. Thus its hosts confirm each `PublishMessage`, each VAA check and each governance transaction.
@@ -45,9 +48,9 @@ With the hosts and the threshold of `gg`, `feeCustody` adds no liveness dependen
 The last step of each hosting procedure and each key procedure is the custody hosting comparison:
 
 1. Run [`gg_show_topology.sh`](../canton/localnet/gg_show_topology.sh) or its production equivalent.
-2. Find the rows of `gg`, `feeCustody` and `nttCustody`.
-3. Make sure that the three rows show the same hosts and host permissions.
-4. Make sure that the three rows show the same confirmation threshold and signing keys.
+2. Find the rows of `gg`, `feeCustody`, `nttCustody` and `onboardingFeeAdmin`.
+3. Make sure that the four rows show the same hosts and host permissions.
+4. Make sure that the four rows show the same confirmation threshold and signing keys.
 
 | Property | Value |
 | - | - |
@@ -91,10 +94,11 @@ Rules for these residuals:
 The operator is not a guardian party. Wormhole Labs operates it.
 The operator does the deployment work: it uploads the DARs, allocates its party and offers genesis (Section 7.2).
 After genesis, the operator is a signatory of no contract and an observer of no contract.
-The operator is the onboarding fee admin of `EmitterRegistry` and `ReplayRootRegistry`.
-This is a plain field, not a signatory. It controls only `SetRegistrationFee` and `SetClaimFee`.
-If the operator participant is offline or its key is lost, only these two fee changes stop.
-Publish, observation, verification, replay protection, registration, claims, governance and NTT continue.
+The guardian party `onboardingFeeAdmin` is the onboarding fee admin of `EmitterRegistry` and `ReplayRootRegistry`.
+This is a plain field, not a signatory. A fee change needs the owner key threshold of the guardians.
+On LocalNet, the operator is the onboarding fee admin.
+If the operator participant is offline or its key is lost,
+publish, observation, verification, replay protection, registration, claims, governance and NTT continue.
 
 `gg` owns the transceiver `Emitter` of each NTT deployment.
 This includes a lock/unlock deployment that its admin registered alone.
@@ -278,7 +282,7 @@ LocalNet rehearsal: `CUSTODY_PARTY_NAME=feeCustody` [`custody_host.sh`](../canto
 
 ### 4.3 Add a host after genesis
 
-A new guardian participant must host `gg`, `feeCustody` and `nttCustody` after these parties have contracts.
+A new guardian participant must host `gg`, `feeCustody`, `nttCustody` and `onboardingFeeAdmin` after these parties have contracts.
 Thus the new host needs Canton offline party replication.
 For the steps, refer to the Canton party management documentation at
 <https://docs.canton.network/global-synchronizer/production-operations/party-management.md>.
@@ -300,7 +304,7 @@ The replication has 13 steps in a fixed order. In summary:
 11. Poll `clear_party_onboarding_flag` until it returns `FlagNotSet`.
 12. Do the custody hosting comparison (Section 2).
 
-Do these steps for `gg`, `feeCustody` and `nttCustody` together.
+Do these steps for `gg`, `feeCustody`, `nttCustody` and `onboardingFeeAdmin` together.
 
 The export contains the ACS at the offset where the new hosting becomes active.
 Each honest existing host exports the same contract set for one new host.
@@ -354,7 +358,7 @@ Rules for each new host:
 5. If an ACS commitment mismatch stays for one full interval after the onboarding flag is clear, remove the new host.
    The new host agrees with its source host and disagrees with the other hosts. Report the source guardian.
 
-Do each change of rules 3 to 5 for `gg`, `feeCustody` and `nttCustody` together.
+Do each change of rules 3 to 5 for `gg`, `feeCustody`, `nttCustody` and `onboardingFeeAdmin` together.
 After each change, do the custody hosting comparison (Section 2).
 
 WARNING: If your participant logs "Mediator approved a request that has been locally rejected",
@@ -885,7 +889,7 @@ Check the offer:
 3. Make sure that `genesisGuardianSet` has the agreed guardian set index, the agreed guardian addresses and the public key of each guardian.
 4. Make sure that `governanceChainId` is 1 and `governanceContract` is the agreed governance contract.
 5. Make sure that `feeCustody` is the `feeCustody` party and `nttCustody` is the `nttCustody` party.
-6. Make sure that `onboardingFeeAdmin` is the agreed admin.
+6. Make sure that `onboardingFeeAdmin` is the `onboardingFeeAdmin` party of the party setup.
 7. Make sure that `feeInstrument` is the agreed instrument. Its admin is not `gg` and not `feeCustody`.
 8. Make sure that `initialMessageFee` is 0 (Section 7.8).
    Make sure that `registrationFee` and `replayRootClaimFee` are the agreed values, each from 1 to 10000000000000000.
@@ -903,7 +907,7 @@ Check the prepared transaction:
 2. Make sure that `agreedParameters` is equal to your agreed parameter file. Do not copy the parameters from the offer.
 3. Make sure that each template package ID is an agreed package ID.
 4. Make sure that the prepared transaction has exactly three signer sets: `gg`, `feeCustody` and `nttCustody`.
-5. Sign the prepared hash for each of the three parties (Section 7.1).
+5. Sign the prepared hash for each of these three parties (Section 7.1).
 
 `AcceptGenesis` compares `agreedParameters` with the offer again. The template preconditions also reject bad values.
 These checks do not replace your checks.
@@ -1033,6 +1037,7 @@ The owner keys are the namespace owners and the signing keys of each party in th
 Thus the rotation changes the decentralized namespace and the `PartyToParticipant` mapping of each party.
 The namespace has `gg` and `feeCustody`. Thus the rotation has three topology changes.
 If the namespace also has the `nttCustody` party of an NTT custody deployment, the rotation has four topology changes.
+The party `onboardingFeeAdmin` adds one more topology change.
 
 The rotation has three phases:
 
@@ -1062,6 +1067,7 @@ Procedure:
 3. Get the list of the parties in the namespace from the coordinator.
    Make sure that the list has `feeCustody`.
    Make sure that the list has `nttCustody` if an NTT custody deployment exists.
+   Make sure that the list has `onboardingFeeAdmin`.
 4. Before the signature, decode each topology change of the rotation.
    Read the current mappings and serials from the participant that you operate, or from all hosts.
    Do not use the values of the coordinator participant alone.
@@ -1245,10 +1251,10 @@ Replace the admin with the emergency ceremony (Section 7.9).
 **Guardian removal:**
 
 1. Remove the owner key of the guardian with an owner key rotation (Section 7.4).
-2. Remove the `gg`, `feeCustody` and `nttCustody` hosting from the participant of the guardian.
+2. Remove the `gg`, `feeCustody`, `nttCustody` and `onboardingFeeAdmin` hosting from the participant of the guardian.
    That participant can remove its own hosting. Other changes to the hosting need the `gg` threshold.
-3. Make sure that the confirmation threshold of each of the three parties is a majority of the hosts that stay.
-   If a change is necessary, change the threshold of the three parties together.
+3. Make sure that the confirmation threshold of each of the four parties is a majority of the hosts that stay.
+   If a change is necessary, change the threshold of the four parties together.
 4. Remove the Ledger API user of the watcher of the guardian.
 5. Do the custody hosting comparison (Section 2).
 
@@ -1886,7 +1892,7 @@ A transfer with a receiver preapproval gives no custody authority at charge time
 Thus the hosts of `feeCustody` confirm each `PublishMessage`, each VAA check and each governance transaction.
 Each custody party always has the hosts, the confirmation threshold and the owner keys of `gg` (Section 2).
 Then `feeCustody` adds no liveness dependency to the `gg` hosts.
-A hosting procedure or a key procedure changes the three parties together (Sections 4.3, 4.4, 7.4 and 7.7).
+A hosting procedure or a key procedure changes the four parties together (Sections 4.3, 4.4, 7.4 and 7.7).
 The last step of each procedure is the custody hosting comparison with `gg_show_topology.sh`.
 
 **The two-id window for a core package upgrade.**

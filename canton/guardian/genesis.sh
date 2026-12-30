@@ -153,7 +153,7 @@ run_review() {
     | ($prepared.transaction.roots // []) as $roots
     | ($nodes[$roots[0] // ""] // {key: "none", value: {}}) as $root
     | [$nodes[] | select(.key == "create") | .value] as $creates
-    | expect(($prepared.metadata.submitterInfo.actAs | sort) == $parties; "the transaction acts as \($prepared.metadata.submitterInfo.actAs | join(",")), expected exactly the three parties"),
+    | expect(($prepared.metadata.submitterInfo.actAs | sort) == $parties; "the transaction acts as \($prepared.metadata.submitterInfo.actAs | join(",")), expected exactly guardianGovernance, feeCustody and nttCustody"),
       expect(($prepared.metadata.synchronizerId | logical_synchronizer) == $synchronizer; "the transaction is for the synchronizer \($prepared.metadata.synchronizerId)"),
       expect(($roots | length) == 1; "the transaction has \($roots | length) root actions, expected 1"),
       expect($root.key == "exercise"; "the root action is \($root.key), expected an exercise"),

@@ -8,8 +8,8 @@ readonly GUARDIAN_CONSOLE_DIR="$GUARDIAN_SCRIPT_DIR/console"
 readonly CURL_CONNECT_TIMEOUT_SECONDS=10
 # The signer time limit of prelude.canton (ownerSignerMaxSecondsLimit).
 readonly OWNER_SIGNER_MAX_SECONDS_LIMIT=3600
-# The longest console step is `party_setup.sh sign` with the slowest signer: five hashes, and 600 s for the console.
-readonly CONSOLE_MAX_TIMEOUT_SECONDS=$(( OWNER_SIGNER_MAX_SECONDS_LIMIT * 5 + 600 ))
+# The longest console step is `party_setup.sh sign` with the slowest signer: six hashes, and 600 s for the console.
+readonly CONSOLE_MAX_TIMEOUT_SECONDS=$(( OWNER_SIGNER_MAX_SECONDS_LIMIT * 6 + 600 ))
 
 # The variables that the console scripts read. A console in a container gets these and no others.
 readonly CONSOLE_ENVIRONMENT=(SYNCHRONIZER_ALIAS GUARDIAN_RUN_MARKER GUARDIAN_NAME PARTY_SETUP_STEP PREPARED_STEP
@@ -188,11 +188,14 @@ load_parties() {
   GG_PARTY="$(jq -er '.parties.guardianGovernance' "$PARTIES_FILE")"
   FEE_CUSTODY_PARTY="$(jq -er '.parties.feeCustody' "$PARTIES_FILE")"
   NTT_CUSTODY_PARTY="$(jq -er '.parties.nttCustody' "$PARTIES_FILE")"
+  ONBOARDING_FEE_ADMIN_PARTY="$(jq -er '.parties.onboardingFeeAdmin' "$PARTIES_FILE")" || die "$PARTIES_FILE has no onboardingFeeAdmin"
   check_party_id guardianGovernance "$GG_PARTY"
   check_party_id feeCustody "$FEE_CUSTODY_PARTY"
   check_party_id nttCustody "$NTT_CUSTODY_PARTY"
-  [[ "${FEE_CUSTODY_PARTY#*::}" == "${GG_PARTY#*::}" && "${NTT_CUSTODY_PARTY#*::}" == "${GG_PARTY#*::}" ]] ||
-    die "the three parties of $PARTIES_FILE are not in one namespace"
+  check_party_id onboardingFeeAdmin "$ONBOARDING_FEE_ADMIN_PARTY"
+  [[ "${FEE_CUSTODY_PARTY#*::}" == "${GG_PARTY#*::}" && "${NTT_CUSTODY_PARTY#*::}" == "${GG_PARTY#*::}" &&
+    "${ONBOARDING_FEE_ADMIN_PARTY#*::}" == "${GG_PARTY#*::}" ]] ||
+    die "the four parties of $PARTIES_FILE are not in one namespace"
   # The party record has the logical synchronizer id, which stays the same through a synchronizer upgrade. The JSON
   # Ledger API takes it.
   LOGICAL_SYNCHRONIZER_ID="$(jq -er '.synchronizerId' "$PARTIES_FILE")"

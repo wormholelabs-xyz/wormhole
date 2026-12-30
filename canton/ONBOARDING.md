@@ -25,8 +25,9 @@ Your participant also hosts the guardian parties, which every guardian hosts:
 | `guardianGovernance` | Signs every bridge contract. `guardiand` reads the ledger as this party. |
 | `feeCustody` | Receives the message fees. It co-signs the core bridge state, so its hosts confirm every publish. |
 | `nttCustody` | Co-signs every NTT deployment, and owns the locked reserves of the deployments the guardians administer. |
+| `onboardingFeeAdmin` | Sets the two onboarding fees: the emitter registration fee and the replay root claim fee. It holds no funds and does not sign genesis. |
 
-The three parties are in one key namespace and always have the same hosts, the same confirmation threshold and the same owner keys.
+The four parties are in one key namespace and always have the same hosts, the same confirmation threshold and the same owner keys.
 
 Your node re-executes and confirms every Wormhole publish on Canton before your `guardiand` can observe it. This is why each guardian needs its own node: `guardiand` signs whatever its participant reports.
 
@@ -75,7 +76,7 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 | UI config values | [Foundation configs repo](https://github.com/global-synchronizer-foundation/configs/blob/main/configs/ui-config-values.yaml) | Merged into your validator values file. |
 | Wormhole DARs, release commit and package IDs | Wormhole Labs | `wormhole-core`, `ntt`, `wormhole-genesis` and `token-cip0056`. The package IDs are the same for every guardian and change with each version. |
 | `guardiand` release | Wormhole Labs | The approved `wormhole-core` package IDs are compiled into `guardiand`. Use a release that lists the package ID you vet. |
-| Party IDs of `guardianGovernance`, `feeCustody` and `nttCustody` | Wormhole Labs | Exist only after the setup ceremony in step 9. |
+| Party IDs of `guardianGovernance`, `feeCustody`, `nttCustody` and `onboardingFeeAdmin` | Wormhole Labs | Exist only after the setup ceremony in step 9. |
 | Genesis parameter file | Wormhole Labs, as genesis coordinator | The agreed parameters you compare the genesis offer against in step 11. |
 
 ### You provision
@@ -349,13 +350,13 @@ Do not schedule this step, step 10 or step 11 inside a synchronizer upgrade free
 
 1. A namespace delegation for your own key. You sign it alone.
 2. The decentralized namespace definition, listing every guardian key and the threshold. Every guardian must sign; a threshold is not enough to create it.
-3. The hosting mapping of each party: `guardianGovernance`, `feeCustody` and `nttCustody`. Each lists every guardian participant. You sign each one twice: once with your owner key, and once with your participant's own key as consent to host.
+3. The hosting mapping of each party: `guardianGovernance`, `feeCustody`, `nttCustody` and `onboardingFeeAdmin`. Each lists every guardian participant. You sign each one twice: once with your owner key, and once with your participant's own key as consent to host.
 
 Before you sign, decode each transaction and check that:
 
 - every participant is listed with `Confirmation` permission, never `Submission`;
 - the confirmation threshold is greater than 1 and a majority of the hosts;
-- the three parties have the same hosts, threshold and keys;
+- the four parties have the same hosts, threshold and keys;
 - your own owner key and your own participant ID appear exactly once, and are the ones you sent. Nobody else can check your entries for you;
 - the hash you calculate from the transaction equals the hash you are asked to sign.
 
@@ -374,7 +375,7 @@ When Wormhole Labs has loaded the transactions, which needs the response of ever
 ./party_setup.sh verify party-setup-request.json   # writes parties.json
 ```
 
-It confirms that the topology on your own participant is the plan and that the three parties have one namespace and the same hosts, threshold and keys. Also compare the three party IDs with the other guardians. The bridge contracts cannot check this, so the guardians must.
+It confirms that the topology on your own participant is the plan and that the four parties have one namespace and the same hosts, threshold and keys. Also compare the four party IDs with the other guardians. The bridge contracts cannot check this, so the guardians must.
 
 This comparison is the last step of every later hosting or key change too (runbook 2).
 
@@ -390,7 +391,7 @@ The packages:
 |---|---|
 | `wormhole-core` | The core bridge. The approved list of `guardiand` contains version 0.15.0. |
 | `ntt` | Native Token Transfers. |
-| `wormhole-genesis` | The one-time genesis offer. Its code runs once with the authority of all three guardian parties, so this is the vetting decision that matters most. |
+| `wormhole-genesis` | The one-time genesis offer. Its code runs once with the authority of `guardianGovernance`, `feeCustody` and `nttCustody`, so this is the vetting decision that matters most. |
 | `token-cip0056` | The token used for Wormhole-minted assets. |
 
 The package list of each network gives the version and package ID of each package. The LocalNet list is `canton/guardian/packages.localnet.json`.
@@ -412,11 +413,11 @@ Vet no other `wormhole-core` package, and do not enable automatic vetting for pa
 
 ### 11. Genesis acceptance
 
-Wormhole Labs' operator creates one genesis offer that holds every parameter of the bridge. The guardians accept it by signing one prepared transaction, `AcceptGenesis`, for each of the three parties. That transaction creates the bridge contracts. The full checklist is runbook 7.2; in summary:
+Wormhole Labs' operator creates one genesis offer that holds every parameter of the bridge. The guardians accept it by signing one prepared transaction, `AcceptGenesis`, for `guardianGovernance`, `feeCustody` and `nttCustody`. That transaction creates the bridge contracts. The full checklist is runbook 7.2; in summary:
 
 Create the watcher user first (`./watcher_user.sh create`, see step 12): the genesis checks read the ledger with it.
 
-Before you sign, compare the agreed parameter file with your own record: the guardian set index, each guardian address and public key, the onboarding fee admin and the fee instrument. No script can do this for you. Then:
+Before you sign, compare the agreed parameter file with your own record: the guardian set index, each guardian address and public key, and the fee instrument. No script can do this for you. Then:
 
 ```bash
 ./genesis.sh check genesis-parameters.json                         # before the ceremony
@@ -426,10 +427,10 @@ Before you sign, compare the agreed parameter file with your own record: the gua
 
 The script refuses to sign unless all of this holds:
 
-1. The parameters name your three parties, zero fees and a first genesis, and the governance emitter is the standard Wormhole one: chain 1, address `0000000000000000000000000000000000000000000000000000000000000004`. The ledger accepts any other value.
+1. The parameters name your four parties, a message fee of zero and a first genesis, and the governance emitter is the standard Wormhole one: chain 1, address `0000000000000000000000000000000000000000000000000000000000000004`. The ledger accepts any other value.
 2. Your participant shows no existing bridge root contract of `guardianGovernance`. The ledger cannot detect a second genesis.
 3. Your participant shows exactly one genesis offer, and its parameters equal your file.
-4. The prepared transaction contains only `AcceptGenesis` on that offer, with your parameters, the three parties as actors and only packages from the published list. It creates exactly the eight bridge root contracts, and the operator is a stakeholder of none.
+4. The prepared transaction contains only `AcceptGenesis` on that offer, with your parameters, `guardianGovernance`, `feeCustody` and `nttCustody` as actors and only packages from the published list. It creates exactly the eight bridge root contracts, and the operator is a stakeholder of none.
 5. The hash that your own console calculates from the transaction equals the hash in the request.
 
 **The signing window is fixed.** `AcceptGenesis` reads the ledger time, so the network accepts the signed transaction only within about one minute of one execution time, which Wormhole Labs sets up to 23 hours ahead when it prepares the request. `review` prints that time. Send your response before it. If the time is missed, Wormhole Labs prepares a new request and every guardian signs again.

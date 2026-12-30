@@ -17,8 +17,8 @@ final case class CeremonyPlan(
 final case class CeremonyTransaction(id: String, description: String, mapping: TopologyMapping,
     requiredOwners: Seq[PlanGuardian], requiredHosts: Seq[PlanGuardian])
 
-// The three parties of the Wormhole deployment. A plan with other names stops unless PARTY_SETUP_PARTY_NAMES names them.
-val standardPartyNames = Seq("guardianGovernance", "feeCustody", "nttCustody")
+// The four parties of the Wormhole deployment. A plan with other names stops unless PARTY_SETUP_PARTY_NAMES names them.
+val standardPartyNames = Seq("guardianGovernance", "feeCustody", "nttCustody", "onboardingFeeAdmin")
 val guardianNamePattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$".r
 val partyNamePattern = "^[A-Za-z][A-Za-z0-9_-]{0,63}$".r
 val maxGuardians = 32

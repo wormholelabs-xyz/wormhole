@@ -48,11 +48,11 @@ genesis_parameters_digest() {
 }
 
 # check_first_genesis_parameters <parameters-json>: the rules of runbook 7.2, "Check the offer", that need no ledger.
-# Uses GG_PARTY, FEE_CUSTODY_PARTY and NTT_CUSTODY_PARTY of load_parties.
+# Uses the four parties of load_parties.
 check_first_genesis_parameters() {
   local parameters="$1" failures
   failures="$(jq -r --arg gg "$GG_PARTY" --arg fee "$FEE_CUSTODY_PARTY" --arg ntt "$NTT_CUSTODY_PARTY" \
-    --arg chain "$GOVERNANCE_CHAIN_ID" --arg contract "$GOVERNANCE_CONTRACT" '
+    --arg feeAdmin "$ONBOARDING_FEE_ADMIN_PARTY" --arg chain "$GOVERNANCE_CHAIN_ID" --arg contract "$GOVERNANCE_CONTRACT" '
     def expect(condition; text): if condition then empty else text end;
     def party: type == "string" and test("^[A-Za-z][A-Za-z0-9_-]*::1220[0-9a-f]{64}$");
     expect(keys == ["feeCustody", "feeInstrument", "firstEmitterId", "firstNttManagerId",
@@ -64,7 +64,7 @@ check_first_genesis_parameters() {
     expect(.guardianGovernance == $gg; "guardianGovernance is \(.guardianGovernance), your party record has \($gg)"),
     expect(.feeCustody == $fee; "feeCustody is \(.feeCustody), your party record has \($fee)"),
     expect(.nttCustody == $ntt; "nttCustody is \(.nttCustody), your party record has \($ntt)"),
-    expect(.onboardingFeeAdmin | party; "onboardingFeeAdmin is not a party id"),
+    expect(.onboardingFeeAdmin == $feeAdmin; "onboardingFeeAdmin is \(.onboardingFeeAdmin), your party record has \($feeAdmin)"),
     expect(.governanceChainId == $chain; "governanceChainId is \(.governanceChainId), expected \($chain)"),
     expect(.governanceContract == {tag: "EmitterAddress", value: $contract}; "governanceContract is \(.governanceContract | tojson), expected the address \($contract)"),
     # String rules: jq 1.6 compares numbers as doubles and accepts 10^16 + 1. 10^16 is the only valid 17-digit fee.

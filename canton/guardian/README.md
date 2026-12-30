@@ -20,22 +20,22 @@ The scripts enforce the runbook checks that a script can make. The checks that o
   commands as a plan with 3.
 - **Coordinator.** One party, Wormhole Labs on a live network, collects the files, loads the topology transactions and
   submits genesis from the operator participant. The coordinator holds no owner key and hosts no guardian party.
-- **Parties.** The ceremony always creates the same three Wormhole parties, `guardianGovernance`, `feeCustody` and
-  `nttCustody`. Every guardian participant hosts all three. This number does not change with `n`.
+- **Parties.** The ceremony always creates the same four Wormhole parties, `guardianGovernance`, `feeCustody`,
+  `nttCustody` and `onboardingFeeAdmin`. Every guardian participant hosts all four. This number does not change with `n`.
 
 Two thresholds are set once, in the plan, and each guardian checks them before it signs:
 
 | Threshold | Meaning | Rule in the scripts |
 | - | - | - |
-| Namespace threshold `k` | Owner keys that must sign a later topology change or a submission of the three parties | A majority of `n`, and above 1 when `n` is above 1 |
-| Confirmation threshold `m` | Guardian participants that must confirm each transaction of the three parties | A majority of `n`, and above 1 when `n` is above 1 |
+| Namespace threshold `k` | Owner keys that must sign a later topology change or a submission of the four parties | A majority of `n`, and above 1 when `n` is above 1 |
+| Confirmation threshold `m` | Guardian participants that must confirm each transaction of the four parties | A majority of `n`, and above 1 when `n` is above 1 |
 
 How many guardians each step needs:
 
 | Step | Needs | A guardian is missing |
 | - | - | - |
 | Party setup (`load`) | All `n` responses. Canton needs every owner key to create the namespace, and every participant to consent to host. | The ceremony waits. To go on without that guardian, the coordinator makes a new request without it and everyone signs again. |
-| Vetting | All `n` participants. A package that one host does not vet cannot run for the three parties. | Genesis and every later bridge transaction on that package fail. |
+| Vetting | All `n` participants. A package that one host does not vet cannot run for the four parties. | Genesis and every later bridge transaction on that package fail. |
 | Genesis (`execute`) | Any `k` responses, and `m` participants online to confirm. | No effect while `k` signatures arrive before the execution time. |
 | Verify steps | Each guardian for itself. | Only that guardian lacks its record. |
 
@@ -87,7 +87,7 @@ Do not run the party setup, the vetting or the genesis in a synchronizer upgrade
 | 2 | Coordinator | `NAMESPACE_THRESHOLD=<k> CONFIRMATION_THRESHOLD=<m> ./party_setup.sh request <info.json>...` | `party-setup-request.json`: the plan and the unsigned topology transactions. One info file for each of the `n` guardians. |
 | 3 | You | `./party_setup.sh review <request.json>` | The checks of the request, the plan digest, and the hashes for your owner key. Signs nothing. |
 | 4 | You | `./party_setup.sh sign <request.json>` | `party-setup-response.json`: your owner signatures and the consent of your participant to host. Send it to the coordinator. |
-| 5 | Coordinator | `./party_setup.sh load <request.json> <response.json>...` | The namespace and the three parties exist. Needs the response of all `n` guardians. A rerun loads only what is not effective yet. |
+| 5 | Coordinator | `./party_setup.sh load <request.json> <response.json>...` | The namespace and the four parties exist. Needs the response of all `n` guardians. A rerun loads only what is not effective yet. |
 | 6 | You | `./party_setup.sh verify <request.json>` | The topology on your participant is the plan. Writes `parties.json`. |
 | 7 | You | `./vet_packages.sh check <dar>...`, then `./vet_packages.sh vet <dar>...` | Your participant vets exactly the allowlist. Writes `vetting-record.jsonl`. |
 | 8 | You | `./watcher_user.sh create` | The watcher user with only `CanReadAs(guardianGovernance)`. |
@@ -119,9 +119,10 @@ The scripts cannot make these checks. Make them before you sign.
   plan exactly once. Each other guardian proves its own entry. Make sure that the list has the guardians you expect.
 - **Guardian count and thresholds.** `review` prints `threshold k of n owner keys` and `confirmation threshold m of n
   participants`. The script accepts each majority above 1. Make sure that `n`, `k` and `m` are the agreed numbers.
-- **Genesis parameters.** Compare the guardian set index, each guardian address and public key, the onboarding fee
-  admin and the fee instrument with your own record. The script checks the governance emitter (chain 1, address
-  `0x04`), the message fee 0, the onboarding fees from 1 to 10^16, the three party ids and the first-genesis fields.
+- **Genesis parameters.** Compare the guardian set index, each guardian address and public key, and the fee
+  instrument with your own record. The script checks the governance emitter (chain 1, address
+  `0x04`), the message fee 0, the onboarding fees from 1 to 10^16, the four party ids and the first-genesis fields.
+  The onboarding fee admin must be the `onboardingFeeAdmin` party of your party record.
   A first genesis has `messageFeeGovernanceTimestampSeconds` null.
 - **Package ids.** Build each DAR from the release commit and compare the allowlist with the Wormhole release notes
   (runbook 6.5). `vet_packages.sh check` compares your DAR with the allowlist, not with the release notes.
@@ -133,17 +134,17 @@ The scripts cannot make these checks. Make them before you sign.
 the plan and stops if one differs, if a serial is not 1, or if the hash that your console calculates from the
 transaction bytes is not the stated hash. The plan must give each participant `Confirmation` permission, a
 confirmation threshold and a namespace threshold that are majorities, and the same hosts, threshold and keys for
-`guardianGovernance`, `feeCustody` and `nttCustody`. You sign five hashes, whatever the number of guardians: your
-namespace delegation, the namespace definition, and the hosting of each of the three parties. Your participant signs
-the three hosting transactions too. The creation of the namespace needs every owner key. One missing guardian stops
+the four parties. You sign six hashes, whatever the number of guardians: your
+namespace delegation, the namespace definition, and the hosting of each of the four parties. Your participant signs
+the four hosting transactions too. The creation of the namespace needs every owner key. One missing guardian stops
 `load`.
 
 **Genesis.** `genesis.sh` calculates the hash of the prepared transaction in your console, with the decoder and the
 hash function of the Canton release of your jar. It does not ask a participant for the hash. It stops unless the
 transaction has one root action, the consuming choice `AcceptGenesis` on the offer that your participant shows, with
-your agreed parameters as its argument, the three parties as its actors, only allowlist packages, and exactly the
+your agreed parameters as its argument, `guardianGovernance`, `feeCustody` and `nttCustody` as its actors, only allowlist packages, and exactly the
 eight root contracts as its creates (three of them `GuardianGovernanceReplayNode` roots), none with the operator as a stakeholder. You sign one hash. One owner signature
-covers the three parties, because they have the same owner keys, and the coordinator needs `k` such signatures.
+covers these three parties, because they have the same owner keys, and the coordinator needs `k` such signatures.
 
 `AcceptGenesis` reads the ledger time. Thus the prepared transaction has one fixed ledger time, and the synchronizer
 accepts it only within `ledgerTimeRecordTimeTolerance` of that time (1 minute on LocalNet). The coordinator prepares
@@ -174,7 +175,7 @@ For a signer that no script can run, `review` writes the hashes. Sign them by ha
 - The coordinator participant needs no guardian party. On LocalNet it loads the topology transactions and prepares and
   executes `AcceptGenesis` without hosting one.
 - `genesis_coordinator.sh rights` gives the coordinator user `CanReadAs` (for prepare) and `CanExecuteAs` (for
-  execute) for the three parties. These rights do not replace owner signatures.
+  execute) for `guardianGovernance`, `feeCustody` and `nttCustody`. These rights do not replace owner signatures.
 - `OPERATOR_PARTY` and `PARTIES_FILE` (the `parties.json` of one guardian) are in the coordinator's `guardian.env`.
 - The coordinator does not hold an owner key, and cannot sign for a guardian.
 
@@ -195,6 +196,7 @@ For a signer that no script can run, `review` writes the hashes. Sign them by ha
 | Complete flow, 3 guardian participants, 2 of 3, on LocalNet with Splice 0.11.0 (Canton 3.8.1) and client-credentials tokens over HTTPS, from canton-test-infra `vm/ceremony.sh` (2026-12-23). The coordinator used the participant of one guardian: LocalNet has three. | Passes, and a second run changes nothing. |
 | The LocalNet rehearsal of the first row, on Splice 0.11.0 (Canton 3.8.1), with the Admin API authentication of the 0.11.0 validator bundle (2026-12-23) | Passes, with the same 16 refusals. A console without a token gets `UNAUTHENTICATED`. The scripts of that date also pass on Canton 3.7.3. |
 | `./guardian` with 3 guardians and a separate coordinator, 2 of 3, with ML-DSA-65 owner keys and node keys, on a local network with Splice 0.11.0, and again with 0.10.6 (`test/guardian_cli_rehearsal.sh`, 2026-12-29) | Passes: install, both ceremonies, one guardian that signs by hand, the refusals, and a restore of a backup from before genesis. On 0.10.6 also the upgrade of the three nodes to 0.11.0. |
+| The same flow with the fourth party `onboardingFeeAdmin`, on Splice 0.10.6 and on 0.11.0 (2026-12-30) | Passes. The `onboardingFeeAdmin` party changes each onboarding fee with two owner signatures. With one signature, the participant refuses the change. |
 | DevNet, TestNet or MainNet; a hardware or KMS owner signer | Not run yet. |
 
 To repeat the LocalNet rehearsal:

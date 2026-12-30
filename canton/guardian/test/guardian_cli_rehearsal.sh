@@ -2,7 +2,7 @@
 # Rehearsal of ./guardian: a local Canton network, three guardians that use only the runbook commands, and a
 # coordinator on the participant of the super validator. Then a backup and a restore of one guardian.
 #
-# Usage: guardian_cli_rehearsal.sh <step>...   Steps: network up ceremony refusals gateway restore upgrade clean.
+# Usage: guardian_cli_rehearsal.sh <step>...   Steps: network up ceremony refusals fee-change gateway restore upgrade clean.
 # Default: all but upgrade and clean. Step upgrade needs UPGRADE_TO, a newer Splice version.
 # Needs: docker with 20 GB of memory, node 24.7 and openssl 3.5 or later (test keys), and
 #   REHEARSAL_SPLICE_VERSION  the Splice version of the network and the nodes. Default: 0.10.6
@@ -232,7 +232,7 @@ run_ceremony() {
     # shellcheck source=/dev/null
     source "$CANTON_DIR/localnet/gg_offline_lib.sh"
     first_genesis_parameters "$(jq -r .parties.guardianGovernance "$coordinator_dir/parties.json")" "$(jq -r .parties.feeCustody "$coordinator_dir/parties.json")" \
-      "$(jq -r .parties.nttCustody "$coordinator_dir/parties.json")" "$(cat "$REHEARSAL_DIR/operator-party")" "$dso_party" Amulet 0 "$guardian_set"
+      "$(jq -r .parties.nttCustody "$coordinator_dir/parties.json")" "$(jq -r .parties.onboardingFeeAdmin "$coordinator_dir/parties.json")" "$dso_party" Amulet 0 "$guardian_set"
   ) > "$coordinator_dir/genesis-parameters.json"
   jq -cS . "$coordinator_dir/genesis-parameters.json" | tr -d '\n' | openssl dgst -sha256 -r | cut -d' ' -f1 > "$REHEARSAL_DIR/parameter-digest"
   coordinator genesis_coordinator.sh offer "$coordinator_dir/genesis-parameters.json"
@@ -261,6 +261,62 @@ run_refusals() {
   expect_refusal "exists. Restore only to a new server" guardian guardian-1 restore "$REHEARSAL_DIR/not-a-request.json"
   guardian guardian-1 up
   echo "PASS: a second up changes nothing"
+}
+
+guardian_1_api() {
+  curl -sS --fail-with-body -m 60 -X "$1" "http://127.0.0.1:17575$2" -H "Authorization: Bearer $(cat "$REHEARSAL_DIR/guardian-1/tokens/admin")" -H 'Content-Type: application/json' "${@:3}"
+}
+# registry_contract <template>: the active registry, as {contractId, createArgument}.
+registry_contract() {
+  local ledger_end
+  ledger_end="$(guardian_1_api GET /v2/state/ledger-end | jq -er .offset)"
+  guardian_1_api POST /v2/state/active-contracts -d "$(jq -n --argjson end "$ledger_end" --arg gg "$(guardian_party guardianGovernance)" --arg template "$1" '{activeAtOffset: $end,
+    eventFormat: {verbose: false, filtersByParty: {($gg): {cumulative: [{identifierFilter: {TemplateFilter: {value: {templateId: $template, includeCreatedEventBlob: false}}}}]}}}}')" |
+    jq -ec '[.[].contractEntry.JsActiveContract.createdEvent | {contractId, createArgument}] | if length == 1 then .[0] else error("\(length) registries") end'
+}
+guardian_party() { jq -er --arg name "$1" '.parties[$name]' "$(work guardian-1)/parties.json"; }
+# execute_fee_change <prepared file> <guardian that signs>...
+execute_fee_change() {
+  local prepared="$1" hash name signatures=()
+  shift
+  hash="$(jq -r .preparedTransactionHash "$prepared" | base64 -d | xxd -p -c 64)"
+  for name in "$@"; do
+    signatures+=("$(jq -n --arg signature "$(node "$KEY_TOOL" sign "$REHEARSAL_DIR/$name.owner.key" "$hash" | xxd -r -p | base64 | tr -d '\n')" \
+      --arg owner "$(jq -r .ownerFingerprint "$(work "$name")/genesis-response.json")" \
+      '{format: "SIGNATURE_FORMAT_CONCAT", signature: $signature, signedBy: $owner, signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ML_DSA_65"}')")
+  done
+  guardian_1_api POST /v2/interactive-submission/executeAndWait -d "$(jq -n --slurpfile prepared "$prepared" --arg user "$(cat "$REHEARSAL_DIR/guardian-1/secrets/validator-user")" \
+    --arg admin "$(guardian_party onboardingFeeAdmin)" --argjson signatures "$(printf '%s\n' "${signatures[@]}" | jq -s .)" --arg id "fee-change-$(date +%s)-$#" '{
+      preparedTransaction: $prepared[0].preparedTransaction, hashingSchemeVersion: $prepared[0].hashingSchemeVersion, submissionId: $id, userId: $user,
+      deduplicationPeriod: {Empty: {}}, partySignatures: {signatures: [{party: $admin, signatures: $signatures}]}}')"
+}
+# change_onboarding_fee <template> <choice> <argument field> <registry field> <new fee>
+change_onboarding_fee() {
+  local template="$1" choice="$2" argument="$3" field="$4" new_fee="$5" registry prepared="$REHEARSAL_DIR/$2.json" user
+  user="$(cat "$REHEARSAL_DIR/guardian-1/secrets/validator-user")"
+  registry="$(registry_contract "$template")"
+  guardian_1_api POST /v2/interactive-submission/prepare -d "$(jq -n --arg user "$user" --arg admin "$(guardian_party onboardingFeeAdmin)" --arg gg "$(guardian_party guardianGovernance)" \
+    --arg synchronizer "$(jq -r .synchronizerId "$(work guardian-1)/parties.json")" --arg template "$template" --arg contract "$(jq -r .contractId <<<"$registry")" \
+    --arg choice "$choice" --arg argument "$argument" --arg fee "$new_fee" '{commandId: "\($choice)-\(now | floor)", userId: $user, actAs: [$admin], readAs: [$gg], synchronizerId: $synchronizer,
+      packageIdSelectionPreference: [], verboseHashing: false, prefetchContractKeys: [], disclosedContracts: [],
+      commands: [{ExerciseCommand: {templateId: $template, contractId: $contract, choice: $choice, choiceArgument: {($argument): $fee}}}]}')" > "$prepared" || fail "prepare $choice: $(cat "$prepared")"
+  expect_refusal "expected at least 2 valid for onboardingFeeAdmin" execute_fee_change "$prepared" guardian-1
+  [[ "$(registry_contract "$template")" == "$registry" ]] || fail "$choice changed the registry with one signature"
+  echo "PASS: one signature does not change $field"
+  execute_fee_change "$prepared" guardian-1 guardian-3 > /dev/null || fail "$choice with two signatures"
+  [[ "$(registry_contract "$template" | jq -S .createArgument)" == "$(jq -S --arg field "$field" --arg fee "$new_fee" '.createArgument | .[$field] = $fee' <<<"$registry")" ]] ||
+    fail "$choice did not change only $field"
+  echo "PASS: two signatures change only $field, to $new_fee"
+}
+run_fee_change() {
+  local user
+  step "Fee change by the onboardingFeeAdmin party"
+  guardian guardian-1 status > /dev/null
+  user="$(cat "$REHEARSAL_DIR/guardian-1/secrets/validator-user")"
+  guardian_1_api POST "/v2/users/$user/rights" -d "$(jq -n --arg user "$user" --arg admin "$(guardian_party onboardingFeeAdmin)" --arg gg "$(guardian_party guardianGovernance)" '{userId: $user, identityProviderId: "",
+    rights: [{kind: {CanReadAs: {value: {party: $gg}}}}, {kind: {CanReadAs: {value: {party: $admin}}}}, {kind: {CanExecuteAs: {value: {party: $admin}}}}]}')" > /dev/null
+  change_onboarding_fee "#wormhole-core:Wormhole.Core.State:EmitterRegistry" SetRegistrationFee newRegistrationFee registrationFee 100000000000
+  change_onboarding_fee "#wormhole-core:Wormhole.Core.State:ReplayRootRegistry" SetClaimFee newClaimFee claimFee 100000000000
 }
 
 # run_gateway: what guardiand does. A token over TLS, then a TLS connection with h2, both with only the given files.
@@ -332,13 +388,14 @@ run_clean() {
   for name in "${GUARDIANS[@]}"; do docker network rm "canton-${name}_default" > /dev/null 2>&1 || true; done
 }
 
-[[ $# -gt 0 ]] || set -- network up ceremony refusals gateway restore
+[[ $# -gt 0 ]] || set -- network up ceremony refusals fee-change gateway restore
 for selected in "$@"; do
   case "$selected" in
     network) run_network ;;
     up) run_guardians_up ;;
     ceremony) run_ceremony ;;
     refusals) run_refusals ;;
+    fee-change) run_fee_change ;;
     gateway) run_gateway ;;
     restore) run_restore ;;
     upgrade) run_upgrade ;;

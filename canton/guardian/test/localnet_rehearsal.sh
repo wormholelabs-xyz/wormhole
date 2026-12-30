@@ -3,8 +3,8 @@
 # that each check must give. Each role has its own configuration, its own work directory and its own owner key.
 # The roles exchange only the files that real guardians exchange.
 #
-#   guardian-a   participant sv         host of the three parties; signer program (OWNER_SIGNER_ARGV)
-#   guardian-b   participant app-user   host of the three parties; out-of-band signatures (OWNER_SIGNATURES_FILE)
+#   guardian-a   participant sv         host of the four parties; signer program (OWNER_SIGNER_ARGV)
+#   guardian-b   participant app-user   host of the four parties; out-of-band signatures (OWNER_SIGNATURES_FILE)
 #   coordinator  participant app-provider: the operator participant. It hosts no guardian party.
 #
 # Usage: canton/guardian/test/localnet_rehearsal.sh
@@ -153,7 +153,7 @@ as coordinator party_setup.sh load "$PARTY_REQUEST" "$A/party-setup-response.jso
 as guardian-a party_setup.sh verify "$PARTY_REQUEST"
 as guardian-b party_setup.sh verify "$PARTY_REQUEST"
 [[ "$(jq -cS .parties "$A/parties.json")" == "$(jq -cS .parties "$B/parties.json")" ]] || fail "the guardians record different parties"
-echo "PASS: both guardians record the same three parties"
+echo "PASS: both guardians record the same four parties"
 
 step "Package vetting"
 as guardian-a vet_packages.sh vet "$CORE_DAR" "$NTT_DAR" "$GENESIS_DAR"
@@ -179,9 +179,11 @@ coordinator_api POST /v2/users/ledger-api-user/rights -d "$(jq -n --arg party "$
 printf 'OPERATOR_PARTY=%s\nPARTIES_FILE=%s\n' "$operator_party" "$A/parties.json" >> "$REHEARSAL_DIR/coordinator/guardian.env"
 readonly PARAMETERS="$REHEARSAL_DIR/genesis-parameters.json"
 first_genesis_parameters "$(jq -r .parties.guardianGovernance "$A/parties.json")" "$(jq -r .parties.feeCustody "$A/parties.json")" \
-  "$(jq -r .parties.nttCustody "$A/parties.json")" "$operator_party" "UnusedFeeInstrumentAdmin::${operator_party#*::}" UNUSED 0 "$DEVNET_GUARDIAN" > "$PARAMETERS"
+  "$(jq -r .parties.nttCustody "$A/parties.json")" "$(jq -r .parties.onboardingFeeAdmin "$A/parties.json")" "UnusedFeeInstrumentAdmin::${operator_party#*::}" UNUSED 0 "$DEVNET_GUARDIAN" > "$PARAMETERS"
 jq '.governanceContract.value = ("0" * 63 + "5")' "$PARAMETERS" > "$REHEARSAL_DIR/bad-governance-parameters.json"
 expect_refusal "governanceContract is" as guardian-a genesis.sh check "$REHEARSAL_DIR/bad-governance-parameters.json"
+jq --arg operator "$operator_party" '.onboardingFeeAdmin = $operator' "$PARAMETERS" > "$REHEARSAL_DIR/bad-fee-admin-parameters.json"
+expect_refusal "onboardingFeeAdmin is $operator_party" as guardian-a genesis.sh check "$REHEARSAL_DIR/bad-fee-admin-parameters.json"
 expect_refusal "does not show exactly one WormholeGenesisOffer" as guardian-a genesis.sh check "$PARAMETERS"
 as coordinator genesis_coordinator.sh offer "$PARAMETERS"
 as coordinator genesis_coordinator.sh rights

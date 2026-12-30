@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The party setup ceremony: the decentralized namespace of the guardian owner keys, and the parties
-# guardianGovernance, feeCustody and nttCustody in it, each hosted on every guardian participant at Confirmation.
+# guardianGovernance, feeCustody, nttCustody and onboardingFeeAdmin in it, each hosted on every guardian participant at Confirmation.
 # Runbook: docs/canton_guardian_operations.md, Sections 2, 4.1, 4.2 and 5.1.
 #
 # Each guardian runs its own steps against its own participant, with its own signer. Only files move between the
@@ -41,8 +41,8 @@ shift
 load_config
 
 readonly PARTY_SETUP_SCRIPTS=("$GUARDIAN_CONSOLE_DIR/party_setup_lib.canton" "$GUARDIAN_CONSOLE_DIR/party_setup.canton")
-# A signer with a person in the loop can need the whole signer time limit for each of the five hashes.
-readonly SIGN_TIMEOUT_SECONDS=$(( OWNER_SIGNER_MAX_SECONDS * 5 + 600 ))
+# A signer with a person in the loop can need the whole signer time limit for each of the six hashes.
+readonly SIGN_TIMEOUT_SECONDS=$(( OWNER_SIGNER_MAX_SECONDS * 6 + 600 ))
 
 # comma_separated_files <file>...: the absolute paths, joined with commas.
 comma_separated_files() {
@@ -101,7 +101,7 @@ case "$step" in
     REQUEST_FILE="$(request_file "$@")"
     export PARTY_SETUP_STEP=verify GUARDIAN_NAME OWNER_PUBLIC_KEY_FILE REQUEST_FILE PARTIES_FILE="$WORK_DIR/parties.json"
     run_console 600 party-setup-verify "${PARTY_SETUP_SCRIPTS[@]}"
-    log "compare the three party ids of $PARTIES_FILE with the other guardians"
+    log "compare the four party ids of $PARTIES_FILE with the other guardians"
     jq -r '.parties[]' "$PARTIES_FILE"
     ;;
   request)
