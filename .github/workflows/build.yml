@@ -328,6 +328,18 @@ jobs:
       - name: Check the settings and refusals of the guardian command
         run: bash canton/guardian/test/guardian_cli_test.sh
 
+      # OpenSSL of the runner image has no ML-DSA. The Debian image has OpenSSL 3.5, and jq is a static program.
+      - name: Run the owner key signer test
+        env:
+          OPENSSL_IMAGE: buildpack-deps:trixie-curl@sha256:0ef1f7985094f84de459839374fcab108f9d03dd4b324b68bdc6daf7a7905f4c
+          JQ_IMAGE: ghcr.io/jqlang/jq:1.8.1@sha256:4f34c6d23f4b1372ac789752cc955dc67c2ae177eb1b5860b75cdc5091ce6f91
+        run: |
+          jq_container="$(docker create "$JQ_IMAGE")"
+          docker cp "$jq_container:/jq" "$RUNNER_TEMP/jq"
+          docker rm "$jq_container"
+          docker run --rm --network none --volume "$PWD/canton:/canton:ro" --volume "$RUNNER_TEMP/jq:/usr/local/bin/jq:ro" \
+            "$OPENSSL_IMAGE" bash /canton/guardian/test/signers_test.sh
+
       - name: Run the guardian genesis parameter and response table test
         run: bash canton/guardian/test/genesis_lib_test.sh
 
