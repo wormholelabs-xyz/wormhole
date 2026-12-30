@@ -85,7 +85,7 @@ Step 9 starts only when every guardian has finished step 8 and reported its part
 |---|---|
 | Kubernetes cluster | Version 1.27 or newer, with admin access to create namespaces. `kubectl` 1.26.1+ and `helm` 3.11.1+ (3.17+ recommended) on your workstation. Canton also offers a Docker Compose deployment, but it does not support an external KMS, so this guide covers Kubernetes only. |
 | Compute | The Canton docs give about 2 CPU and 8 GB RAM for a low-activity participant and validator app together. The Helm charts request more by default: 2 CPU and 16 Gi for the participant, 1 CPU and 4 Gi for the validator app. Size your nodes for the defaults or override `resources` (step 6). |
-| PostgreSQL | An instance outside the Splice charts, for example a managed database, in the same region and zone as the cluster. About 2 CPU, 4 GB RAM and 10 GB disk to start. The participant keeps all history unless you enable pruning (step 6), so let the disk grow. The bundled `splice-postgres` chart has been unsupported since 2026-11-12; do not use it. |
+| PostgreSQL | An instance outside the Splice charts, for example a managed database, in the same region and zone as the cluster. About 2 CPU, 4 GB RAM and 10 GB disk to start. The participant keeps all history (step 6), so let the disk grow. The bundled `splice-postgres` chart has been unsupported since 2026-11-12; do not use it. |
 | Storage class | A storage class for the validator app's volume. The chart default, `standard-rwo`, exists only on GKE. |
 | Static egress IP | At least one per network; the SVs accept up to three. All traffic from the node to the SVs must leave from an allowlisted IP. |
 | Outbound access | Port 443 to all SVs, to your OIDC provider and to `ghcr.io` for the charts and images. The Canton network needs no inbound access to your node. |
@@ -151,7 +151,7 @@ for url in $(curl -fsS -m 5 --connect-timeout 5 https://scan.sv-1.global.canton.
 done)
 ```
 
-A version number or `"status": "SERVING"` means that SV has allowlisted you. A timeout means it has not yet. The node needs at least two thirds of the SVs to be reachable.
+A version number or `"status": "SERVING"` means that SV has allowlisted you. A timeout means it has not yet. The node needs more than one third of the SVs to be reachable, in each of the two lists.
 
 ### 4. OIDC provider
 
@@ -269,14 +269,7 @@ In the participant values and the validator values:
 - Replace `OPERATOR_WALLET_USER_ID`, `YOUR_CONTACT_POINT`, `OIDC_AUTHORITY_URL` and `OIDC_AUTHORITY_VALIDATOR_AUDIENCE`.
 - Set `pvc.volumeStorageClass` to a storage class of your cluster, unless you run on GKE.
 - Set the traffic top-up block (see step 8).
-- Enable participant pruning, or the database grows without limit. Do not go below 30 days: a node that is down for longer than its retention can be corrupted when it restarts. The retention guardians need for reobservation is an [open item](#open-items), so treat 30 days as the minimum for now.
-
-  ```yaml
-  participantPruningSchedule:
-    cron: 0 /10 * * * ?
-    maxDuration: 5m
-    retention: 30d
-  ```
+- Do not set `participantPruningSchedule`. `guardiand` can observe an old message again only from the full history of your participant. Let the disk of the database grow.
 
 ### 7. Deploy
 
@@ -317,7 +310,7 @@ With an external KMS the backup holds no private keys, and the endpoint works as
 
 **Schedule database backups.** Back up PostgreSQL at least every 4 hours. Always take the validator app's database before the participant's. A node restored from a backup older than 30 days cannot catch up with the network. Test a restore on DevNet.
 
-**Tune traffic top-ups.** Every participant gets a free allowance of 400,000 bytes per 20 minutes. Beyond that, traffic is bought with CC, at 60 USD per MB in the docs' sample values. The sample default below buys up to 1.2 MB per minute, which is far more than a guardian node needs:
+**Tune traffic top-ups.** Every participant gets a free allowance per 20 minutes: 200,000 bytes on MainNet and TestNet, 400,000 bytes on DevNet. Beyond that, traffic is bought with CC, at 60 USD per MB in the docs' sample values. The sample default below buys up to 1.2 MB per minute, which is far more than a guardian node needs:
 
 ```yaml
 topup:
@@ -326,7 +319,7 @@ topup:
   minTopupInterval: "1m"
 ```
 
-Recommended values are **TBD** until we measure the cost of one confirmation on DevNet. Alert on both your traffic balance and your CC balance: a node that runs out of traffic stops confirming.
+Recommended values are **TBD**. Confirmation responses are free since Splice 0.5.11 (CIP-0104), so traffic pays only for what your node submits. Alert on both your traffic balance and your CC balance: the network refuses the submissions of a node that runs out of traffic.
 
 **Send Wormhole Labs your participant ID.** It is needed for the next step.
 
@@ -336,6 +329,7 @@ Recommended values are **TBD** until we measure the cost of one confirmation on 
 cd canton/guardian
 cp guardian.env.example guardian.env && chmod 600 guardian.env   # then fill it in
 ./connect.sh               # kubectl port-forward to the three ports; keep it running
+                           # your host also needs a path to a sequencer: guardian/README.md, "Path to a sequencer"
 ./fetch_console_jar.sh     # the Canton console of your participant's release
 ./party_setup.sh info      # writes guardian-info.json
 ```

@@ -78,13 +78,29 @@ make_login_files() {
   kube create secret generic "$LOGIN_SECRET" "${arguments[@]}" > /dev/null
 }
 
-prepare_state() {
-  local secrets="$LOGIN_DIR/secrets"
+make_login_directory() {
   mkdir -p "$LOGIN_DIR"/{secrets,keycloak,tls,tokens} "$STATE_DIR/work"
   chmod 700 "$STATE_DIR"
   trap leave_platform EXIT
+}
+
+# make_state: makes the namespace and the login secrets when they are missing. Only `up` calls it.
+make_state() {
+  make_login_directory
   kube get namespace "$KUBE_NAMESPACE" > /dev/null 2>&1 || kube create namespace "$KUBE_NAMESPACE" > /dev/null
   load_login_files || make_login_files
+  use_login_files
+}
+
+# load_state: reads the login secrets of an installed node, and changes nothing in the cluster.
+load_state() {
+  make_login_directory
+  load_login_files || die "the namespace $KUBE_NAMESPACE has no node. Are KUBE_CONTEXT and KUBE_NAMESPACE correct?"
+  use_login_files
+}
+
+use_login_files() {
+  local secrets="$LOGIN_DIR/secrets"
   VALIDATOR_CLIENT_SECRET="$(cat "$secrets/validator-client-secret")"
   ADMIN_USER="$(cat "$secrets/validator-user")" WATCHER_USER="$(cat "$secrets/guardiand-user")"
   write_realm
@@ -278,6 +294,11 @@ run_in_pod() (
   kube exec -i "$name" -- sh -c "$2"
 )
 
+# The network accepts the address of the cluster, not the address of this computer.
+read_network_version() {
+  run_in_pod "$TOOLS_IMAGE" "curl -fsS -m 10 $SCAN_URL/api/scan/version" < /dev/null 2> /dev/null | jq -er .version
+}
+
 read_onboarding_secret() {
   check_onboarding_secret_file
   if [[ -n "$ONBOARDING_SECRET_FILE" ]]; then
@@ -305,8 +326,14 @@ save_identities() {
 }
 
 run_up() {
+  local network_version problem
   check_version_is_not_older
-  prepare_state
+  make_state
+  if ! is_onboarded; then
+    network_version="$(read_network_version)" || die "cannot read the version of the network. Run ./guardian check"
+    problem="$(network_version_problem "$network_version")"
+    [[ -z "$problem" ]] || die "$problem"
+  fi
   if is_onboarded && [[ "$(installed_version)" != "$SPLICE_VERSION" ]]; then
     log "Installing Splice $SPLICE_VERSION. First, a backup."
     run_backup
@@ -319,7 +346,7 @@ run_up() {
     log "Saved the node identity"
   fi
   log "The node is ready"
-  [[ -f "$WORK_DIR/guardian-info.json" ]] || run_quietly party_setup.sh info
+  update_guardian_info
   print_next_step
 }
 
@@ -344,7 +371,7 @@ database_pod() {
 run_backup() {
   local name partial database
   require_onboarded
-  prepare_state
+  load_state
   name="$PROJECT-$(date -u +%Y%m%dT%H%M%SZ)"
   mkdir -p "$BACKUP_DIR"
   find "$BACKUP_DIR" -maxdepth 1 -type d -name 'partial.*' -exec rm -rf {} +
@@ -409,7 +436,7 @@ run_restore() {
   kube get namespace "$KUBE_NAMESPACE" > /dev/null 2>&1 || kube create namespace "$KUBE_NAMESPACE" > /dev/null
   for file in "${LOGIN_FILES[@]}"; do arguments+=("--from-file=$file=$LOGIN_DIR/secrets/$file"); done
   kube create secret generic "$LOGIN_SECRET" "${arguments[@]}" > /dev/null
-  prepare_state
+  load_state
   apply_node_secrets
   databases="$(database_pod "psql -d postgres -Atc 'select datname from pg_database'" < /dev/null)" || die "cannot read the databases of $DATABASE_HOST"
   for database in validator participant; do
@@ -428,7 +455,7 @@ run_restore() {
 }
 
 run_check() {
-  local problems=0 permission network_answer database_version total reachable network_version outbound_ip node_memory
+  local problems=0 problem permission network_answer database_version total reachable network_version outbound_ip node_memory
   report() { if [[ "$1" == ok ]]; then echo "ok       $2"; else echo "PROBLEM  $2"; problems=$((problems + 1)); fi; }
   is_onboarded || show_onboarding_secret
   report ok "settings of $NAME on $NETWORK"
@@ -465,10 +492,10 @@ run_check() {
   network_version="$(sed -n 's/^version //p' <<<"$network_answer" | jq -r .version 2> /dev/null || true)"
   if [[ -z "$network_version" ]]; then
     echo "         network version: unknown until the network operators answer"
-  elif [[ "${network_version%.*}" == "${SPLICE_VERSION%.*}" ]]; then
+  elif problem="$(network_version_problem "$network_version")" && [[ -z "$problem" ]]; then
     report ok "Splice $SPLICE_VERSION, and the network runs $network_version"
   else
-    report problem "this release installs Splice $SPLICE_VERSION, but the network runs $network_version. Ask Wormhole Labs for the correct release."
+    report problem "$problem"
   fi
   ((problems == 0)) || die "$problems problem(s). Fix them before ./guardian up"
   echo "Next: ./guardian up"

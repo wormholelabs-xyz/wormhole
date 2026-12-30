@@ -62,6 +62,11 @@ for existing_owner in "$removed_owner" "$kept_owner_1" "$kept_owner_2"; do
     fi
   done
 done
+# Before any change: a finished rotation has no --resume.
+if [[ -f "$EXTRA_FINGERPRINTS" ]] && ! jq -e 'type == "object"' "$EXTRA_FINGERPRINTS" > /dev/null; then
+  echo "FAIL: $EXTRA_FINGERPRINTS is not a JSON object. Fix or remove it first. Nothing changed." >&2
+  exit 1
+fi
 if [[ "$resume_rotation" == true ]]; then
   rotation_mode=resume
   if [[ ! -f "$GG_KEY_DIR/$new_owner.key" || ! -f "$GG_KEY_DIR/$new_owner.pub" ]]; then
@@ -127,8 +132,8 @@ if [[ ! "$new_owner_fingerprint" =~ ^1220[0-9a-f]{64}$ ]]; then
 fi
 if [[ -f "$EXTRA_FINGERPRINTS" ]]; then
   updated_fingerprints="$(jq -e --arg file "$GG_KEY_DIR/$new_owner.pub" --arg fp "$new_owner_fingerprint" \
-    'if type == "object" then .[$file] = $fp else error("not a JSON object") end' "$EXTRA_FINGERPRINTS")" \
-    || { echo "FAIL: $EXTRA_FINGERPRINTS is damaged. Fix or remove it, then rerun with --resume." >&2; exit 1; }
+    '.[$file] = $fp' "$EXTRA_FINGERPRINTS")" \
+    || { echo "FAIL: cannot add $new_owner to $EXTRA_FINGERPRINTS. Add this entry: \"$GG_KEY_DIR/$new_owner.pub\": \"$new_owner_fingerprint\"" >&2; exit 1; }
 else
   updated_fingerprints="$(jq -n --arg file "$GG_KEY_DIR/$new_owner.pub" --arg fp "$new_owner_fingerprint" '{($file): $fp}')"
 fi

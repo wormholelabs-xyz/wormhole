@@ -77,8 +77,8 @@ hex.
    ```
 
    The guardian address is the address of your key in the Wormhole guardian set. Press Enter at question 5.
-4. Run `./guardian check`. Fix each line that starts with `PROBLEM`. When there is no such line, the approval of your IP
-   address is active.
+4. Run `./guardian check`. Fix each line that starts with `PROBLEM`. When there is no such line, enough network operators
+   and sequencers accept your IP address.
 5. Ask Wormhole Labs for your onboarding secret. It works once and expires after 48 hours.
 6. Run `./guardian setup` again. Now it asks only for the secret.
 7. Run `./guardian up`. The first start can take 30 minutes. You can run this command again at any time.
@@ -137,6 +137,10 @@ On the server of `guardiand`, install the certificate where `guardiand` can read
 When `guardiand` runs on another server, set `GUARDIAND_LISTEN_IP` to the private IP address of the Canton server. Then
 run `./guardian up` and `./guardian verify`. Allow only `guardiand` to connect to ports 5001 and 8443.
 
+**Rules of `ufw` do not protect these two ports**, because Docker forwards them before `ufw` sees them. Use a firewall outside
+the server, such as a security group, or the `DOCKER-USER` chain of `iptables`. Test it: from another server, a connection
+to port 5001 must fail.
+
 ## Daily operation
 
 | Task | Command |
@@ -145,9 +149,37 @@ run `./guardian up` and `./guardian verify`. Allow only `guardiand` to connect t
 | Read the logs | `./guardian logs participant` |
 | Install a new version | Get the new release. Then run `./guardian up`. |
 | Stop the node | `./guardian stop` |
+| Accept new Wormhole packages | `./guardian vet`, only as a part of a [package upgrade](#package-upgrade) |
 
 `status` fails when the node is not ready, has no connection to the Canton network, or when the validator app cannot read its wallet, for example after a login problem. The health in `docker ps` does not show the last two problems. Run `status` from your monitoring. It can fail for a short time while the node starts, so send an alert only after some failures in sequence. After a restart of the server, the node starts
 again without a command. That takes about 3 minutes. Do not leave the node off for more than 30 days. After that time it cannot join again from its own data. `up` makes a backup before it changes the version.
+
+### Traffic
+
+The confirmations of your node are free. The transactions that it submits use network traffic. A small allowance is free: 200,000
+bytes in 20 minutes on MainNet and TestNet, 400,000 on DevNet. Above it, the node must buy traffic with Canton Coin, or the
+network refuses its transactions. Before MainNet, set `TRAFFIC_TOPUP_BYTES_PER_SECOND` in `guardian.conf` to the value that Wormhole
+Labs gives you, and run `./guardian up`. `status` shows the Canton Coin balance and the purchased traffic that is left.
+
+### History
+
+The node keeps its full history, because `guardiand` can observe an old message again only from that history. Do not turn on
+participant pruning. The database grows, so monitor the disk that `status` shows and make it larger in time.
+
+### Package upgrade
+
+Wormhole Labs announces a new version of the Wormhole packages. All guardians change at the same time, so do each step only
+when Wormhole Labs asks for it. The full procedure is in section 6.7 of
+[`canton_guardian_operations.md`](../../docs/canton_guardian_operations.md).
+
+1. Install the `guardiand` release that Wormhole Labs names. It approves the old and the new core package. Keep the current
+   `flags.txt`.
+2. Install the new release of this directory, and run `./guardian up`.
+3. Run `./guardian vet`. Your node then accepts the old and the new packages.
+4. At the agreed time, remove the old packages as Wormhole Labs describes.
+5. Do the checks of section 6.7. Then run `./guardian verify`, install the new `flags.txt` and restart `guardiand`.
+
+Between steps 2 and 4, `verify` fails and does not change the `guardiand` settings. This is correct.
 
 ## Move to a new server
 
@@ -162,6 +194,8 @@ again without a command. That takes about 3 minutes. Do not leave the node off f
 | Message | Action |
 | - | - |
 | `network operators that answer: 0` | The approval of your IP address is not active yet. Wait, then run `./guardian check` again. |
+| `sequencers that answer: 0` | The same. An operator can approve the two addresses at different times. |
+| `the network runs Splice ... need 0.10.6 or later` | Do not run `./guardian up`. Wait until Wormhole Labs reports the upgrade of the network. |
 | `this release installs Splice ..., but the network runs ...` | Do not run `./guardian up`. Ask Wormhole Labs for the correct release. |
 | `the sponsor rejected the onboarding secret` | Ask Wormhole Labs for a new secret. Run `./guardian setup` to save it. Then run `./guardian up` again. |
 | `the node is not ready` | Run `./guardian up` again. If it fails again, send the output of `./guardian logs validator` to Wormhole Labs. |

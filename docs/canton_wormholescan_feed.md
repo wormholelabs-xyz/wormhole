@@ -14,7 +14,7 @@ The feed uses no `guardiand` code and no Daml change. The operator runs PQS and 
 | The guardian accepts no connection from Wormholescan | PQS and the heartbeat connect out to the Wormholescan Postgres. The feed opens no port to the internet. The PQS health port is for local probes. |
 | The feed is separate from the guardian | PQS runs as its own process. When it stops, `guardiand` and the watcher continue. Only Wormholescan data becomes old. |
 | A fault in the feed reaches no other guardian credential | PQS and the heartbeat run in their own container or virtual machine, with only the secrets of the feed (Section 3). A compromised Wormholescan controls the Postgres server that PQS and `psql` connect to, so a fault in their database clients must not reach `guardiand` or its keys. |
-| The guardian does not wait for the feed | The guardian prunes its participant on its own schedule (operations guide section 8.1). The feed never delays pruning (Section 5). |
+| The guardian does not wait for the feed | The feed cannot stop or delay the participant. Guardian participants do not prune (operations guide section 8.1). |
 | One stream of participant load | PQS reads one update stream, the same as the watcher. Wormholescan queries go to its own database. |
 | The feed holds only Wormhole data | The PQS filter is the `Emitter`, `CoreState` and `NttManager` templates of `gg`, without created-event blobs. |
 | A TLS connection to Wormholescan | PQS and `psql` use TLS mode `verify-full` with the CA certificate from Wormholescan. Each feed has its own database roles. |
@@ -149,7 +149,7 @@ The JSON Ledger API of this node listens only on `127.0.0.1`. Thus the feed must
 
 ## 5. Participant pruning
 
-The guardian prunes its participant on its own schedule, with the retention of operations guide section 8.1. The feed does not change this schedule, and the guardian does not wait for Wormholescan.
+Guardian participants do not prune (operations guide section 8.1). The rules below are for a participant that pruned anyway.
 
 - In a new feed schema, PQS starts from the oldest offset of the participant, not from the start of the ledger. Thus a new feed has only the history that the participant still keeps at its start.
 - After a stop, PQS continues from the end of the feed schema. If the participant pruned past that end, PQS cannot continue: the updates between are gone.
