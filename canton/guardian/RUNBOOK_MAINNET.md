@@ -102,8 +102,8 @@ The Foundation describes the process in its [onboarding guide](https://guide.can
 | - | - |
 | **January 8, 2027** | All guardians [apply to the Canton Foundation](#apply-to-the-canton-foundation) on this day |
 | *By January 12* | Reserve your outbound IP address |
-| On the day of the approval, about January 20 | Send your outbound IP address with the allowlisting form |
 | *By January 15* | Make your owner key. Prepare the cluster and the database. |
+| On the day of the approval, about January 20 | Send your outbound IP address with the allowlisting form |
 | *January 27 to February 1* | Install the node when you get the onboarding secret. Set up backups. |
 | *February 2 to 3* | Party setup, then genesis |
 | **February 3** | Last day for genesis |
